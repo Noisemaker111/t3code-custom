@@ -71,6 +71,9 @@ import {
 } from "@t3tools/provider-acp/server/adapter";
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
+// Recycling agy after the 2-minute default idle timeout kills the process between user turns,
+// injecting restart notices, re-sending T3's 6 KB instruction prompt, and wiping Gemini's cache.
+const ANTIGRAVITY_IDLE_TIMEOUT_MS = 15 * 60_000;
 
 const AntigravityProviderCapabilities = {
   ...AcpProviderCapabilities,
@@ -315,6 +318,7 @@ export function makeAntigravityAcpAdapterFlavor(
       ),
     // Loading history replays tool calls; resume avoids replay.
     preferResumeSession: true,
+    idleTimeoutMs: ANTIGRAVITY_IDLE_TIMEOUT_MS,
     // agy auto-resumes interrupted sessions during startup before session/resume attaches T3 MCP;
     // cancelling before the restart continuation keeps MCP tools bound to the resumed turn.
     cancelResumedSessionBeforeRestartContinuation: true,
