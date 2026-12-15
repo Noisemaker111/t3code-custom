@@ -1375,6 +1375,17 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
   ),
   /** MCP app notes already in the Claude session's history: note key to a digest of its text. */
   claudeDeliveredAppContext: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  /** ACP prompt instruction state already delivered into this session's history. */
+  acpDeliveredInstructions: Schema.optional(
+    Schema.Struct({
+      interactionMode: ProviderInteractionMode,
+      hasT3Mcp: Schema.Boolean,
+      hasDeviceTools: Schema.Boolean,
+      hasBrowserTools: Schema.Boolean,
+      toolExposure: Schema.optional(Schema.Literals(["deferred", "deferred-proxy"])),
+      runtimeInstructionsDigest: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;
