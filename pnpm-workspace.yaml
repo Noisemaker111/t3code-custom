@@ -128,7 +128,6 @@ overrides:
   expo-audio: 58.0.12
   expo-network: 58.0.5
   "@clerk/expo-native-components": 1.1.3
-  "@tiptap/extension-highlight": 3.31.3
   "@cursor/sdk": 1.5.5
   expo-sharing: 58.0.23
   expo-widgets: 58.0.29
@@ -352,6 +351,11 @@ peerDependencyRules:
     "ws@7>utf-8-validate": "6"
     # blume 2.2.7 pins oxc-transform-react 0.145 beside a plugin-react that asks for 0.152+.
     "@vitejs/plugin-react>oxc-transform-react": "0.145"
+    # @excalidraw/excalidraw pulls @radix-ui/react-tabs 1.0.2 which lists React <=18 peers.
+    "@excalidraw/excalidraw>react": "19"
+    "@excalidraw/excalidraw>react-dom": "19"
+    "@radix-ui/*>react": "19"
+    "@radix-ui/*>react-dom": "19"
 
 # pnpm 12 links agent skills that dependencies ship into .claude/skills once
 # approved. We curate our own skills, so deny these to keep installs quiet.

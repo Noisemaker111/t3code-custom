@@ -1,456 +1,346 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Tldraw,
-  createShapeId,
-  getSnapshot,
-  loadSnapshot,
-  renderPlaintextFromRichText,
-  toRichText,
-  type Editor,
-  type TLEditorSnapshot,
-  type TLRichText,
-  type TLShape,
-  type TLStoreSnapshot,
-} from "tldraw";
-import "tldraw/tldraw.css";
+  Excalidraw,
+  convertToExcalidrawElements,
+  getNonDeletedElements,
+  getSceneVersion,
+} from "@excalidraw/excalidraw";
+import "@excalidraw/excalidraw/index.css";
+import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { isElectron } from "../../env";
 import { useProjects } from "../../state/entities";
 import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import {
-  fmtCompact,
   hubGet,
   hubPeek,
   hubPut,
-  hubSeedCache,
-  type ProjectSourceAudit,
   type ProjectsAuditResponse,
   type WhiteboardDoc,
 } from "./hubApi";
+import { HubButton } from "./ui";
 
-interface BoardSummaryItem {
+type BoardListItem = {
   id: string;
   title: string;
-  updatedAt?: string;
-}
+  updatedAt: string;
+  nodeCount: number;
+};
 
-interface HubProjectItem {
+type ProjectCardOption = {
   id: string;
-  title: string;
-  workspaceRoot?: string;
-  cwd?: string;
-}
-
-interface ProjectCardOption {
-  key: string;
   title: string;
   subtitle: string;
-  meta: string;
-  color: "orange" | "blue" | "green" | "yellow" | "black";
-}
+};
 
-type SaveStatus = "idle" | "saving" | "saved" | "local";
+type ExcalidrawEnvelope = {
+  kind: "excalidraw-v1";
+  elements: readonly OrderedExcalidrawElement[];
+  appState?: {
+    gridSize?: number | null;
+    viewBackgroundColor?: string;
+  };
+};
 
-const WB_LS_PREFIX = "t3hub:wb:";
-const WB_BOARDS_LS_KEY = "t3hub:wb:__boards";
-const WB_LAST_ID_KEY = "t3hub:wb:__last_id";
+type LocalBoardCache = {
+  id: string;
+  title: string;
+  updatedAt: string;
+  envelope: ExcalidrawEnvelope;
+};
+
+type SaveState = "idle" | "saving" | "saved" | "local";
+
+const BOARD_LS_PREFIX = "t3hub:excalidraw:";
+const LAST_BOARD_LS_KEY = "t3hub:wb:__last_id";
+const BOARD_LIST_LS_KEY = "t3hub:wb:__boards";
 const SAVE_DEBOUNCE_MS = 650;
 
-function slugifyBoardId(raw: string, existingIds: Set<string>): string {
-  const base =
-    raw
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "")
-      .slice(0, 48) || `board-${Date.now().toString(36)}`;
-  if (!existingIds.has(base)) return base;
-  let n = 2;
-  while (existingIds.has(`${base}-${n}`)) n += 1;
-  return `${base}-${n}`;
+function readDarkMode(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.documentElement.classList.contains("dark");
 }
 
-function isValidTldrawSnapshot(val: unknown): val is Partial<TLEditorSnapshot> | TLStoreSnapshot {
-  if (!val || typeof val !== "object") return false;
-  const obj = val as Record<string, unknown>;
-  const doc =
-    obj.document && typeof obj.document === "object"
-      ? (obj.document as Record<string, unknown>)
-      : obj;
-  return Boolean(
-    doc.store && typeof doc.store === "object" && doc.schema && typeof doc.schema === "object",
-  );
+function safeBoardId(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return cleaned.slice(0, 64) || "main";
 }
 
-function readLocalBoard(id: string): WhiteboardDoc | null {
+function isExcalidrawEnvelope(value: unknown): value is ExcalidrawEnvelope {
+  if (!value || typeof value !== "object") return false;
+  const rec = value as Record<string, unknown>;
+  return rec.kind === "excalidraw-v1" && Array.isArray(rec.elements);
+}
+
+function readLocalBoard(id: string): LocalBoardCache | null {
   try {
-    const raw = localStorage.getItem(WB_LS_PREFIX + id);
-    if (raw) {
-      const parsed = JSON.parse(raw) as WhiteboardDoc;
-      if (parsed && typeof parsed === "object" && typeof parsed.id === "string") {
-        return parsed;
-      }
-    }
+    const raw = localStorage.getItem(BOARD_LS_PREFIX + id);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as LocalBoardCache;
+    if (!parsed || !isExcalidrawEnvelope(parsed.envelope)) return null;
+    return parsed;
   } catch {
-    // ignore corrupted local cache
+    return null;
   }
-  const peeked = hubPeek<{ board: WhiteboardDoc }>(`/api/whiteboards/${encodeURIComponent(id)}`);
-  return peeked?.board ?? null;
 }
 
-function writeLocalBoard(doc: WhiteboardDoc): void {
+function writeLocalBoard(entry: LocalBoardCache): void {
   try {
-    localStorage.setItem(WB_LS_PREFIX + doc.id, JSON.stringify(doc));
+    localStorage.setItem(BOARD_LS_PREFIX + entry.id, JSON.stringify(entry));
   } catch {
-    // ignore localStorage quota errors
+    // ignore storage quota errors
   }
-  hubSeedCache(`/api/whiteboards/${encodeURIComponent(doc.id)}`, { board: doc });
 }
 
-function readLocalBoardList(): BoardSummaryItem[] {
+function readLastBoardId(): string {
   try {
-    const raw = localStorage.getItem(WB_BOARDS_LS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as BoardSummaryItem[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
+    const saved = localStorage.getItem(LAST_BOARD_LS_KEY)?.trim();
+    return saved ? safeBoardId(saved) : "main";
   } catch {
-    // ignore
+    return "main";
   }
-  const peeked = hubPeek<{ boards: BoardSummaryItem[] }>("/api/whiteboards");
-  if (peeked?.boards && peeked.boards.length > 0) return peeked.boards;
-  return [{ id: "main", title: "Workspace board" }];
 }
 
-function writeLocalBoardList(list: BoardSummaryItem[]): void {
+function writeLastBoardId(id: string): void {
   try {
-    localStorage.setItem(WB_BOARDS_LS_KEY, JSON.stringify(list));
+    localStorage.setItem(LAST_BOARD_LS_KEY, id);
   } catch {
     // ignore
   }
 }
 
-function readInitialBoardId(list: BoardSummaryItem[]): string {
+function readCachedBoardList(): BoardListItem[] {
+  const fromHub = hubPeek<{ boards: BoardListItem[] }>("/api/whiteboards");
+  if (fromHub && Array.isArray(fromHub.boards) && fromHub.boards.length > 0) {
+    return fromHub.boards;
+  }
   try {
-    const last = localStorage.getItem(WB_LAST_ID_KEY)?.trim();
-    if (last && list.some((b) => b.id === last)) return last;
+    const raw = localStorage.getItem(BOARD_LIST_LS_KEY);
+    if (!raw) return [{ id: "main", title: "Workspace board", updatedAt: "", nodeCount: 0 }];
+    const parsed = JSON.parse(raw) as BoardListItem[];
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
   } catch {
     // ignore
   }
-  return list[0]?.id ?? "main";
+  return [{ id: "main", title: "Workspace board", updatedAt: "", nodeCount: 0 }];
 }
 
-function extractBoardSummary(editor: Editor): { shapeCount: number; textSummary: string[] } {
-  const shapes = editor.store
-    .allRecords()
-    .filter((rec): rec is TLShape => rec.typeName === "shape");
-  const lines: string[] = [];
-  for (const shape of shapes) {
-    const props = shape.props as Record<string, unknown>;
-    let text = "";
-    if (props.richText && typeof props.richText === "object") {
-      try {
-        text = renderPlaintextFromRichText(editor, props.richText as TLRichText);
-      } catch {
-        text = "";
-      }
-    } else if (typeof props.text === "string") {
-      text = props.text;
-    } else if (typeof props.name === "string") {
-      text = props.name;
-    } else if (typeof props.url === "string") {
-      text = props.url;
-    }
-    const normalized = text.replace(/\s+/g, " ").trim();
-    if (normalized) {
-      lines.push(`[${shape.type}] ${normalized.slice(0, 240)}`);
+function writeCachedBoardList(boards: BoardListItem[]): void {
+  try {
+    localStorage.setItem(BOARD_LIST_LS_KEY, JSON.stringify(boards));
+  } catch {
+    // ignore
+  }
+}
+
+function extractTextSummary(elements: readonly OrderedExcalidrawElement[]): {
+  shapeCount: number;
+  textSummary: string[];
+} {
+  const live = getNonDeletedElements(elements);
+  const texts: string[] = [];
+  for (const el of live) {
+    if (el.type === "text" && typeof el.text === "string") {
+      const cleaned = el.text.replace(/\s+/g, " ").trim();
+      if (cleaned) texts.push(cleaned.slice(0, 240));
     }
   }
-  return {
-    shapeCount: shapes.length,
-    textSummary: lines.slice(0, 120),
-  };
+  return { shapeCount: live.length, textSummary: texts.slice(0, 200) };
 }
 
-function projectKindColor(
-  kind: ProjectSourceAudit["kind"] | "project",
-): "orange" | "blue" | "green" | "yellow" | "black" {
-  if (kind === "web") return "orange";
-  if (kind === "worker" || kind === "infra") return "blue";
-  if (kind === "ai") return "green";
-  if (kind === "game") return "yellow";
-  return "black";
-}
-
-function seedStarterShapes(editor: Editor): void {
-  editor.createShape({
-    id: createShapeId(),
-    type: "geo",
-    x: 80,
-    y: 96,
-    props: {
-      geo: "rectangle",
-      w: 310,
-      h: 120,
-      color: "orange",
-      fill: "semi",
-      dash: "solid",
-      size: "s",
-      font: "sans",
-      align: "start",
-      verticalAlign: "middle",
-      richText: toRichText(
-        "Workspace Board\nSketch flows, architecture, or drop project cards from the header.",
-      ),
+function createStarterElements(): readonly OrderedExcalidrawElement[] {
+  return convertToExcalidrawElements([
+    {
+      type: "rectangle",
+      x: 120,
+      y: 120,
+      width: 280,
+      height: 120,
+      backgroundColor: "#fff4ec",
+      strokeColor: "#d9480f",
+      fillStyle: "solid",
+      roughness: 0,
+      roundness: { type: 3 },
+      label: {
+        text: "Workspace Board\nSketch flows or drop project cards",
+        fontSize: 16,
+        strokeColor: "#14161a",
+      },
     },
-  });
-  editor.createShape({
-    id: createShapeId(),
-    type: "note",
-    x: 440,
-    y: 96,
-    props: {
-      color: "yellow",
-      size: "s",
-      font: "sans",
-      align: "start",
-      verticalAlign: "middle",
-      richText: toRichText(
-        "Agent readable\nChanges auto-save to ~/.t3/customize-whiteboards with extracted text summaries.",
-      ),
+    {
+      type: "rectangle",
+      x: 470,
+      y: 120,
+      width: 280,
+      height: 120,
+      backgroundColor: "#f1f5f9",
+      strokeColor: "#475569",
+      fillStyle: "solid",
+      roughness: 0,
+      roundness: { type: 3 },
+      label: {
+        text: "Agent Readable\nAuto-saved to ~/.t3/customize-whiteboards",
+        fontSize: 16,
+        strokeColor: "#14161a",
+      },
     },
-  });
+    {
+      type: "arrow",
+      x: 404,
+      y: 180,
+      width: 62,
+      height: 0,
+      strokeColor: "#64748b",
+      roughness: 0,
+    },
+  ]);
+}
+
+function getInitialEnvelope(boardId: string): ExcalidrawEnvelope {
+  const local = readLocalBoard(boardId);
+  if (local) return local.envelope;
+  const cachedDoc = hubPeek<WhiteboardDoc>(`/api/whiteboards/${encodeURIComponent(boardId)}`);
+  if (cachedDoc && isExcalidrawEnvelope(cachedDoc.tldrawSnapshot)) {
+    return cachedDoc.tldrawSnapshot;
+  }
+  if (boardId === "main") {
+    return { kind: "excalidraw-v1", elements: createStarterElements() };
+  }
+  return { kind: "excalidraw-v1", elements: [] };
 }
 
 export function WhiteboardPage() {
   const storeProjects = useProjects();
-  const [boards, setBoards] = useState<BoardSummaryItem[]>(() => readLocalBoardList());
-  const [activeBoardId, setActiveBoardId] = useState<string>(() =>
-    readInitialBoardId(readLocalBoardList()),
-  );
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+
+  const [boards, setBoards] = useState<BoardListItem[]>(() => readCachedBoardList());
+  const [activeBoardId, setActiveBoardId] = useState<string>(() => readLastBoardId());
+  const [isDark, setIsDark] = useState<boolean>(() => readDarkMode());
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+
+  // Inline new-board flow (Electron-safe, no window.prompt)
   const [creatingBoard, setCreatingBoard] = useState(false);
-  const [newBoardTitle, setNewBoardTitle] = useState("");
+  const [newBoardName, setNewBoardName] = useState("");
+  const newBoardInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Project card dropdown
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
-  const [auditProjects, setAuditProjects] = useState<ProjectSourceAudit[]>(
-    () => hubPeek<ProjectsAuditResponse>("/api/projects/audit")?.projects ?? [],
-  );
-  const [hubProjects, setHubProjects] = useState<HubProjectItem[]>(
-    () => hubPeek<{ projects: HubProjectItem[] }>("/api/projects")?.projects ?? [],
-  );
-
-  const editorRef = useRef<Editor | null>(null);
-  const saveTimerRef = useRef<number | null>(null);
-  const isHydratingRef = useRef(false);
-  const hasUserEditedRef = useRef(false);
-  const pendingRemoteDocRef = useRef<WhiteboardDoc | null>(null);
-  const dropCounterRef = useRef(0);
   const projectMenuRef = useRef<HTMLDivElement | null>(null);
-  const boardTitlesRef = useRef<Map<string, string>>(new Map());
-
-  useEffect(() => {
-    const next = new Map<string, string>();
-    for (const b of boards) next.set(b.id, b.title);
-    boardTitlesRef.current = next;
-  }, [boards]);
-
-  const initialSnapshot = useMemo(() => {
-    const cached = readLocalBoard(activeBoardId);
-    if (cached && isValidTldrawSnapshot(cached.tldrawSnapshot)) {
-      return cached.tldrawSnapshot;
+  const [auditProjects, setAuditProjects] = useState<ProjectCardOption[]>(() => {
+    const cached = hubPeek<ProjectsAuditResponse>("/api/projects/audit");
+    if (cached && Array.isArray(cached.projects) && cached.projects.length > 0) {
+      return cached.projects.slice(0, 14).map((p) => ({
+        id: p.projectId ?? p.slug,
+        title: p.title,
+        subtitle: p.domains[0] ?? p.framework ?? p.kind,
+      }));
     }
-    return undefined;
+    return [];
+  });
+
+  const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const activeBoardIdRef = useRef(activeBoardId);
+  const activeTitleRef = useRef<string>("Workspace board");
+  const lastSavedVersionRef = useRef<number>(-1);
+  const dirtyRef = useRef<boolean>(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dropOffsetRef = useRef<number>(0);
+
+  const activeTitle = useMemo(() => {
+    const hit = boards.find((b) => b.id === activeBoardId);
+    return hit?.title || (activeBoardId === "main" ? "Workspace board" : activeBoardId);
+  }, [boards, activeBoardId]);
+
+  activeBoardIdRef.current = activeBoardId;
+  activeTitleRef.current = activeTitle;
+
+  const initialData = useMemo(() => {
+    const env = getInitialEnvelope(activeBoardId);
+    lastSavedVersionRef.current = getSceneVersion(env.elements);
+    return {
+      elements: env.elements,
+      ...(typeof env.appState?.gridSize === "number"
+        ? { appState: { gridSize: env.appState.gridSize } }
+        : {}),
+    };
   }, [activeBoardId]);
 
-  const flushSave = useCallback((editor: Editor, boardId: string) => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    let snapshot: TLEditorSnapshot;
-    try {
-      snapshot = getSnapshot(editor.store);
-    } catch {
-      return;
-    }
-    const { shapeCount, textSummary } = extractBoardSummary(editor);
-    const title = boardTitlesRef.current.get(boardId) ?? (boardId === "main" ? "Workspace board" : boardId);
-    const doc: WhiteboardDoc = {
-      id: boardId,
-      title,
-      updatedAt: new Date().toISOString(),
-      tldrawSnapshot: snapshot,
-      shapeCount,
-      textSummary,
-    };
-    writeLocalBoard(doc);
-    setSaveStatus("saving");
-    void hubPut<{ board: WhiteboardDoc }>(`/api/whiteboards/${encodeURIComponent(boardId)}`, doc)
-      .then(() => {
-        setSaveStatus("saved");
-      })
-      .catch(() => {
-        setSaveStatus("local");
+  const projectOptions = useMemo<ProjectCardOption[]>(() => {
+    if (auditProjects.length > 0) return auditProjects;
+    return storeProjects
+      .filter((p) => p.archivedAt == null)
+      .slice(0, 14)
+      .map((p) => {
+        const rec = p as unknown as {
+          id: string;
+          title?: string;
+          name?: string;
+          workspaceRoot?: string;
+          cwd?: string;
+        };
+        const root = rec.workspaceRoot ?? rec.cwd ?? "";
+        return {
+          id: rec.id,
+          title: rec.title ?? rec.name ?? "Project",
+          subtitle: root.split(/[\\/]/).filter(Boolean).slice(-1)[0] ?? "Project",
+        };
       });
+  }, [auditProjects, storeProjects]);
+
+  // Observe T3 Code light/dark class on <html>
+  useEffect(() => {
+    const syncTheme = () => setIsDark(readDarkMode());
+    syncTheme();
+    const obs = new MutationObserver(syncTheme);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    return () => obs.disconnect();
   }, []);
 
-  const scheduleSave = useCallback(
-    (editor: Editor, boardId: string) => {
-      setSaveStatus("saving");
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-      }
-      saveTimerRef.current = window.setTimeout(() => {
-        saveTimerRef.current = null;
-        flushSave(editor, boardId);
-      }, SAVE_DEBOUNCE_MS);
-    },
-    [flushSave],
-  );
-
-  const applyRemoteDoc = useCallback(
-    (editor: Editor, boardId: string, doc: WhiteboardDoc) => {
-      if (hasUserEditedRef.current) return;
-      const local = readLocalBoard(boardId);
-      const localHasSnap = Boolean(local && isValidTldrawSnapshot(local.tldrawSnapshot));
-      const remoteHasSnap = isValidTldrawSnapshot(doc.tldrawSnapshot);
-
-      if (remoteHasSnap) {
-        const localMs = Date.parse(local?.updatedAt ?? "") || 0;
-        const remoteMs = Date.parse(doc.updatedAt ?? "") || 0;
-        if (!localHasSnap || remoteMs > localMs) {
-          isHydratingRef.current = true;
-          try {
-            loadSnapshot(editor.store, doc.tldrawSnapshot);
-          } catch {
-            // ignore incompatible snapshot cleanly
-          } finally {
-            isHydratingRef.current = false;
-          }
-          writeLocalBoard(doc);
-        }
-        return;
-      }
-
-      if (!localHasSnap && boardId === "main" && editor.getCurrentPageShapeIds().size === 0) {
-        isHydratingRef.current = true;
-        try {
-          seedStarterShapes(editor);
-        } finally {
-          isHydratingRef.current = false;
-        }
-        flushSave(editor, boardId);
-      }
-    },
-    [flushSave],
-  );
-
-  // Fetch board list and top projects on mount
+  // Load boards list + top projects in background
   useEffect(() => {
     let cancelled = false;
-    void hubGet<{ boards: BoardSummaryItem[] }>("/api/whiteboards")
+    void hubGet<{ boards: BoardListItem[] }>("/api/whiteboards")
       .then((res) => {
-        if (cancelled || !Array.isArray(res.boards) || res.boards.length === 0) return;
-        setBoards((prev) => {
-          const seen = new Set(res.boards.map((b) => b.id));
-          const extras = prev.filter((b) => !seen.has(b.id));
-          const merged = [...res.boards, ...extras];
-          writeLocalBoardList(merged);
-          return merged;
-        });
+        if (cancelled || !Array.isArray(res.boards)) return;
+        if (res.boards.length > 0) {
+          setBoards(res.boards);
+          writeCachedBoardList(res.boards);
+        }
       })
       .catch(() => {});
 
     void hubGet<ProjectsAuditResponse>("/api/projects/audit")
       .then((res) => {
-        if (!cancelled && Array.isArray(res.projects)) {
-          setAuditProjects(res.projects);
-        }
+        if (cancelled || !Array.isArray(res.projects) || res.projects.length === 0) return;
+        setAuditProjects(
+          res.projects.slice(0, 14).map((p) => ({
+            id: p.projectId ?? p.slug,
+            title: p.title,
+            subtitle: p.domains[0] ?? p.framework ?? p.kind,
+          })),
+        );
       })
-      .catch(() => {
-        void hubGet<{ projects: HubProjectItem[] }>("/api/projects")
-          .then((res) => {
-            if (!cancelled && Array.isArray(res.projects)) {
-              setHubProjects(res.projects);
-            }
-          })
-          .catch(() => {});
-      });
+      .catch(() => {});
 
     return () => {
       cancelled = true;
     };
   }, []);
 
-  // Sync active board with backend whenever activeBoardId changes
-  useEffect(() => {
-    let cancelled = false;
-    hasUserEditedRef.current = false;
-    pendingRemoteDocRef.current = null;
-    setSaveStatus("idle");
-
-    try {
-      localStorage.setItem(WB_LAST_ID_KEY, activeBoardId);
-    } catch {
-      // ignore
-    }
-
-    void hubGet<{ board: WhiteboardDoc }>(`/api/whiteboards/${encodeURIComponent(activeBoardId)}`)
-      .then((res) => {
-        if (cancelled || !res?.board) return;
-        const doc = res.board;
-        setBoards((prev) => {
-          const exists = prev.some((b) => b.id === doc.id);
-          const next = exists
-            ? prev.map((b) => (b.id === doc.id ? { ...b, title: doc.title || b.title } : b))
-            : [{ id: doc.id, title: doc.title || doc.id, updatedAt: doc.updatedAt }, ...prev];
-          writeLocalBoardList(next);
-          return next;
-        });
-
-        const editor = editorRef.current;
-        if (editor) {
-          applyRemoteDoc(editor, activeBoardId, doc);
-        } else {
-          pendingRemoteDocRef.current = doc;
-        }
-      })
-      .catch(() => {
-        // Offline fallback: if brand new main board with no local cache, seed cleanly once mounted
-        const editor = editorRef.current;
-        const local = readLocalBoard(activeBoardId);
-        if (
-          !cancelled &&
-          editor &&
-          activeBoardId === "main" &&
-          (!local || !isValidTldrawSnapshot(local.tldrawSnapshot)) &&
-          editor.getCurrentPageShapeIds().size === 0
-        ) {
-          isHydratingRef.current = true;
-          try {
-            seedStarterShapes(editor);
-          } finally {
-            isHydratingRef.current = false;
-          }
-          flushSave(editor, activeBoardId);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeBoardId, applyRemoteDoc, flushSave]);
-
-  // Close project dropdown on outside click or Escape
+  // Close project dropdown on outside click / Escape
   useEffect(() => {
     if (!projectMenuOpen) return;
-    const onPointerDown = (ev: MouseEvent) => {
-      if (projectMenuRef.current && !projectMenuRef.current.contains(ev.target as Node)) {
+    const onPointerDown = (e: MouseEvent) => {
+      if (projectMenuRef.current && !projectMenuRef.current.contains(e.target as Node)) {
         setProjectMenuOpen(false);
       }
     };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") setProjectMenuOpen(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setProjectMenuOpen(false);
     };
     window.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -460,309 +350,303 @@ export function WhiteboardPage() {
     };
   }, [projectMenuOpen]);
 
-  const handleMount = useCallback(
-    (editor: Editor) => {
-      editorRef.current = editor;
-      const mountedBoardId = activeBoardId;
+  useEffect(() => {
+    if (creatingBoard) newBoardInputRef.current?.focus();
+  }, [creatingBoard]);
 
-      const syncColorScheme = () => {
-        const isDark = document.documentElement.classList.contains("dark");
-        editor.user.updateUserPreferences({ colorScheme: isDark ? "dark" : "light" });
+  // Persist current board snapshot to localStorage + Hub API
+  const persistCurrent = useCallback(
+    async (
+      boardId: string,
+      title: string,
+      elements: readonly OrderedExcalidrawElement[],
+      gridSize?: number | null,
+    ) => {
+      const updatedAt = new Date().toISOString();
+      const { shapeCount, textSummary } = extractTextSummary(elements);
+      const envelope: ExcalidrawEnvelope = {
+        kind: "excalidraw-v1",
+        elements,
+        appState: { gridSize: gridSize ?? null },
       };
-      syncColorScheme();
 
-      const observer = new MutationObserver(syncColorScheme);
-      observer.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["class"],
+      writeLocalBoard({ id: boardId, title, updatedAt, envelope });
+      setBoards((prev) => {
+        const idx = prev.findIndex((b) => b.id === boardId);
+        const nextItem: BoardListItem = { id: boardId, title, updatedAt, nodeCount: shapeCount };
+        const next = idx >= 0 ? prev.map((b, i) => (i === idx ? nextItem : b)) : [nextItem, ...prev];
+        writeCachedBoardList(next);
+        return next;
       });
 
-      if (pendingRemoteDocRef.current && pendingRemoteDocRef.current.id === mountedBoardId) {
-        const doc = pendingRemoteDocRef.current;
-        pendingRemoteDocRef.current = null;
-        applyRemoteDoc(editor, mountedBoardId, doc);
+      setSaveState("saving");
+      try {
+        const payload: WhiteboardDoc = {
+          id: boardId,
+          title,
+          updatedAt,
+          tldrawSnapshot: envelope,
+          shapeCount,
+          textSummary,
+        };
+        await hubPut<WhiteboardDoc>(`/api/whiteboards/${encodeURIComponent(boardId)}`, payload);
+        if (activeBoardIdRef.current === boardId) {
+          setSaveState("saved");
+        }
+      } catch {
+        if (activeBoardIdRef.current === boardId) {
+          setSaveState("local");
+        }
       }
-
-      const unlisten = editor.store.listen(
-        () => {
-          if (isHydratingRef.current) return;
-          hasUserEditedRef.current = true;
-          scheduleSave(editor, mountedBoardId);
-        },
-        { source: "user", scope: "document" },
-      );
-
-      return () => {
-        observer.disconnect();
-        unlisten();
-        if (saveTimerRef.current !== null) {
-          flushSave(editor, mountedBoardId);
-        }
-        if (editorRef.current === editor) {
-          editorRef.current = null;
-        }
-      };
     },
-    [activeBoardId, applyRemoteDoc, flushSave, scheduleSave],
+    [],
   );
 
-  const projectOptions = useMemo<ProjectCardOption[]>(() => {
-    if (auditProjects.length > 0) {
-      return auditProjects.slice(0, 18).map((p) => {
-        const domain = p.domains[0] ?? "";
-        const subtitleParts = [p.framework || p.kind, domain].filter(Boolean);
-        const metaParts: string[] = [];
-        if (p.cloudflare.requests7d > 0) {
-          metaParts.push(`${fmtCompact(p.cloudflare.requests7d)} req/7d`);
-        }
-        if (p.activeThreads > 0) {
-          metaParts.push(`${p.activeThreads} active`);
-        } else if (p.recentThreads > 0) {
-          metaParts.push(`${p.recentThreads} threads`);
-        }
-        return {
-          key: p.projectId ?? p.slug,
-          title: p.title,
-          subtitle: subtitleParts.join(" · "),
-          meta: metaParts.join(" · "),
-          color: projectKindColor(p.kind),
-        };
-      });
-    }
+  // Sync latest remote board if newer than local copy (never clobber in-progress edits)
+  useEffect(() => {
+    let cancelled = false;
+    const boardId = activeBoardId;
+    dirtyRef.current = false;
+    setSaveState("idle");
 
-    if (hubProjects.length > 0) {
-      return hubProjects.slice(0, 18).map((p) => ({
-        key: p.id,
-        title: p.title,
-        subtitle: p.workspaceRoot ?? p.cwd ?? "",
-        meta: "",
-        color: "orange",
-      }));
-    }
+    void hubGet<WhiteboardDoc>(`/api/whiteboards/${encodeURIComponent(boardId)}`)
+      .then((doc) => {
+        if (cancelled || dirtyRef.current || activeBoardIdRef.current !== boardId) return;
+        if (!isExcalidrawEnvelope(doc.tldrawSnapshot)) return;
 
-    return storeProjects.slice(0, 18).map((p) => ({
-      key: `${p.environmentId}:${p.id}`,
-      title: p.title,
-      subtitle: p.cwd,
-      meta: "",
-      color: "orange",
-    }));
-  }, [auditProjects, hubProjects, storeProjects]);
+        const local = readLocalBoard(boardId);
+        const remoteMs = Date.parse(doc.updatedAt || "");
+        const localMs = local ? Date.parse(local.updatedAt || "") : 0;
+        if (local && Number.isFinite(localMs) && Number.isFinite(remoteMs) && localMs >= remoteMs) {
+          return;
+        }
+
+        const api = apiRef.current;
+        if (api) {
+          const remoteEls = doc.tldrawSnapshot.elements;
+          lastSavedVersionRef.current = getSceneVersion(remoteEls);
+          api.updateScene({ elements: remoteEls });
+        }
+        writeLocalBoard({
+          id: boardId,
+          title: doc.title || activeTitleRef.current,
+          updatedAt: doc.updatedAt || new Date().toISOString(),
+          envelope: doc.tldrawSnapshot,
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [activeBoardId]);
+
+  const handleSceneChange = useCallback(
+    (elements: readonly OrderedExcalidrawElement[], appState: { gridSize?: number | null }) => {
+      const version = getSceneVersion(elements);
+      if (version === lastSavedVersionRef.current) return;
+      lastSavedVersionRef.current = version;
+      dirtyRef.current = true;
+      setSaveState("saving");
+
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      const boardId = activeBoardIdRef.current;
+      const title = activeTitleRef.current;
+      const gridSize = appState.gridSize ?? null;
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        void persistCurrent(boardId, title, elements, gridSize);
+      }, SAVE_DEBOUNCE_MS);
+    },
+    [persistCurrent],
+  );
 
   const handleSelectBoard = (nextId: string) => {
     if (nextId === activeBoardId) return;
-    if (editorRef.current && saveTimerRef.current !== null) {
-      flushSave(editorRef.current, activeBoardId);
+    if (saveTimerRef.current && apiRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      const els = apiRef.current.getSceneElements();
+      void persistCurrent(activeBoardId, activeTitle, els, apiRef.current.getAppState().gridSize);
     }
+    writeLastBoardId(nextId);
     setActiveBoardId(nextId);
   };
 
-  const handleCreateBoard = (e: FormEvent) => {
-    e.preventDefault();
-    const title = newBoardTitle.trim();
-    if (!title) return;
-    if (editorRef.current && saveTimerRef.current !== null) {
-      flushSave(editorRef.current, activeBoardId);
+  const handleCreateBoard = () => {
+    const trimmed = newBoardName.trim();
+    if (!trimmed) {
+      setCreatingBoard(false);
+      return;
     }
-    const existingIds = new Set(boards.map((b) => b.id));
-    const id = slugifyBoardId(title, existingIds);
+    const id = safeBoardId(trimmed);
     const now = new Date().toISOString();
-    const newDoc: WhiteboardDoc = {
-      id,
-      title,
-      updatedAt: now,
-      shapeCount: 0,
-      textSummary: [],
-    };
-    const nextList = [{ id, title, updatedAt: now }, ...boards];
-    setBoards(nextList);
-    writeLocalBoardList(nextList);
-    writeLocalBoard(newDoc);
-    void hubPut(`/api/whiteboards/${encodeURIComponent(id)}`, newDoc).catch(() => {});
-    setNewBoardTitle("");
+    const emptyEnv: ExcalidrawEnvelope = { kind: "excalidraw-v1", elements: [] };
+    writeLocalBoard({ id, title: trimmed, updatedAt: now, envelope: emptyEnv });
+    setBoards((prev) => {
+      const next = prev.some((b) => b.id === id)
+        ? prev.map((b) => (b.id === id ? { ...b, title: trimmed, updatedAt: now } : b))
+        : [{ id, title: trimmed, updatedAt: now, nodeCount: 0 }, ...prev];
+      writeCachedBoardList(next);
+      return next;
+    });
     setCreatingBoard(false);
+    setNewBoardName("");
+    writeLastBoardId(id);
     setActiveBoardId(id);
+    void persistCurrent(id, trimmed, []);
   };
 
-  const handleDropProject = (proj: ProjectCardOption) => {
-    const editor = editorRef.current;
+  const handleDropProjectCard = (proj: ProjectCardOption) => {
     setProjectMenuOpen(false);
-    if (!editor) return;
+    const api = apiRef.current;
+    if (!api) return;
 
-    const bounds = editor.getViewportPageBounds();
-    const offset = (dropCounterRef.current % 6) * 24;
-    dropCounterRef.current += 1;
-    const cardW = 280;
-    const cardH = 120;
-    const x = Math.round(bounds.center.x - cardW / 2 + offset);
-    const y = Math.round(bounds.center.y - cardH / 2 + offset);
+    const appState = api.getAppState();
+    const offset = (dropOffsetRef.current % 6) * 28;
+    dropOffsetRef.current += 1;
 
-    const lines = [proj.title];
-    if (proj.subtitle) lines.push(proj.subtitle);
-    if (proj.meta) lines.push(proj.meta);
+    const zoom = appState.zoom?.value || 1;
+    const centerX = -(appState.scrollX || 0) + (appState.width || 900) / (2 * zoom) - 120 + offset;
+    const centerY = -(appState.scrollY || 0) + (appState.height || 600) / (2 * zoom) - 52 + offset;
 
-    const id = createShapeId();
-    editor.createShape({
-      id,
-      type: "geo",
-      x,
-      y,
-      props: {
-        geo: "rectangle",
-        w: cardW,
-        h: cardH,
-        color: proj.color,
-        fill: "semi",
-        dash: "solid",
-        size: "s",
-        font: "sans",
-        align: "start",
-        verticalAlign: "middle",
-        richText: toRichText(lines.join("\n")),
+    const cardElements = convertToExcalidrawElements([
+      {
+        type: "rectangle",
+        x: Math.round(centerX),
+        y: Math.round(centerY),
+        width: 240,
+        height: 96,
+        backgroundColor: isDark ? "#23293d" : "#fff4ec",
+        strokeColor: "#f05a1f",
+        fillStyle: "solid",
+        roughness: 0,
+        roundness: { type: 3 },
+        label: {
+          text: `${proj.title}\n${proj.subtitle}`,
+          fontSize: 16,
+          strokeColor: isDark ? "#f1f5f9" : "#14161a",
+        },
       },
-    });
-    editor.select(id);
+    ]);
+
+    const existing = api.getSceneElements();
+    const nextElements = [...existing, ...cardElements];
+    api.updateScene({ elements: nextElements });
+    lastSavedVersionRef.current = getSceneVersion(nextElements);
+    dirtyRef.current = true;
+    void persistCurrent(activeBoardIdRef.current, activeTitleRef.current, nextElements, appState.gridSize);
   };
 
   const saveLabel =
-    saveStatus === "saving"
+    saveState === "saving"
       ? "Saving…"
-      : saveStatus === "saved"
+      : saveState === "saved"
         ? "Saved"
-        : saveStatus === "local"
+        : saveState === "local"
           ? "Saved locally"
-          : null;
+          : "";
 
   return (
     <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background text-foreground">
-      <WorkspacePageHeader
-        electron={isElectron}
-        className="relative z-20 justify-between gap-2 border-b border-border/80 bg-background/95"
-      >
-        <div className="flex min-w-0 items-center gap-2 text-[13.5px]">
-          <span className="shrink-0 whitespace-nowrap font-semibold tracking-tight text-foreground">
-            Whiteboard
-          </span>
-          <span className="shrink-0 text-muted-foreground/60">/</span>
-          <select
-            aria-label="Select whiteboard"
-            value={activeBoardId}
-            onChange={(e) => handleSelectBoard(e.target.value)}
-            className="max-w-48 truncate rounded-md border border-border/85 bg-card px-2 py-1 text-[12px] font-medium text-foreground outline-none focus:border-foreground/40 [-webkit-app-region:no-drag]"
-          >
-            {boards.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.title}
-              </option>
-            ))}
-          </select>
-
-          {creatingBoard ? (
-            <form
-              onSubmit={handleCreateBoard}
-              className="flex items-center gap-1 [-webkit-app-region:no-drag]"
-            >
-              <input
-                type="text"
-                autoFocus
-                value={newBoardTitle}
-                onChange={(e) => setNewBoardTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    setCreatingBoard(false);
-                    setNewBoardTitle("");
-                  }
-                }}
-                placeholder="Board name…"
-                className="w-36 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-foreground outline-none focus:border-foreground/40"
-              />
-              <button
-                type="submit"
-                className="rounded-md bg-[#d9480f] px-2 py-1 text-[11.5px] font-medium text-white hover:brightness-95"
-              >
-                Create
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCreatingBoard(false);
-                  setNewBoardTitle("");
-                }}
-                className="rounded-md border border-border/85 bg-card px-2 py-1 text-[11.5px] text-muted-foreground hover:text-foreground"
-              >
-                Cancel
-              </button>
-            </form>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setCreatingBoard(true)}
-              className="shrink-0 rounded-md border border-border/85 bg-card px-2 py-1 text-[12px] font-medium text-foreground transition-colors hover:bg-muted/70 [-webkit-app-region:no-drag]"
-            >
-              + New board
-            </button>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2 [-webkit-app-region:no-drag]">
-          {saveLabel ? (
-            <span className="text-[11.5px] font-medium tabular-nums text-muted-foreground">
-              {saveLabel}
+      <WorkspacePageHeader electron={isElectron} className="z-20 shrink-0 border-b border-border bg-background">
+        <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="shrink-0 text-sm font-semibold tracking-tight text-foreground">
+              Whiteboard
             </span>
-          ) : null}
-
-          <div ref={projectMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setProjectMenuOpen((open) => !open)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border/85 bg-card px-2.5 py-1 text-[12px] font-medium text-foreground transition-colors hover:bg-muted/70"
+            <span className="text-muted-foreground/50">/</span>
+            <select
+              aria-label="Select whiteboard"
+              value={activeBoardId}
+              onChange={(e) => handleSelectBoard(e.target.value)}
+              className="max-w-48 truncate rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground focus:outline-none"
             >
-              + Drop Project Card
-            </button>
+              {boards.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.title}
+                </option>
+              ))}
+            </select>
 
-            {projectMenuOpen ? (
-              <div
-                role="menu"
-                className="absolute right-0 top-full z-50 mt-1.5 w-72 overflow-hidden rounded-lg border border-border bg-card shadow-md"
+            {creatingBoard ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleCreateBoard();
+                }}
+                className="flex items-center gap-1"
               >
-                <div className="border-b border-border/80 px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground">
-                  Top projects — click to drop on canvas
-                </div>
-                <div className="max-h-72 overflow-y-auto py-1">
+                <input
+                  ref={newBoardInputRef}
+                  type="text"
+                  value={newBoardName}
+                  onChange={(e) => setNewBoardName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setCreatingBoard(false);
+                      setNewBoardName("");
+                    }
+                  }}
+                  placeholder="Board name…"
+                  className="w-36 rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground focus:outline-none"
+                />
+                <HubButton variant="primary" onClick={handleCreateBoard}>
+                  Create
+                </HubButton>
+                <HubButton
+                  onClick={() => {
+                    setCreatingBoard(false);
+                    setNewBoardName("");
+                  }}
+                >
+                  Cancel
+                </HubButton>
+              </form>
+            ) : (
+              <HubButton onClick={() => setCreatingBoard(true)}>+ New board</HubButton>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {saveLabel ? (
+              <span className="text-[11.5px] text-muted-foreground">{saveLabel}</span>
+            ) : null}
+
+            <div ref={projectMenuRef} className="relative">
+              <HubButton onClick={() => setProjectMenuOpen((v) => !v)}>
+                + Drop Project Card
+              </HubButton>
+              {projectMenuOpen ? (
+                <div className="absolute right-0 top-full z-50 mt-1.5 max-h-72 w-60 overflow-y-auto rounded-lg border border-border bg-card p-1 shadow-lg">
                   {projectOptions.length === 0 ? (
-                    <div className="px-3 py-2 text-[12px] text-muted-foreground">
-                      No projects loaded yet.
+                    <div className="px-2.5 py-2 text-xs text-muted-foreground">
+                      No projects available
                     </div>
                   ) : (
                     projectOptions.map((proj) => (
                       <button
-                        key={proj.key}
+                        key={proj.id}
                         type="button"
-                        role="menuitem"
-                        onClick={() => handleDropProject(proj)}
-                        className="flex w-full flex-col gap-0.5 px-3 py-1.5 text-left transition-colors hover:bg-muted/70"
+                        onClick={() => handleDropProjectCard(proj)}
+                        className="flex w-full flex-col rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-muted"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-[12px] font-semibold text-foreground">
-                            {proj.title}
-                          </span>
-                          {proj.meta ? (
-                            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                              {proj.meta}
-                            </span>
-                          ) : null}
-                        </div>
-                        {proj.subtitle ? (
-                          <span className="truncate text-[11px] text-muted-foreground">
-                            {proj.subtitle}
-                          </span>
-                        ) : null}
+                        <span className="truncate text-xs font-medium text-foreground">
+                          {proj.title}
+                        </span>
+                        <span className="truncate text-[10.5px] text-muted-foreground">
+                          {proj.subtitle}
+                        </span>
                       </button>
                     ))
                   )}
                 </div>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
           </div>
         </div>
       </WorkspacePageHeader>
@@ -771,7 +655,22 @@ export function WhiteboardPage() {
         className="relative isolate min-h-0 w-full flex-1"
         style={{ position: "relative", flex: 1, minHeight: 0, width: "100%" }}
       >
-        <Tldraw key={activeBoardId} snapshot={initialSnapshot} onMount={handleMount} />
+        <Excalidraw
+          key={activeBoardId}
+          excalidrawAPI={(api) => {
+            apiRef.current = api;
+          }}
+          theme={isDark ? "dark" : "light"}
+          initialData={initialData}
+          onChange={handleSceneChange}
+          UIOptions={{
+            canvasActions: {
+              loadScene: true,
+              export: { saveFileToDisk: true },
+              saveToActiveFile: false,
+            },
+          }}
+        />
       </div>
     </SidebarInset>
   );
