@@ -195,14 +195,14 @@ export function TokenControlPage() {
     >
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <HubKpiCard
-          label="Token Burn & Budget"
+          label="Token Burn"
           value={fmtCompact(totalTokens)}
           unit="Tokens"
           right={
             <HubSparkline
               values={(history?.byDay ?? []).slice(-14).map((d) => d.totalTokens)}
               color="#2563eb"
-              width={64}
+              width={56}
               height={18}
             />
           }
@@ -322,15 +322,23 @@ export function TokenControlPage() {
           className="xl:col-span-4"
         >
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-[11.5px]">
+            <table className="w-full table-fixed border-collapse text-[11px]">
+              <colgroup>
+                <col className="w-[34%]" />
+                <col className="w-[12%]" />
+                <col className="w-[15%]" />
+                <col className="w-[13%]" />
+                <col className="w-[13%]" />
+                <col className="w-[13%]" />
+              </colgroup>
               <thead>
                 <tr className="border-b border-border text-left text-muted-foreground">
-                  <th className="py-1.5 pr-2 font-semibold">Tool Name</th>
-                  <th className="px-1.5 py-1.5 text-right font-semibold">Calls</th>
-                  <th className="px-1.5 py-1.5 text-right font-semibold">Fail %</th>
-                  <th className="px-1.5 py-1.5 text-right font-semibold">Loops</th>
-                  <th className="px-1.5 py-1.5 text-right font-semibold">P95</th>
-                  <th className="py-1.5 pl-1.5 text-right font-semibold">Total</th>
+                  <th className="py-1.5 pr-1 font-semibold">Tool Name</th>
+                  <th className="px-1 py-1.5 text-right font-semibold">Calls</th>
+                  <th className="px-1 py-1.5 text-right font-semibold">Fail %</th>
+                  <th className="px-1 py-1.5 text-right font-semibold">Loops</th>
+                  <th className="px-1 py-1.5 text-right font-semibold">P95</th>
+                  <th className="py-1.5 pl-1 text-right font-semibold">Total</th>
                 </tr>
               </thead>
               <tbody>
@@ -345,20 +353,20 @@ export function TokenControlPage() {
                         : "";
                   return (
                     <tr key={t.name} className="border-b border-border/60 last:border-0 hover:bg-muted/30">
-                      <td className="max-w-32 truncate py-2 pr-2 font-mono text-[11px] font-medium" title={t.name}>
+                      <td className="truncate py-2 pr-1 font-mono text-[10.5px] font-medium" title={t.name}>
                         {t.name}
                       </td>
-                      <td className="px-1.5 py-2 text-right tabular-nums">{fmtCompact(t.count)}</td>
-                      <td className={`rounded px-1.5 py-2 text-right tabular-nums ${failCell}`}>{fp}%</td>
-                      <td className="px-1.5 py-2 text-right tabular-nums">
+                      <td className="px-1 py-2 text-right tabular-nums">{fmtCompact(t.count)}</td>
+                      <td className={`rounded px-1 py-2 text-right tabular-nums ${failCell}`}>{fp}%</td>
+                      <td className="px-1 py-2 text-right tabular-nums">
                         {loops > 0 ? (
                           <HubBadge tone={loops >= 10 ? "err" : "warn"}>{loops}x</HubBadge>
                         ) : (
                           <span className="text-muted-foreground">—</span>
                         )}
                       </td>
-                      <td className="px-1.5 py-2 text-right tabular-nums">{fmtMs(t.p95Ms)}</td>
-                      <td className="py-2 pl-1.5 text-right tabular-nums font-medium">{fmtMs(t.totalMs)}</td>
+                      <td className="px-1 py-2 text-right tabular-nums">{fmtMs(t.p95Ms)}</td>
+                      <td className="py-2 pl-1 text-right tabular-nums font-medium">{fmtMs(t.totalMs)}</td>
                     </tr>
                   );
                 })}
@@ -519,17 +527,27 @@ export function TokenControlPage() {
         }
       >
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-[12px]">
+          <table className="w-full table-fixed border-collapse text-[11.5px]">
+            <colgroup>
+              <col className="w-[8%]" />
+              <col className="w-[15%]" />
+              <col className="w-[6%]" />
+              <col className="w-[14%]" />
+              <col className="w-[23%]" />
+              <col className="w-[20%]" />
+              <col className="w-[7%]" />
+              <col className="w-[7%]" />
+            </colgroup>
             <thead>
-              <tr className="border-b border-border text-left text-[11.5px] text-muted-foreground">
-                <th className="px-2 py-2 font-semibold">Time</th>
-                <th className="px-2 py-2 font-semibold">Project · Thread</th>
-                <th className="px-2 py-2 font-semibold">Load</th>
-                <th className="px-2 py-2 font-semibold">Thought Class</th>
-                <th className="px-2 py-2 font-semibold">Classified Thought / Pattern Summary</th>
-                <th className="px-2 py-2 font-semibold">Tool / Command Executed</th>
-                <th className="px-2 py-2 text-right font-semibold">Duration</th>
-                <th className="px-2 py-2 font-semibold">Status</th>
+              <tr className="border-b border-border text-left text-[11px] text-muted-foreground">
+                <th className="px-1.5 py-2 font-semibold">Time</th>
+                <th className="px-1.5 py-2 font-semibold">Project · Thread</th>
+                <th className="px-1.5 py-2 font-semibold">Load</th>
+                <th className="px-1.5 py-2 font-semibold">Thought Class</th>
+                <th className="px-1.5 py-2 font-semibold">Classified Thought / Pattern Summary</th>
+                <th className="px-1.5 py-2 font-semibold">Tool / Command Executed</th>
+                <th className="px-1.5 py-2 text-right font-semibold">Duration</th>
+                <th className="px-1.5 py-2 text-right font-semibold">Status</th>
               </tr>
             </thead>
             <tbody>
@@ -553,19 +571,19 @@ export function TokenControlPage() {
                     onClick={() => void openDrawer(r.threadId)}
                     className="cursor-pointer border-b border-border/60 last:border-0 hover:bg-muted/35"
                   >
-                    <td className="whitespace-nowrap px-2 py-2 tabular-nums text-muted-foreground">
+                    <td className="whitespace-nowrap px-1.5 py-2 tabular-nums text-muted-foreground">
                       {fmtDetroit(r.startedAt ?? r.updatedAt, false)}
                     </td>
-                    <td className="max-w-44 truncate px-2 py-2">
+                    <td className="truncate px-1.5 py-2">
                       <span className="font-semibold text-foreground">{r.projectTitle}</span>
                       <span className="text-muted-foreground"> · {r.threadTitle}</span>
                     </td>
-                    <td className="px-2 py-2">
-                      <div className="h-1.5 w-14 overflow-hidden rounded-full bg-muted">
+                    <td className="px-1.5 py-2">
+                      <div className="h-1.5 w-11 overflow-hidden rounded-full bg-muted">
                         <div className={`h-full rounded-full ${barCol}`} style={{ width: `${durPct}%` }} />
                       </div>
                     </td>
-                    <td className="px-2 py-2">
+                    <td className="truncate px-1.5 py-2">
                       {meta ? (
                         <HubBadge tone={meta.tone}>{meta.label}</HubBadge>
                       ) : r.outlierFlags.length > 0 ? (
@@ -576,19 +594,19 @@ export function TokenControlPage() {
                         </HubBadge>
                       )}
                     </td>
-                    <td className="max-w-72 truncate px-2 py-2 text-foreground" title={thoughtText}>
+                    <td className="truncate px-1.5 py-2 text-foreground" title={thoughtText}>
                       {thoughtText}
                     </td>
                     <td
-                      className="max-w-64 truncate px-2 py-2 font-mono text-[11px] text-muted-foreground"
+                      className="truncate px-1.5 py-2 font-mono text-[10.5px] text-muted-foreground"
                       title={cmdText}
                     >
                       {cmdText}
                     </td>
-                    <td className="px-2 py-2 text-right tabular-nums font-medium">
+                    <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums font-medium">
                       {r.durationMs > 0 ? fmtMs(r.durationMs) : "—"}
                     </td>
-                    <td className="px-2 py-2">
+                    <td className="whitespace-nowrap px-1.5 py-2 text-right">
                       {isFail ? (
                         <HubBadge tone="err">Exit {r.exitCode ?? "err"}</HubBadge>
                       ) : r.outlierFlags.includes("wait_smell") ? (

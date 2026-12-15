@@ -206,14 +206,16 @@ export function TelemetryPage() {
             <div className="mb-1.5 text-[11.5px] font-semibold text-foreground">
               Recent Incidents &amp; Spend Guardrails
             </div>
-            <div className="flex max-h-28 flex-col gap-1 overflow-y-auto text-[11.5px]">
+            <div className="flex max-h-36 flex-col gap-1.5 overflow-y-auto text-[11.5px]">
               {spendAnoms.map((a) => (
                 <div
                   key={a.key}
-                  className="flex items-start gap-2 rounded-md border border-red-500/25 bg-red-500/8 px-2 py-1"
+                  className="flex items-start gap-2 rounded-md border border-red-500/25 bg-red-500/8 px-2 py-1.5"
                 >
                   <HubBadge tone="err">{a.service}</HubBadge>
-                  <span className="min-w-0 flex-1 text-foreground">{a.message}</span>
+                  <span className="line-clamp-2 min-w-0 flex-1 text-foreground" title={a.message}>
+                    {a.message}
+                  </span>
                 </div>
               ))}
               {openIssues.slice(0, 4).map((iss, idx) => (
