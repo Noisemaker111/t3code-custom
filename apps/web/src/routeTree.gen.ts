@@ -10,7 +10,6 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as WelcomeRouteImport } from './routes/welcome'
-import { Route as PreviewHubRouteImport } from './routes/preview-hub'
 import { Route as PairRouteImport } from './routes/pair'
 import { Route as GuestRouteImport } from './routes/guest'
 import { Route as ConnectAgentRouteImport } from './routes/connect-agent'
@@ -65,11 +64,6 @@ import { Route as ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRou
 const WelcomeRoute = WelcomeRouteImport.update({
   id: '/welcome',
   path: '/welcome',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const PreviewHubRoute = PreviewHubRouteImport.update({
-  id: '/preview-hub',
-  path: '/preview-hub',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PairRoute = PairRouteImport.update({
@@ -338,7 +332,6 @@ export interface FileRoutesByFullPath {
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
-  '/preview-hub': typeof PreviewHubRoute
   '/welcome': typeof WelcomeRoute
   '/analytics': typeof ChatAnalyticsRoute
   '/issues': typeof ChatIssuesRoute
@@ -390,7 +383,6 @@ export interface FileRoutesByTo {
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
-  '/preview-hub': typeof PreviewHubRoute
   '/welcome': typeof WelcomeRoute
   '/analytics': typeof ChatAnalyticsRoute
   '/issues': typeof ChatIssuesRoute
@@ -445,7 +437,6 @@ export interface FileRoutesById {
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
-  '/preview-hub': typeof PreviewHubRoute
   '/welcome': typeof WelcomeRoute
   '/_chat/analytics': typeof ChatAnalyticsRoute
   '/_chat/issues': typeof ChatIssuesRoute
@@ -501,7 +492,6 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/guest'
     | '/pair'
-    | '/preview-hub'
     | '/welcome'
     | '/analytics'
     | '/issues'
@@ -553,7 +543,6 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/guest'
     | '/pair'
-    | '/preview-hub'
     | '/welcome'
     | '/analytics'
     | '/issues'
@@ -607,7 +596,6 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/guest'
     | '/pair'
-    | '/preview-hub'
     | '/welcome'
     | '/_chat/analytics'
     | '/_chat/issues'
@@ -662,7 +650,6 @@ export interface RootRouteChildren {
   ConnectAgentRoute: typeof ConnectAgentRoute
   GuestRoute: typeof GuestRoute
   PairRoute: typeof PairRoute
-  PreviewHubRoute: typeof PreviewHubRoute
   WelcomeRoute: typeof WelcomeRoute
   ProjectsProjectKeyRoute: typeof ProjectsProjectKeyRoute
   ThreadsEnvironmentIdThreadIdRoute: typeof ThreadsEnvironmentIdThreadIdRoute
@@ -675,13 +662,6 @@ declare module '@tanstack/react-router' {
       path: '/welcome'
       fullPath: '/welcome'
       preLoaderRoute: typeof WelcomeRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/preview-hub': {
-      id: '/preview-hub'
-      path: '/preview-hub'
-      fullPath: '/preview-hub'
-      preLoaderRoute: typeof PreviewHubRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/pair': {
@@ -1147,7 +1127,6 @@ const rootRouteChildren: RootRouteChildren = {
   ConnectAgentRoute: ConnectAgentRoute,
   GuestRoute: GuestRoute,
   PairRoute: PairRoute,
-  PreviewHubRoute: PreviewHubRoute,
   WelcomeRoute: WelcomeRoute,
   ProjectsProjectKeyRoute: ProjectsProjectKeyRoute,
   ThreadsEnvironmentIdThreadIdRoute: ThreadsEnvironmentIdThreadIdRoute,

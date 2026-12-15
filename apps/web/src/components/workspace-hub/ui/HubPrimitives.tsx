@@ -21,10 +21,10 @@ export function HubPage({
   children: ReactNode;
 }) {
   return (
-    <SidebarInset className="relative flex h-full min-h-0 flex-col bg-[#f5f6f8] text-[#14161a] dark:bg-[#0d0f16] dark:text-[#f1f5f9]">
+    <SidebarInset className="relative flex h-full min-h-0 flex-col bg-background text-foreground">
       <WorkspacePageHeader
         electron={isElectron}
-        className="justify-between gap-3 border-b border-border/80 bg-card/95 backdrop-blur-xs"
+        className="justify-between gap-3 border-b border-border/80 bg-background/95 backdrop-blur-xs"
       >
         <div className="flex min-w-0 items-center gap-2 text-[13.5px]">
           <span className="shrink-0 whitespace-nowrap font-semibold tracking-tight text-foreground">{title}</span>

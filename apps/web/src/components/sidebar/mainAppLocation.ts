@@ -31,7 +31,6 @@ const SHELL_LESS_PATHS = new Set([
   "/connect",
   "/connect-agent",
   "/approve-agent",
-  "/preview-hub",
   GUEST_PAGE_PATH,
 ]);
 
