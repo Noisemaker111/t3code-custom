@@ -178,23 +178,68 @@ describe("resolveAutoModelRoute effort mapping", () => {
     expect(route?.options).toEqual([]);
   });
 
-  it("matches the router's ember-router provider onto the muse driver", async () => {
-    const muse = provider({
+  it("resolves ember-router models onto the live opencode instance, never disabled muse", async () => {
+    // Live shape: `muse` is disabled; `opencode` (enabled) advertises the
+    // prefixed slugs `ember-router/muse-ember-1.1` and
+    // `hydrogen-command/hydrogen-command`; antigravity advertises neon.
+    const museDisabled = provider({
       instanceId: "muse",
       driver: "muse",
+      enabled: false,
       models: [{ slug: "muse-ember-1.1" }],
     });
-    const route = await resolveAutoModelRoute({
+    const opencodeLive = provider({
+      instanceId: "opencode",
+      driver: "opencode",
+      models: [
+        { slug: "ember-router/muse-ember-1.1" },
+        { slug: "hydrogen-command/hydrogen-command" },
+        { slug: "muse-ember-1.1-free" },
+      ],
+    });
+    const liveProviders = [museDisabled, opencodeLive, antigravity];
+
+    const ember = await resolveAutoModelRoute({
       task: "fix the typo",
-      availableProviders: [muse],
+      availableProviders: liveProviders,
       env: {},
       now: noon,
       runRouter: async () => decision({ provider: "ember-router", model: "muse-ember-1.1" }),
     });
-    expect(route).toMatchObject({
-      instanceId: "muse",
-      provider: "muse",
+    expect(ember).toMatchObject({
+      instanceId: "opencode",
+      provider: "opencode",
+      model: "ember-router/muse-ember-1.1",
       effort: "high",
+      options: [],
+    });
+
+    const hydrogen = await resolveAutoModelRoute({
+      task: "plan the migration",
+      availableProviders: liveProviders,
+      env: {},
+      now: noon,
+      runRouter: async () => decision({ provider: "hydrogen-command", model: "hydrogen-command" }),
+    });
+    expect(hydrogen).toMatchObject({
+      instanceId: "opencode",
+      provider: "opencode",
+      model: "hydrogen-command/hydrogen-command",
+      options: [],
+    });
+
+    const free = await resolveAutoModelRoute({
+      task: "rename the helper",
+      availableProviders: liveProviders,
+      env: {},
+      now: noon,
+      runRouter: async () =>
+        decision({ provider: "ember-router", model: "muse-ember-1.1-free", effort: "low" }),
+    });
+    expect(free).toMatchObject({
+      instanceId: "opencode",
+      provider: "opencode",
+      model: "muse-ember-1.1-free",
       options: [],
     });
   });

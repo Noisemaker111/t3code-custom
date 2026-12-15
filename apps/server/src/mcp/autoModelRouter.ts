@@ -90,9 +90,19 @@ export const DEFAULT_AUTO_ROUTER_TIMEOUT_MS = 1_500;
 export const DEFAULT_MODEL_ROUTER_PATH =
   "C:\\Users\\Jk101\\Projects\\tokens-and-context\\tools\\model-router.ts";
 
-/** Router provider names that name a differently-drivered T3 provider. */
+/**
+ * Router provider names that name a differently-drivered T3 provider.
+ *
+ * On this machine the `ember-router` and `hydrogen-command` models are
+ * hosted by the enabled `opencode` provider instance (live capabilities:
+ * `opencode` advertises `ember-router/muse-ember-1.1` and
+ * `hydrogen-command/hydrogen-command`), while the `muse` driver instance
+ * is disabled. Routing must therefore land on `opencode`, never on the
+ * disabled `muse` instance.
+ */
 const ROUTER_PROVIDER_DRIVER_ALIASES: Readonly<Record<string, ReadonlyArray<string>>> = {
-  "ember-router": ["ember-router", "muse"],
+  "ember-router": ["opencode", "ember-router"],
+  "hydrogen-command": ["opencode"],
 };
 
 /** Effort option id per T3 driver; drivers absent here omit effort entirely. */
@@ -164,27 +174,52 @@ function modelSlug(model: AutoRouteModel): string {
   return typeof model === "string" ? model : model.slug;
 }
 
-function modelMatches(
+/**
+ * Slug spellings that can name the same hosted model: the bare candidate,
+ * the router-provider-prefixed slug a host provider advertises (e.g.
+ * `ember-router/muse-ember-1.1` on `opencode`), and the candidate's last
+ * segment for an already-prefixed candidate.
+ */
+function modelSlugForms(routerProvider: string, candidateModel: string): ReadonlyArray<string> {
+  const forms = [candidateModel, `${routerProvider}/${candidateModel}`];
+  const slash = candidateModel.lastIndexOf("/");
+  if (slash > 0) forms.push(candidateModel.slice(slash + 1));
+  return forms;
+}
+
+interface MatchedAutoRouteModel {
+  readonly model: AutoRouteModel;
+  /** Slug to send downstream: the advertised slug, except Antigravity family matches. */
+  readonly slug: string;
+}
+
+function matchAutoRouteModel(
   provider: AutoRouteAvailableProvider,
   driver: string,
+  routerProvider: string,
   candidateModel: string,
-): AutoRouteModel | undefined {
+): MatchedAutoRouteModel | undefined {
   // A provider listing no models accepts any slug (mirrors the advertised-model check).
   if (provider.models.length === 0) return undefined;
+  const forms = modelSlugForms(routerProvider, candidateModel);
   const direct = provider.models.find((model) => {
-    if (modelSlug(model) === candidateModel) return true;
+    if (forms.includes(modelSlug(model))) return true;
     return (
       typeof model !== "string" &&
-      model.aliases?.some((alias) => alias.toLowerCase() === candidateModel.toLowerCase())
+      model.aliases?.some((alias) =>
+        forms.some((form) => alias.toLowerCase() === form.toLowerCase()),
+      )
     );
   });
-  if (direct !== undefined) return direct;
+  if (direct !== undefined) return { model: direct, slug: modelSlug(direct) };
   // Antigravity suffixed ids (`gemini-x-high`): the base family being
-  // advertised is enough; target resolution re-derives the thinking option.
+  // advertised is enough; target resolution re-derives the thinking option,
+  // so the suffixed candidate slug is preserved downstream.
   if (driver === "antigravity") {
     const family = candidateModel.slice(0, candidateModel.lastIndexOf("-"));
     if (family.length > 0) {
-      return provider.models.find((model) => modelSlug(model) === family);
+      const familyModel = provider.models.find((model) => modelSlug(model) === family);
+      if (familyModel !== undefined) return { model: familyModel, slug: candidateModel };
     }
   }
   return undefined;
@@ -234,23 +269,23 @@ export function pickAutoRoute(
     const effort = normalizeEffort(candidate.effort ?? decision.effort);
     for (const provider of availableProviders) {
       if (provider.enabled === false) continue;
-      if (!driversForRouterProvider(candidate.provider).includes(provider.driver)) continue;
-      if (
-        provider.models.length > 0 &&
-        modelMatches(provider, provider.driver, candidate.model) === undefined
-      ) {
+      const drivers = driversForRouterProvider(candidate.provider);
+      // Match on driver, or on the instance id itself (`opencode`): live
+      // capabilities key the route by `providerInstanceId`.
+      if (!drivers.includes(provider.driver) && !drivers.includes(provider.instanceId)) {
         continue;
       }
-      const matchedModel =
+      const matched =
         provider.models.length > 0
-          ? modelMatches(provider, provider.driver, candidate.model)
+          ? matchAutoRouteModel(provider, provider.driver, candidate.provider, candidate.model)
           : undefined;
+      if (provider.models.length > 0 && matched === undefined) continue;
       return {
         instanceId: provider.instanceId,
         provider: provider.driver,
-        model: candidate.model,
+        model: matched?.slug ?? candidate.model,
         effort,
-        options: effortOptionsFor(provider.driver, effort, matchedModel),
+        options: effortOptionsFor(provider.driver, effort, matched?.model),
       };
     }
   }

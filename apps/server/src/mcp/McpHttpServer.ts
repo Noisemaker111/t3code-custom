@@ -1,3 +1,8 @@
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -65,8 +70,10 @@ import * as McpWebhookTransport from "./McpWebhookTransport.ts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import {
   compactT3McpToolOutput,
+  maskOversizedToolOutputContent,
   MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
   MAX_TOOL_OUTPUT_IMAGES,
+  TOOL_OUTPUT_MASK_MAX_BYTES,
 } from "@t3tools/shared/toolOutput";
 import { resolveT3McpToolId, type T3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -1347,6 +1354,90 @@ function screenshotToolOutput(result: unknown): Record<string, unknown> | undefi
 }
 
 /**
+ * Best-effort offload of one oversized text block; `undefined` when the
+ * write fails. Synchronous on purpose: masking runs inside the tool
+ * handle, and an async gap here lets surrounding call machinery race it.
+ */
+function offloadOversizedToolText(text: string): string | undefined {
+  try {
+    const dir = NodePath.join(NodeOS.tmpdir(), "t3-tool-output");
+    NodeFS.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const filePath = NodePath.join(dir, `${stamp}-${NodeCrypto.randomUUID()}.log`);
+    NodeFS.writeFileSync(filePath, text, "utf8");
+    return filePath;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Lever 2b: oversized MCP text keeps head+tail on the wire, full text offloaded to a temp file.
+ * Screenshot tools are already bounded; html_render never reaches this wrapper.
+ * Fail-open: any error returns the original result; `TOOL_OUTPUT_MASK_OFF=1` bypasses.
+ */
+const maskOversizedMcpToolResult = <A>(toolName: string, result: A): Effect.Effect<A> =>
+  Effect.suspend(() => {
+    if (process.env.TOOL_OUTPUT_MASK_OFF === "1") return Effect.succeed(result);
+    if (!isCallToolResult(result)) return Effect.succeed(result);
+    if (SCREENSHOT_TOOLS.has(resolveT3McpToolId(toolName) ?? toolName)) {
+      return Effect.succeed(result);
+    }
+    try {
+      const oversized = result.content.flatMap((block) =>
+        block.type === "text" && Buffer.byteLength(block.text, "utf8") > TOOL_OUTPUT_MASK_MAX_BYTES
+          ? [block.text]
+          : [],
+      );
+      if (oversized.length === 0) return Effect.succeed(result);
+      const offloadPaths = new Map<string, string | undefined>();
+      for (const text of new Set(oversized)) {
+        offloadPaths.set(text, offloadOversizedToolText(text));
+      }
+      const maskedContent = maskOversizedToolOutputContent(result.content, {
+        resolveOffloadPath: (text) => offloadPaths.get(text),
+      });
+      return Effect.succeed(
+        new McpSchema.CallToolResult({
+          ...(result._meta === undefined ? {} : { _meta: result._meta }),
+          content: maskedContent,
+          ...(result.structuredContent === undefined
+            ? {}
+            : { structuredContent: result.structuredContent }),
+          ...(result.isError === undefined ? {} : { isError: result.isError }),
+        }) as A,
+      );
+    } catch {
+      return Effect.succeed(result);
+    }
+  });
+
+/** Applies `maskOversizedMcpToolResult` to every tool result on its way back to the caller. */
+const withToolOutputMasking = Effect.fn("McpHttpServer.withToolOutputMasking")(function* <A, E, R>(
+  registration: Effect.Effect<A, E, R>,
+) {
+  const server = yield* McpServer.McpServer;
+  const maskingServer = McpServer.McpServer.of({
+    ...server,
+    addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
+      const toolName = options.tool.name;
+      // html_render tracks its own path/hash recovery; masking must not rewrite it.
+      if (toolName === HTML_RENDER_TOOL_NAME) {
+        return server.addTool(options);
+      }
+      return server.addTool({
+        ...options,
+        handle: (payload) =>
+          options
+            .handle(payload)
+            .pipe(Effect.flatMap((result) => maskOversizedMcpToolResult(toolName, result))),
+      });
+    }),
+  });
+  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, maskingServer));
+});
+
+/**
  * ACP runtimes and Code Mode wrappers can drop or replace structured MCP tool results on
  * completion. Recording each thread-scoped call's compact result before returning lets adapters
  * recover sent messages, IDs, counts, and error flags without depending on output passthrough.
@@ -1531,10 +1622,15 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
 ) =>
   Layer.effectDiscard(
     withToolAnalytics(
-      withToolResultCapture(
-        withToolSpans(
-          withClientInput(
-            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+      withToolOutputMasking(
+        withToolResultCapture(
+          withToolSpans(
+            withClientInput(
+              withAdvertisedSchemas(
+                toolkit,
+                McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
+              ),
+            ),
           ),
         ),
       ),
@@ -1564,9 +1660,9 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
   register: Effect.Effect<A, E, R>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX> & RequirePresentation<Tools>,
 ) =>
-  Layer.effectDiscard(withToolAnalytics(withToolResultCapture(withToolSpans(register)))).pipe(
-    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
-  );
+  Layer.effectDiscard(
+    withToolAnalytics(withToolOutputMasking(withToolResultCapture(withToolSpans(register)))),
+  ).pipe(Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)));
 
 export const layerHtmlToolkit = Layer.mergeAll(
   servedToolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),

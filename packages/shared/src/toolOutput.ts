@@ -444,6 +444,105 @@ export function mcpToolResultOutput(result: {
   return structuredContent ?? result.content;
 }
 
+export const TOOL_OUTPUT_MASK_MAX_BYTES = 16_384;
+export const TOOL_OUTPUT_MASK_HEAD_BYTES = 6_144;
+export const TOOL_OUTPUT_MASK_TAIL_BYTES = 6_144;
+
+export interface MaskOversizedToolOutputOptions {
+  readonly maxBytes?: number | undefined;
+  readonly headBytes?: number | undefined;
+  readonly tailBytes?: number | undefined;
+  readonly offloadPath?: string | undefined;
+}
+
+function toolOutputMaskDisabled(): boolean {
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  return proc?.env?.TOOL_OUTPUT_MASK_OFF === "1";
+}
+
+const utf8Decoder = new TextDecoder();
+
+/**
+ * Masks oversized tool-output text to a head/tail excerpt; the caller offloads the full text.
+ * Pure and fail-open: text at or under the limit passes through untouched,
+ * as does every text when `TOOL_OUTPUT_MASK_OFF=1`.
+ */
+export function maskOversizedToolOutput(
+  text: string,
+  options: MaskOversizedToolOutputOptions = {},
+): string {
+  if (toolOutputMaskDisabled()) return text;
+  const bytes = encoder.encode(text);
+  const maxBytes = options.maxBytes ?? TOOL_OUTPUT_MASK_MAX_BYTES;
+  if (bytes.byteLength <= maxBytes) return text;
+  const headBytes = Math.min(options.headBytes ?? TOOL_OUTPUT_MASK_HEAD_BYTES, bytes.byteLength);
+  const tailBytes = Math.min(
+    options.tailBytes ?? TOOL_OUTPUT_MASK_TAIL_BYTES,
+    Math.max(0, bytes.byteLength - headBytes),
+  );
+  const head = utf8Decoder.decode(bytes.subarray(0, headBytes));
+  const tail = utf8Decoder.decode(bytes.subarray(bytes.byteLength - tailBytes));
+  const omittedKb = Math.max(1, Math.ceil((bytes.byteLength - headBytes - tailBytes) / 1024));
+  const where =
+    options.offloadPath === undefined ? "" : `; full output saved to ${options.offloadPath}`;
+  return `${head}\n...[omitted ${omittedKb} KB${where}]...\n${tail}`;
+}
+
+export interface MaskOversizedToolOutputContentOptions {
+  readonly maxBytes?: number | undefined;
+  readonly headBytes?: number | undefined;
+  readonly tailBytes?: number | undefined;
+  /** Sync lookup of the offload path the caller already wrote for a text block. */
+  readonly resolveOffloadPath?:
+    | ((text: string, blockIndex: number) => string | undefined)
+    | undefined;
+}
+
+/**
+ * Structured counterpart of `maskOversizedToolOutput` for MCP content
+ * blocks: masks oversized `text` blocks in a bare string, a block array,
+ * a `{ content }` envelope, or a single text block. Everything else —
+ * image blocks, small text, structured fields — passes through untouched.
+ */
+export function maskOversizedToolOutputContent<A>(
+  value: A,
+  options: MaskOversizedToolOutputContentOptions = {},
+): A {
+  if (toolOutputMaskDisabled()) return value;
+  const maskText = (text: string, blockIndex: number): string =>
+    maskOversizedToolOutput(text, {
+      maxBytes: options.maxBytes,
+      headBytes: options.headBytes,
+      tailBytes: options.tailBytes,
+      offloadPath: options.resolveOffloadPath?.(text, blockIndex),
+    });
+  const maskBlock = (block: unknown, blockIndex: number): unknown => {
+    if (typeof block === "string") return maskText(block, blockIndex);
+    if (!Predicate.isObject(block) || block.type !== "text") return block;
+    if (typeof block.text === "string") {
+      return { ...block, text: maskText(block.text, blockIndex) };
+    }
+    if (Predicate.isObject(block.text) && typeof block.text.text === "string") {
+      return {
+        ...block,
+        text: { ...block.text, text: maskText(block.text.text, blockIndex) },
+      };
+    }
+    return block;
+  };
+  if (typeof value === "string") return maskText(value, 0) as A;
+  if (Array.isArray(value)) {
+    return value.map((block, index) => maskBlock(block, index)) as A;
+  }
+  if (Predicate.isObject(value) && Array.isArray(value.content)) {
+    return {
+      ...value,
+      content: value.content.map((block, index) => maskBlock(block, index)),
+    } as A;
+  }
+  return maskBlock(value, 0) as A;
+}
+
 export function omitToolOutputImageData(value: unknown): unknown {
   const omit = (block: unknown) => {
     const image = readToolOutputImage(block);

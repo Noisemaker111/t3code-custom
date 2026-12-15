@@ -4,9 +4,12 @@ import {
   commandIndicatesFailure,
   compactDynamicToolOutput,
   compactT3McpToolOutput,
+  maskOversizedToolOutput,
+  maskOversizedToolOutputContent,
   mcpToolResultOutput,
   SEND_TO_USER_MAX_LENGTH,
   sentMessageFromToolItem,
+  TOOL_OUTPUT_MASK_MAX_BYTES,
   toolOutputImages,
   toolOutputIndicatesFailure,
 } from "./toolOutput.ts";
@@ -168,5 +171,75 @@ describe("toolOutputImages", () => {
         { type: "image", source: { type: "url", url: "https://example.com/a.png" } },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("maskOversizedToolOutput", () => {
+  const oversized = `${"H".repeat(7_000)}${"M".repeat(10_000)}${"T".repeat(7_000)}`;
+
+  it("leaves text at or under the threshold untouched", () => {
+    const atLimit = "x".repeat(TOOL_OUTPUT_MASK_MAX_BYTES);
+    expect(maskOversizedToolOutput(atLimit)).toBe(atLimit);
+    expect(maskOversizedToolOutput("small", { offloadPath: "/tmp/full.log" })).toBe("small");
+  });
+
+  it("keeps the head and tail, drops the middle, and names the offloaded file", () => {
+    const masked = maskOversizedToolOutput(oversized, { offloadPath: "/tmp/full.log" });
+    expect(masked.startsWith("H".repeat(6_144))).toBe(true);
+    expect(masked.endsWith("T".repeat(6_144))).toBe(true);
+    expect(masked).toContain("[omitted 12 KB; full output saved to /tmp/full.log]");
+    expect(masked).not.toContain("M".repeat(100));
+    expect(new TextEncoder().encode(masked).byteLength).toBeLessThan(oversized.length);
+  });
+
+  it("omits the path clause when no offload path is given", () => {
+    expect(maskOversizedToolOutput(oversized)).toContain("[omitted 12 KB]");
+    expect(maskOversizedToolOutput(oversized)).not.toContain("saved to");
+  });
+
+  it("cuts on UTF-8 boundaries for multibyte text", () => {
+    const text = "界".repeat(6_000); // 18,000 bytes
+    const masked = maskOversizedToolOutput(text);
+    expect(masked.startsWith("界".repeat(2_048))).toBe(true);
+    expect(masked).toContain("[omitted");
+    expect(new TextEncoder().encode(masked).byteLength).toBeLessThanOrEqual(13_000);
+  });
+
+  it("bypasses cleanly when TOOL_OUTPUT_MASK_OFF=1", () => {
+    process.env.TOOL_OUTPUT_MASK_OFF = "1";
+    try {
+      expect(maskOversizedToolOutput(oversized, { offloadPath: "/tmp/full.log" })).toBe(oversized);
+      const content = [{ type: "text", text: oversized }];
+      expect(maskOversizedToolOutputContent(content)).toBe(content);
+    } finally {
+      delete process.env.TOOL_OUTPUT_MASK_OFF;
+    }
+  });
+
+  it("masks only oversized text blocks inside MCP content", () => {
+    const image = { type: "image", data: "AAAA", mimeType: "image/png" };
+    const result = {
+      content: [{ type: "text", text: oversized }, image, { type: "text", text: "small" }],
+      structuredContent: { threadId: "thread-1" },
+    };
+    const seen: Array<string> = [];
+    const masked = maskOversizedToolOutputContent(result, {
+      resolveOffloadPath: (text) => {
+        seen.push(text);
+        return "/tmp/offloaded.log";
+      },
+    });
+    expect(seen).toEqual(expect.arrayContaining([oversized]));
+    expect(masked.content[0]?.type).toBe("text");
+    expect(masked.content[0]).toMatchObject({
+      text: expect.stringContaining("full output saved to /tmp/offloaded.log"),
+    });
+    expect(masked.content[1]).toBe(image);
+    expect(masked.content[2]).toEqual({ type: "text", text: "small" });
+    expect(masked.structuredContent).toEqual({ threadId: "thread-1" });
+    expect(maskOversizedToolOutputContent([{ type: "text", text: oversized }])).toEqual([
+      { type: "text", text: expect.stringContaining("[omitted") },
+    ]);
+    expect(maskOversizedToolOutputContent(oversized)).toContain("[omitted");
   });
 });

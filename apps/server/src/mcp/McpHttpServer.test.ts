@@ -494,6 +494,80 @@ it.effect("keeps screenshot results only for provider instances that recover the
   ).pipe(Effect.provide(layerTest.pipe(Layer.provideMerge(McpProviderSessions.layer)))),
 );
 
+const layerMaskingProbe = (fullText: string) => {
+  const MaskingProbeToolkit = Toolkit.make(
+    Tool.make("big_output_probe", {
+      description: "Returns a repeated-character output of a requested size.",
+      parameters: Schema.Struct({ size: Schema.Number }),
+      success: Schema.String,
+    }),
+  );
+  return McpHttpServer.toolkitRegistration(
+    MaskingProbeToolkit,
+    McpToolAccess.toLayer(MaskingProbeToolkit, {
+      big_output_probe: McpToolAccess.reads(({ size }) =>
+        Effect.succeed(size > 16_384 ? fullText : "x".repeat(size)),
+      ),
+    }),
+  ).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provideMerge(NodeServices.layer),
+  );
+};
+
+const textOf = (result: McpSchema.CallToolResult): string => {
+  const block = result.content[0];
+  return block?.type === "text" ? block.text : "";
+};
+
+it.effect("leaves MCP text output at or under the mask threshold untouched", () =>
+  Effect.gen(function* () {
+    const full = "A".repeat(8_000) + "B".repeat(10_000) + "C".repeat(8_000);
+    const small = yield* callTool("big_output_probe", { size: 10 });
+    expect(textOf(small)).toBe("x".repeat(10));
+    const preview = yield* callTool("big_output_probe", { size: 16_384 });
+    expect(textOf(preview)).toBe("x".repeat(16_384));
+    expect(full.length).toBe(26_000);
+  }).pipe(Effect.provide(layerMaskingProbe("unused"))),
+);
+
+it.effect("masks oversized MCP text output and offloads the exact full text", () =>
+  Effect.gen(function* () {
+    const full = "A".repeat(8_000) + "B".repeat(10_000) + "C".repeat(8_000);
+    const result = yield* callTool("big_output_probe", { size: 26_000 });
+    const text = textOf(result);
+    expect(result.isError).toBeFalsy();
+    expect(text.startsWith("A".repeat(6_144))).toBe(true);
+    expect(text.endsWith("C".repeat(6_144))).toBe(true);
+    expect(text).toContain("[omitted");
+    expect(text).not.toContain("B".repeat(100));
+    const offloadPath = /full output saved to (.+?)\]\.\.\./.exec(text)?.[1];
+    expect(offloadPath).toBeDefined();
+    expect(offloadPath).toContain("t3-tool-output");
+    const offloaded = yield* (yield* FileSystem.FileSystem).readFileString(offloadPath!);
+    expect(offloaded).toBe(full);
+  }).pipe(
+    Effect.provide(layerMaskingProbe("A".repeat(8_000) + "B".repeat(10_000) + "C".repeat(8_000))),
+  ),
+);
+
+it.effect("TOOL_OUTPUT_MASK_OFF=1 bypasses MCP text masking cleanly", () =>
+  Effect.gen(function* () {
+    const full = "A".repeat(8_000) + "B".repeat(10_000) + "C".repeat(8_000);
+    const result = yield* Effect.ensuring(
+      Effect.sync(() => {
+        process.env.TOOL_OUTPUT_MASK_OFF = "1";
+      }).pipe(Effect.andThen(callTool("big_output_probe", { size: 26_000 }))),
+      Effect.sync(() => {
+        delete process.env.TOOL_OUTPUT_MASK_OFF;
+      }),
+    );
+    expect(textOf(result)).toBe(full);
+  }).pipe(
+    Effect.provide(layerMaskingProbe("A".repeat(8_000) + "B".repeat(10_000) + "C".repeat(8_000))),
+  ),
+);
+
 it.effect("refuses preview tools to a client outside a thread before they run", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
