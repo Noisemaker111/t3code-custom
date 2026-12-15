@@ -279,12 +279,12 @@ export function HubStatusTimeline({
   rightTone?: "muted" | "err" | "ok";
   onClick?: () => void;
 }) {
-  const slots = 36;
+  const slots = 48;
   const padded: typeof ticks = [];
   if (ticks.length === 0) {
     for (let i = 0; i < slots; i++) padded.push({ date: "", state: "empty", title: "No data" });
   } else {
-    // Expand available days across 36 crisp vertical ticks so it matches Statuspage density
+    // Expand available days across 48 razor-thin vertical ticks matching Statuspage density
     for (let i = 0; i < slots; i++) {
       const srcIdx = Math.min(ticks.length - 1, Math.floor((i / slots) * ticks.length));
       padded.push(ticks[srcIdx]!);
@@ -294,14 +294,14 @@ export function HubStatusTimeline({
   return (
     <div
       onClick={onClick}
-      className={`grid grid-cols-[136px_minmax(0,1fr)_58px] items-center gap-2.5 text-[12px] ${
+      className={`grid grid-cols-[136px_minmax(0,1fr)_54px] items-center gap-2.5 text-[12px] ${
         onClick ? "cursor-pointer rounded px-1 py-0.5 hover:bg-muted/40" : ""
       }`}
     >
       <span className="truncate font-medium text-foreground" title={domain}>
         {domain}
       </span>
-      <div className="flex h-[17px] items-stretch gap-[2px]">
+      <div className="flex h-[15px] items-stretch gap-[1.5px]">
         {padded.map((t, i) => {
           const cls =
             t.state === "err"

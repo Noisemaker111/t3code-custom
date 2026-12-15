@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Check, Copy, SlidersHorizontal } from "lucide-react";
 import {
   HubBadge,
   HubButton,
@@ -10,6 +11,7 @@ import {
   HubSegmented,
   HubShareBar,
   HubSparkline,
+  type HubTone,
 } from "./ui";
 import {
   SERIES_COLORS,
@@ -17,37 +19,123 @@ import {
   fmtCompact,
   fmtDetroit,
   hubGet,
+  hubPeek,
   hubPost,
+  prefetchHubBootstrap,
   type CloudflareSitesResponse,
   type DatabuddySummary,
   type InsightsReport,
+  type ProjectSourceAudit,
+  type ProjectsAuditResponse,
   type TokenHistoryResponse,
 } from "./hubApi";
+import { PromptCopyDrawer, buildProjectPrompt, copyTextToClipboard } from "./PromptCopyDrawer";
 
 type AnalyticsMetric = "pageViews" | "requests" | "uniques" | "bytes" | "errors";
+type ProjectCoverageFilter = "all" | "missing" | "wired";
+
+function analyticsSourceMeta(p: ProjectSourceAudit): { label: string; tone: HubTone } {
+  if (p.analytics.provider === "databuddy") {
+    return {
+      label: p.cloudflare.connected ? "Databuddy + CF" : "Databuddy",
+      tone: "info",
+    };
+  }
+  if (p.analytics.provider === "posthog") {
+    return { label: "PostHog", tone: "info" };
+  }
+  if (p.analytics.provider === "ga") {
+    return { label: "Google Analytics", tone: "neutral" };
+  }
+  if (p.analytics.provider === "cloudflare" || p.cloudflare.connected) {
+    return { label: "Cloudflare", tone: "ok" };
+  }
+  return { label: "Not wired", tone: "warn" };
+}
 
 export function AnalyticsPage() {
   const [days, setDays] = useState(7);
   const [metric, setMetric] = useState<AnalyticsMetric>("pageViews");
-  const [sitesData, setSitesData] = useState<CloudflareSitesResponse | null>(null);
-  const [databuddy, setDatabuddy] = useState<DatabuddySummary | null>(null);
-  const [history, setHistory] = useState<TokenHistoryResponse | null>(null);
-  const [insights, setInsights] = useState<InsightsReport | null>(null);
+  const [coverageFilter, setCoverageFilter] = useState<ProjectCoverageFilter>("all");
+
+  const [sitesData, setSitesData] = useState<CloudflareSitesResponse | null>(() =>
+    hubPeek<CloudflareSitesResponse>("/api/telemetry/sites?days=7"),
+  );
+  const [databuddy, setDatabuddy] = useState<DatabuddySummary | null>(
+    () =>
+      hubPeek<DatabuddySummary>("/api/analytics/databuddy?days=7") ??
+      hubPeek<DatabuddySummary>("/api/telemetry/databuddy?days=7"),
+  );
+  const [history, setHistory] = useState<TokenHistoryResponse | null>(
+    () =>
+      hubPeek<TokenHistoryResponse>("/api/tokens/history") ??
+      hubPeek<TokenHistoryResponse>("/api/tokens/history?days=30"),
+  );
+  const [insights, setInsights] = useState<InsightsReport | null>(() =>
+    hubPeek<InsightsReport>("/api/tokens/insights?days=3"),
+  );
+  const [projectsAudit, setProjectsAudit] = useState<ProjectsAuditResponse | null>(() =>
+    hubPeek<ProjectsAuditResponse>("/api/projects/audit"),
+  );
+
   const [showDbForm, setShowDbForm] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [extraDomain, setExtraDomain] = useState("");
   const [extraSiteId, setExtraSiteId] = useState("");
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [copiedProjectSlug, setCopiedProjectSlug] = useState<string | null>(null);
+  const [drawerProject, setDrawerProject] = useState<ProjectSourceAudit | null>(null);
 
-  const loadAll = useCallback((d: number) => {
-    void hubGet<CloudflareSitesResponse>(`/api/telemetry/sites?days=${d}`).then(setSitesData).catch(() => {});
-    void hubGet<DatabuddySummary>(`/api/telemetry/databuddy?days=${d}`).then(setDatabuddy).catch(() => {});
-    void hubGet<TokenHistoryResponse>("/api/tokens/history?days=30").then(setHistory).catch(() => {});
-    void hubGet<InsightsReport>(`/api/tokens/insights?days=${Math.min(d, 7)}`).then(setInsights).catch(() => {});
+  const loadAll = useCallback((d: number, force = false) => {
+    const rf = force ? "&refresh=1" : "";
+    const rfq = force ? "?refresh=1" : "";
+
+    const cachedSites = hubPeek<CloudflareSitesResponse>(`/api/telemetry/sites?days=${d}`);
+    if (cachedSites) setSitesData(cachedSites);
+
+    void hubGet<CloudflareSitesResponse>(`/api/telemetry/sites?days=${d}${rf}`, { force })
+      .then(setSitesData)
+      .catch(() => {});
+
+    void hubGet<DatabuddySummary>(`/api/analytics/databuddy?days=${d}${rf}`, { force })
+      .catch(() => hubGet<DatabuddySummary>(`/api/telemetry/databuddy?days=${d}${rf}`, { force }))
+      .then(setDatabuddy)
+      .catch(() => {});
+
+    void hubGet<TokenHistoryResponse>("/api/tokens/history", { force })
+      .then(setHistory)
+      .catch(() => {});
+
+    void hubGet<InsightsReport>(`/api/tokens/insights?days=${Math.min(d, 7)}${rf}`, { force })
+      .then(setInsights)
+      .catch(() => {});
+
+    void hubGet<ProjectsAuditResponse>(`/api/projects/audit${rfq}`, { force })
+      .then(setProjectsAudit)
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
-    void loadAll(days);
+    let active = true;
+    void prefetchHubBootstrap().then(() => {
+      if (!active) return;
+      const bSites = hubPeek<CloudflareSitesResponse>(`/api/telemetry/sites?days=${days}`);
+      if (bSites) setSitesData((prev) => prev ?? bSites);
+      const bDb =
+        hubPeek<DatabuddySummary>(`/api/analytics/databuddy?days=${days}`) ??
+        hubPeek<DatabuddySummary>(`/api/telemetry/databuddy?days=${days}`);
+      if (bDb) setDatabuddy((prev) => prev ?? bDb);
+      const bHist = hubPeek<TokenHistoryResponse>("/api/tokens/history");
+      if (bHist) setHistory((prev) => prev ?? bHist);
+      const bIns = hubPeek<InsightsReport>("/api/tokens/insights?days=3");
+      if (bIns) setInsights((prev) => prev ?? bIns);
+      const bAudit = hubPeek<ProjectsAuditResponse>("/api/projects/audit");
+      if (bAudit) setProjectsAudit((prev) => prev ?? bAudit);
+    });
+    loadAll(days);
+    return () => {
+      active = false;
+    };
   }, [days, loadAll]);
 
   const sites = sitesData?.sites ?? [];
@@ -81,6 +169,17 @@ export function AnalyticsPage() {
   const topSite = sites[0];
   const peakDayReq = Math.max(...(sitesData?.dailyCombined ?? []).map((d) => d.requests), 0);
 
+  const auditedProjects = projectsAudit?.projects ?? [];
+  const filteredProjects = auditedProjects.filter((p) => {
+    if (coverageFilter === "missing") {
+      return !p.analytics.connected || p.analytics.missingFeatures.length > 0;
+    }
+    if (coverageFilter === "wired") {
+      return p.analytics.connected || p.cloudflare.connected;
+    }
+    return true;
+  });
+
   const handleSaveDatabuddy = async (e: FormEvent) => {
     e.preventDefault();
     const payload: Record<string, unknown> = {};
@@ -98,12 +197,23 @@ export function AnalyticsPage() {
     setExtraDomain("");
     setExtraSiteId("");
     setShowDbForm(false);
-    setStatusNote("Saved Databuddy settings locally.");
-    void loadAll(days);
+    setStatusNote("Saved Databuddy settings locally and refreshed analytics coverage.");
+    void loadAll(days, true);
+  };
+
+  const handleQuickCopyAnalyticsPrompt = async (project: ProjectSourceAudit) => {
+    const prompt = buildProjectPrompt(project, "analytics");
+    const ok = await copyTextToClipboard(prompt);
+    if (ok) {
+      setCopiedProjectSlug(project.slug);
+      window.setTimeout(() => {
+        setCopiedProjectSlug((cur) => (cur === project.slug ? null : cur));
+      }, 2000);
+    }
   };
 
   const exportReports = () => {
-    const blob = new Blob([JSON.stringify({ sitesData, databuddy, history }, null, 2)], {
+    const blob = new Blob([JSON.stringify({ sitesData, databuddy, history, projectsAudit }, null, 2)], {
       type: "application/json",
     });
     const a = document.createElement("a");
@@ -132,15 +242,23 @@ export function AnalyticsPage() {
           <HubButton onClick={() => setShowDbForm((v) => !v)}>
             {databuddy?.configured ? "Databuddy" : "Connect Databuddy"}
           </HubButton>
+          <HubButton onClick={() => loadAll(days, true)}>Refresh</HubButton>
           <HubButton onClick={exportReports}>Export Reports</HubButton>
         </>
       }
-      statusLeft={`${sites.length} sites analyzed · ${fmtCompact(totals.pageViews)} pageviews · ${fmtCompact(histTokens)} tokens (30d)`}
-      statusRight={`Detroit: ${fmtDetroit(sitesData?.fetchedAt ?? new Date().toISOString())}`}
+      statusLeft={`${sites.length} sites · ${auditedProjects.length} projects audited · ${fmtCompact(totals.pageViews)} pageviews · ${fmtCompact(histTokens)} tokens (30d)`}
+      statusRight={`Detroit: ${fmtDetroit(sitesData?.fetchedAt ?? projectsAudit?.generatedAt ?? new Date().toISOString())}`}
     >
       {statusNote ? (
-        <div className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground">
-          {statusNote}
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground">
+          <span>{statusNote}</span>
+          <button
+            type="button"
+            onClick={() => setStatusNote(null)}
+            className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
+          >
+            Dismiss
+          </button>
         </div>
       ) : null}
 
@@ -173,7 +291,7 @@ export function AnalyticsPage() {
             placeholder="Website ID (optional)"
             className="min-w-52 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
           />
-          <button type="submit" className="rounded-md bg-[#d9480f] px-3 py-1.5 font-medium text-white">
+          <button type="submit" className="rounded-md bg-[#d9480f] px-3 py-1.5 font-medium text-white hover:brightness-95">
             Save &amp; sync
           </button>
         </form>
@@ -184,21 +302,21 @@ export function AnalyticsPage() {
           label="Web Sites & Traffic"
           value={fmtCompact(totals.pageViews)}
           unit="Pageviews"
-          sub={`${fmtCompact(totals.uniques)} Unique Visitors · Top: ${topSite?.domain ?? "—"}`}
+          sub={`${fmtCompact(totals.uniques)} uniques · Top: ${topSite?.domain ?? "—"}`}
         />
         <HubKpiCard
           label="Databuddy & Conversions"
           value={
             databuddy?.configured
               ? fmtCompact(dbReady.reduce((a, m) => a + (m.visitors ?? 0), 0))
-              : `${databuddy?.sites.length ?? 1} Site`
+              : `${databuddy?.sites.length ?? projectsAudit?.summary.databuddyConnected ?? 1} Site`
           }
           unit={databuddy?.configured ? "Visitors" : "Wired"}
           right={!databuddy?.configured ? <HubBadge tone="warn">Key needed</HubBadge> : undefined}
           sub={
             databuddy?.configured
-              ? `${dbReady.length} active Databuddy websites`
-              : "btggutters.com wired; add key for funnel events"
+              ? `${dbReady.length} Databuddy sites live`
+              : "btggutters.com wired · Add API key"
           }
           onClick={() => setShowDbForm((v) => !v)}
         />
@@ -206,13 +324,13 @@ export function AnalyticsPage() {
           label="Edge Bandwidth & Cache"
           value={fmtBytes(totals.bytes)}
           unit="Total"
-          sub={`${fmtCompact(totals.requests)} Requests · ${avgCache}% Avg Cache · ${fmtCompact(totals.threats)} Threats`}
+          sub={`${fmtCompact(totals.requests)} reqs · ${avgCache}% cache hit`}
         />
         <HubKpiCard
           label="Agent & Token Analytics"
           value={fmtCompact(histTokens)}
           unit="Tokens (30d)"
-          sub={`$${fmtCompact(histCost)} Est. Cost · ${insights ? `${fmtCompact(insights.totals.commands + insights.totals.toolCalls)} Tool Calls` : ""}`}
+          sub={`$${fmtCompact(histCost)} est.${insights ? ` · ${fmtCompact(insights.totals.commands + insights.totals.toolCalls)} tool calls` : ""}`}
         />
       </div>
 
@@ -308,6 +426,168 @@ export function AnalyticsPage() {
       </div>
 
       <HubPanel
+        title="Top 10 Active Projects — Analytics Coverage & Quick-Add Prompts"
+        subtitle={
+          projectsAudit
+            ? `${projectsAudit.summary.analyticsConnected}/${projectsAudit.summary.totalProjects} connected · ${projectsAudit.summary.databuddyConnected} Databuddy · ${projectsAudit.summary.cloudflareConnected} Cloudflare zones`
+            : "Auditing top active projects for analytics instrumentation"
+        }
+        right={
+          <div className="flex flex-wrap items-center gap-2">
+            <HubSegmented
+              value={coverageFilter}
+              onChange={setCoverageFilter}
+              options={[
+                { value: "all", label: `All (${auditedProjects.length})` },
+                {
+                  value: "missing",
+                  label: `Needs setup (${auditedProjects.filter((p) => !p.analytics.connected || p.analytics.missingFeatures.length > 0).length})`,
+                },
+                {
+                  value: "wired",
+                  label: `Wired (${auditedProjects.filter((p) => p.analytics.connected || p.cloudflare.connected).length})`,
+                },
+              ]}
+            />
+          </div>
+        }
+      >
+        {filteredProjects.length === 0 ? (
+          <div className="rounded-lg bg-muted/35 px-3 py-6 text-center text-xs text-muted-foreground">
+            {projectsAudit
+              ? "No projects match this filter."
+              : "Project audit data is syncing from 127.0.0.1:3775/api/projects/audit."}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full table-fixed border-collapse text-[11.5px]">
+              <colgroup>
+                <col className="w-[18%]" />
+                <col className="w-[13%]" />
+                <col className="w-[11%]" />
+                <col className="w-[11%]" />
+                <col className="w-[14%]" />
+                <col className="w-[14%]" />
+                <col className="w-[19%]" />
+              </colgroup>
+              <thead>
+                <tr className="border-b border-border text-left text-[11px] text-muted-foreground">
+                  <th className="px-2 py-2 font-semibold">Project</th>
+                  <th className="px-2 py-2 font-semibold">Stack</th>
+                  <th className="px-2 py-2 font-semibold">Source</th>
+                  <th className="px-2 py-2 text-right font-semibold">7d Activity</th>
+                  <th className="px-2 py-2 font-semibold">Detected</th>
+                  <th className="px-2 py-2 font-semibold">Missing</th>
+                  <th className="px-2 py-2 text-right font-semibold">Add Analytics</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredProjects.map((p) => {
+                  const source = analyticsSourceMeta(p);
+                  const hasWebTraffic =
+                    p.cloudflare.connected && (p.cloudflare.pageViews7d > 0 || p.cloudflare.requests7d > 0);
+                  const isCopied = copiedProjectSlug === p.slug;
+                  const detected = p.analytics.detectedFeatures;
+                  const missing = p.analytics.missingFeatures;
+
+                  return (
+                    <tr key={p.slug} className="border-b border-border/60 last:border-0 hover:bg-muted/35">
+                      <td className="px-2 py-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-5 shrink-0 text-[10.5px] font-medium tabular-nums text-muted-foreground">
+                            #{p.rank}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-foreground">{p.title}</div>
+                            <div className="truncate text-[10.5px] text-muted-foreground">
+                              {p.domains.length > 0 ? p.domains[0] : p.kind}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="truncate px-2 py-2 text-muted-foreground" title={p.framework}>
+                        {p.framework}
+                      </td>
+                      <td className="px-2 py-2">
+                        <HubBadge tone={source.tone}>{source.label}</HubBadge>
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">
+                        {hasWebTraffic ? (
+                          <div>
+                            <div className="font-medium text-foreground">
+                              {p.cloudflare.pageViews7d > 0
+                                ? `${fmtCompact(p.cloudflare.pageViews7d)} views`
+                                : `${fmtCompact(p.cloudflare.requests7d)} reqs`}
+                            </div>
+                            <div className="text-[10.5px] text-muted-foreground">
+                              {fmtCompact(p.cloudflare.uniques7d)} uniq
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="font-medium text-foreground">
+                              {p.recentThreads} thr
+                            </div>
+                            <div className="text-[10.5px] text-muted-foreground">
+                              {p.activeThreads > 0 ? `${p.activeThreads} active` : p.kind}
+                            </div>
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-2 py-2">
+                        {detected.length > 0 ? (
+                          <div className="flex flex-wrap gap-1" title={p.analytics.evidence.join(" · ")}>
+                            {detected.slice(0, 2).map((feat) => (
+                              <HubBadge key={feat} tone="ok">
+                                {feat}
+                              </HubBadge>
+                            ))}
+                            {detected.length > 2 ? (
+                              <HubBadge tone="neutral">+{detected.length - 2}</HubBadge>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">None</span>
+                        )}
+                      </td>
+                      <td className="px-2 py-2">
+                        {missing.length > 0 ? (
+                          <span
+                            className="block truncate text-[11px] text-muted-foreground"
+                            title={missing.join(", ")}
+                          >
+                            {missing.slice(0, 2).join(", ")}
+                            {missing.length > 2 ? ` +${missing.length - 2}` : ""}
+                          </span>
+                        ) : (
+                          <HubBadge tone="ok">Covered</HubBadge>
+                        )}
+                      </td>
+                      <td className="px-2 py-2 text-right">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <HubButton
+                            variant={isCopied ? "primary" : "outline"}
+                            onClick={() => void handleQuickCopyAnalyticsPrompt(p)}
+                          >
+                            {isCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
+                            {isCopied ? "Copied" : "Copy Prompt"}
+                          </HubButton>
+                          <HubButton onClick={() => setDrawerProject(p)} title="Customize analytics features">
+                            <SlidersHorizontal className="size-3" />
+                            Features
+                          </HubButton>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </HubPanel>
+
+      <HubPanel
         title="Cross-Site Analytics Matrix (All Domains)"
         subtitle={`Sorted by pageviews over the last ${days} days`}
       >
@@ -340,7 +620,7 @@ export function AnalyticsPage() {
                         <span className="text-muted-foreground">Cloudflare</span>
                       )}
                     </td>
-                    <td className="px-2.5 py-2 text-right tabular-nums font-medium">{fmtCompact(s.pageViews)}</td>
+                    <td className="px-2.5 py-2 text-right font-medium tabular-nums">{fmtCompact(s.pageViews)}</td>
                     <td className="px-2.5 py-2 text-right tabular-nums">{fmtCompact(s.uniques)}</td>
                     <td className="px-2.5 py-2 text-right tabular-nums">{fmtCompact(s.requests)}</td>
                     <td className="px-2.5 py-2 text-right tabular-nums">{fmtBytes(s.bytes)}</td>
@@ -349,11 +629,15 @@ export function AnalyticsPage() {
                     <td className="px-2.5 py-2">
                       <HubSparkline
                         values={s.daily.map((d) => d.pageViews)}
-                        color={SERIES_COLORS[idx % SERIES_COLORS.length]}
+                        color={SERIES_COLORS[idx % SERIES_COLORS.length]!}
                       />
                     </td>
                     <td className="px-2.5 py-2 text-muted-foreground">
-                      {sharePct >= 1 ? `${sharePct}% of portfolio views` : s.threats > 0 ? `${s.threats} threats blocked` : `${fmtCompact(s.requests)} edge hits`}
+                      {sharePct >= 1
+                        ? `${sharePct}% of portfolio views`
+                        : s.threats > 0
+                          ? `${s.threats} threats blocked`
+                          : `${fmtCompact(s.requests)} edge hits`}
                     </td>
                   </tr>
                 );
@@ -362,6 +646,12 @@ export function AnalyticsPage() {
           </table>
         </div>
       </HubPanel>
+
+      <PromptCopyDrawer
+        project={drawerProject}
+        mode="analytics"
+        onClose={() => setDrawerProject(null)}
+      />
     </HubPage>
   );
 }

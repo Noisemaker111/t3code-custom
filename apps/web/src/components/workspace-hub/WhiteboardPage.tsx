@@ -1,235 +1,654 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  Tldraw,
+  createShapeId,
+  getSnapshot,
+  loadSnapshot,
+  renderPlaintextFromRichText,
+  toRichText,
+  type Editor,
+  type TLEditorSnapshot,
+  type TLRichText,
+  type TLShape,
+  type TLStoreSnapshot,
+} from "tldraw";
+import "tldraw/tldraw.css";
 import { isElectron } from "../../env";
-import { useProjects, useVisibleThreadShells } from "../../state/entities";
+import { useProjects } from "../../state/entities";
 import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { hubGet, hubPut, type WhiteboardDoc } from "./hubApi";
+import {
+  fmtCompact,
+  hubGet,
+  hubPeek,
+  hubPut,
+  hubSeedCache,
+  type ProjectSourceAudit,
+  type ProjectsAuditResponse,
+  type WhiteboardDoc,
+} from "./hubApi";
 
-type WbTool = "select" | "box" | "sticky" | "text" | "connect" | "draw";
+interface BoardSummaryItem {
+  id: string;
+  title: string;
+  updatedAt?: string;
+}
+
+interface HubProjectItem {
+  id: string;
+  title: string;
+  workspaceRoot?: string;
+  cwd?: string;
+}
+
+interface ProjectCardOption {
+  key: string;
+  title: string;
+  subtitle: string;
+  meta: string;
+  color: "orange" | "blue" | "green" | "yellow" | "black";
+}
+
+type SaveStatus = "idle" | "saving" | "saved" | "local";
+
+const WB_LS_PREFIX = "t3hub:wb:";
+const WB_BOARDS_LS_KEY = "t3hub:wb:__boards";
+const WB_LAST_ID_KEY = "t3hub:wb:__last_id";
+const SAVE_DEBOUNCE_MS = 650;
+
+function slugifyBoardId(raw: string, existingIds: Set<string>): string {
+  const base =
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 48) || `board-${Date.now().toString(36)}`;
+  if (!existingIds.has(base)) return base;
+  let n = 2;
+  while (existingIds.has(`${base}-${n}`)) n += 1;
+  return `${base}-${n}`;
+}
+
+function isValidTldrawSnapshot(val: unknown): val is Partial<TLEditorSnapshot> | TLStoreSnapshot {
+  if (!val || typeof val !== "object") return false;
+  const obj = val as Record<string, unknown>;
+  const doc =
+    obj.document && typeof obj.document === "object"
+      ? (obj.document as Record<string, unknown>)
+      : obj;
+  return Boolean(
+    doc.store && typeof doc.store === "object" && doc.schema && typeof doc.schema === "object",
+  );
+}
+
+function readLocalBoard(id: string): WhiteboardDoc | null {
+  try {
+    const raw = localStorage.getItem(WB_LS_PREFIX + id);
+    if (raw) {
+      const parsed = JSON.parse(raw) as WhiteboardDoc;
+      if (parsed && typeof parsed === "object" && typeof parsed.id === "string") {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore corrupted local cache
+  }
+  const peeked = hubPeek<{ board: WhiteboardDoc }>(`/api/whiteboards/${encodeURIComponent(id)}`);
+  return peeked?.board ?? null;
+}
+
+function writeLocalBoard(doc: WhiteboardDoc): void {
+  try {
+    localStorage.setItem(WB_LS_PREFIX + doc.id, JSON.stringify(doc));
+  } catch {
+    // ignore localStorage quota errors
+  }
+  hubSeedCache(`/api/whiteboards/${encodeURIComponent(doc.id)}`, { board: doc });
+}
+
+function readLocalBoardList(): BoardSummaryItem[] {
+  try {
+    const raw = localStorage.getItem(WB_BOARDS_LS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as BoardSummaryItem[];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  const peeked = hubPeek<{ boards: BoardSummaryItem[] }>("/api/whiteboards");
+  if (peeked?.boards && peeked.boards.length > 0) return peeked.boards;
+  return [{ id: "main", title: "Workspace board" }];
+}
+
+function writeLocalBoardList(list: BoardSummaryItem[]): void {
+  try {
+    localStorage.setItem(WB_BOARDS_LS_KEY, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+function readInitialBoardId(list: BoardSummaryItem[]): string {
+  try {
+    const last = localStorage.getItem(WB_LAST_ID_KEY)?.trim();
+    if (last && list.some((b) => b.id === last)) return last;
+  } catch {
+    // ignore
+  }
+  return list[0]?.id ?? "main";
+}
+
+function extractBoardSummary(editor: Editor): { shapeCount: number; textSummary: string[] } {
+  const shapes = editor.store
+    .allRecords()
+    .filter((rec): rec is TLShape => rec.typeName === "shape");
+  const lines: string[] = [];
+  for (const shape of shapes) {
+    const props = shape.props as Record<string, unknown>;
+    let text = "";
+    if (props.richText && typeof props.richText === "object") {
+      try {
+        text = renderPlaintextFromRichText(editor, props.richText as TLRichText);
+      } catch {
+        text = "";
+      }
+    } else if (typeof props.text === "string") {
+      text = props.text;
+    } else if (typeof props.name === "string") {
+      text = props.name;
+    } else if (typeof props.url === "string") {
+      text = props.url;
+    }
+    const normalized = text.replace(/\s+/g, " ").trim();
+    if (normalized) {
+      lines.push(`[${shape.type}] ${normalized.slice(0, 240)}`);
+    }
+  }
+  return {
+    shapeCount: shapes.length,
+    textSummary: lines.slice(0, 120),
+  };
+}
+
+function projectKindColor(
+  kind: ProjectSourceAudit["kind"] | "project",
+): "orange" | "blue" | "green" | "yellow" | "black" {
+  if (kind === "web") return "orange";
+  if (kind === "worker" || kind === "infra") return "blue";
+  if (kind === "ai") return "green";
+  if (kind === "game") return "yellow";
+  return "black";
+}
+
+function seedStarterShapes(editor: Editor): void {
+  editor.createShape({
+    id: createShapeId(),
+    type: "geo",
+    x: 80,
+    y: 96,
+    props: {
+      geo: "rectangle",
+      w: 310,
+      h: 120,
+      color: "orange",
+      fill: "semi",
+      dash: "solid",
+      size: "s",
+      font: "sans",
+      align: "start",
+      verticalAlign: "middle",
+      richText: toRichText(
+        "Workspace Board\nSketch flows, architecture, or drop project cards from the header.",
+      ),
+    },
+  });
+  editor.createShape({
+    id: createShapeId(),
+    type: "note",
+    x: 440,
+    y: 96,
+    props: {
+      color: "yellow",
+      size: "s",
+      font: "sans",
+      align: "start",
+      verticalAlign: "middle",
+      richText: toRichText(
+        "Agent readable\nChanges auto-save to ~/.t3/customize-whiteboards with extracted text summaries.",
+      ),
+    },
+  });
+}
 
 export function WhiteboardPage() {
-  const projects = useProjects();
-  const threads = useVisibleThreadShells();
-  const [boards, setBoards] = useState<Array<{ id: string; title: string }>>([]);
-  const [board, setBoard] = useState<WhiteboardDoc | null>(null);
-  const [tool, setTool] = useState<WbTool>("select");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [connectFrom, setConnectFrom] = useState<string | null>(null);
-  const [history, setHistory] = useState<string[]>([]);
-  const stageRef = useRef<HTMLDivElement | null>(null);
+  const storeProjects = useProjects();
+  const [boards, setBoards] = useState<BoardSummaryItem[]>(() => readLocalBoardList());
+  const [activeBoardId, setActiveBoardId] = useState<string>(() =>
+    readInitialBoardId(readLocalBoardList()),
+  );
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const [creatingBoard, setCreatingBoard] = useState(false);
+  const [newBoardTitle, setNewBoardTitle] = useState("");
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [auditProjects, setAuditProjects] = useState<ProjectSourceAudit[]>(
+    () => hubPeek<ProjectsAuditResponse>("/api/projects/audit")?.projects ?? [],
+  );
+  const [hubProjects, setHubProjects] = useState<HubProjectItem[]>(
+    () => hubPeek<{ projects: HubProjectItem[] }>("/api/projects")?.projects ?? [],
+  );
+
+  const editorRef = useRef<Editor | null>(null);
   const saveTimerRef = useRef<number | null>(null);
-
-  const persist = useCallback((next: WhiteboardDoc) => {
-    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      void hubPut(`/api/whiteboards/${encodeURIComponent(next.id)}`, next).catch(() => {});
-    }, 300);
-  }, []);
-
-  const loadBoard = useCallback(async (id: string) => {
-    const res = await hubGet<{ board: WhiteboardDoc }>(`/api/whiteboards/${encodeURIComponent(id)}`);
-    setBoard(res.board);
-    setSelectedId(null);
-    setConnectFrom(null);
-    setHistory([]);
-  }, []);
+  const isHydratingRef = useRef(false);
+  const hasUserEditedRef = useRef(false);
+  const pendingRemoteDocRef = useRef<WhiteboardDoc | null>(null);
+  const dropCounterRef = useRef(0);
+  const projectMenuRef = useRef<HTMLDivElement | null>(null);
+  const boardTitlesRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
-    void hubGet<{ boards: Array<{ id: string; title: string }> }>("/api/whiteboards")
-      .then((res) => {
-        setBoards(res.boards);
-        const first = res.boards[0]?.id ?? "main";
-        return loadBoard(first);
+    const next = new Map<string, string>();
+    for (const b of boards) next.set(b.id, b.title);
+    boardTitlesRef.current = next;
+  }, [boards]);
+
+  const initialSnapshot = useMemo(() => {
+    const cached = readLocalBoard(activeBoardId);
+    if (cached && isValidTldrawSnapshot(cached.tldrawSnapshot)) {
+      return cached.tldrawSnapshot;
+    }
+    return undefined;
+  }, [activeBoardId]);
+
+  const flushSave = useCallback((editor: Editor, boardId: string) => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    let snapshot: TLEditorSnapshot;
+    try {
+      snapshot = getSnapshot(editor.store);
+    } catch {
+      return;
+    }
+    const { shapeCount, textSummary } = extractBoardSummary(editor);
+    const title = boardTitlesRef.current.get(boardId) ?? (boardId === "main" ? "Workspace board" : boardId);
+    const doc: WhiteboardDoc = {
+      id: boardId,
+      title,
+      updatedAt: new Date().toISOString(),
+      tldrawSnapshot: snapshot,
+      shapeCount,
+      textSummary,
+    };
+    writeLocalBoard(doc);
+    setSaveStatus("saving");
+    void hubPut<{ board: WhiteboardDoc }>(`/api/whiteboards/${encodeURIComponent(boardId)}`, doc)
+      .then(() => {
+        setSaveStatus("saved");
       })
       .catch(() => {
-        setBoard({
-          id: "main",
-          title: "Workspace board",
-          updatedAt: new Date().toISOString(),
-          viewport: { x: 0, y: 0, zoom: 1 },
-          nodes: [],
-          edges: [],
-          strokes: [],
-        });
+        setSaveStatus("local");
       });
-  }, [loadBoard]);
+  }, []);
 
-  const mutate = (updater: (cur: WhiteboardDoc) => WhiteboardDoc, recordHistory = true) => {
-    setBoard((cur) => {
-      if (!cur) return cur;
-      if (recordHistory) {
-        setHistory((h) => [...h.slice(-24), JSON.stringify({ nodes: cur.nodes, edges: cur.edges, strokes: cur.strokes })]);
+  const scheduleSave = useCallback(
+    (editor: Editor, boardId: string) => {
+      setSaveStatus("saving");
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
       }
-      const next = updater(cur);
-      persist(next);
-      return next;
-    });
-  };
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        flushSave(editor, boardId);
+      }, SAVE_DEBOUNCE_MS);
+    },
+    [flushSave],
+  );
 
-  const addNode = (
-    kind: "box" | "sticky" | "text" | "project" | "thread",
-    x: number,
-    y: number,
-    extra: { title?: string; body?: string; tone?: WhiteboardDoc["nodes"][number]["tone"] } = {},
-  ) => {
-    const id = `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-    const defs = {
-      box: { w: 230, h: 112, title: "System box", body: "Click to edit", tone: "neutral" as const },
-      sticky: { w: 210, h: 124, title: "Note", body: "Idea or next step", tone: "warning" as const },
-      text: { w: 210, h: 52, title: "Section label", body: "", tone: "neutral" as const },
-      project: { w: 235, h: 96, title: extra.title ?? "Project", body: extra.body ?? "", tone: "accent" as const },
-      thread: { w: 250, h: 100, title: extra.title ?? "Thread", body: extra.body ?? "", tone: "success" as const },
-    }[kind];
-    mutate((cur) => ({
-      ...cur,
-      nodes: [
-        ...cur.nodes,
-        {
-          id,
-          kind,
-          x: Math.round(x),
-          y: Math.round(y),
-          w: defs.w,
-          h: defs.h,
-          title: extra.title ?? defs.title,
-          body: extra.body ?? defs.body,
-          tone: extra.tone ?? defs.tone,
+  const applyRemoteDoc = useCallback(
+    (editor: Editor, boardId: string, doc: WhiteboardDoc) => {
+      if (hasUserEditedRef.current) return;
+      const local = readLocalBoard(boardId);
+      const localHasSnap = Boolean(local && isValidTldrawSnapshot(local.tldrawSnapshot));
+      const remoteHasSnap = isValidTldrawSnapshot(doc.tldrawSnapshot);
+
+      if (remoteHasSnap) {
+        const localMs = Date.parse(local?.updatedAt ?? "") || 0;
+        const remoteMs = Date.parse(doc.updatedAt ?? "") || 0;
+        if (!localHasSnap || remoteMs > localMs) {
+          isHydratingRef.current = true;
+          try {
+            loadSnapshot(editor.store, doc.tldrawSnapshot);
+          } catch {
+            // ignore incompatible snapshot cleanly
+          } finally {
+            isHydratingRef.current = false;
+          }
+          writeLocalBoard(doc);
+        }
+        return;
+      }
+
+      if (!localHasSnap && boardId === "main" && editor.getCurrentPageShapeIds().size === 0) {
+        isHydratingRef.current = true;
+        try {
+          seedStarterShapes(editor);
+        } finally {
+          isHydratingRef.current = false;
+        }
+        flushSave(editor, boardId);
+      }
+    },
+    [flushSave],
+  );
+
+  // Fetch board list and top projects on mount
+  useEffect(() => {
+    let cancelled = false;
+    void hubGet<{ boards: BoardSummaryItem[] }>("/api/whiteboards")
+      .then((res) => {
+        if (cancelled || !Array.isArray(res.boards) || res.boards.length === 0) return;
+        setBoards((prev) => {
+          const seen = new Set(res.boards.map((b) => b.id));
+          const extras = prev.filter((b) => !seen.has(b.id));
+          const merged = [...res.boards, ...extras];
+          writeLocalBoardList(merged);
+          return merged;
+        });
+      })
+      .catch(() => {});
+
+    void hubGet<ProjectsAuditResponse>("/api/projects/audit")
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.projects)) {
+          setAuditProjects(res.projects);
+        }
+      })
+      .catch(() => {
+        void hubGet<{ projects: HubProjectItem[] }>("/api/projects")
+          .then((res) => {
+            if (!cancelled && Array.isArray(res.projects)) {
+              setHubProjects(res.projects);
+            }
+          })
+          .catch(() => {});
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Sync active board with backend whenever activeBoardId changes
+  useEffect(() => {
+    let cancelled = false;
+    hasUserEditedRef.current = false;
+    pendingRemoteDocRef.current = null;
+    setSaveStatus("idle");
+
+    try {
+      localStorage.setItem(WB_LAST_ID_KEY, activeBoardId);
+    } catch {
+      // ignore
+    }
+
+    void hubGet<{ board: WhiteboardDoc }>(`/api/whiteboards/${encodeURIComponent(activeBoardId)}`)
+      .then((res) => {
+        if (cancelled || !res?.board) return;
+        const doc = res.board;
+        setBoards((prev) => {
+          const exists = prev.some((b) => b.id === doc.id);
+          const next = exists
+            ? prev.map((b) => (b.id === doc.id ? { ...b, title: doc.title || b.title } : b))
+            : [{ id: doc.id, title: doc.title || doc.id, updatedAt: doc.updatedAt }, ...prev];
+          writeLocalBoardList(next);
+          return next;
+        });
+
+        const editor = editorRef.current;
+        if (editor) {
+          applyRemoteDoc(editor, activeBoardId, doc);
+        } else {
+          pendingRemoteDocRef.current = doc;
+        }
+      })
+      .catch(() => {
+        // Offline fallback: if brand new main board with no local cache, seed cleanly once mounted
+        const editor = editorRef.current;
+        const local = readLocalBoard(activeBoardId);
+        if (
+          !cancelled &&
+          editor &&
+          activeBoardId === "main" &&
+          (!local || !isValidTldrawSnapshot(local.tldrawSnapshot)) &&
+          editor.getCurrentPageShapeIds().size === 0
+        ) {
+          isHydratingRef.current = true;
+          try {
+            seedStarterShapes(editor);
+          } finally {
+            isHydratingRef.current = false;
+          }
+          flushSave(editor, activeBoardId);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBoardId, applyRemoteDoc, flushSave]);
+
+  // Close project dropdown on outside click or Escape
+  useEffect(() => {
+    if (!projectMenuOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (projectMenuRef.current && !projectMenuRef.current.contains(ev.target as Node)) {
+        setProjectMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setProjectMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [projectMenuOpen]);
+
+  const handleMount = useCallback(
+    (editor: Editor) => {
+      editorRef.current = editor;
+      const mountedBoardId = activeBoardId;
+
+      const syncColorScheme = () => {
+        const isDark = document.documentElement.classList.contains("dark");
+        editor.user.updateUserPreferences({ colorScheme: isDark ? "dark" : "light" });
+      };
+      syncColorScheme();
+
+      const observer = new MutationObserver(syncColorScheme);
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["class"],
+      });
+
+      if (pendingRemoteDocRef.current && pendingRemoteDocRef.current.id === mountedBoardId) {
+        const doc = pendingRemoteDocRef.current;
+        pendingRemoteDocRef.current = null;
+        applyRemoteDoc(editor, mountedBoardId, doc);
+      }
+
+      const unlisten = editor.store.listen(
+        () => {
+          if (isHydratingRef.current) return;
+          hasUserEditedRef.current = true;
+          scheduleSave(editor, mountedBoardId);
         },
-      ],
-    }));
-    setSelectedId(id);
-  };
-
-  const toWorld = (clientX: number, clientY: number) => {
-    const rect = stageRef.current?.getBoundingClientRect();
-    const vp = board?.viewport ?? { x: 0, y: 0, zoom: 1 };
-    if (!rect) return { x: 80, y: 80 };
-    return {
-      x: (clientX - rect.left - vp.x) / vp.zoom,
-      y: (clientY - rect.top - vp.y) / vp.zoom,
-    };
-  };
-
-  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!board) return;
-    const target = e.target as HTMLElement;
-    if (target.closest("button, [contenteditable]")) return;
-    const nodeEl = target.closest<HTMLElement>("[data-wb-node]");
-
-    if (tool === "connect" && nodeEl) {
-      const id = nodeEl.dataset.wbNode!;
-      if (!connectFrom) {
-        setConnectFrom(id);
-      } else if (connectFrom !== id) {
-        const fromId = connectFrom;
-        mutate((cur) => ({
-          ...cur,
-          edges: [...cur.edges, { id: `e-${Date.now().toString(36)}`, from: fromId, to: id }],
-        }));
-        setConnectFrom(null);
-      }
-      return;
-    }
-
-    if ((tool === "box" || tool === "sticky" || tool === "text") && !nodeEl) {
-      const pt = toWorld(e.clientX, e.clientY);
-      addNode(tool, pt.x - 100, pt.y - 40);
-      setTool("select");
-      return;
-    }
-
-    if (tool === "draw") {
-      const pt = toWorld(e.clientX, e.clientY);
-      const strokeId = `s-${Date.now().toString(36)}`;
-      mutate((cur) => ({
-        ...cur,
-        strokes: [...cur.strokes, { id: strokeId, color: "#d9480f", width: 2.5, points: [[pt.x, pt.y]] }],
-      }));
-      const onMove = (ev: PointerEvent) => {
-        const p = toWorld(ev.clientX, ev.clientY);
-        mutate(
-          (cur) => ({
-            ...cur,
-            strokes: cur.strokes.map((s) =>
-              s.id === strokeId ? { ...s, points: [...s.points, [p.x, p.y] as [number, number]] } : s,
-            ),
-          }),
-          false,
-        );
-      };
-      const onUp = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      return;
-    }
-
-    if (nodeEl) {
-      const id = nodeEl.dataset.wbNode!;
-      const node = board.nodes.find((n) => n.id === id);
-      if (!node) return;
-      setSelectedId(id);
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origX = node.x;
-      const origY = node.y;
-      const zoom = board.viewport.zoom || 1;
-      const onMove = (ev: PointerEvent) => {
-        const nx = Math.round(origX + (ev.clientX - startX) / zoom);
-        const ny = Math.round(origY + (ev.clientY - startY) / zoom);
-        mutate(
-          (cur) => ({
-            ...cur,
-            nodes: cur.nodes.map((n) => (n.id === id ? { ...n, x: nx, y: ny } : n)),
-          }),
-          false,
-        );
-      };
-      const onUp = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      return;
-    }
-
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const ox = board.viewport.x;
-    const oy = board.viewport.y;
-    const onMove = (ev: PointerEvent) => {
-      mutate(
-        (cur) => ({
-          ...cur,
-          viewport: { ...cur.viewport, x: ox + (ev.clientX - startX), y: oy + (ev.clientY - startY) },
-        }),
-        false,
+        { source: "user", scope: "document" },
       );
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+
+      return () => {
+        observer.disconnect();
+        unlisten();
+        if (saveTimerRef.current !== null) {
+          flushSave(editor, mountedBoardId);
+        }
+        if (editorRef.current === editor) {
+          editorRef.current = null;
+        }
+      };
+    },
+    [activeBoardId, applyRemoteDoc, flushSave, scheduleSave],
+  );
+
+  const projectOptions = useMemo<ProjectCardOption[]>(() => {
+    if (auditProjects.length > 0) {
+      return auditProjects.slice(0, 18).map((p) => {
+        const domain = p.domains[0] ?? "";
+        const subtitleParts = [p.framework || p.kind, domain].filter(Boolean);
+        const metaParts: string[] = [];
+        if (p.cloudflare.requests7d > 0) {
+          metaParts.push(`${fmtCompact(p.cloudflare.requests7d)} req/7d`);
+        }
+        if (p.activeThreads > 0) {
+          metaParts.push(`${p.activeThreads} active`);
+        } else if (p.recentThreads > 0) {
+          metaParts.push(`${p.recentThreads} threads`);
+        }
+        return {
+          key: p.projectId ?? p.slug,
+          title: p.title,
+          subtitle: subtitleParts.join(" · "),
+          meta: metaParts.join(" · "),
+          color: projectKindColor(p.kind),
+        };
+      });
+    }
+
+    if (hubProjects.length > 0) {
+      return hubProjects.slice(0, 18).map((p) => ({
+        key: p.id,
+        title: p.title,
+        subtitle: p.workspaceRoot ?? p.cwd ?? "",
+        meta: "",
+        color: "orange",
+      }));
+    }
+
+    return storeProjects.slice(0, 18).map((p) => ({
+      key: `${p.environmentId}:${p.id}`,
+      title: p.title,
+      subtitle: p.cwd,
+      meta: "",
+      color: "orange",
+    }));
+  }, [auditProjects, hubProjects, storeProjects]);
+
+  const handleSelectBoard = (nextId: string) => {
+    if (nextId === activeBoardId) return;
+    if (editorRef.current && saveTimerRef.current !== null) {
+      flushSave(editorRef.current, activeBoardId);
+    }
+    setActiveBoardId(nextId);
   };
 
-  const vp = board?.viewport ?? { x: 0, y: 0, zoom: 1 };
-  const nodeMap = new Map((board?.nodes ?? []).map((n) => [n.id, n]));
+  const handleCreateBoard = (e: FormEvent) => {
+    e.preventDefault();
+    const title = newBoardTitle.trim();
+    if (!title) return;
+    if (editorRef.current && saveTimerRef.current !== null) {
+      flushSave(editorRef.current, activeBoardId);
+    }
+    const existingIds = new Set(boards.map((b) => b.id));
+    const id = slugifyBoardId(title, existingIds);
+    const now = new Date().toISOString();
+    const newDoc: WhiteboardDoc = {
+      id,
+      title,
+      updatedAt: now,
+      shapeCount: 0,
+      textSummary: [],
+    };
+    const nextList = [{ id, title, updatedAt: now }, ...boards];
+    setBoards(nextList);
+    writeLocalBoardList(nextList);
+    writeLocalBoard(newDoc);
+    void hubPut(`/api/whiteboards/${encodeURIComponent(id)}`, newDoc).catch(() => {});
+    setNewBoardTitle("");
+    setCreatingBoard(false);
+    setActiveBoardId(id);
+  };
+
+  const handleDropProject = (proj: ProjectCardOption) => {
+    const editor = editorRef.current;
+    setProjectMenuOpen(false);
+    if (!editor) return;
+
+    const bounds = editor.getViewportPageBounds();
+    const offset = (dropCounterRef.current % 6) * 24;
+    dropCounterRef.current += 1;
+    const cardW = 280;
+    const cardH = 120;
+    const x = Math.round(bounds.center.x - cardW / 2 + offset);
+    const y = Math.round(bounds.center.y - cardH / 2 + offset);
+
+    const lines = [proj.title];
+    if (proj.subtitle) lines.push(proj.subtitle);
+    if (proj.meta) lines.push(proj.meta);
+
+    const id = createShapeId();
+    editor.createShape({
+      id,
+      type: "geo",
+      x,
+      y,
+      props: {
+        geo: "rectangle",
+        w: cardW,
+        h: cardH,
+        color: proj.color,
+        fill: "semi",
+        dash: "solid",
+        size: "s",
+        font: "sans",
+        align: "start",
+        verticalAlign: "middle",
+        richText: toRichText(lines.join("\n")),
+      },
+    });
+    editor.select(id);
+  };
+
+  const saveLabel =
+    saveStatus === "saving"
+      ? "Saving…"
+      : saveStatus === "saved"
+        ? "Saved"
+        : saveStatus === "local"
+          ? "Saved locally"
+          : null;
 
   return (
-    <SidebarInset className="flex h-full min-h-0 flex-col bg-background">
-      <WorkspacePageHeader electron={isElectron} className="justify-between border-b border-border">
-        <div className="flex items-center gap-2 text-sm">
-          <span className="font-semibold text-foreground">Whiteboard</span>
-          <span className="text-muted-foreground">/</span>
+    <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background text-foreground">
+      <WorkspacePageHeader
+        electron={isElectron}
+        className="relative z-20 justify-between gap-2 border-b border-border/80 bg-background/95"
+      >
+        <div className="flex min-w-0 items-center gap-2 text-[13.5px]">
+          <span className="shrink-0 whitespace-nowrap font-semibold tracking-tight text-foreground">
+            Whiteboard
+          </span>
+          <span className="shrink-0 text-muted-foreground/60">/</span>
           <select
-            value={board?.id ?? "main"}
-            onChange={(e) => void loadBoard(e.target.value)}
-            className="rounded-md border border-border bg-card px-2 py-0.5 text-xs text-foreground [-webkit-app-region:no-drag]"
+            aria-label="Select whiteboard"
+            value={activeBoardId}
+            onChange={(e) => handleSelectBoard(e.target.value)}
+            className="max-w-48 truncate rounded-md border border-border/85 bg-card px-2 py-1 text-[12px] font-medium text-foreground outline-none focus:border-foreground/40 [-webkit-app-region:no-drag]"
           >
             {boards.map((b) => (
               <option key={b.id} value={b.id}>
@@ -237,220 +656,122 @@ export function WhiteboardPage() {
               </option>
             ))}
           </select>
+
+          {creatingBoard ? (
+            <form
+              onSubmit={handleCreateBoard}
+              className="flex items-center gap-1 [-webkit-app-region:no-drag]"
+            >
+              <input
+                type="text"
+                autoFocus
+                value={newBoardTitle}
+                onChange={(e) => setNewBoardTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setCreatingBoard(false);
+                    setNewBoardTitle("");
+                  }
+                }}
+                placeholder="Board name…"
+                className="w-36 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-foreground outline-none focus:border-foreground/40"
+              />
+              <button
+                type="submit"
+                className="rounded-md bg-[#d9480f] px-2 py-1 text-[11.5px] font-medium text-white hover:brightness-95"
+              >
+                Create
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatingBoard(false);
+                  setNewBoardTitle("");
+                }}
+                className="rounded-md border border-border/85 bg-card px-2 py-1 text-[11.5px] text-muted-foreground hover:text-foreground"
+              >
+                Cancel
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setCreatingBoard(true)}
+              className="shrink-0 rounded-md border border-border/85 bg-card px-2 py-1 text-[12px] font-medium text-foreground transition-colors hover:bg-muted/70 [-webkit-app-region:no-drag]"
+            >
+              + New board
+            </button>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 [-webkit-app-region:no-drag]">
-          {(["select", "box", "sticky", "text", "connect", "draw"] as const).map((t) => (
+        <div className="flex shrink-0 items-center gap-2 [-webkit-app-region:no-drag]">
+          {saveLabel ? (
+            <span className="text-[11.5px] font-medium tabular-nums text-muted-foreground">
+              {saveLabel}
+            </span>
+          ) : null}
+
+          <div ref={projectMenuRef} className="relative">
             <button
-              key={t}
               type="button"
-              onClick={() => {
-                setTool(t);
-                setConnectFrom(null);
-              }}
-              className={`rounded-md border px-2 py-1 text-xs font-medium capitalize ${
-                tool === t
-                  ? "border-primary bg-primary/10 text-primary"
-                  : "border-border bg-card text-muted-foreground hover:text-foreground"
-              }`}
+              onClick={() => setProjectMenuOpen((open) => !open)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border/85 bg-card px-2.5 py-1 text-[12px] font-medium text-foreground transition-colors hover:bg-muted/70"
             >
-              {t}
+              + Drop Project Card
             </button>
-          ))}
 
-          <select
-            defaultValue=""
-            onChange={(e) => {
-              const id = e.target.value;
-              const proj = projects.find((p) => p.id === id);
-              if (proj) {
-                addNode("project", (120 - vp.x) / vp.zoom + Math.random() * 50, (90 - vp.y) / vp.zoom + Math.random() * 40, {
-                  title: proj.title,
-                  body: proj.cwd,
-                });
-              }
-              e.target.value = "";
-            }}
-            className="rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground"
-          >
-            <option value="">+ Project</option>
-            {projects.slice(0, 20).map((p) => (
-              <option key={`${p.environmentId}:${p.id}`} value={p.id}>
-                {p.title}
-              </option>
-            ))}
-          </select>
-
-          <select
-            defaultValue=""
-            onChange={(e) => {
-              const id = e.target.value;
-              const th = threads.find((t) => t.id === id);
-              if (th) {
-                addNode("thread", (160 - vp.x) / vp.zoom + Math.random() * 50, (130 - vp.y) / vp.zoom + Math.random() * 40, {
-                  title: th.title,
-                  body: `Thread · ${th.branch ?? "main"}`,
-                });
-              }
-              e.target.value = "";
-            }}
-            className="rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground"
-          >
-            <option value="">+ Thread</option>
-            {threads.slice(0, 20).map((t) => (
-              <option key={`${t.environmentId}:${t.id}`} value={t.id}>
-                {t.title.slice(0, 36)}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => {
-              const snap = history[history.length - 1];
-              if (!snap) return;
-              setHistory((h) => h.slice(0, -1));
-              const parsed = JSON.parse(snap) as Pick<WhiteboardDoc, "nodes" | "edges" | "strokes">;
-              mutate((cur) => ({ ...cur, ...parsed }), false);
-            }}
-            className="rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground hover:bg-muted"
-          >
-            Undo
-          </button>
-
-          <button
-            type="button"
-            onClick={() => mutate((cur) => ({ ...cur, viewport: { x: 0, y: 0, zoom: 1 } }), false)}
-            className="rounded-md border border-border bg-card px-2 py-1 text-xs tabular-nums text-foreground hover:bg-muted"
-          >
-            {Math.round(vp.zoom * 100)}%
-          </button>
+            {projectMenuOpen ? (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-50 mt-1.5 w-72 overflow-hidden rounded-lg border border-border bg-card shadow-md"
+              >
+                <div className="border-b border-border/80 px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground">
+                  Top projects — click to drop on canvas
+                </div>
+                <div className="max-h-72 overflow-y-auto py-1">
+                  {projectOptions.length === 0 ? (
+                    <div className="px-3 py-2 text-[12px] text-muted-foreground">
+                      No projects loaded yet.
+                    </div>
+                  ) : (
+                    projectOptions.map((proj) => (
+                      <button
+                        key={proj.key}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleDropProject(proj)}
+                        className="flex w-full flex-col gap-0.5 px-3 py-1.5 text-left transition-colors hover:bg-muted/70"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[12px] font-semibold text-foreground">
+                            {proj.title}
+                          </span>
+                          {proj.meta ? (
+                            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                              {proj.meta}
+                            </span>
+                          ) : null}
+                        </div>
+                        {proj.subtitle ? (
+                          <span className="truncate text-[11px] text-muted-foreground">
+                            {proj.subtitle}
+                          </span>
+                        ) : null}
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
         </div>
       </WorkspacePageHeader>
 
       <div
-        ref={stageRef}
-        onPointerDown={handleStagePointerDown}
-        onWheel={(e) => {
-          if (!board) return;
-          const factor = e.deltaY < 0 ? 1.07 : 0.93;
-          const nextZoom = Math.min(2.2, Math.max(0.35, vp.zoom * factor));
-          mutate((cur) => ({ ...cur, viewport: { ...cur.viewport, zoom: nextZoom } }), false);
-        }}
-        className="relative flex-1 overflow-hidden select-none bg-background"
-        style={{
-          backgroundImage: "radial-gradient(var(--border) 1px, transparent 1px)",
-          backgroundSize: "22px 22px",
-          cursor: tool === "draw" ? "crosshair" : tool === "select" ? "default" : "copy",
-        }}
+        className="relative isolate min-h-0 w-full flex-1"
+        style={{ position: "relative", flex: 1, minHeight: 0, width: "100%" }}
       >
-        <div
-          className="absolute inset-0 origin-top-left"
-          style={{ transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})` }}
-        >
-          <svg className="pointer-events-none absolute inset-0 z-0 h-[3000px] w-[4000px] overflow-visible">
-            <defs>
-              <marker id="t3-wb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
-              </marker>
-            </defs>
-            {(board?.edges ?? []).map((ed) => {
-              const a = nodeMap.get(ed.from);
-              const b = nodeMap.get(ed.to);
-              if (!a || !b) return null;
-              const aRight = a.x + a.w;
-              const bLeft = b.x;
-              const horiz = bLeft > aRight + 10;
-              const x1 = horiz ? aRight : a.x + a.w / 2;
-              const y1 = a.y + a.h / 2;
-              const x2 = horiz ? bLeft : b.x + b.w / 2;
-              const y2 = b.y + b.h / 2;
-              return (
-                <g key={ed.id}>
-                  <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="var(--muted-foreground)" strokeWidth="1.8" markerEnd="url(#t3-wb-arrow)" />
-                  {ed.label ? (
-                    <text x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 8} textAnchor="middle" fontSize="11" fontWeight="500" fill="var(--muted-foreground)">
-                      {ed.label}
-                    </text>
-                  ) : null}
-                </g>
-              );
-            })}
-            {(board?.strokes ?? []).map((st) => {
-              if (st.points.length < 2) return null;
-              const d = st.points.map((p, i) => `${i === 0 ? "M" : "L"} ${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(" ");
-              return <path key={st.id} d={d} fill="none" stroke={st.color} strokeWidth={st.width} strokeLinecap="round" strokeLinejoin="round" />;
-            })}
-          </svg>
-
-          {(board?.nodes ?? []).map((n) => {
-            const toneCls =
-              n.tone === "accent"
-                ? "border-orange-500/60 bg-orange-500/10"
-                : n.tone === "warning"
-                  ? "border-amber-500/60 bg-amber-500/10"
-                  : n.tone === "success"
-                    ? "border-emerald-500/60 bg-emerald-500/10"
-                    : "border-border bg-card";
-            return (
-              <div
-                key={n.id}
-                data-wb-node={n.id}
-                style={{ left: n.x, top: n.y, width: n.w, minHeight: n.h }}
-                className={`absolute z-10 flex cursor-grab flex-col gap-1.5 rounded-xl border p-3 shadow-xs ${toneCls} ${
-                  selectedId === n.id || connectFrom === n.id ? "ring-2 ring-primary" : ""
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div
-                    contentEditable
-                    suppressContentEditableWarning
-                    onBlur={(e) => {
-                      const val = e.currentTarget.textContent ?? "";
-                      mutate((cur) => ({
-                        ...cur,
-                        nodes: cur.nodes.map((x) => (x.id === n.id ? { ...x, title: val } : x)),
-                      }));
-                    }}
-                    className="flex-1 text-xs font-semibold text-foreground outline-none"
-                  >
-                    {n.title}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      mutate((cur) => ({
-                        ...cur,
-                        nodes: cur.nodes.filter((x) => x.id !== n.id),
-                        edges: cur.edges.filter((ed) => ed.from !== n.id && ed.to !== n.id),
-                      }))
-                    }
-                    className="text-xs text-muted-foreground hover:text-destructive"
-                    aria-label="Delete node"
-                  >
-                    ×
-                  </button>
-                </div>
-                {n.kind !== "text" ? (
-                  <div
-                    contentEditable
-                    suppressContentEditableWarning
-                    onBlur={(e) => {
-                      const val = e.currentTarget.textContent ?? "";
-                      mutate((cur) => ({
-                        ...cur,
-                        nodes: cur.nodes.map((x) => (x.id === n.id ? { ...x, body: val } : x)),
-                      }));
-                    }}
-                    className="flex-1 whitespace-pre-wrap text-xs text-muted-foreground outline-none"
-                  >
-                    {n.body}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
+        <Tldraw key={activeBoardId} snapshot={initialSnapshot} onMount={handleMount} />
       </div>
     </SidebarInset>
   );

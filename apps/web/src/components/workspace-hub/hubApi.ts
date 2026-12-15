@@ -12,10 +12,93 @@ export function getHubApiBase(): string {
   return DEFAULT_HUB_API_URL;
 }
 
-export async function hubGet<T>(path: string): Promise<T> {
-  const res = await fetch(`${getHubApiBase()}${path}`, { cache: "no-store" });
-  if (!res.ok) throw new Error(`Hub API ${res.status} on ${path}`);
-  return res.json() as Promise<T>;
+const memCache = new Map<string, { value: unknown; at: number }>();
+const inFlightReq = new Map<string, Promise<unknown>>();
+const LS_PREFIX = "t3hub:v2:";
+
+function lsGet<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(LS_PREFIX + key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { v: T; at: number };
+    return parsed?.v ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function lsSet(key: string, value: unknown): void {
+  try {
+    const str = JSON.stringify({ v: value, at: Date.now() });
+    if (str.length < 450_000) {
+      localStorage.setItem(LS_PREFIX + key, str);
+    }
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function hubSeedCache(path: string, value: unknown): void {
+  if (value == null) return;
+  memCache.set(path, { value, at: Date.now() });
+  lsSet(path, value);
+}
+
+export function hubPeek<T>(path: string): T | null {
+  const m = memCache.get(path);
+  if (m) return m.value as T;
+  const ls = lsGet<T>(path);
+  if (ls !== null) {
+    memCache.set(path, { value: ls, at: 0 });
+  }
+  return ls;
+}
+
+export async function hubGet<T>(path: string, opts?: { force?: boolean }): Promise<T> {
+  const force = Boolean(opts?.force);
+  if (!force) {
+    const pending = inFlightReq.get(path) as Promise<T> | undefined;
+    if (pending) return pending;
+  }
+  const url = `${getHubApiBase()}${path}`;
+  const req = fetch(url, { cache: "no-store" })
+    .then(async (res) => {
+      if (!res.ok) throw new Error(`Hub API ${res.status} on ${path}`);
+      const data = (await res.json()) as T;
+      hubSeedCache(path, data);
+      return data;
+    })
+    .finally(() => {
+      inFlightReq.delete(path);
+    });
+  inFlightReq.set(path, req);
+  return req;
+}
+
+let bootstrapPromise: Promise<void> | null = null;
+export function prefetchHubBootstrap(force = false): Promise<void> {
+  if (bootstrapPromise && !force) return bootstrapPromise;
+  bootstrapPromise = fetch(`${getHubApiBase()}/api/bootstrap${force ? "?refresh=1" : ""}`, {
+    cache: "no-store",
+  })
+    .then(async (res) => {
+      if (!res.ok) return;
+      const b = (await res.json()) as HubBootstrapResponse;
+      if (b.sites7d) hubSeedCache("/api/telemetry/sites?days=7", b.sites7d);
+      if (b.workers) hubSeedCache("/api/telemetry/workers", b.workers);
+      if (b.spend) hubSeedCache("/api/telemetry/spend", b.spend);
+      if (b.fleet) hubSeedCache("/api/telemetry/fleet", b.fleet);
+      if (b.databuddy) hubSeedCache("/api/analytics/databuddy?days=7", b.databuddy);
+      if (b.projectsAudit) hubSeedCache("/api/projects/audit", b.projectsAudit);
+      if (b.quotas) hubSeedCache("/api/tokens/quotas", b.quotas);
+      if (b.history) hubSeedCache("/api/tokens/history", b.history);
+      if (b.insights3d) hubSeedCache("/api/tokens/insights?days=3", b.insights3d);
+    })
+    .catch(() => {})
+    .finally(() => {
+      bootstrapPromise = null;
+    });
+  return bootstrapPromise;
 }
 
 export async function hubPost<T>(path: string, body: unknown): Promise<T> {
@@ -268,6 +351,183 @@ export interface InsightsReport {
     sampleThreadIds: string[];
   }>;
   recentItems: TurnItemRecord[];
+  assemblyLine?: AssemblyLineStage[];
+  hotspots3d?: HotspotNode3D[];
+  projectBudgets?: ProjectUsageBudget[];
+  modelReliability?: ModelReliabilityRow[];
+  retryWasteMs?: number;
+  retryWastePct?: number;
+}
+
+export type AssemblyStageId =
+  | "context_read"
+  | "reasoning"
+  | "doc_drift"
+  | "edit_patch"
+  | "build_shell"
+  | "wait_poll"
+  | "retry_fail";
+
+export interface AssemblyLineStage {
+  id: AssemblyStageId;
+  label: string;
+  count: number;
+  totalMs: number;
+  sharePct: number;
+  p50Ms: number;
+  p95Ms: number;
+  failCount: number;
+  failPct: number;
+  wastedMs: number;
+  topTool: string | null;
+  topProject: string | null;
+  severity: "ok" | "warn" | "hot";
+}
+
+export interface HotspotNode3D {
+  id: string;
+  stage: AssemblyStageId;
+  stageIndex: number;
+  stageLabel: string;
+  project: string;
+  label: string;
+  detail: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  calls: number;
+  failPct: number;
+  loops: number;
+  p95Ms: number;
+  totalMs: number;
+  wastedMs: number;
+  sampleThreadId: string | null;
+  sampleThreadTitle: string | null;
+  severity: "ok" | "warn" | "hot";
+}
+
+export interface ProjectUsageBudget {
+  projectId: string | null;
+  projectTitle: string;
+  threads: number;
+  items: number;
+  totalMs: number;
+  wastedMs: number;
+  failPct: number;
+  loops: number;
+  sharePct: number;
+  status: "ok" | "watch" | "hot";
+}
+
+export interface ModelReliabilityRow {
+  model: string;
+  provider: string;
+  threads: number;
+  commands: number;
+  attemptFailPct: number;
+  finalFailPct: number;
+  totalTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  costPerThread: number;
+}
+
+export interface ProjectSourceAudit {
+  rank: number;
+  projectId: string | null;
+  title: string;
+  slug: string;
+  workspaceRoot: string | null;
+  kind: "web" | "worker" | "game" | "infra" | "desktop" | "ai";
+  framework: string;
+  recentThreads: number;
+  activeThreads: number;
+  lastActiveAt: string | null;
+  domains: string[];
+  workerNames: string[];
+  cloudflare: {
+    connected: boolean;
+    requests7d: number;
+    pageViews7d: number;
+    uniques7d: number;
+    bytes7d: number;
+    cacheRatio: number;
+    errorRatePct: number;
+    workerInvocations7d: number;
+    workerErrors7d: number;
+  };
+  analytics: {
+    provider: "databuddy" | "cloudflare" | "posthog" | "ga" | "none";
+    connected: boolean;
+    databuddyWebsiteId: string | null;
+    detectedFeatures: string[];
+    missingFeatures: string[];
+    evidence: string[];
+  };
+  logging: {
+    level: "structured" | "basic" | "none";
+    cloudflareObservability: boolean;
+    nonBlocking: boolean;
+    detectedTools: string[];
+    missingFeatures: string[];
+    evidence: string[];
+    safetyNote: string;
+  };
+}
+
+export interface ProjectsAuditResponse {
+  generatedAt: string;
+  projects: ProjectSourceAudit[];
+  summary: {
+    totalProjects: number;
+    analyticsConnected: number;
+    databuddyConnected: number;
+    cloudflareConnected: number;
+    structuredLoggingCount: number;
+  };
+}
+
+export interface CloudflareWorkerStat {
+  scriptName: string;
+  projectTitle: string | null;
+  modifiedOn: string | null;
+  logpush: boolean;
+  observabilityEnabled: boolean;
+  requests7d: number;
+  errors7d: number;
+  errorRatePct: number;
+  subrequests7d: number;
+  cpuP50Ms: number;
+  cpuP99Ms: number;
+}
+
+export interface CloudflareWorkersResponse {
+  ok: boolean;
+  error?: string;
+  fetchedAt: string;
+  accountId: string | null;
+  workers: CloudflareWorkerStat[];
+  totals: {
+    workers: number;
+    requests7d: number;
+    errors7d: number;
+    subrequests7d: number;
+  };
+}
+
+export interface HubBootstrapResponse {
+  generatedAt: string;
+  cachedMs: number;
+  sites7d?: CloudflareSitesResponse;
+  workers?: CloudflareWorkersResponse;
+  spend?: SpendResponse;
+  fleet?: FleetResponse;
+  databuddy?: DatabuddySummary;
+  projectsAudit?: ProjectsAuditResponse;
+  quotas?: QuotasResponse;
+  history?: TokenHistoryResponse;
+  insights3d?: InsightsReport;
 }
 
 export interface TokenHistoryResponse {
@@ -339,8 +599,11 @@ export interface WhiteboardDoc {
   id: string;
   title: string;
   updatedAt: string;
-  viewport: { x: number; y: number; zoom: number };
-  nodes: Array<{
+  tldrawSnapshot?: unknown;
+  textSummary?: string[];
+  shapeCount?: number;
+  viewport?: { x: number; y: number; zoom: number };
+  nodes?: Array<{
     id: string;
     kind: "sticky" | "box" | "text" | "project" | "thread";
     x: number;
@@ -353,6 +616,6 @@ export interface WhiteboardDoc {
     refId?: string;
     refUrl?: string;
   }>;
-  edges: Array<{ id: string; from: string; to: string; label?: string }>;
-  strokes: Array<{ id: string; color: string; width: number; points: Array<[number, number]> }>;
+  edges?: Array<{ id: string; from: string; to: string; label?: string }>;
+  strokes?: Array<{ id: string; color: string; width: number; points: Array<[number, number]> }>;
 }

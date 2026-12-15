@@ -5,8 +5,10 @@ import {
   HomeIcon,
   PresentationIcon,
 } from "lucide-react";
+import { useEffect } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebarMobile } from "../ui/sidebar";
+import { prefetchHubBootstrap } from "./hubApi";
 
 export function WorkspaceSidebarTabs({
   onDashboardClick,
@@ -16,6 +18,10 @@ export function WorkspaceSidebarTabs({
   const navigate = useNavigate();
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const { isMobile, setOpenMobile } = useSidebarMobile();
+
+  useEffect(() => {
+    void prefetchHubBootstrap();
+  }, []);
 
   const closeIfMobile = () => {
     if (isMobile) setOpenMobile(false);
