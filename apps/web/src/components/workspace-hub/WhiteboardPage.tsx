@@ -9,25 +9,12 @@ import {
 import "@excalidraw/excalidraw/index.css";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import {
-  ArrowUp,
-  Check,
-  Copy,
-  History,
-  Loader2,
-  Lock,
-  Sparkles,
-  Square,
-  Terminal,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Check, Copy, Terminal } from "lucide-react";
 import { isElectron } from "../../env";
 import { useProjects } from "../../state/entities";
 import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import {
-  fmtMs,
   getHubApiBase,
   hubGet,
   hubPeek,
@@ -36,6 +23,12 @@ import {
   type WhiteboardDoc,
 } from "./hubApi";
 import { HubButton } from "./ui";
+import {
+  WhiteboardComposerBar,
+  type AgentRunRecord,
+  type UsedThreadRef,
+  type WhiteboardModelOption,
+} from "./WhiteboardComposerBar";
 
 type BoardListItem = {
   id: string;
@@ -50,20 +43,9 @@ type ProjectCardOption = {
   subtitle: string;
 };
 
-type WhiteboardModelOption = {
-  id: string;
-  label: string;
-  speed?: string;
-};
-
 type WhiteboardModelsResponse = {
   defaultModel: string;
   models: WhiteboardModelOption[];
-};
-
-type UsedThreadRef = {
-  id: string;
-  title: string;
 };
 
 type WhiteboardAgentResponse = {
@@ -81,19 +63,6 @@ type WhiteboardAgentResponse = {
 type AgentHistoryTurn = {
   role: "user" | "assistant";
   content: string;
-};
-
-type AgentRunRecord = {
-  id: string;
-  prompt: string;
-  reply: string;
-  model: string;
-  durationMs: number;
-  opsApplied: number;
-  elementsAdded: number;
-  usedThreads: UsedThreadRef[];
-  ok: boolean;
-  at: number;
 };
 
 type ExcalidrawEnvelope = {
@@ -121,22 +90,16 @@ const BAR_PINNED_LS_KEY = "t3hub:wb:bar-pinned";
 const MODEL_LS_KEY = "t3hub:wb:model";
 const HISTORY_LS_PREFIX = "t3hub:wb:history:";
 const SAVE_DEBOUNCE_MS = 650;
-const DEFAULT_MODEL_ID = "claude-haiku-5-5";
+const DEFAULT_MODEL_ID = "muse-ember-1.1";
 
 const FALLBACK_MODELS: WhiteboardModelOption[] = [
+  { id: "muse-ember-1.1", label: "Muse Ember 1.1 (Fastest)", speed: "fast" },
+  { id: "hydrogen-command", label: "Hydrogen Command", speed: "balanced" },
   { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", speed: "fast" },
   { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", speed: "balanced" },
   { id: "claude-opus-5-5", label: "Claude Opus 5.5", speed: "deep" },
-  { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
   { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
   { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
-  { id: "gpt-5.6-luna", label: "GPT-5.6 Luna" },
-];
-
-const QUICK_PROMPTS: Array<{ label: string; prompt: string }> = [
-  { label: "Parking lot", prompt: "Draw a parking lot with 24 spaces and 2 driving aisles" },
-  { label: "System flow", prompt: "Draw a clean system flow diagram for this workspace" },
-  { label: "Map active threads", prompt: "Map my active threads onto this whiteboard" },
 ];
 
 function createClientId(): string {
@@ -212,18 +175,6 @@ function writeBoardHistory(boardId: string, records: AgentRunRecord[]): void {
   } catch {
     // ignore
   }
-}
-
-function formatRunSummary(run: AgentRunRecord): string {
-  const time = fmtMs(run.durationMs);
-  const action =
-    run.elementsAdded > 0
-      ? `Added ${run.elementsAdded} ${run.elementsAdded === 1 ? "shape" : "shapes"} in ${time}`
-      : run.opsApplied > 0
-        ? `Updated ${run.opsApplied} ${run.opsApplied === 1 ? "item" : "items"} in ${time}`
-        : `Completed in ${time}`;
-  const reply = run.reply.trim();
-  return reply ? `${action} · ${reply}` : action;
 }
 
 function readDarkMode(): boolean {
@@ -424,8 +375,6 @@ export function WhiteboardPage() {
   const [runHistory, setRunHistory] = useState<AgentRunRecord[]>(() =>
     readBoardHistory(readLastBoardId()),
   );
-  const [historyOpen, setHistoryOpen] = useState<boolean>(false);
-  const promptInputRef = useRef<HTMLInputElement | null>(null);
   const agentAbortRef = useRef<AbortController | null>(null);
   const runHistoryRef = useRef<AgentRunRecord[]>(runHistory);
 
@@ -455,6 +404,7 @@ export function WhiteboardPage() {
   const activeBoardIdRef = useRef(activeBoardId);
   const activeTitleRef = useRef<string>("Workspace board");
   const lastSavedVersionRef = useRef<number>(-1);
+  const suppressEchoUntilRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dropOffsetRef = useRef<number>(0);
@@ -696,6 +646,7 @@ export function WhiteboardPage() {
 
         lastSavedVersionRef.current = nextVersion;
         if (currentVersion !== nextVersion) {
+          suppressEchoUntilRef.current = performance.now() + 400;
           api.updateScene({ elements: restored });
           if (
             nextCount > 0 &&
@@ -710,7 +661,6 @@ export function WhiteboardPage() {
           }
         }
       } else {
-        lastSavedVersionRef.current = nextVersion;
         pendingRemoteRef.current = { boardId, elements: restored, scroll: true };
       }
 
@@ -765,7 +715,6 @@ export function WhiteboardPage() {
     setAgentRunning(false);
     setAgentError(null);
     setLastRun(null);
-    setHistoryOpen(false);
     setRunHistory(readBoardHistory(boardId));
 
     void hubGet<WhiteboardDoc | { board?: WhiteboardDoc }>(`/api/whiteboards/${encodeURIComponent(boardId)}`)
@@ -785,6 +734,7 @@ export function WhiteboardPage() {
         const api = apiRef.current;
         if (api) {
           lastSavedVersionRef.current = getSceneVersion(restored);
+          suppressEchoUntilRef.current = performance.now() + 400;
           api.updateScene({ elements: restored });
           if (restored.length > 0) {
             requestAnimationFrame(() => {
@@ -792,7 +742,6 @@ export function WhiteboardPage() {
             });
           }
         } else {
-          lastSavedVersionRef.current = getSceneVersion(restored);
           pendingRemoteRef.current = { boardId, elements: restored, scroll: true };
         }
         writeLocalBoard({
@@ -817,6 +766,10 @@ export function WhiteboardPage() {
     (elements: readonly OrderedExcalidrawElement[], appState: { gridSize?: number | null }) => {
       const version = getSceneVersion(elements);
       if (version === lastSavedVersionRef.current) return;
+      if (performance.now() < suppressEchoUntilRef.current) {
+        // Ignore stale pre-updateScene / hydration echo frames emitted by Excalidraw
+        return;
+      }
       lastSavedVersionRef.current = version;
       dirtyRef.current = true;
       setSaveState("saving");
@@ -915,14 +868,12 @@ export function WhiteboardPage() {
     writeStickyModel(nextModel);
   };
 
-  const handleTogglePin = (pinned: boolean) => {
-    setBarPinned(pinned);
-    writeBarPinned(pinned);
-    if (!pinned) {
-      setHistoryOpen(false);
-    } else {
-      requestAnimationFrame(() => promptInputRef.current?.focus());
-    }
+  const handleTogglePin = () => {
+    setBarPinned((prev) => {
+      const next = !prev;
+      writeBarPinned(next);
+      return next;
+    });
   };
 
   const handleStopAgent = () => {
@@ -956,7 +907,6 @@ export function WhiteboardPage() {
       setAgentRunning(true);
       setRunningModel(model);
       setAgentError(null);
-      setHistoryOpen(false);
 
       const historyPayload: AgentHistoryTurn[] = runHistoryRef.current
         .slice(-4)
@@ -1044,7 +994,6 @@ export function WhiteboardPage() {
   const handleClearHistory = () => {
     setRunHistory([]);
     setLastRun(null);
-    setHistoryOpen(false);
     writeBoardHistory(activeBoardId, []);
   };
 
@@ -1068,9 +1017,6 @@ export function WhiteboardPage() {
         : saveState === "local"
           ? "Saved locally"
           : "";
-
-  const showQuickChips = !agentRunning && !agentError && !lastRun && !prompt.trim();
-  const showTopStrip = agentRunning || Boolean(agentError) || Boolean(lastRun) || showQuickChips;
 
   return (
     <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background text-foreground">
@@ -1271,6 +1217,7 @@ export function WhiteboardPage() {
             if (pending && pending.boardId === activeBoardIdRef.current) {
               pendingRemoteRef.current = null;
               lastSavedVersionRef.current = getSceneVersion(pending.elements);
+              suppressEchoUntilRef.current = performance.now() + 400;
               api.updateScene({ elements: pending.elements });
               if (pending.scroll && pending.elements.length > 0) {
                 requestAnimationFrame(() => {
@@ -1291,228 +1238,28 @@ export function WhiteboardPage() {
           }}
         />
 
-        {barPinned ? (
-          <div
-            onKeyDown={(e) => e.stopPropagation()}
-            onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-4 left-1/2 z-30 w-[min(640px,calc(100%-2rem))] -translate-x-1/2 rounded-xl border border-border bg-card/95 shadow-lg backdrop-blur-md lg:w-[min(640px,calc(100%-296px))]"
-          >
-            {historyOpen ? (
-              <div className="border-b border-border/75 px-3 py-2">
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-[11.5px] font-semibold text-foreground">
-                    Recent prompts ({runHistory.length})
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {runHistory.length > 0 ? (
-                      <button
-                        type="button"
-                        onClick={handleClearHistory}
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-destructive"
-                      >
-                        <Trash2 className="size-3" />
-                        <span>Clear</span>
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      aria-label="Close history"
-                      onClick={() => setHistoryOpen(false)}
-                      className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </div>
-                </div>
-                {runHistory.length === 0 ? (
-                  <p className="py-1 text-[11.5px] text-muted-foreground">
-                    No prompts yet on this board.
-                  </p>
-                ) : (
-                  <div className="max-h-40 divide-y divide-border/60 overflow-y-auto">
-                    {[...runHistory].reverse().map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setPrompt(item.prompt);
-                          setHistoryOpen(false);
-                          requestAnimationFrame(() => promptInputRef.current?.focus());
-                        }}
-                        className="flex w-full flex-col gap-0.5 py-1.5 text-left transition-colors hover:bg-muted/50"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-medium text-foreground">
-                            {item.prompt}
-                          </span>
-                          <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">
-                            {item.model} · {fmtMs(item.durationMs)}
-                          </span>
-                        </div>
-                        <span className="truncate text-[11px] text-muted-foreground">
-                          {formatRunSummary(item)}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ) : null}
-
-            {showTopStrip ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5 text-[11.5px]">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                  {agentRunning ? (
-                    <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                      <Loader2 className="size-3.5 animate-spin text-[#d9480f]" />
-                      <span className="truncate">Drawing with {runningModel || selectedModel}…</span>
-                    </span>
-                  ) : agentError ? (
-                    <span className="truncate font-medium text-destructive">{agentError}</span>
-                  ) : lastRun ? (
-                    <>
-                      <span className="truncate text-muted-foreground">
-                        {formatRunSummary(lastRun)}
-                      </span>
-                      {lastRun.usedThreads.length > 0 ? (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {lastRun.usedThreads.slice(0, 3).map((thread) => (
-                            <span
-                              key={thread.id}
-                              title={thread.title}
-                              className="max-w-36 truncate rounded bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-foreground"
-                            >
-                              {thread.title}
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-                    </>
-                  ) : (
-                    QUICK_PROMPTS.map((chip) => (
-                      <button
-                        key={chip.label}
-                        type="button"
-                        onClick={() => void runAgentPrompt(chip.prompt)}
-                        className="rounded-md bg-muted/75 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
-                      >
-                        {chip.label}
-                      </button>
-                    ))
-                  )}
-                </div>
-
-                {agentError || lastRun ? (
-                  <button
-                    type="button"
-                    aria-label="Dismiss status"
-                    onClick={() => {
-                      setAgentError(null);
-                      setLastRun(null);
-                    }}
-                    className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  >
-                    <X className="size-3" />
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (agentRunning) {
-                  handleStopAgent();
-                } else {
-                  void runAgentPrompt(prompt);
-                }
-              }}
-              className="flex items-center gap-1.5 px-2.5 py-2"
-            >
-              <select
-                aria-label="Select whiteboard AI model"
-                value={selectedModel}
-                onChange={(e) => handleModelChange(e.target.value)}
-                disabled={agentRunning}
-                className="max-w-36 shrink-0 truncate rounded-md border border-border/80 bg-background/85 px-2 py-1 text-[11.5px] font-medium text-foreground focus:outline-none disabled:opacity-60"
-              >
-                {modelOptions.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-
-              <input
-                ref={promptInputRef}
-                type="text"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Draw anything or map a thread… e.g. make a parking lot"
-                disabled={agentRunning}
-                className="min-w-0 flex-1 bg-transparent px-1.5 py-1 text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60"
-              />
-
-              {runHistory.length > 0 ? (
-                <button
-                  type="button"
-                  title="Recent prompts"
-                  aria-label="Toggle prompt history"
-                  onClick={() => setHistoryOpen((v) => !v)}
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
-                    historyOpen
-                      ? "bg-muted text-foreground"
-                      : "text-muted-foreground hover:bg-muted/75 hover:text-foreground"
-                  }`}
-                >
-                  <History className="size-3.5" />
-                  <span className="tabular-nums">{runHistory.length}</span>
-                </button>
-              ) : null}
-
-              {agentRunning ? (
-                <button
-                  type="submit"
-                  aria-label="Stop drawing"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-destructive px-2.5 py-1 text-xs font-medium text-white transition-opacity hover:opacity-90"
-                >
-                  <Square className="size-3 fill-current" />
-                  <span>Stop</span>
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={!prompt.trim()}
-                  aria-label="Send prompt"
-                  className="inline-flex shrink-0 items-center justify-center rounded-md bg-[#d9480f] p-1.5 text-white transition-all hover:brightness-95 disabled:opacity-40"
-                >
-                  <ArrowUp className="size-3.5" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                title="Pinned — click to collapse"
-                aria-label="Collapse prompt bar"
-                onClick={() => handleTogglePin(false)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              >
-                <Lock className="size-3" />
-                <span className="hidden sm:inline">Pinned</span>
-              </button>
-            </form>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => handleTogglePin(true)}
-            onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-4 left-1/2 z-30 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-card/95 px-3.5 py-1.5 text-xs font-medium text-foreground shadow-lg backdrop-blur-md transition-colors hover:bg-muted"
-          >
-            <Sparkles className="size-3.5 text-[#d9480f]" />
-            <span>Draw with AI</span>
-          </button>
-        )}
+        <WhiteboardComposerBar
+          boardId={activeBoardId}
+          pinned={barPinned}
+          onTogglePinned={handleTogglePin}
+          prompt={prompt}
+          onPromptChange={setPrompt}
+          selectedModel={selectedModel}
+          modelOptions={modelOptions}
+          onModelChange={handleModelChange}
+          agentRunning={agentRunning}
+          runningModel={runningModel}
+          agentError={agentError}
+          lastRun={lastRun}
+          runHistory={runHistory}
+          onRunPrompt={(text) => void runAgentPrompt(text)}
+          onStopAgent={handleStopAgent}
+          onDismissStatus={() => {
+            setAgentError(null);
+            setLastRun(null);
+          }}
+          onClearHistory={handleClearHistory}
+        />
       </div>
     </SidebarInset>
   );
