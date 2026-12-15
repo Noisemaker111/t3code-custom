@@ -1,4 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeFs from "node:fs";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -4357,6 +4360,133 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           );
         }
       }),
+  );
+
+  it.effect.each([
+    {
+      name: "auto-routes to the router's pick with its effort mapped",
+      routerOutput: { provider: "antigravity", model: "gemini-4-neon", effort: "high" },
+      expected: {
+        instanceId: antigravityInstanceId,
+        model: "gemini-4-neon",
+        options: [{ id: "thought_level", value: "high" }],
+      },
+    },
+    {
+      name: "fails open to the inherited model when the router is unavailable",
+      routerOutput: null,
+      expected: { instanceId: codexInstanceId, model: "gpt-5.4" },
+    },
+  ] as const)("delegate_task with model auto $name", ({ routerOutput, expected }) =>
+    Effect.gen(function* () {
+      const commands: Array<OrchestrationV2ServerCommand> = [];
+      const task = makeSubagent({
+        id: taskId,
+        threadId: parentThreadId,
+        childThreadId,
+        providerInstanceId: expected.instanceId,
+        model: expected.model,
+        status: "running",
+      });
+      const providers: ReadonlyArray<ServerProvider> = [
+        providerSnapshot({
+          instanceId: codexInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+          model: "gpt-5.4",
+        }),
+        {
+          ...providerSnapshot({
+            instanceId: antigravityInstanceId,
+            driver: ProviderDriverKind.make("antigravity"),
+          }),
+          models: [
+            {
+              slug: "gemini-4-neon",
+              name: "Gemini 4 Neon",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "thought_level",
+                    role: "reasoning",
+                    label: "Thinking",
+                    type: "select",
+                    options: [
+                      { id: "medium", label: "Medium" },
+                      { id: "high", label: "High" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ];
+      const previous = {
+        path: process.env.T3_MODEL_ROUTER_PATH,
+        runtime: process.env.T3_MODEL_ROUTER_RUNTIME,
+        off: process.env.T3_AUTO_ROUTE_OFF,
+      };
+      const restoreEnv = () => {
+        for (const [key, value] of [
+          ["T3_MODEL_ROUTER_PATH", previous.path],
+          ["T3_MODEL_ROUTER_RUNTIME", previous.runtime],
+          ["T3_AUTO_ROUTE_OFF", previous.off],
+        ] as const) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      };
+      const routerDir = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "t3-auto-router-"));
+      const routerScript = NodePath.join(routerDir, "router.mjs");
+      NodeFs.writeFileSync(
+        routerScript,
+        routerOutput === null
+          ? "throw new Error('router unavailable');\n"
+          : `console.log(${JSON.stringify(JSON.stringify(routerOutput))});\n`,
+      );
+      process.env.T3_MODEL_ROUTER_PATH = routerScript;
+      process.env.T3_MODEL_ROUTER_RUNTIME = process.execPath;
+      delete process.env.T3_AUTO_ROUTE_OFF;
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* service.delegateTask(scope, {
+          task: "Review the change.",
+          target: yield* decodeTarget({ model: "auto" }),
+          mode: "async",
+          clientRequestId: `auto-route-${expected.model}`,
+        });
+        assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, expected);
+      }).pipe(
+        Effect.ensuring(Effect.sync(restoreEnv)),
+        Effect.provide(
+          layerOrchestratorMcp({
+            providers,
+            adapterInstanceIds: [codexInstanceId, antigravityInstanceId],
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                hasReceipt: () => Effect.succeed(false),
+                assertProviderInstanceEnabled: () => Effect.void,
+                getThreadRecords: (threadId) =>
+                  Effect.succeed(
+                    threadId === parentThreadId
+                      ? parentProjection(commands.length > 0 ? [task] : [])
+                      : childProjection,
+                  ),
+                dispatch: (command) =>
+                  Effect.sync(() => {
+                    commands.push(command);
+                    return {
+                      sequence: 1,
+                      storedEvents: [subagentUpdatedEvent(1, task)],
+                    };
+                  }),
+              }),
+          }),
+        ),
+      );
+    }),
   );
 
   it.effect("a task may pick the agent's own mode only from a full-access parent", () =>

@@ -57,6 +57,7 @@ import {
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  ProviderInstanceId,
   ProviderRequestKind,
   type RuntimeMode,
   type ScheduledTask,
@@ -122,6 +123,7 @@ import {
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
+import { resolveAutoModelRoute, shouldAutoRoute } from "./autoModelRouter.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -572,6 +574,20 @@ function providerConstraints(
     constraints.push("Provider is not authenticated.");
   }
   return constraints;
+}
+
+/** Target options arrive as an array or a record; routing merges them as an array. */
+function normalizeTargetOptions(
+  options: OrchestratorMcpTarget["options"],
+): ReadonlyArray<ProviderOptionSelection> {
+  if (options === undefined) return [];
+  return Array.isArray(options)
+    ? options
+    : Object.entries(options).map(([id, value]) =>
+        value !== null && typeof value === "object" && "id" in value && "value" in value
+          ? (value as ProviderOptionSelection)
+          : { id, value: value as ProviderOptionSelection["value"] },
+      );
 }
 
 /** Older persisted selections or providers without descriptors can still hold options a model does not declare. */
@@ -3310,11 +3326,51 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      const cwd = yield* parentWorkspaceCwd(parent);
+      // Automatic model routing: `target.model: "auto"`, or an omitted
+      // model+instance under `T3_AUTO_ROUTE=1`. Fail-open: a null route (or a
+      // retry replay) strips "auto" and inherits exactly as before.
+      let effectiveTarget = input.target;
+      if (shouldAutoRoute({ target: input.target, env: process.env })) {
+        const capable = yield* loadOrchestrationCapableInstanceIds();
+        const scoped = withWorkspaceModels(providers, cwd).filter(
+          (candidate) =>
+            providerConstraints(candidate, capable.has(candidate.instanceId)).length === 0 &&
+            (input.target?.providerInstanceId === undefined ||
+              candidate.instanceId === input.target.providerInstanceId) &&
+            (input.target?.driverKind === undefined ||
+              candidate.driver === input.target.driverKind),
+        );
+        const route = isRetryOfAcceptedDelegation
+          ? null
+          : yield* Effect.promise(() =>
+              resolveAutoModelRoute({
+                task: input.task,
+                cwd,
+                availableProviders: scoped,
+                env: process.env,
+              }),
+            );
+        if (route !== null) {
+          const requestedOptions = normalizeTargetOptions(input.target?.options);
+          const options = [...route.options, ...requestedOptions];
+          effectiveTarget = {
+            ...input.target,
+            providerInstanceId: ProviderInstanceId.make(route.instanceId),
+            model: route.model,
+            ...(options.length === 0 ? {} : { options }),
+          };
+        } else if (input.target?.model === "auto") {
+          const withoutAuto = { ...input.target };
+          delete withoutAuto.model;
+          effectiveTarget = withoutAuto;
+        }
+      }
       const target = yield* resolveTargetRechecking({
         parent,
-        target: input.target,
+        target: effectiveTarget,
         providers,
-        cwd: yield* parentWorkspaceCwd(parent),
+        cwd,
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
