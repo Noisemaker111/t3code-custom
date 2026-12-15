@@ -228,11 +228,13 @@ export function HubDateRangePill({ days }: { days: number }) {
 export function HubButton({
   variant = "outline",
   disabled,
+  title,
   onClick,
   children,
 }: {
   variant?: "outline" | "primary";
   disabled?: boolean;
+  title?: string;
   onClick?: () => void;
   children: ReactNode;
 }) {
@@ -244,6 +246,7 @@ export function HubButton({
     <button
       type="button"
       disabled={disabled}
+      title={title}
       onClick={onClick}
       className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors disabled:opacity-50 ${cls}`}
     >

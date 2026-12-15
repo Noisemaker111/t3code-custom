@@ -4278,7 +4278,7 @@ export default function ChatView(props: ChatViewProps) {
               data-chat-composer-overlay="true"
               className={
                 isDraftHeroState
-                  ? "pointer-events-none absolute inset-0 z-20 flex flex-col before:basis-[max(0px,calc(50%-5rem))] *:shrink-0 [@media(max-height:34rem)]:before:basis-[max(0px,calc(100%-12rem))]"
+                  ? "pointer-events-auto absolute inset-0 z-20 flex flex-col overflow-y-auto pt-12 pb-8 *:shrink-0"
                   : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
               }
             >
@@ -4288,7 +4288,7 @@ export default function ChatView(props: ChatViewProps) {
                   className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
                 >
                   {isDraftHeroState ? (
-                    <div className="absolute inset-x-0 bottom-full">
+                    <div className="w-full">
                       <div
                         // The dictation level pill floats in the same spot, so the headline steps up for it.
                         className="pb-4 group-has-data-[composer-shoulder-tab]/composer-stack:pb-0 group-has-data-[chat-composer-dictation-pill]/composer-stack:pb-14"
@@ -4596,24 +4596,28 @@ export default function ChatView(props: ChatViewProps) {
                           </div>
                         </div>
                       </ComposerSurface.Shell>
-                      {isDraftHeroState ? (
-                        // Out of flow, like the headline, so a notice never moves the centered composer.
-                        // Short windows keep the notice in flow so it can use the space above.
-                        <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
-                          {composerBannerItems.length > 0 ? (
-                            <ComposerBannerStack items={composerBannerItems} detached />
-                          ) : null}
-                          <DashboardPulseStrip projectId={activeProject?.id ?? null} />
+                      {isDraftHeroState && composerBannerItems.length > 0 ? (
+                        <div className="flex flex-col gap-1 pt-3">
+                          <ComposerBannerStack items={composerBannerItems} detached />
                         </div>
                       ) : null}
                     </div>
                     <div
                       aria-hidden
-                      className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                      className={
+                        isDraftHeroState
+                          ? "h-0"
+                          : "h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                      }
                     />
                   </div>
                 </div>
               </div>
+              {isDraftHeroState ? (
+                <div className="mx-auto mt-6 w-full max-w-[1160px] px-4 sm:px-6">
+                  <DashboardPulseStrip projectId={activeProject?.id ?? null} />
+                </div>
+              ) : null}
             </div>
 
             {canOperatePreview && activeThreadRef && activeEnvironmentServerBrowser ? (
