@@ -632,7 +632,9 @@ export const layerWithOptions = (
                   // Project tool settings are keyed by id, so they apply without the project.
                   tools: yield* withEnvironmentReferences(
                     threadId,
-                    resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+                    resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
+                      subagent: thread.lineage.relationshipToParent === "subagent",
+                    }),
                   ),
                 };
             }
@@ -643,7 +645,9 @@ export const layerWithOptions = (
               device: settings.enableDeviceSupport && effective.enableAgentDeviceAccess,
               tools: yield* withEnvironmentReferences(
                 threadId,
-                resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+                resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
+                  subagent: thread.lineage.relationshipToParent === "subagent",
+                }),
               ),
             };
           }).pipe(
@@ -657,19 +661,22 @@ export const layerWithOptions = (
                 // provider: every one still known to be off stays off.
                 const lastTools = (yield* mcpSessions.read(threadId))?.tools;
                 const lastKnown = lastTools?.disabledSkills ?? [];
+                const { threadOff, isChild } = yield* projectionStore.getThread(threadId).pipe(
+                  Effect.map((thread) => ({
+                    threadOff: Object.entries(thread.toolOverrides?.skills ?? {}).flatMap(
+                      ([name, on]) => (on ? [] : [name]),
+                    ),
+                    isChild: thread.lineage.relationshipToParent === "subagent",
+                  })),
+                  Effect.orElseSucceed(() => ({ threadOff: [] as string[], isChild: false })),
+                );
                 // The agent's own servers turned off don't depend on the project or thread.
                 const serversOff =
                   settingsRead === undefined
                     ? lastTools?.disabledAgentMcpServers
-                    : resolveAgentTools(settingsRead, null).disabledAgentMcpServers;
-                const threadOff = yield* projectionStore.getThread(threadId).pipe(
-                  Effect.map((thread) =>
-                    Object.entries(thread.toolOverrides?.skills ?? {}).flatMap(([name, on]) =>
-                      on ? [] : [name],
-                    ),
-                  ),
-                  Effect.orElseSucceed(() => []),
-                );
+                    : resolveAgentTools(settingsRead, null, undefined, {
+                        subagent: isChild,
+                      }).disabledAgentMcpServers;
                 return {
                   browser: false,
                   device: false,

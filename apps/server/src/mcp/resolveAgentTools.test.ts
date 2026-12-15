@@ -6,9 +6,13 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import { listAgentTools, resolveAgentTools } from "./resolveAgentTools.ts";
+import {
+  childOmittedMcpServers,
+  listAgentTools,
+  resolveAgentTools,
+} from "./resolveAgentTools.ts";
 
 const projectId = ProjectId.make("project-a");
 const claude = ProviderInstanceId.make("claudeAgent");
@@ -90,6 +94,92 @@ describe("listAgentTools", () => {
     expect(
       resolveAgentTools(settings, projectId, overrides).servers.map((server) => server.name),
     ).toEqual(["github", "tracker"]);
+  });
+});
+
+const childTrimSettings = {
+  ...DEFAULT_SERVER_SETTINGS,
+  mcpServers: {
+    canvas: {
+      enabled: true,
+      transport: { type: "stdio", command: "canvas-mcp", args: [], env: [] },
+    },
+    "thread-control": {
+      enabled: true,
+      transport: { type: "http", url: "https://tc.example.com/mcp", headers: [] },
+    },
+    browse: {
+      enabled: true,
+      transport: { type: "stdio", command: "browse-mcp", args: [], env: [] },
+    },
+    windows: {
+      enabled: true,
+      transport: { type: "stdio", command: "windows-mcp", args: [], env: [] },
+    },
+    "t3-code": {
+      enabled: true,
+      transport: { type: "http", url: "https://t3.example.com/mcp", headers: [] },
+    },
+  },
+} satisfies ServerSettings;
+
+describe("child MCP trim", () => {
+  it("defaults to canvas and thread-control, honors the off switch and the override list", () => {
+    expect([...childOmittedMcpServers({})].toSorted()).toEqual(["canvas", "thread-control"]);
+    expect([...childOmittedMcpServers({ T3_CHILD_MCP_TRIM_OFF: "1" })]).toEqual([]);
+    expect([...childOmittedMcpServers({ T3_CHILD_OMITTED_MCP_SERVERS: "docs, tracker" })]).toEqual(
+      ["docs", "tracker"],
+    );
+    expect([...childOmittedMcpServers({ T3_CHILD_OMITTED_MCP_SERVERS: "" })]).toEqual([]);
+    expect([...childOmittedMcpServers({ T3_CHILD_OMITTED_MCP_SERVERS: "canvas, canvas" })]).toEqual(
+      ["canvas"],
+    );
+  });
+
+  it("main threads keep every server; delegated children lose canvas and thread-control", () => {
+    const savedOff = process.env.T3_CHILD_MCP_TRIM_OFF;
+    const savedList = process.env.T3_CHILD_OMITTED_MCP_SERVERS;
+    delete process.env.T3_CHILD_MCP_TRIM_OFF;
+    delete process.env.T3_CHILD_OMITTED_MCP_SERVERS;
+    try {
+      const main = resolveAgentTools(childTrimSettings, null);
+      expect(main.servers.map((server) => server.name)).toEqual([
+        "browse",
+        "canvas",
+        "t3-code",
+        "thread-control",
+        "windows",
+      ]);
+      expect(main.disabledAgentMcpServers).toBeUndefined();
+
+      const child = resolveAgentTools(childTrimSettings, null, undefined, { subagent: true });
+      expect(child.servers.map((server) => server.name)).toEqual(["browse", "t3-code", "windows"]);
+      // The agent's own copies are switched off too where the provider honors it.
+      expect(child.disabledAgentMcpServers).toEqual(["canvas", "thread-control"]);
+      expect(child.fingerprint).not.toEqual(main.fingerprint);
+    } finally {
+      if (savedOff === undefined) delete process.env.T3_CHILD_MCP_TRIM_OFF;
+      else process.env.T3_CHILD_MCP_TRIM_OFF = savedOff;
+      if (savedList === undefined) delete process.env.T3_CHILD_OMITTED_MCP_SERVERS;
+      else process.env.T3_CHILD_OMITTED_MCP_SERVERS = savedList;
+    }
+  });
+
+  it("T3_CHILD_MCP_TRIM_OFF=1 keeps every server on children", () => {
+    vi.stubEnv("T3_CHILD_MCP_TRIM_OFF", "1");
+    try {
+      const child = resolveAgentTools(childTrimSettings, null, undefined, { subagent: true });
+      expect(child.servers.map((server) => server.name)).toEqual([
+        "browse",
+        "canvas",
+        "t3-code",
+        "thread-control",
+        "windows",
+      ]);
+      expect(child.disabledAgentMcpServers).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

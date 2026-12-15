@@ -20,28 +20,61 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 
 /**
+ * User MCP servers a delegated child never needs: measured at zero child calls
+ * over 14 days while costing ~4.5k schema tokens on every child turn. Main
+ * threads keep them. `T3_CHILD_MCP_TRIM_OFF=1` restores them everywhere;
+ * `T3_CHILD_OMITTED_MCP_SERVERS` (comma-separated, empty for none) replaces
+ * this default list. Matching is exact.
+ */
+export const DEFAULT_CHILD_OMITTED_MCP_SERVERS: ReadonlyArray<string> = [
+  "canvas",
+  "thread-control",
+];
+
+export function childOmittedMcpServers(
+  env: NodeJS.ProcessEnv = process.env,
+): ReadonlySet<string> {
+  if (env.T3_CHILD_MCP_TRIM_OFF === "1") return new Set();
+  const override = env.T3_CHILD_OMITTED_MCP_SERVERS;
+  if (override === undefined) return new Set(DEFAULT_CHILD_OMITTED_MCP_SERVERS);
+  return new Set(
+    override
+      .split(",")
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0),
+  );
+}
+
+/**
  * A thread's tools from secret-materialized settings: project overrides, then
  * the thread's own, disabled servers dropped. The fingerprint covers the full
  * config (a rotated secret counts) and is only compared, never sent.
+ * A subagent child additionally drops the child-omitted servers above from its
+ * list and from its agent's own config (where the provider honors the off-list:
+ * Claude's denied servers, Codex's `enabled=false`).
  */
 export function resolveAgentTools(
   settings: ServerSettings,
   projectId: ProjectId | null,
   threadOverrides?: ThreadToolOverrides,
+  options?: { readonly subagent?: boolean },
 ): McpProviderSessionTools {
   const effective = applyThreadToolOverrides(
     resolveProjectSettings(settings, projectId).settings,
     threadOverrides,
   );
+  const childOmitted =
+    options?.subagent === true ? childOmittedMcpServers() : new Set<string>();
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([, server]) => server.enabled)
+    .filter(([name]) => !childOmitted.has(name))
     .map(([name, server]) => ({ name, transport: server.transport }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
   // A server T3 itself gives the agent has its own switch; the list only reaches the agent's own.
   const agentServersOff = settings.disabledAgentMcpServers.filter(
     (name) => !isT3McpServer(settings, name),
   );
-  return agentTools(servers, effective.disabledSkills, agentServersOff);
+  return agentTools(servers, effective.disabledSkills, [...agentServersOff, ...childOmitted]);
 }
 
 export function agentTools(
