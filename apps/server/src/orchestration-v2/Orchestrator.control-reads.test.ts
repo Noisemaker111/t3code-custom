@@ -1715,6 +1715,355 @@ it.effect.each([
     }),
 );
 
+const wakeOffersOf = (
+  offers: ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>,
+) => [
+  ...new Map(
+    offers
+      .filter((request) => request.delegatedCompletion !== undefined)
+      .map((request) => [request.delegatedCompletion!.messageId, request]),
+  ).values(),
+];
+
+const settleWaveOffers = Effect.gen(function* () {
+  for (let index = 0; index < 50; index++) {
+    yield* Effect.yieldNow;
+  }
+});
+
+const awaitWaveWake = (
+  offers: ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>,
+) =>
+  Effect.gen(function* () {
+    for (let index = 0; index < 200; index++) {
+      if (wakeOffersOf(offers).length > 0) return true;
+      yield* Effect.yieldNow;
+    }
+    return wakeOffersOf(offers).length > 0;
+  });
+
+// Polls while advancing the test clock in steps, so clock-sleeping reactions
+// queued ahead of the flush timer get to run and the timer deadline passes.
+const awaitWaveWakeWithClock = (
+  offers: ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>,
+) =>
+  Effect.gen(function* () {
+    for (let index = 0; index < 40; index++) {
+      if (wakeOffersOf(offers).length > 0) return true;
+      yield* TestClock.adjust("1 minute");
+      for (let tick = 0; tick < 20; tick++) {
+        yield* Effect.yieldNow;
+      }
+    }
+    return wakeOffersOf(offers).length > 0;
+  });
+
+function withWaveFlushMs<A, E, R>(
+  value: string | undefined,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  return Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const previous = process.env.T3_WAVE_FLUSH_MS;
+      if (value === undefined) {
+        delete process.env.T3_WAVE_FLUSH_MS;
+      } else {
+        process.env.T3_WAVE_FLUSH_MS = value;
+      }
+      return previous;
+    }),
+    () => effect,
+    (previous) =>
+      Effect.sync(() => {
+        if (previous === undefined) {
+          delete process.env.T3_WAVE_FLUSH_MS;
+        } else {
+          process.env.T3_WAVE_FLUSH_MS = previous;
+        }
+      }),
+  );
+}
+
+const setupWaveLive = Effect.fn("test.setupWaveLive")(function* (input: {
+  readonly name: string;
+  readonly suffixes: ReadonlyArray<string>;
+}) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const parentThreadId = ThreadId.make(`thread:${input.name}-parent`);
+  const now = yield* DateTime.now;
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`create-${input.name}-parent`),
+    threadId: parentThreadId,
+    projectId: ProjectId.make(`project:${input.name}`),
+    title: "Parent",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make(`start-${input.name}-parent`),
+    threadId: parentThreadId,
+    messageId: MessageId.make(`message:${input.name}-parent`),
+    text: "Delegate tasks",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+  for (const suffix of input.suffixes) {
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make(`delegate-${input.name}-${suffix}`),
+      parentThreadId,
+      parentRunId: parentRun.id,
+      parentNodeId: parentRun.rootNodeId!,
+      task: `Task ${suffix}`,
+      completionWake: "settled_only",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+  }
+  const tasks = (yield* projections.getThreadRecords(parentThreadId, ["subagents"])).subagents;
+  yield* projections.apply({
+    id: EventId.make(`event:${input.name}-parent-completed`),
+    type: "run.updated",
+    threadId: parentThreadId,
+    runId: parentRun.id,
+    occurredAt: now,
+    payload: { ...parentRun, status: "completed", completedAt: now },
+  });
+  const completeChild = (task: OrchestrationV2Subagent) =>
+    Effect.gen(function* () {
+      const completedAt = yield* DateTime.now;
+      const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"]))
+        .runs[0]!;
+      yield* eventSink.write({
+        commandId: CommandId.make(`command:runtime-reconcile:${input.name}:${task.id}`),
+        events: [
+          {
+            id: EventId.make(`event:${input.name}:${task.id}:completed`),
+            type: "run.updated",
+            threadId: task.childThreadId!,
+            runId: childRun.id,
+            occurredAt: completedAt,
+            payload: { ...childRun, status: "completed", completedAt },
+          },
+        ],
+      });
+      yield* orchestrator.recoverDelegatedTasks;
+    });
+  const delivery = () =>
+    Effect.map(
+      projections.getThreadRecords(parentThreadId, ["runs"]),
+      ({ runs }) => runs[0]?.delegatedCompletion?.delivery ?? null,
+    );
+  // Consume the held delivery the way ProviderContinuationService does, then read
+  // the wake message text the parent run was dispatched with.
+  const dispatchDeliveryWake = () =>
+    Effect.gen(function* () {
+      const current = yield* delivery();
+      if (current === null) return "";
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`dispatch-wake-${input.name}`),
+        threadId: parentThreadId,
+        messageId: current.messageId,
+        text: "Delegated tasks reached terminal states.",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+        delegatedCompletion: {
+          parentRunId: parentRun.id,
+          generation: current.generation,
+          taskIds: current.taskIds,
+        },
+      });
+      const { messages } = yield* projections.getThreadRecords(parentThreadId, ["messages"], {
+        messageIds: [current.messageId],
+      });
+      return messages[0]?.text ?? "";
+    });
+  return {
+    orchestrator,
+    parentThreadId,
+    parentRun,
+    tasks,
+    completeChild,
+    delivery,
+    dispatchDeliveryWake,
+  };
+});
+
+const waveFlushLayer = (
+  name: string,
+  offers: Array<ProviderContinuationRequests.ProviderContinuationRequest>,
+) =>
+  ProviderReplayHarness.layerWithRegistry(
+    { name },
+    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    {
+      databaseLayer: layerDatabase,
+      runEffectWorker: false,
+      continuationRequests: Layer.succeed(
+        ProviderContinuationRequests.ProviderContinuationRequests,
+        {
+          offer: (request) =>
+            Effect.sync(() => {
+              offers.push(request);
+            }),
+          take: Effect.never,
+        },
+      ),
+    },
+  );
+
+it.effect("flushes a held wave delivery after the quiet window and names the still-running sibling", () =>
+  Effect.gen(function* () {
+    const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+    const layerWave = waveFlushLayer("wave-flush-hung", offers);
+    yield* withWaveFlushMs(
+      undefined,
+      Effect.gen(function* () {
+        const { tasks, completeChild, delivery, dispatchDeliveryWake } = yield* setupWaveLive({
+          name: "wave-flush-hung",
+          suffixes: ["a", "b"],
+        });
+        const [first, second] = tasks as [OrchestrationV2Subagent, OrchestrationV2Subagent];
+        yield* completeChild(first);
+        assert.equal(wakeOffersOf(offers).length, 0, "the first success waits for its sibling");
+        const generation = (yield* delivery())?.generation;
+        yield* TestClock.adjust("10 minutes");
+        assert.isTrue(
+          yield* awaitWaveWake(offers),
+          "the hung sibling flushes after the quiet window",
+        );
+        assert.equal(wakeOffersOf(offers).length, 1, "exactly one wake per generation");
+        assert.equal(wakeOffersOf(offers)[0]?.delegatedCompletion?.generation, generation);
+        const text = yield* dispatchDeliveryWake();
+        assert.include(text, `[still running: ${second.id}`);
+      }).pipe(Effect.provide(layerWave)),
+    );
+  }),
+);
+
+it.effect("resets the wave quiet clock when a sibling settles inside the window", () =>
+  Effect.gen(function* () {
+    const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+    const layerWave = waveFlushLayer("wave-flush-reset", offers);
+    yield* withWaveFlushMs(
+      undefined,
+      Effect.gen(function* () {
+        const { tasks, completeChild, dispatchDeliveryWake } = yield* setupWaveLive({
+          name: "wave-flush-reset",
+          suffixes: ["a", "b", "c"],
+        });
+        const [first, second, third] = tasks as [
+          OrchestrationV2Subagent,
+          OrchestrationV2Subagent,
+          OrchestrationV2Subagent,
+        ];
+        yield* completeChild(first);
+        yield* TestClock.adjust("9 minutes");
+        yield* completeChild(second);
+        assert.equal(wakeOffersOf(offers).length, 0, "still waiting on the third sibling");
+        yield* TestClock.adjust("1 minute");
+        yield* settleWaveOffers;
+        assert.equal(
+          wakeOffersOf(offers).length,
+          0,
+          "the sibling settling at 9 minutes resets the quiet clock past the first timer",
+        );
+        yield* TestClock.adjust("9 minutes");
+        assert.isTrue(
+          yield* awaitWaveWakeWithClock(offers),
+          "flushes once the reset window expires",
+        );
+        assert.equal(wakeOffersOf(offers).length, 1);
+        assert.include(yield* dispatchDeliveryWake(), `[still running: ${third.id}`);
+      }).pipe(Effect.provide(layerWave)),
+    );
+  }),
+);
+
+it.effect("T3_WAVE_FLUSH_MS=0 keeps holding a wave delivery past the quiet window", () =>
+  Effect.gen(function* () {
+    const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+    const layerWave = waveFlushLayer("wave-flush-off", offers);
+    yield* withWaveFlushMs(
+      "0",
+      Effect.gen(function* () {
+        const { tasks, completeChild, delivery } = yield* setupWaveLive({
+          name: "wave-flush-off",
+          suffixes: ["a", "b"],
+        });
+        const [first, second] = tasks as [OrchestrationV2Subagent, OrchestrationV2Subagent];
+        yield* completeChild(first);
+        yield* TestClock.adjust("30 minutes");
+        yield* settleWaveOffers;
+        assert.equal(wakeOffersOf(offers).length, 0, "disabled flush never wakes");
+        assert.deepEqual((yield* delivery())?.taskIds, [first.id]);
+        yield* completeChild(second);
+        assert.equal(wakeOffersOf(offers).length, 1, "the settled wave still wakes once");
+      }).pipe(Effect.provide(layerWave)),
+    );
+  }),
+);
+
+it.effect("flushes a held wave delivery immediately when its quiet age already passed (restart-safe)", () =>
+  Effect.gen(function* () {
+    const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+    const layerWave = waveFlushLayer("wave-flush-restart", offers);
+    yield* withWaveFlushMs(
+      undefined,
+      Effect.gen(function* () {
+        const { orchestrator, parentThreadId, tasks, completeChild, delivery, dispatchDeliveryWake } =
+          yield* setupWaveLive({ name: "wave-flush-restart", suffixes: ["a", "b"] });
+        const [first, second] = tasks as [OrchestrationV2Subagent, OrchestrationV2Subagent];
+        yield* completeChild(first);
+        assert.equal(wakeOffersOf(offers).length, 0);
+        const generation = (yield* delivery())?.generation;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const past = DateTime.subtract(yield* DateTime.now, { minutes: 11 });
+        const current = (yield* projections.getThreadRecords(parentThreadId, ["subagents"]))
+          .subagents;
+        for (const task of current) {
+          yield* projections.apply({
+            id: EventId.make(`event:wave-flush-restart-age:${task.id}`),
+            type: "subagent.updated",
+            threadId: parentThreadId,
+            occurredAt: past,
+            payload: {
+              ...task,
+              ...(task.id === first.id ? { completedAt: past } : {}),
+              updatedAt: past,
+            },
+          });
+        }
+        // Recovery re-offers the held delivery; the age check flushes at once
+        // instead of waiting a fresh quiet window.
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.isTrue(yield* awaitWaveWake(offers), "aged delivery flushes on recovery");
+        assert.equal(wakeOffersOf(offers).length, 1);
+        assert.equal(wakeOffersOf(offers)[0]?.delegatedCompletion?.generation, generation);
+        assert.include(yield* dispatchDeliveryWake(), `[still running: ${second.id}`);
+      }).pipe(Effect.provide(layerWave)),
+    );
+  }),
+);
+
 it.effect.each([false])("drops a stale question wake (missed terminal event: %s)", (missedEvent) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

@@ -1104,12 +1104,45 @@ function legacyPullRequestLink(
 
 const DELEGATED_RESULT_INLINE_BYTES = 16_000;
 
+/**
+ * Quiet window after which a held wave (`settled_only`) delivery flushes anyway, so a hung
+ * sibling cannot hold completed results hostage. `T3_WAVE_FLUSH_MS` overrides; `0`, negative
+ * or unparseable disables the flush entirely (the plain wave-barrier behavior).
+ */
+function waveFlushMs(): number {
+  const raw = process.env.T3_WAVE_FLUSH_MS;
+  if (raw === undefined) return 600_000;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+/** Live `settled_only` siblings of a delivery that are not part of it yet. */
+function liveSettledOnlySiblings(
+  subagents: ReadonlyArray<OrchestrationV2Subagent>,
+  parentRunId: string,
+  deliveryTaskIds: ReadonlyArray<string>,
+): Array<OrchestrationV2Subagent> {
+  return subagents.filter(
+    (task) =>
+      task.origin === "app_owned" &&
+      task.runId === parentRunId &&
+      !deliveryTaskIds.includes(task.id) &&
+      (task.completionWake ?? "settled_only") === "settled_only" &&
+      !isTerminalDelegatedTaskStatus(task.status) &&
+      task.completionDelivery?.state !== "disposed" &&
+      task.completionDelivery?.state !== "acknowledged",
+  );
+}
+
 function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
+  stillRunning?: ReadonlyArray<
+    Pick<OrchestrationV2Subagent, "id" | "title" | "startedAt">
+  >,
 ): string {
   let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
-  return taskIds
+  const detail = taskIds
     .map((taskId) => {
       const task = tasks.find((candidate) => candidate.id === taskId);
       // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
@@ -1126,6 +1159,13 @@ function delegatedCompletionWakeDetail(
       return `${label}. Use task_status with taskId ${taskId} to read the result.`;
     })
     .join("\n\n");
+  if (stillRunning === undefined || stillRunning.length === 0) return detail;
+  const notes = stillRunning.map((task) => {
+    const title = task.title == null ? "" : ` (${task.title})`;
+    const since = task.startedAt == null ? "" : `, since ${DateTime.formatIso(task.startedAt)}`;
+    return `[still running: ${task.id}${title}${since}]`;
+  });
+  return `${detail}\n\n${notes.join("\n")}`;
 }
 
 // Startup recovery settles whatever is still missed after this window.
@@ -2395,9 +2435,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return { thread, parentRun, runs, messages, subagents };
     });
 
+  // Returns the remaining quiet-window milliseconds when a wave delivery stays held
+  // (`>= 0`, for the flush timer to retry after), or -1 when nothing is left to flush.
   const offerDelegatedCompletionDelivery =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-    Effect.fnUntraced(function* (threadId: ThreadId, parentRunId: RunId) {
+    Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      parentRunId: RunId,
+      options?: { readonly waveFlush?: boolean },
+    ) {
       const controls = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
         runIds: [parentRunId],
       });
@@ -2412,17 +2458,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         controls.thread.archivedAt !== null ||
         controls.thread.deletedAt !== null
       )
-        return;
+        return -1;
       // Wave barrier: a delivery of only successful settled_only completions waits
       // until every settled_only sibling of the spawning run settles, then wakes
       // once for the merged delivery. Any failure (or an `always` task) in the
-      // delivery, or no live sibling left, wakes immediately as before.
+      // delivery, or no live sibling left, wakes immediately as before. A quiet
+      // window (`T3_WAVE_FLUSH_MS`) flushes a held delivery anyway so a hung sibling
+      // cannot hold completed results hostage; the age check also applies on the
+      // first offer after a restart, with no persisted timer state.
       const { subagents } = yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
         subagentRunIds: [parentRunId],
       });
       const deliveryTasks = delivery.taskIds.map((taskId) =>
         subagents.find((task) => task.id === taskId),
       );
+      const liveSiblings = liveSettledOnlySiblings(subagents, parentRunId, delivery.taskIds);
+      let waveFlushStillRunning: ReadonlyArray<OrchestrationV2Subagent> = [];
       if (
         deliveryTasks.length > 0 &&
         deliveryTasks.every(
@@ -2431,25 +2482,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (task.completionWake ?? "settled_only") === "settled_only" &&
             task.status === "completed",
         ) &&
-        subagents.some(
-          (task) =>
-            task.origin === "app_owned" &&
-            task.runId === parentRunId &&
-            !delivery.taskIds.includes(task.id) &&
-            (task.completionWake ?? "settled_only") === "settled_only" &&
-            !isTerminalDelegatedTaskStatus(task.status) &&
-            task.completionDelivery?.state !== "disposed" &&
-            task.completionDelivery?.state !== "acknowledged",
-        )
+        liveSiblings.length > 0
       ) {
-        return;
+        const flushMs = waveFlushMs();
+        if (flushMs <= 0) return -1;
+        const now = yield* DateTime.now;
+        const lastChangeMs = Math.max(
+          ...deliveryTasks.map((task) =>
+            DateTime.toEpochMillis(task?.completedAt ?? task?.updatedAt ?? now),
+          ),
+          ...liveSiblings.map((task) => DateTime.toEpochMillis(task.updatedAt)),
+        );
+        const elapsedMs = DateTime.toEpochMillis(now) - lastChangeMs;
+        if (elapsedMs < flushMs) {
+          const retryAfterMs = Math.max(1, flushMs - elapsedMs);
+          // The flush timer itself owns the retry loop, so it must not stack a
+          // second timer for the same generation.
+          if (options?.waveFlush !== true) {
+            yield* scheduleWaveFlush(threadId, parentRunId, delivery.generation, retryAfterMs);
+          }
+          return retryAfterMs;
+        }
+        waveFlushStillRunning = liveSiblings;
       }
       const messages = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
         messageIds: [delivery.messageId],
       });
       const message = messages.messages[0];
       if (message !== undefined) {
-        if (message.delegatedCompletion === undefined || message.runId === null) return;
+        if (message.delegatedCompletion === undefined || message.runId === null) return -1;
         const runs = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
           runIds: [message.runId],
         });
@@ -2458,7 +2519,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerTurnAttemptIds: run?.activeAttemptId == null ? [] : [run.activeAttemptId],
         });
         if (!isUndeliveredMailboxSteer({ ...messages, ...runs, ...turns }, delivery.messageId))
-          return;
+          return -1;
       }
       const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"], {
         providerThreadIds: parentRun.providerThreadId === null ? [] : [parentRun.providerThreadId],
@@ -2470,7 +2531,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (candidate) => candidate.id === parentRun.providerThreadId,
             );
       if (providerThread === undefined) {
-        return;
+        return -1;
+      }
+      if (waveFlushStillRunning.length > 0 && message !== undefined) {
+        // Name the siblings this flush is bypassing on the held wake message itself
+        // (same message and generation), before the wake is offered.
+        const now = yield* DateTime.now;
+        const updatedMessage = {
+          ...message,
+          text: delegatedCompletionWakeDetail(
+            delivery.taskIds,
+            subagents,
+            waveFlushStillRunning,
+          ),
+          delegatedCompletion: {
+            parentRunId,
+            generation: delivery.generation,
+            taskIds: delivery.taskIds,
+          },
+          updatedAt: now,
+        };
+        yield* writeSystemEvents(
+          delegatedCompletionPlanEvents(
+            threadId,
+            { parentRun: undefined, message: updatedMessage },
+            parentRun.providerInstanceId,
+            now,
+          ),
+        );
       }
       yield* continuationRequests.offer({
         threadId,
@@ -2484,6 +2572,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId: delivery.messageId,
         },
       });
+      return -1;
     });
 
   const offerDelegatedCompletionDeliveries =
@@ -8885,7 +8974,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? ""
         : delegatedCompletion === undefined
           ? command.text
-          : delegatedCompletionWakeDetail(delegatedCompletion.taskIds, projection.subagents);
+          : delegatedCompletionWakeDetail(
+              delegatedCompletion.taskIds,
+              projection.subagents,
+              liveSettledOnlySiblings(
+                projection.subagents,
+                delegatedCompletion.parentRunId,
+                delegatedCompletion.taskIds,
+              ),
+            );
     const sourcePlanProjection =
       command.sourcePlanRef === undefined
         ? null
@@ -19388,6 +19485,51 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // A failed capture writes no run update, so react again once it gives up; a successful one
   // repeats the update itself.
   const failedCaptureWaits = yield* FiberMap.make<RunId>();
+
+  // One quiet-flush timer per held wave delivery. The timer owns its retry loop: it
+  // re-offers under the same locks the other offer callers take, and re-offers again
+  // after the remaining quiet window while sibling activity keeps resetting it.
+  const waveFlushWaits = yield* FiberMap.make<string>();
+  const waitForWaveFlush = (
+    threadId: ThreadId,
+    parentRunId: RunId,
+    initialDelayMs: number,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      let delayMs = initialDelayMs;
+      while (true) {
+        yield* Effect.sleep(Duration.millis(delayMs));
+        // `threadReactions.run` forks into a void runner and discards the result, so
+        // the timer re-offers under the thread dispatch lock directly (the same lock
+        // recovery re-offers under) and reads the retry delay from the offer itself.
+        const retryAfterMs = yield* threadDispatch.withLock(
+          threadId,
+          offerDelegatedCompletionDelivery(threadId, parentRunId, { waveFlush: true }),
+        );
+        if (retryAfterMs < 0) return;
+        delayMs = retryAfterMs;
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to flush a quiet wave delivery", {
+          threadId,
+          parentRunId,
+          cause,
+        }),
+      ),
+    );
+  const scheduleWaveFlush = (
+    threadId: ThreadId,
+    parentRunId: RunId,
+    generation: number,
+    delayMs: number,
+  ): Effect.Effect<void> =>
+    waitForWaveFlush(threadId, parentRunId, delayMs).pipe(
+      FiberMap.run(waveFlushWaits, `${threadId}:${parentRunId}:${generation}`, {
+        onlyIfMissing: true,
+      }),
+      Effect.asVoid,
+    );
   const reactAfterFailedCapture = (stored: OrchestrationV2StoredEvent): Effect.Effect<void> => {
     if (stored.event.type !== "run.updated") return Effect.void;
     const { threadId, payload: run } = stored.event;
