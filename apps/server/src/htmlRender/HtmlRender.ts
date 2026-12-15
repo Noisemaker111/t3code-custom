@@ -32,7 +32,7 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { openMediaFile } from "../assets/MediaFile.ts";
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
-import { createAttachmentId } from "../attachmentStore.ts";
+import { createAttachmentId, createPendingAttachmentId } from "../attachmentStore.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
@@ -203,6 +203,8 @@ export type HtmlRenderSource = { readonly html: string } | { readonly path: stri
 
 export interface HtmlPreview {
   readonly png: string;
+  /** Where the PNG was saved, when the caller asked for the artifact instead of the inline bytes. */
+  readonly screenshotPath?: string;
   readonly width: number;
   readonly contentHeight: number;
   readonly capturedHeight: number;
@@ -237,12 +239,15 @@ export class HtmlRender extends Context.Service<
         readonly threadId?: ThreadId | undefined;
         readonly width?: number | undefined;
         readonly appearance?: ThemeAppearance | undefined;
+        /** Save the PNG under the attachments dir and report `screenshotPath`. */
+        readonly persistScreenshot?: boolean | undefined;
         readonly localImages: boolean;
       },
     ) => Effect.Effect<
       HtmlPreview,
       | HtmlRenderFileError
       | HtmlRenderFileTooLargeError
+      | HtmlRenderStoreError
       | Exclude<HtmlRenderPrepareError, HtmlRenderImagesNotFoundError>
       | PreviewBrowser.PreviewBrowserInstallError
       | PreviewBrowser.PreviewBrowserInstallingError
@@ -500,6 +505,35 @@ const MEASURE_FRAGMENT = htmlRenderThemeFragment(
   htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark", HTML_RENDER_MEASURE_FONTS),
 );
 
+/** Saves a preview PNG (base64) as a thread attachment and returns its absolute path. */
+export const persistPreviewScreenshot = Effect.fn("HtmlRender.persistPreviewScreenshot")(
+  function* (input: {
+    readonly fileSystem: FileSystem.FileSystem;
+    readonly attachmentsDir: string;
+    readonly threadId?: ThreadId | undefined;
+    readonly png: string;
+  }) {
+    const attachmentId =
+      input.threadId === undefined
+        ? createPendingAttachmentId("png")
+        : createAttachmentId(input.threadId, "png");
+    const filePath =
+      attachmentId === null
+        ? null
+        : resolveAttachmentRelativePath({
+            attachmentsDir: input.attachmentsDir,
+            relativePath: `${attachmentId}.png`,
+          });
+    if (attachmentId === null || filePath === null) {
+      return yield* new HtmlRenderStoreError({ cause: new Error("Invalid thread id.") });
+    }
+    yield* input.fileSystem
+      .writeFile(filePath, Buffer.from(input.png, "base64"))
+      .pipe(Effect.mapError((cause) => new HtmlRenderStoreError({ cause })));
+    return filePath;
+  },
+);
+
 const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -703,6 +737,7 @@ const make = Effect.gen(function* () {
       readonly threadId?: ThreadId | undefined;
       readonly width?: number | undefined;
       readonly appearance?: ThemeAppearance | undefined;
+      readonly persistScreenshot?: boolean | undefined;
       readonly localImages: boolean;
     },
   ) {
@@ -746,8 +781,18 @@ const make = Effect.gen(function* () {
         appearance,
       }).pipe(Effect.provideContext(services)),
     );
+    const screenshotPath =
+      input.persistScreenshot === true
+        ? yield* persistPreviewScreenshot({
+            fileSystem,
+            attachmentsDir: config.attachmentsDir,
+            threadId: input.threadId,
+            png: screenshot.png,
+          })
+        : undefined;
     return {
       ...screenshot,
+      ...(screenshotPath === undefined ? {} : { screenshotPath }),
       width,
       ...(inlined.missing.length === 0 ? {} : { missingImages: inlined.missing }),
     } satisfies HtmlPreview;

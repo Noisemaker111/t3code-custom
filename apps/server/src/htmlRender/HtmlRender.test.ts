@@ -457,6 +457,31 @@ describe("HtmlRender", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("persists a preview PNG under the attachments dir for its thread", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const config = yield* ServerConfig.ServerConfig;
+      const threadId = ThreadId.make("thread-preview-png");
+      const png = Buffer.from(PNG_BYTES).toString("base64");
+
+      const screenshotPath = yield* HtmlRender.persistPreviewScreenshot({
+        fileSystem,
+        attachmentsDir: config.attachmentsDir,
+        threadId,
+        png,
+      });
+
+      expect(screenshotPath.endsWith(".png")).toBe(true);
+      expect(Array.from(yield* fileSystem.readFile(screenshotPath))).toEqual(Array.from(PNG_BYTES));
+      expect(
+        resolveAttachmentPathById({
+          attachmentsDir: config.attachmentsDir,
+          attachmentId: screenshotPath.slice(config.attachmentsDir.length + 1, -4),
+        }),
+      ).toBe(screenshotPath);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("keeps every local file but the page itself out of the browser", (ctx) =>
     Effect.gen(function* () {
       const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];

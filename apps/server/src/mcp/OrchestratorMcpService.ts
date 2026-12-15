@@ -145,6 +145,7 @@ import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import {
   interactionModeRank,
   refuseAgentModePick,
+  resolveCompletionWake,
   resolveInteractionMode,
   resolveRuntimeMode,
   runtimeModeRank,
@@ -3419,10 +3420,11 @@ const make = Effect.gen(function* () {
               runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
-              // Async delegations wake the parent on every child terminal; wait
-              // delegations deliver through the blocking tool call until `awaitTask`
-              // gives up the wait (timeout, cancelled call) and upgrades the wake.
-              completionWake: input.mode === "wait" ? "settled_only" : "always",
+              // Async delegations wake the parent on every child terminal, unless
+              // the caller asked for one wake per wave; wait delegations deliver
+              // through the blocking tool call until `awaitTask` gives up the wait
+              // (timeout, cancelled call) and upgrades the wake.
+              completionWake: resolveCompletionWake(input),
             })
             .pipe(
               Effect.mapError((error) =>

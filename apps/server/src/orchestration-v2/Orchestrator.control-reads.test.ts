@@ -7,6 +7,7 @@ import {
   EventId,
   NodeId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Subagent,
   type OrchestrationV2Run,
   PlanId,
   ProjectId,
@@ -48,6 +49,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 
 declare module "node:sqlite" {
   interface StatementSync {
@@ -1571,6 +1573,146 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
       childThreadId: task.childThreadId!,
     });
   }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
+);
+
+it.effect.each([
+  { name: "wave", secondFails: false },
+  { name: "wave-failure", secondFails: true },
+] as const)(
+  "holds a settled_only sibling's success until the wave settles ($name)",
+  ({ name, secondFails }) =>
+    Effect.gen(function* () {
+      const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+      const layerWave = ProviderReplayHarness.layerWithRegistry(
+        { name: `wave-barrier-${name}` },
+        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: false,
+          continuationRequests: Layer.succeed(
+            ProviderContinuationRequests.ProviderContinuationRequests,
+            {
+              offer: (request) =>
+                Effect.sync(() => {
+                  offers.push(request);
+                }),
+              take: Effect.never,
+            },
+          ),
+        },
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const parentThreadId = ThreadId.make(`thread:${name}-parent`);
+        const now = yield* DateTime.now;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create-${name}-parent`),
+          threadId: parentThreadId,
+          projectId: ProjectId.make(`project:${name}`),
+          title: "Parent",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`start-${name}-parent`),
+          threadId: parentThreadId,
+          messageId: MessageId.make(`message:${name}-parent`),
+          text: "Delegate two tasks",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+        const tasks: Array<OrchestrationV2Subagent> = [];
+        for (const suffix of ["a", "b"] as const) {
+          yield* orchestrator.dispatch({
+            type: "delegated_task.request",
+            commandId: CommandId.make(`delegate-${name}-${suffix}`),
+            parentThreadId,
+            parentRunId: parentRun.id,
+            parentNodeId: parentRun.rootNodeId!,
+            task: `Task ${suffix}`,
+            completionWake: "settled_only",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+        }
+        tasks.push(
+          ...(yield* projections.getThreadRecords(parentThreadId, ["subagents"])).subagents,
+        );
+        assert.equal(tasks.length, 2);
+        const [first, second] = tasks as [OrchestrationV2Subagent, OrchestrationV2Subagent];
+        // The spawning turn ends before either sibling settles (the async pattern).
+        yield* projections.apply({
+          id: EventId.make(`event:${name}-parent-completed`),
+          type: "run.updated",
+          threadId: parentThreadId,
+          runId: parentRun.id,
+          occurredAt: now,
+          payload: { ...parentRun, status: "completed", completedAt: now },
+        });
+        const completeChild = (task: typeof first, status: "completed" | "failed") =>
+          Effect.gen(function* () {
+            const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"]))
+              .runs[0]!;
+            yield* eventSink.write({
+              commandId: CommandId.make(`command:runtime-reconcile:${name}:${task.id}`),
+              events: [
+                {
+                  id: EventId.make(`event:${name}:${task.id}:${status}`),
+                  type: "run.updated",
+                  threadId: task.childThreadId!,
+                  runId: childRun.id,
+                  occurredAt: now,
+                  payload: { ...childRun, status, completedAt: now },
+                },
+              ],
+            });
+            yield* orchestrator.recoverDelegatedTasks;
+          });
+        // Recovery may re-offer an undelivered wake; distinct message ids are the wakes.
+        const wakeOffers = () => [
+          ...new Map(
+            offers
+              .filter((request) => request.delegatedCompletion !== undefined)
+              .map((request) => [request.delegatedCompletion!.messageId, request]),
+          ).values(),
+        ];
+        const deliveryTaskIds = () =>
+          Effect.map(
+            projections.getThreadRecords(parentThreadId, ["runs"]),
+            ({ runs }) => runs[0]?.delegatedCompletion?.delivery?.taskIds ?? [],
+          );
+
+        yield* completeChild(first, "completed");
+        assert.deepEqual(yield* deliveryTaskIds(), [first.id]);
+        assert.equal(wakeOffers().length, 0, "the first success waits for its sibling");
+
+        yield* completeChild(second, secondFails ? "failed" : "completed");
+        assert.deepEqual(yield* deliveryTaskIds(), [first.id, second.id]);
+        assert.equal(
+          wakeOffers().length,
+          1,
+          secondFails
+            ? "a failed sibling wakes the parent at once"
+            : "the settled wave wakes the parent once",
+        );
+        assert.equal(wakeOffers()[0]?.delegatedCompletion?.parentRunId, parentRun.id);
+      }).pipe(Effect.provide(layerWave));
+    }),
 );
 
 it.effect.each([false])("drops a stale question wake (missed terminal event: %s)", (missedEvent) =>

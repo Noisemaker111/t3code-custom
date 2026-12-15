@@ -2413,6 +2413,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         controls.thread.deletedAt !== null
       )
         return;
+      // Wave barrier: a delivery of only successful settled_only completions waits
+      // until every settled_only sibling of the spawning run settles, then wakes
+      // once for the merged delivery. Any failure (or an `always` task) in the
+      // delivery, or no live sibling left, wakes immediately as before.
+      const { subagents } = yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
+        subagentRunIds: [parentRunId],
+      });
+      const deliveryTasks = delivery.taskIds.map((taskId) =>
+        subagents.find((task) => task.id === taskId),
+      );
+      if (
+        deliveryTasks.length > 0 &&
+        deliveryTasks.every(
+          (task) =>
+            task !== undefined &&
+            (task.completionWake ?? "settled_only") === "settled_only" &&
+            task.status === "completed",
+        ) &&
+        subagents.some(
+          (task) =>
+            task.origin === "app_owned" &&
+            task.runId === parentRunId &&
+            !delivery.taskIds.includes(task.id) &&
+            (task.completionWake ?? "settled_only") === "settled_only" &&
+            !isTerminalDelegatedTaskStatus(task.status) &&
+            task.completionDelivery?.state !== "disposed" &&
+            task.completionDelivery?.state !== "acknowledged",
+        )
+      ) {
+        return;
+      }
       const messages = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
         messageIds: [delivery.messageId],
       });

@@ -61,23 +61,31 @@ const handlers = {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const htmlRender = yield* HtmlRender.HtmlRender;
       const source = yield* pageSource(input);
-      const { png, ...preview } = yield* htmlRender
+      const { png, screenshotPath, ...preview } = yield* htmlRender
         .preview({
           ...source,
           threadId: scope.thread?.threadId,
           width: input.width,
           appearance: input.appearance,
+          persistScreenshot: input.screenshot !== true,
         })
         .pipe(Effect.mapError(toFailure));
-      return {
-        ...preview,
-        screenshot: {
-          mimeType: "image/png" as const,
-          data: png,
-          width: preview.width,
-          height: preview.capturedHeight,
-        },
-      };
+      // By default the PNG stays on disk (screenshotPath) and out of the tool
+      // result; only an explicit screenshot:true attaches the inline bytes.
+      return input.screenshot === true
+        ? {
+            ...preview,
+            screenshot: {
+              mimeType: "image/png" as const,
+              data: png,
+              width: preview.width,
+              height: preview.capturedHeight,
+            },
+          }
+        : {
+            ...preview,
+            ...(screenshotPath === undefined ? {} : { screenshotPath }),
+          };
     }),
   ),
   html_render: McpToolAccess.actsAsCaller((input) =>

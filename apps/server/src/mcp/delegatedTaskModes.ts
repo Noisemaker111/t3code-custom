@@ -148,6 +148,18 @@ export const providerOptionDescriptors = (
 ): ReadonlyArray<ProviderOptionDescriptor> =>
   provider?.models.flatMap((model) => model.capabilities?.optionDescriptors ?? []) ?? [];
 
+/**
+ * `wakeOn: "wave"` settles quietly (`settled_only`); everything else keeps the
+ * wait/async split. `T3_WAVE_WAKE_OFF=1` rolls wave back.
+ */
+export function resolveCompletionWake(
+  input: Pick<OrchestratorMcpDelegateTaskInput, "mode" | "wakeOn">,
+  waveWakeOff: boolean = process.env.T3_WAVE_WAKE_OFF === "1",
+): "always" | "settled_only" {
+  if (input.wakeOn === "wave" && !waveWakeOff) return "settled_only";
+  return input.mode === "wait" ? "settled_only" : "always";
+}
+
 /** The task as its child receives it, with the role the caller asked for. */
 export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
   return input.role === undefined || input.role === "general"

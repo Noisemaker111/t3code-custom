@@ -37,6 +37,7 @@ import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import {
   providerOptionDescriptors,
+  resolveCompletionWake,
   resolveInteractionMode,
   resolveRuntimeMode,
   taskPrompt,
@@ -420,7 +421,7 @@ const make = Effect.gen(function* () {
           driver: ProviderDriverKind.make("remote"),
           modelSelection: launched.modelSelection,
           remoteChild,
-          completionWake: input.mode === "wait" ? "settled_only" : "always",
+          completionWake: resolveCompletionWake(input),
         })
         .pipe(
           // The cause goes to the log; the caller learns only that recording failed.

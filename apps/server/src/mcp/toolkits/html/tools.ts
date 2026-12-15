@@ -26,10 +26,16 @@ const PAGE_RULES =
   "Self-contained: inline <style> and <script>. Local images as absolute paths are inlined. Remote URLs load as-is.";
 
 export const HtmlPreviewTool = Tool.make("html_preview", {
-  description: `Check HTML before html_render. Returns PNG, contentHeight, and console output. ${PAGE_RULES} Theme and layout rules are in html_render.`,
+  description: `Check HTML before html_render. Returns dimensions, console output, and the saved PNG's path; the PNG itself is attached inline only with screenshot:true. ${PAGE_RULES} Theme and layout rules are in html_render.`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
+    screenshot: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Attach the preview PNG inline. Default false: the PNG is saved to disk and its screenshotPath returned instead, without the inline image.",
+      }),
+    ),
     width: Schema.optional(
       Schema.Int.annotate({
         description: `CSS pixels, 240 to 1600. Default ${HTML_RENDER_COLUMN_WIDTH}. Use about 390 for phones.`,
@@ -52,12 +58,15 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
       }),
     ),
     missingImages: Schema.optional(Schema.Array(Schema.String)),
-    screenshot: Schema.Struct({
-      mimeType: Schema.Literal("image/png"),
-      data: Schema.String,
-      width: Schema.Int,
-      height: Schema.Int,
-    }),
+    screenshotPath: Schema.optional(Schema.String),
+    screenshot: Schema.optional(
+      Schema.Struct({
+        mimeType: Schema.Literal("image/png"),
+        data: Schema.String,
+        width: Schema.Int,
+        height: Schema.Int,
+      }),
+    ),
   }),
   failure: OrchestratorMcpFailure,
   dependencies: [

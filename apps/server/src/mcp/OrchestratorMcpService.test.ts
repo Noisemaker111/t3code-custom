@@ -2937,6 +2937,94 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     }),
   );
 
+  const setWaveWakeOff = () => {
+    process.env.T3_WAVE_WAKE_OFF = "1";
+  };
+  const clearWaveWakeOff = () => {
+    delete process.env.T3_WAVE_WAKE_OFF;
+  };
+
+  it.effect.each([
+    { name: "wave maps to settled_only", waveWakeOff: false, expected: "settled_only" },
+    { name: "wave rolls back with T3_WAVE_WAKE_OFF=1", waveWakeOff: true, expected: "always" },
+    {
+      name: "omitted wakeOn keeps the per-completion default",
+      wake: false,
+      waveWakeOff: false,
+      expected: "always",
+    },
+  ] as const)("delegate_task wakeOn: $name", (scenario) =>
+    Effect.gen(function* () {
+      const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+      const task = makeSubagent({
+        id: taskId,
+        threadId: parentThreadId,
+        runId: parentRunId,
+        parentNodeId,
+        providerInstanceId: codexInstanceId,
+        childThreadId,
+        model: "gpt-5.4",
+        status: "running",
+      });
+      let delegated = false;
+      const runWithLayer = Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* service.delegateTask(scope, {
+          task: "Summarize the diff.",
+          mode: "async",
+          ...("wake" in scenario && scenario.wake === false ? {} : { wakeOn: "wave" as const }),
+          clientRequestId: `delegate-wave-${scenario.expected}`,
+        });
+        const commands = yield* Ref.get(dispatched);
+        const request = commands.find((command) => command.type === "delegated_task.request") as
+          | { completionWake?: string }
+          | undefined;
+        assert.equal(request?.completionWake, scenario.expected);
+      }).pipe(
+        Effect.provide(
+          layerOrchestratorMcp({
+            providers: [
+              providerSnapshot({
+                instanceId: codexInstanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+              }),
+            ],
+            adapterInstanceIds: [codexInstanceId],
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                hasReceipt: () => Effect.succeed(false),
+                getThreadRecords: (threadId) =>
+                  Effect.succeed(
+                    threadId === parentThreadId
+                      ? parentProjection(delegated ? [task] : [])
+                      : childProjection,
+                  ),
+                dispatch: (command) =>
+                  Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        delegated = true;
+                      }),
+                    ),
+                    Effect.as({
+                      sequence: 1,
+                      storedEvents: [subagentUpdatedEvent(1, task)],
+                    }),
+                  ),
+              }),
+          }),
+        ),
+      );
+      yield* scenario.waveWakeOff
+        ? Effect.sync(setWaveWakeOff).pipe(
+            Effect.andThen(runWithLayer.pipe(Effect.ensuring(Effect.sync(clearWaveWakeOff)))),
+          )
+        : runWithLayer;
+    }),
+  );
+
   it.effect.each(["async", "wait"] as const)(
     "prepares a delegated child whose %s caller goes away after its run commits",
     (mode) =>
