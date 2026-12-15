@@ -123,7 +123,12 @@ import {
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
-import { resolveAutoModelRoute, shouldAutoRoute } from "./autoModelRouter.ts";
+import {
+  logAutoRouteDecision,
+  resolveAutoModelRoute,
+  shouldAutoRoute,
+  type AutoRouteResult,
+} from "./autoModelRouter.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -3331,6 +3336,7 @@ const make = Effect.gen(function* () {
       // model+instance under `T3_AUTO_ROUTE=1`. Fail-open: a null route (or a
       // retry replay) strips "auto" and inherits exactly as before.
       let effectiveTarget = input.target;
+      let autoRoute: AutoRouteResult | null = null;
       if (shouldAutoRoute({ target: input.target, env: process.env })) {
         const capable = yield* loadOrchestrationCapableInstanceIds();
         const scoped = withWorkspaceModels(providers, cwd).filter(
@@ -3352,6 +3358,7 @@ const make = Effect.gen(function* () {
               }),
             );
         if (route !== null) {
+          autoRoute = route;
           const requestedOptions = normalizeTargetOptions(input.target?.options);
           const options = [...route.options, ...requestedOptions];
           effectiveTarget = {
@@ -3504,6 +3511,20 @@ const make = Effect.gen(function* () {
             );
           }
           const taskId = taskEvent.event.payload.id;
+          // Close the router calibration loop: log the auto-route decision
+          // (fail-open fire-and-forget; settlement posts the outcome later).
+          if (autoRoute !== null) {
+            void logAutoRouteDecision({
+              taskId,
+              taskVec: autoRoute.decision.vector,
+              chosenProvider: autoRoute.decision.provider,
+              chosenModel: autoRoute.decision.model,
+              chosenEffort: autoRoute.decision.effort,
+              project: String(parent.thread.projectId),
+              promptPreview: input.task,
+              threadId: String(scope.thread.threadId),
+            });
+          }
           const childThreadId = taskEvent.event.payload.childThreadId;
           const childRunEvent = result.storedEvents.find(
             (stored) =>

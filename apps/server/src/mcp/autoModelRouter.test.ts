@@ -2,7 +2,11 @@ import { describe, expect, it } from "@effect/vitest";
 
 import {
   autoRouteModeFor,
+  logAutoRouteDecision,
+  logAutoRouteOutcome,
+  postAutoRouteLog,
   promptWithBriefContext,
+  recordAutoRouteSettlement,
   resolveAutoModelRoute,
   shouldAutoRoute,
   type AutoRouteAvailableProvider,
@@ -399,5 +403,199 @@ describe("brief extraction", () => {
       throw new Error("must not be called");
     });
     expect(prompt).toBe("just fix the typo");
+  });
+});
+
+describe("/log-route decision & outcome logging (mock fetch only)", () => {
+  const capturingFetch = () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({
+        url: String(url),
+        body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      });
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    return { calls, fetchFn };
+  };
+
+  it("dispatch records and posts the /log-route decision schema", async () => {
+    const { calls, fetchFn } = capturingFetch();
+    const decisionId = await logAutoRouteDecision(
+      {
+        taskId: "task-log-dispatch",
+        taskVec: { complexity: 0.7, coding: 0.9 },
+        chosenProvider: "codex",
+        chosenModel: "gpt-6.3-astra",
+        chosenEffort: "high",
+        project: "tokens-and-context",
+        promptPreview: "implement the thing",
+        threadId: "thread-parent",
+        decisionId: "rt-test-dispatch",
+        now: 1_000,
+      },
+      { fetchFn, env: {} },
+    );
+    expect(decisionId).toBe("rt-test-dispatch");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("http://127.0.0.1:47842/log-route");
+    expect(calls[0]?.body).toMatchObject({
+      decisionId: "rt-test-dispatch",
+      task_vec: { complexity: 0.7, coding: 0.9 },
+      chosenProvider: "codex",
+      chosenModel: "gpt-6.3-astra",
+      chosenEffort: "high",
+      project: "tokens-and-context",
+      promptPreview: "implement the thing",
+      threadId: "thread-parent",
+    });
+    expect(calls[0]?.body.outcome).toBeUndefined();
+  });
+
+  it("settlement pops the task, computes wall_ms, and re-posts the full row with the outcome", async () => {
+    const { calls, fetchFn } = capturingFetch();
+    await logAutoRouteDecision(
+      {
+        taskId: "task-log-settle",
+        taskVec: { complexity: 0.4 },
+        chosenProvider: "claudeAgent",
+        chosenModel: "claude-opus-5-5",
+        chosenEffort: "medium",
+        promptPreview: "audit it",
+        decisionId: "rt-test-settle",
+        now: 2_000,
+      },
+      { fetchFn, env: {} },
+    );
+    const posted = await recordAutoRouteSettlement(
+      {
+        taskId: "task-log-settle",
+        outcome: "completed",
+        grossUncached: 12_345,
+        outputTok: 678,
+        now: 5_500,
+      },
+      { fetchFn, env: {} },
+    );
+    expect(posted).toBe(true);
+    expect(calls).toHaveLength(2);
+    // INSERT OR REPLACE on the daemon: the settlement post must resend the
+    // original decision fields alongside the outcome.
+    expect(calls[1]?.body).toMatchObject({
+      decisionId: "rt-test-settle",
+      task_vec: { complexity: 0.4 },
+      chosenProvider: "claudeAgent",
+      chosenModel: "claude-opus-5-5",
+      chosenEffort: "medium",
+      outcome: "completed",
+      grossUncached: 12_345,
+      outputTok: 678,
+      wallMs: 3_500,
+    });
+
+    // Popped: a second settlement for the same task is a zero-op.
+    const again = await logAutoRouteOutcome(
+      { taskId: "task-log-settle", outcome: "failed", now: 9_999 },
+      { fetchFn, env: {} },
+    );
+    expect(again).toBe(false);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("treats an unrecognized taskId as a zero-op (no HTTP call)", async () => {
+    const { calls, fetchFn } = capturingFetch();
+    const posted = await recordAutoRouteSettlement(
+      { taskId: "task-never-auto-routed", outcome: "completed", now: 10_000 },
+      { fetchFn, env: {} },
+    );
+    expect(posted).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("fails completely open on network error and timeout", async () => {
+    const throwingFetch = (async () => {
+      throw new Error("ECONNREFUSED");
+    }) as unknown as typeof fetch;
+    const decisionId = await logAutoRouteDecision(
+      {
+        taskId: "task-log-down",
+        chosenProvider: "codex",
+        chosenModel: "gpt-6.3-astra",
+        chosenEffort: "high",
+        decisionId: "rt-test-down",
+        now: 1_000,
+      },
+      { fetchFn: throwingFetch, env: {} },
+    );
+    expect(decisionId).toBe("rt-test-down");
+    await expect(
+      recordAutoRouteSettlement(
+        { taskId: "task-log-down", outcome: "failed", now: 2_000 },
+        { fetchFn: throwingFetch, env: {} },
+      ),
+    ).resolves.toBe(false);
+
+    const hangingFetch = ((_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(new Error("AbortError")),
+        );
+      })) as unknown as typeof fetch;
+    await expect(
+      postAutoRouteLog(
+        {
+          decisionId: "rt-test-timeout",
+          stream: "delegate_task",
+          task_vec: {},
+          modelVersion: "v1",
+          chosenProvider: "codex",
+          chosenModel: "gpt-6.3-astra",
+          chosenEffort: "high",
+          promptPreview: "",
+        },
+        { fetchFn: hangingFetch, env: {}, timeoutMs: 20 },
+      ),
+    ).resolves.toBe(false);
+  });
+
+  it("honors T3_AUTO_ROUTE_LOG_OFF=1 without any HTTP call", async () => {
+    const { calls, fetchFn } = capturingFetch();
+    const env = { T3_AUTO_ROUTE_LOG_OFF: "1" };
+    const decisionId = await logAutoRouteDecision(
+      {
+        taskId: "task-log-off",
+        chosenProvider: "codex",
+        chosenModel: "gpt-6.3-astra",
+        chosenEffort: "high",
+        now: 1_000,
+      },
+      { fetchFn, env },
+    );
+    expect(decisionId).toBeNull();
+    const posted = await recordAutoRouteSettlement(
+      { taskId: "task-log-off", outcome: "interrupted", now: 2_000 },
+      { fetchFn, env },
+    );
+    expect(posted).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("never leaks a live HTTP call from a test environment without injection", async () => {
+    // No fetchFn and no explicit URL under a vitest-style env: fail-open no-op
+    // instead of dialing the real daemon at 127.0.0.1:47842.
+    const posted = await postAutoRouteLog(
+      {
+        decisionId: "rt-test-no-leak",
+        stream: "delegate_task",
+        task_vec: {},
+        modelVersion: "v1",
+        chosenProvider: "codex",
+        chosenModel: "gpt-6.3-astra",
+        chosenEffort: "high",
+        promptPreview: "",
+      },
+      { env: { VITEST: "true", NODE_ENV: "test" } },
+    );
+    expect(posted).toBe(false);
   });
 });

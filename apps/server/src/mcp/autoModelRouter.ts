@@ -26,6 +26,8 @@ export interface AutoRouteCandidate {
 export interface AutoRouteDecision extends AutoRouteCandidate {
   readonly effort: string;
   readonly fallbackChain?: ReadonlyArray<AutoRouteCandidate>;
+  /** 20-D task vector emitted by `model-router.ts` (`--json`), when present. */
+  readonly vector?: Readonly<Record<string, number>> | undefined;
 }
 
 export interface AutoRouteOptionDescriptor {
@@ -403,3 +405,264 @@ export async function resolveAutoModelRoute(
     return null;
   }
 }
+
+/**
+ * `/log-route` decision & outcome logging (Thread Control daemon ->
+ * `route_decisions` in telemetry.sqlite, the router calibrator's closed-loop
+ * outcome sink).
+ *
+ * Contract (verified against `thread-control/classifier/worker.py` `log_route`
+ * and `telemetry_db.log_route_decision`): POST JSON with camelCase keys
+ * (`decisionId`, `task_vec`, `chosenProvider`, `chosenModel`, `chosenEffort`,
+ * `outcome`, `grossUncached`, `outputTok`, `wallMs`, ...). The store uses
+ * `INSERT OR REPLACE` on `decision_id`, so a settlement post MUST resend the
+ * full original row (task_vec + chosen_*) or those fields are wiped.
+ *
+ * Everything fails open: `T3_AUTO_ROUTE_LOG_OFF=1` disables it, errors and
+ * timeouts resolve to `false`, and under a test runner no live HTTP call is
+ * made unless a `fetchFn` or explicit URL is injected.
+ */
+
+export const DEFAULT_ROUTE_LOG_URL = "http://127.0.0.1:47842/log-route";
+export const DEFAULT_ROUTE_LOG_TIMEOUT_MS = 200;
+export const MAX_TRACKED_AUTO_ROUTES = 500;
+
+export type AutoRouteOutcome = "completed" | "failed" | "interrupted";
+
+export interface AutoRouteLogPayload {
+  readonly decisionId: string;
+  readonly stream: string;
+  readonly task_vec: Readonly<Record<string, number>>;
+  readonly modelVersion: string;
+  readonly chosenProvider: string;
+  readonly chosenModel: string;
+  readonly chosenEffort: string;
+  readonly promptPreview: string;
+  readonly threadId?: string | undefined;
+  readonly project?: string | undefined;
+  readonly task_complexity?: string | undefined;
+  readonly outcome?: AutoRouteOutcome | undefined;
+  readonly grossUncached?: number | undefined;
+  readonly outputTok?: number | undefined;
+  readonly failStreaks?: number | undefined;
+  readonly wallMs?: number | undefined;
+  readonly userFriction?: number | undefined;
+}
+
+export interface PostAutoRouteLogOptions {
+  readonly fetchFn?: typeof fetch | undefined;
+  readonly url?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+function routeLogEnv(opts?: PostAutoRouteLogOptions): Readonly<Record<string, string | undefined>> {
+  return opts?.env ?? process.env;
+}
+
+function routeLogDisabled(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env.T3_AUTO_ROUTE_LOG_OFF === "1";
+}
+
+/** True under `vp test`/vitest-style runners, where live HTTP must never leak. */
+function routeLogInTests(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env.VITEST !== undefined || env.NODE_ENV === "test";
+}
+
+/** Fail-open POST to `/log-route`. Never throws; resolves `true` only on 2xx. */
+export async function postAutoRouteLog(
+  payload: AutoRouteLogPayload,
+  opts?: PostAutoRouteLogOptions,
+): Promise<boolean> {
+  const env = routeLogEnv(opts);
+  if (routeLogDisabled(env)) return false;
+  // Unit tests must never leak a live call to 127.0.0.1:47842: without an
+  // injected fetchFn or an explicit URL, a test environment is a no-op.
+  if (opts?.fetchFn === undefined && opts?.url === undefined && routeLogInTests(env)) {
+    return false;
+  }
+  const fetchFn = opts?.fetchFn ?? fetch;
+  const url = opts?.url ?? env.T3_ROUTE_LOG_URL ?? DEFAULT_ROUTE_LOG_URL;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts?.timeoutMs ?? DEFAULT_ROUTE_LOG_TIMEOUT_MS);
+  try {
+    const res = await fetchFn(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface AutoRouteRecord {
+  readonly decisionId: string;
+  readonly startedAt: number;
+  readonly taskVec: Readonly<Record<string, number>>;
+  readonly chosenProvider: string;
+  readonly chosenModel: string;
+  readonly chosenEffort: string;
+  readonly project?: string | undefined;
+  readonly promptPreview: string;
+  readonly threadId?: string | undefined;
+  readonly stream?: string | undefined;
+  readonly taskComplexity?: string | undefined;
+}
+
+export interface LogAutoRouteDecisionInput {
+  readonly taskId: string;
+  readonly taskVec?: Readonly<Record<string, number>> | undefined;
+  readonly chosenProvider: string;
+  readonly chosenModel: string;
+  readonly chosenEffort: string;
+  readonly project?: string | undefined;
+  readonly promptPreview?: string | undefined;
+  readonly threadId?: string | undefined;
+  readonly stream?: string | undefined;
+  readonly taskComplexity?: string | undefined;
+  readonly decisionId?: string | undefined;
+  /** Injectable clock (epoch ms); defaults to `Date.now()`. */
+  readonly now?: number | undefined;
+}
+
+/** Bounded FIFO store of in-flight auto-routed tasks awaiting settlement. */
+const trackedAutoRoutes = new Map<string, AutoRouteRecord>();
+
+function trackAutoRoute(taskId: string, record: AutoRouteRecord): void {
+  trackedAutoRoutes.delete(taskId);
+  trackedAutoRoutes.set(taskId, record);
+  while (trackedAutoRoutes.size > MAX_TRACKED_AUTO_ROUTES) {
+    const oldest = trackedAutoRoutes.keys().next().value;
+    if (oldest === undefined) break;
+    trackedAutoRoutes.delete(oldest);
+  }
+}
+
+function autoRouteLogPayloadFromRecord(
+  record: AutoRouteRecord,
+  outcomeFields?: {
+    readonly outcome: AutoRouteOutcome;
+    readonly grossUncached?: number | undefined;
+    readonly outputTok?: number | undefined;
+    readonly failStreaks?: number | undefined;
+    readonly wallMs?: number | undefined;
+  },
+): AutoRouteLogPayload {
+  return {
+    decisionId: record.decisionId,
+    stream: record.stream ?? "delegate_task",
+    task_vec: record.taskVec,
+    modelVersion: "v1",
+    chosenProvider: record.chosenProvider,
+    chosenModel: record.chosenModel,
+    chosenEffort: record.chosenEffort,
+    promptPreview: record.promptPreview.slice(0, 240),
+    ...(record.threadId === undefined ? {} : { threadId: record.threadId }),
+    ...(record.project === undefined ? {} : { project: record.project }),
+    ...(record.taskComplexity === undefined
+      ? {}
+      : { task_complexity: record.taskComplexity }),
+    ...(outcomeFields === undefined
+      ? {}
+      : {
+          outcome: outcomeFields.outcome,
+          ...(outcomeFields.grossUncached === undefined
+            ? {}
+            : { grossUncached: outcomeFields.grossUncached }),
+          ...(outcomeFields.outputTok === undefined ? {} : { outputTok: outcomeFields.outputTok }),
+          ...(outcomeFields.failStreaks === undefined
+            ? {}
+            : { failStreaks: outcomeFields.failStreaks }),
+          ...(outcomeFields.wallMs === undefined ? {} : { wallMs: outcomeFields.wallMs }),
+        }),
+  };
+}
+
+/**
+ * Records an auto-routed dispatch and fire-and-forget posts the decision
+ * (`outcome` unset) to `/log-route`. Returns the `decisionId`, or `null` when
+ * logging is disabled. Never throws. Callers should not await in hot paths.
+ */
+export async function logAutoRouteDecision(
+  input: LogAutoRouteDecisionInput,
+  opts?: PostAutoRouteLogOptions,
+): Promise<string | null> {
+  try {
+    const env = routeLogEnv(opts);
+    if (routeLogDisabled(env)) return null;
+    const now = input.now ?? Date.now();
+    const decisionId =
+      input.decisionId ?? `rt-${now}-${Math.random().toString(36).slice(2, 10)}`;
+    const record: AutoRouteRecord = {
+      decisionId,
+      startedAt: now,
+      taskVec: input.taskVec ?? {},
+      chosenProvider: input.chosenProvider,
+      chosenModel: input.chosenModel,
+      chosenEffort: input.chosenEffort,
+      project: input.project,
+      promptPreview: input.promptPreview ?? "",
+      threadId: input.threadId,
+      stream: input.stream,
+      taskComplexity: input.taskComplexity,
+    };
+    trackAutoRoute(input.taskId, record);
+    await postAutoRouteLog(autoRouteLogPayloadFromRecord(record), opts);
+    return decisionId;
+  } catch {
+    return null;
+  }
+}
+
+export interface RecordAutoRouteSettlementInput {
+  readonly taskId: string;
+  readonly outcome: AutoRouteOutcome;
+  readonly grossUncached?: number | undefined;
+  readonly outputTok?: number | undefined;
+  readonly failStreaks?: number | undefined;
+  /** Explicit wall time; defaults to elapsed since the dispatch record. */
+  readonly wallMs?: number | undefined;
+  /** Injectable clock (epoch ms); defaults to `Date.now()`. */
+  readonly now?: number | undefined;
+}
+
+/**
+ * Pops a tracked auto-routed task and fire-and-forget posts its settled
+ * outcome, resending the full original row (the store is `INSERT OR REPLACE`).
+ * Unknown `taskId`s (non-auto tasks) are a zero-op. Never throws; resolves
+ * `true` only when the outcome post succeeds.
+ */
+export async function recordAutoRouteSettlement(
+  input: RecordAutoRouteSettlementInput,
+  opts?: PostAutoRouteLogOptions,
+): Promise<boolean> {
+  try {
+    const record = trackedAutoRoutes.get(input.taskId);
+    if (record === undefined) return false;
+    trackedAutoRoutes.delete(input.taskId);
+    const env = routeLogEnv(opts);
+    if (routeLogDisabled(env)) return false;
+    const wallMs =
+      input.wallMs ?? Math.max(0, (input.now ?? Date.now()) - record.startedAt);
+    return await postAutoRouteLog(
+      autoRouteLogPayloadFromRecord(record, {
+        outcome: input.outcome,
+        grossUncached: input.grossUncached,
+        outputTok: input.outputTok,
+        failStreaks: input.failStreaks,
+        wallMs,
+      }),
+      opts,
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Alias matching the dispatch-side `logAutoRouteDecision` naming. */
+export const logAutoRouteOutcome = recordAutoRouteSettlement;
