@@ -21,24 +21,43 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
   useEffect(() => {
     let cancelled = false;
     const qs = projectId ? `&projectId=${encodeURIComponent(projectId)}` : "";
-    void Promise.allSettled([
-      hubGet<CloudflareSitesResponse>("/api/telemetry/sites?days=7"),
-      hubGet<SpendResponse>("/api/telemetry/spend"),
-      hubGet<QuotasResponse>("/api/tokens/quotas"),
-      hubGet<InsightsReport>(`/api/tokens/insights?days=3${qs}`),
-    ]).then(([sRes, spRes, qRes, iRes]) => {
-      if (cancelled) return;
-      const allFailed =
-        sRes.status === "rejected" &&
-        spRes.status === "rejected" &&
-        qRes.status === "rejected" &&
-        iRes.status === "rejected";
-      setOffline(allFailed);
-      if (sRes.status === "fulfilled") setSites(sRes.value);
-      if (spRes.status === "fulfilled") setSpend(spRes.value);
-      if (qRes.status === "fulfilled") setQuotas(qRes.value);
-      if (iRes.status === "fulfilled") setInsights(iRes.value);
-    });
+    let failedCount = 0;
+    const onErr = () => {
+      failedCount++;
+      if (!cancelled && failedCount >= 4) setOffline(true);
+    };
+    void hubGet<CloudflareSitesResponse>("/api/telemetry/sites?days=7")
+      .then((d) => {
+        if (!cancelled) {
+          setOffline(false);
+          setSites(d);
+        }
+      })
+      .catch(onErr);
+    void hubGet<SpendResponse>("/api/telemetry/spend")
+      .then((d) => {
+        if (!cancelled) {
+          setOffline(false);
+          setSpend(d);
+        }
+      })
+      .catch(onErr);
+    void hubGet<QuotasResponse>("/api/tokens/quotas")
+      .then((d) => {
+        if (!cancelled) {
+          setOffline(false);
+          setQuotas(d);
+        }
+      })
+      .catch(onErr);
+    void hubGet<InsightsReport>(`/api/tokens/insights?days=3${qs}`)
+      .then((d) => {
+        if (!cancelled) {
+          setOffline(false);
+          setInsights(d);
+        }
+      })
+      .catch(onErr);
     return () => {
       cancelled = true;
     };

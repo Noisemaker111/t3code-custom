@@ -348,7 +348,7 @@ export function WhiteboardPage() {
           className="absolute inset-0 origin-top-left"
           style={{ transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})` }}
         >
-          <svg className="pointer-events-none absolute inset-0 h-[3000px] w-[4000px] overflow-visible">
+          <svg className="pointer-events-none absolute inset-0 z-0 h-[3000px] w-[4000px] overflow-visible">
             <defs>
               <marker id="t3-wb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
@@ -358,15 +358,18 @@ export function WhiteboardPage() {
               const a = nodeMap.get(ed.from);
               const b = nodeMap.get(ed.to);
               if (!a || !b) return null;
-              const x1 = a.x + a.w / 2;
+              const aRight = a.x + a.w;
+              const bLeft = b.x;
+              const horiz = bLeft > aRight + 10;
+              const x1 = horiz ? aRight : a.x + a.w / 2;
               const y1 = a.y + a.h / 2;
-              const x2 = b.x + b.w / 2;
+              const x2 = horiz ? bLeft : b.x + b.w / 2;
               const y2 = b.y + b.h / 2;
               return (
                 <g key={ed.id}>
                   <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="var(--muted-foreground)" strokeWidth="1.8" markerEnd="url(#t3-wb-arrow)" />
                   {ed.label ? (
-                    <text x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 6} textAnchor="middle" fontSize="11" fill="var(--muted-foreground)">
+                    <text x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 8} textAnchor="middle" fontSize="11" fontWeight="500" fill="var(--muted-foreground)">
                       {ed.label}
                     </text>
                   ) : null}
@@ -394,7 +397,7 @@ export function WhiteboardPage() {
                 key={n.id}
                 data-wb-node={n.id}
                 style={{ left: n.x, top: n.y, width: n.w, minHeight: n.h }}
-                className={`absolute flex cursor-grab flex-col gap-1.5 rounded-xl border p-3 shadow-xs ${toneCls} ${
+                className={`absolute z-10 flex cursor-grab flex-col gap-1.5 rounded-xl border p-3 shadow-xs ${toneCls} ${
                   selectedId === n.id || connectFrom === n.id ? "ring-2 ring-primary" : ""
                 }`}
               >
