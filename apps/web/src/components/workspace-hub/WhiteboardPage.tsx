@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Excalidraw,
   convertToExcalidrawElements,
@@ -54,15 +54,16 @@ type WhiteboardAgentResponse = {
   reply: string;
   model: string;
   durationMs: number;
-  opsApplied: number;
+  opsApplied: string[] | number;
   elementsAdded: number;
   usedThreads?: UsedThreadRef[];
   board?: WhiteboardDoc;
+  chat?: AgentRunRecord[];
 };
 
-type AgentHistoryTurn = {
-  role: "user" | "assistant";
-  content: string;
+type WhiteboardChatResponse = {
+  boardId: string;
+  turns: AgentRunRecord[];
 };
 
 type ExcalidrawEnvelope = {
@@ -87,20 +88,60 @@ const BOARD_LS_PREFIX = "t3hub:excalidraw:";
 const LAST_BOARD_LS_KEY = "t3hub:wb:__last_id";
 const BOARD_LIST_LS_KEY = "t3hub:wb:__boards";
 const BAR_PINNED_LS_KEY = "t3hub:wb:bar-pinned";
-const MODEL_LS_KEY = "t3hub:wb:model";
+const MODEL_LS_KEY = "t3hub:wb:model:v2";
 const HISTORY_LS_PREFIX = "t3hub:wb:history:";
 const SAVE_DEBOUNCE_MS = 650;
-const DEFAULT_MODEL_ID = "muse-ember-1.1";
+const DEFAULT_MODEL_ID = "gemini-3.5-flash-lite";
+
+const EXCALIDRAW_UI_OPTIONS = {
+  canvasActions: {
+    loadScene: true,
+    export: { saveFileToDisk: true },
+    saveToActiveFile: false,
+  },
+} as const;
 
 const FALLBACK_MODELS: WhiteboardModelOption[] = [
-  { id: "muse-ember-1.1", label: "Muse Ember 1.1 (Fastest)", speed: "fast" },
-  { id: "hydrogen-command", label: "Hydrogen Command", speed: "balanced" },
-  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", speed: "fast" },
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite (1.1s · Fast)", speed: "fast" },
+  { id: "hydrogen-command", label: "Hydrogen Low (2.1s · Sharp)", speed: "fast" },
+  { id: "muse-ember-1.1", label: "Muse Ember 1.1 (Free · 1.9s)", speed: "fast" },
+  { id: "gemini-3-flash-preview", label: "Gemini 3 Flash (2.8s)", speed: "fast" },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 (No Think)", speed: "fast" },
+  { id: "gpt-5.6-luna", label: "GPT 5.6 Luna (Low)", speed: "fast" },
   { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", speed: "balanced" },
-  { id: "claude-opus-5-5", label: "Claude Opus 5.5", speed: "deep" },
-  { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
-  { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
+  { id: "gpt-6.3-astra", label: "GPT 6.3 Astra" },
 ];
+
+const ExcalidrawCanvasHost = memo(function ExcalidrawCanvasHost({
+  boardId,
+  theme,
+  initialData,
+  onAPI,
+  onChange,
+}: {
+  boardId: string;
+  theme: "dark" | "light";
+  initialData: {
+    elements: readonly OrderedExcalidrawElement[];
+    appState?: { gridSize: number };
+  };
+  onAPI: (api: ExcalidrawImperativeAPI) => void;
+  onChange: (
+    elements: readonly OrderedExcalidrawElement[],
+    appState: { gridSize?: number | null },
+  ) => void;
+}) {
+  return (
+    <Excalidraw
+      key={boardId}
+      excalidrawAPI={onAPI}
+      theme={theme}
+      initialData={initialData}
+      onChange={onChange}
+      UIOptions={EXCALIDRAW_UI_OPTIONS}
+    />
+  );
+});
 
 function createClientId(): string {
   try {
@@ -367,7 +408,6 @@ export function WhiteboardPage() {
   const [barPinned, setBarPinned] = useState<boolean>(() => readBarPinned());
   const [models, setModels] = useState<WhiteboardModelOption[]>(() => readCachedModels());
   const [selectedModel, setSelectedModel] = useState<string>(() => readStickyModel());
-  const [prompt, setPrompt] = useState<string>("");
   const [agentRunning, setAgentRunning] = useState<boolean>(false);
   const [runningModel, setRunningModel] = useState<string>("");
   const [agentError, setAgentError] = useState<string | null>(null);
@@ -376,7 +416,6 @@ export function WhiteboardPage() {
     readBoardHistory(readLastBoardId()),
   );
   const agentAbortRef = useRef<AbortController | null>(null);
-  const runHistoryRef = useRef<AgentRunRecord[]>(runHistory);
 
   const [auditProjects, setAuditProjects] = useState<ProjectCardOption[]>(() => {
     const cached = hubPeek<ProjectsAuditResponse>("/api/projects/audit");
@@ -416,7 +455,6 @@ export function WhiteboardPage() {
 
   activeBoardIdRef.current = activeBoardId;
   activeTitleRef.current = activeTitle;
-  runHistoryRef.current = runHistory;
 
   const modelOptions = useMemo<WhiteboardModelOption[]>(() => {
     if (models.some((m) => m.id === selectedModel)) return models;
@@ -646,16 +684,14 @@ export function WhiteboardPage() {
 
         lastSavedVersionRef.current = nextVersion;
         if (currentVersion !== nextVersion) {
-          suppressEchoUntilRef.current = performance.now() + 400;
+          suppressEchoUntilRef.current = performance.now() + 450;
           api.updateScene({ elements: restored });
-          if (
-            nextCount > 0 &&
-            ((opts?.scrollIfAdded && nextCount > prevCount) || opts?.forceScroll)
-          ) {
+          // NEVER hijack user's camera on 2nd/3rd edits — only auto-frame when going from empty -> first drawing
+          if (prevCount === 0 && nextCount > 0 && opts?.scrollIfAdded) {
             requestAnimationFrame(() => {
               apiRef.current?.scrollToContent(restored, {
-                fitToViewport: false,
-                animate: true,
+                fitToViewport: true,
+                animate: false,
               });
             });
           }
@@ -717,6 +753,17 @@ export function WhiteboardPage() {
     setLastRun(null);
     setRunHistory(readBoardHistory(boardId));
 
+    // Hydrate server-persisted hidden conversation for this board
+    void hubGet<WhiteboardChatResponse>(`/api/whiteboards/${encodeURIComponent(boardId)}/chat`)
+      .then((chatRes) => {
+        if (cancelled || activeBoardIdRef.current !== boardId) return;
+        if (Array.isArray(chatRes?.turns)) {
+          setRunHistory(chatRes.turns);
+          writeBoardHistory(boardId, chatRes.turns);
+        }
+      })
+      .catch(() => {});
+
     void hubGet<WhiteboardDoc | { board?: WhiteboardDoc }>(`/api/whiteboards/${encodeURIComponent(boardId)}`)
       .then((raw) => {
         const doc = unwrapBoard(raw);
@@ -733,10 +780,11 @@ export function WhiteboardPage() {
         const restored = restoreElements(doc.tldrawSnapshot.elements, null) as readonly OrderedExcalidrawElement[];
         const api = apiRef.current;
         if (api) {
+          const prevCount = getNonDeletedElements(api.getSceneElements()).length;
           lastSavedVersionRef.current = getSceneVersion(restored);
-          suppressEchoUntilRef.current = performance.now() + 400;
+          suppressEchoUntilRef.current = performance.now() + 450;
           api.updateScene({ elements: restored });
-          if (restored.length > 0) {
+          if (prevCount === 0 && restored.length > 0) {
             requestAnimationFrame(() => {
               apiRef.current?.scrollToContent(restored, { fitToViewport: true, animate: false });
             });
@@ -882,18 +930,45 @@ export function WhiteboardPage() {
     setAgentRunning(false);
   };
 
+  const handleExcalidrawAPI = useCallback((api: ExcalidrawImperativeAPI) => {
+    apiRef.current = api;
+    const pending = pendingRemoteRef.current;
+    if (pending && pending.boardId === activeBoardIdRef.current) {
+      pendingRemoteRef.current = null;
+      lastSavedVersionRef.current = getSceneVersion(pending.elements);
+      suppressEchoUntilRef.current = performance.now() + 450;
+      api.updateScene({ elements: pending.elements });
+      if (pending.scroll && pending.elements.length > 0) {
+        requestAnimationFrame(() => {
+          api.scrollToContent(pending.elements, { fitToViewport: true, animate: false });
+        });
+      }
+    }
+  }, []);
+
+  const handleFitView = useCallback(() => {
+    const api = apiRef.current;
+    if (!api) return;
+    const live = getNonDeletedElements(api.getSceneElements());
+    if (live.length > 0) {
+      api.scrollToContent(live, { fitToViewport: true, animate: true });
+    }
+  }, []);
+
   const runAgentPrompt = useCallback(
-    async (rawPrompt: string) => {
+    async (rawPrompt: string): Promise<boolean> => {
       const trimmed = rawPrompt.trim();
-      if (!trimmed || agentRunning) return;
+      if (!trimmed || agentRunning) return false;
 
       const boardId = activeBoardIdRef.current;
       const model = selectedModel || DEFAULT_MODEL_ID;
 
-      // Flush pending manual edits so the agent operates on the latest board snapshot
-      if (saveTimerRef.current && apiRef.current) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
+      // Flush ANY pending or dirty manual canvas edits before the agent reads the board
+      if ((saveTimerRef.current || dirtyRef.current) && apiRef.current) {
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
         await persistCurrent(
           boardId,
           activeTitleRef.current,
@@ -908,25 +983,20 @@ export function WhiteboardPage() {
       setRunningModel(model);
       setAgentError(null);
 
-      const historyPayload: AgentHistoryTurn[] = runHistoryRef.current
-        .slice(-4)
-        .flatMap((entry) => [
-          { role: "user" as const, content: entry.prompt },
-          { role: "assistant" as const, content: entry.reply },
-        ])
-        .filter((turn) => turn.content.trim().length > 0);
-
       const startedAt = performance.now();
       try {
         const res = await fetch(
           `${getHubApiBase()}/api/whiteboards/${encodeURIComponent(boardId)}/agent`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "x-client-id": clientIdRef.current,
+            },
             body: JSON.stringify({
               prompt: trimmed,
               model,
-              ...(historyPayload.length > 0 ? { history: historyPayload } : {}),
+              clientId: clientIdRef.current,
             }),
             signal: controller.signal,
           },
@@ -944,13 +1014,11 @@ export function WhiteboardPage() {
         }
 
         if (data.board) {
-          applyIncomingBoard(data.board, {
-            scrollIfAdded: true,
-            forceScroll: data.elementsAdded > 0,
-          });
+          // Only auto-frame when transitioning from an empty board -> first diagram
+          applyIncomingBoard(data.board, { scrollIfAdded: true });
         }
 
-        const record: AgentRunRecord = {
+        const fallbackRecord: AgentRunRecord = {
           id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
           prompt: trimmed,
           reply: data.reply || "",
@@ -958,27 +1026,36 @@ export function WhiteboardPage() {
           durationMs: Number.isFinite(data.durationMs)
             ? data.durationMs
             : Math.round(performance.now() - startedAt),
-          opsApplied: Number(data.opsApplied) || 0,
+          opsApplied: data.opsApplied ?? [],
           elementsAdded: Number(data.elementsAdded) || 0,
           usedThreads: Array.isArray(data.usedThreads) ? data.usedThreads : [],
           ok: true,
           at: Date.now(),
         };
 
-        const nextHistory = [...runHistoryRef.current, record].slice(-12);
-        writeBoardHistory(boardId, nextHistory);
-
+        const serverTurns = Array.isArray(data.chat) && data.chat.length > 0 ? data.chat : null;
         if (activeBoardIdRef.current === boardId) {
-          setRunHistory(nextHistory);
-          setLastRun(record);
-          setPrompt("");
+          if (serverTurns) {
+            writeBoardHistory(boardId, serverTurns);
+            setRunHistory(serverTurns);
+            setLastRun(serverTurns[serverTurns.length - 1] ?? fallbackRecord);
+          } else {
+            setRunHistory((prev) => {
+              const next = [...prev, fallbackRecord].slice(-30);
+              writeBoardHistory(boardId, next);
+              return next;
+            });
+            setLastRun(fallbackRecord);
+          }
         }
+        return true;
       } catch (err) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return false;
         if (activeBoardIdRef.current === boardId) {
           const message = err instanceof Error ? err.message : "Whiteboard agent failed";
           setAgentError(message);
         }
+        return false;
       } finally {
         if (agentAbortRef.current === controller) {
           agentAbortRef.current = null;
@@ -991,11 +1068,15 @@ export function WhiteboardPage() {
     [agentRunning, applyIncomingBoard, persistCurrent, selectedModel],
   );
 
-  const handleClearHistory = () => {
+  const handleClearHistory = useCallback(() => {
+    const boardId = activeBoardIdRef.current;
     setRunHistory([]);
     setLastRun(null);
-    writeBoardHistory(activeBoardId, []);
-  };
+    writeBoardHistory(boardId, []);
+    void fetch(`${getHubApiBase()}/api/whiteboards/${encodeURIComponent(boardId)}/chat`, {
+      method: "DELETE",
+    }).catch(() => {});
+  }, []);
 
   const copyText = useCallback((key: string, text: string) => {
     void navigator.clipboard?.writeText(text).catch(() => {});
@@ -1209,41 +1290,18 @@ export function WhiteboardPage() {
         className="relative isolate min-h-0 w-full flex-1"
         style={{ position: "relative", flex: 1, minHeight: 0, width: "100%" }}
       >
-        <Excalidraw
-          key={activeBoardId}
-          excalidrawAPI={(api) => {
-            apiRef.current = api;
-            const pending = pendingRemoteRef.current;
-            if (pending && pending.boardId === activeBoardIdRef.current) {
-              pendingRemoteRef.current = null;
-              lastSavedVersionRef.current = getSceneVersion(pending.elements);
-              suppressEchoUntilRef.current = performance.now() + 400;
-              api.updateScene({ elements: pending.elements });
-              if (pending.scroll && pending.elements.length > 0) {
-                requestAnimationFrame(() => {
-                  api.scrollToContent(pending.elements, { fitToViewport: true, animate: false });
-                });
-              }
-            }
-          }}
+        <ExcalidrawCanvasHost
+          boardId={activeBoardId}
           theme={isDark ? "dark" : "light"}
           initialData={initialData}
+          onAPI={handleExcalidrawAPI}
           onChange={handleSceneChange}
-          UIOptions={{
-            canvasActions: {
-              loadScene: true,
-              export: { saveFileToDisk: true },
-              saveToActiveFile: false,
-            },
-          }}
         />
 
         <WhiteboardComposerBar
           boardId={activeBoardId}
           pinned={barPinned}
           onTogglePinned={handleTogglePin}
-          prompt={prompt}
-          onPromptChange={setPrompt}
           selectedModel={selectedModel}
           modelOptions={modelOptions}
           onModelChange={handleModelChange}
@@ -1252,13 +1310,14 @@ export function WhiteboardPage() {
           agentError={agentError}
           lastRun={lastRun}
           runHistory={runHistory}
-          onRunPrompt={(text) => void runAgentPrompt(text)}
+          onRunPrompt={runAgentPrompt}
           onStopAgent={handleStopAgent}
           onDismissStatus={() => {
             setAgentError(null);
             setLastRun(null);
           }}
           onClearHistory={handleClearHistory}
+          onFitView={handleFitView}
         />
       </div>
     </SidebarInset>
