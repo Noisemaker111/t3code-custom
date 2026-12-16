@@ -1,12 +1,10 @@
 name: Custom Release
 
-# Private fork releases for Noisemaker111/t3code-custom only. Builds the two
-# targets this fork ships — the Linux x64 CLI archive and the Windows x64
-# desktop NSIS installer — on standard GitHub runners, and publishes them to
-# a GitHub Release with SHA256SUMS.txt. Toolchain steps mirror release.yml
-# (build_bundle) and release-desktop.yml (the Linux CLI archive and Windows
-# desktop packaging), minus the paid Blacksmith runners, the JS-bundle
-# hand-off, signing, and every other platform.
+# Private fork releases for Noisemaker111/t3code-custom only. Builds both
+# targets this fork ships — the Linux x64 CLI archive (dev-box) and the
+# Windows x64 desktop NSIS installer (PC, cross-built from Linux via
+# cargo-xwin exactly like upstream release.yml) — in one standard ubuntu-latest
+# job, and publishes them with SHA256SUMS.txt to a private GitHub Release.
 
 on:
   push:
@@ -15,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version without the leading v (e.g. 0.1.17-nightly.20261215.9001). Defaults to the ref/tag."
+        description: "Version without the leading v (e.g. 0.1.17-nightly.20261215.9002). Defaults to the ref/tag."
         required: false
         type: string
 
@@ -25,26 +23,21 @@ concurrency:
   queue: max
 
 permissions:
-  contents: read
+  contents: write
 
 env:
-  # Public identifiers from .env.example (the same values upstream preview
-  # builds bake in), overridable per-repository via vars.*. The bundles read
-  # these at build time; empty values are scrubbed by the build scripts.
   T3CODE_CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY || 'pk_live_Y2xlcmsudDMuY29kZXMk' }}
   T3CODE_CLERK_JWT_TEMPLATE: ${{ vars.CLERK_JWT_TEMPLATE || 't3-relay' }}
   T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.CLERK_CLI_OAUTH_CLIENT_ID || 'hzxSgY2cH10sDU2r' }}
   T3CODE_RELAY_URL: ${{ vars.RELAY_URL || 'https://relay.t3.codes' }}
-  # Non-upstream repositories build with the dev telemetry channel
-  # (release.yml gates the real channel on pingdotgg/t3code).
   T3CODE_TELEMETRY_CHANNEL: dev
 
 jobs:
-  build_linux_cli:
-    name: Build Linux CLI archive
+  build_and_publish:
+    name: Build Linux CLI + Windows Desktop & Publish
     if: github.repository == 'Noisemaker111/t3code-custom'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - name: Resolve version
         shell: bash
@@ -81,8 +74,6 @@ jobs:
       - name: Align package versions to release version
         run: node scripts/update-release-package-versions.ts "$VERSION"
 
-      # Mirrors release.yml's build_bundle: bundle-only when supported,
-      # otherwise the full build (which needs libsecret on Linux).
       - name: Check bundle-only build support
         id: bundle_build
         run: |
@@ -99,23 +90,18 @@ jobs:
       - name: Build JS bundle
         run: vp run ${{ steps.bundle_build.outputs.script }}
 
-      # Upload only the expected hidden file, without opting all build
-      # outputs into hidden uploads (release.yml).
-      - name: Stage web asset manifest
-        shell: bash
-        run: |
-          manifest=apps/server/dist/client/.vite/manifest.json
-          if [[ -f "$manifest" ]]; then
-            cp "$manifest" apps/server/dist/client/vite-manifest.release.json
-          fi
-
-      - name: Setup Rust
+      - name: Setup Rust (Linux + Windows MSVC cross target)
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
-          targets: x86_64-unknown-linux-gnu
+          targets: x86_64-unknown-linux-gnu,x86_64-pc-windows-msvc
 
-      - name: Build resource monitor
+      - name: Install cargo-xwin
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-xwin@0.23.1
+
+      - name: Build Linux resource monitor
         shell: bash
         run: |
           set -euo pipefail
@@ -126,17 +112,12 @@ jobs:
 
       - uses: ./.github/actions/setup-apt-mirrors
 
-      # The Linux archive ships libatomic.so.1 and points t3's RUNPATH at it
-      # (scripts/build-cli-archive.ts bundleLinuxLibatomic), so both patchelf
-      # and a resolvable libatomic.so.1 must exist on the host.
       - name: Install patchelf
         shell: bash
         run: |
           command -v patchelf || { sudo apt-get update && sudo apt-get install -y patchelf; }
           dpkg -s libatomic1 >/dev/null 2>&1 || sudo apt-get install -y libatomic1
 
-      # Same branding release-desktop.yml applies before packaging the CLI
-      # archive: nightly assets for -nightly.YYYYMMDD.N versions.
       - name: Apply web client branding
         shell: bash
         run: |
@@ -144,104 +125,27 @@ jobs:
           if [[ "$VERSION" =~ -nightly\.[0-9]{8}\.[0-9]+$ ]]; then brand=nightly; fi
           node scripts/apply-web-brand-assets.ts "$brand" apps/server/dist/client
 
-      - name: Build CLI single-executable
-        shell: bash
-        run: node apps/server/scripts/cli.ts build-exe --verbose
-
-      - name: Build CLI archive
+      - name: Build Linux CLI single-executable & archive
         shell: bash
         run: |
           set -euo pipefail
+          node apps/server/scripts/cli.ts build-exe --verbose
           node scripts/build-cli-archive.ts \
             --platform linux \
             --arch x64 \
             --version "$VERSION" \
             --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
             --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive "release-cli/t3-${VERSION}-linux-x64.tar.gz" --expect-version "$VERSION"
 
-      - name: Smoke-test CLI archive
+      - name: Cross-build Windows resource monitor
         shell: bash
-        run: node scripts/smoke-cli-archive.ts --archive "release-cli/t3-${VERSION}-linux-x64.tar.gz" --expect-version "$VERSION"
+        run: cargo xwin build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-pc-windows-msvc
 
-      - name: Upload CLI archive
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-cli-archive
-          path: release-cli/t3-${{ env.VERSION }}-linux-x64.tar.gz
-          if-no-files-found: error
-          # The archive is already gzip; deflating it again saves under 2%.
-          compression-level: 0
-          retention-days: 7
-
-  build_windows_desktop:
-    name: Build Windows desktop installer
-    needs: [build_linux_cli]
-    if: github.repository == 'Noisemaker111/t3code-custom'
-    runs-on: windows-latest
-    timeout-minutes: 180
-    steps:
-      - name: Resolve version
+      - name: Cross-build Windows x64 NSIS installer
         shell: bash
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          if [[ -n "${INPUT_VERSION}" ]]; then
-            version="${INPUT_VERSION#v}"
-          elif [[ "${REF_TYPE}" == "tag" ]]; then
-            version="${REF_NAME#v}"
-          else
-            echo "::error::No version: pass the version input or run from a v*-nightly.* tag." >&2
-            exit 1
-          fi
-          echo "VERSION=${version}" >> "$GITHUB_ENV"
-          echo "version=${version}"
-
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
-
-      # Same install set as release-desktop.yml's Windows build. The composite
-      # action manages its own per-OS caches (cache: false on setup-vp), so it
-      # is safe on a Windows host, unlike setup-vp's built-in cache.
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
-
-      # build-desktop-artifact.ts preflight requires a Python 3 for node-gyp
-      # (resolvePythonForNodeGyp) plus cargo/MSVC/tar.exe on a Windows host.
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: stable
-          targets: x86_64-pc-windows-msvc
-
-      - name: Download Linux CLI archive for WSL
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: linux-cli-archive
-          path: wsl-runtime
-
-      # No --skip-build: on a Windows host the script aligns package versions
-      # to --build-version itself, runs `vp run build:desktop`, builds the
-      # resource monitor with cargo, preflights MSVC/Python/tar, packages the
-      # NSIS installer unsigned, and validates the packaged payload. The
-      # downloaded Linux archive is embedded as the WSL runtime.
-      - name: Build desktop artifact
-        shell: bash
-        env:
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
           T3CODE_DESKTOP_UPDATE_REPOSITORY: Noisemaker111/t3code-custom
           T3CODE_DESKTOP_SIGNED: "false"
         run: |
@@ -251,86 +155,29 @@ jobs:
             --target nsis \
             --arch x64 \
             --build-version "$VERSION" \
-            --wsl-runtime "$GITHUB_WORKSPACE/wsl-runtime/t3-${VERSION}-linux-x64.tar.gz" \
-            --output-dir release-win
+            --skip-build \
+            --wsl-runtime "$GITHUB_WORKSPACE/release-cli/t3-${VERSION}-linux-x64.tar.gz" \
+            --output-dir release-win \
+            --verbose
 
-      - name: Upload desktop installer
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-desktop-installer
-          path: release-win/T3-Code-${{ env.VERSION }}-x64.exe
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-  publish_release:
-    name: Publish GitHub Release
-    needs: [build_linux_cli, build_windows_desktop]
-    if: github.repository == 'Noisemaker111/t3code-custom'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - name: Resolve version
-        shell: bash
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          if [[ -n "${INPUT_VERSION}" ]]; then
-            version="${INPUT_VERSION#v}"
-          elif [[ "${REF_TYPE}" == "tag" ]]; then
-            version="${REF_NAME#v}"
-          else
-            echo "::error::No version: pass the version input or run from a v*-nightly.* tag." >&2
-            exit 1
-          fi
-          echo "VERSION=${version}" >> "$GITHUB_ENV"
-          echo "version=${version}"
-
-      - name: Download release assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: linux-cli-archive
-          path: dist-release
-
-      - name: Download desktop installer
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-desktop-installer
-          path: dist-release
-
-      # Fail-closed: every uploaded file except SHA256SUMS.txt itself must be
-      # listed (bare filenames, `<hex>  <name>` lines) or the harness updater
-      # (4thwall/tools/harness/update.ts verifyAssets) rejects the download.
-      - name: Generate SHA256SUMS.txt
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd dist-release
-          test -f "t3-${VERSION}-linux-x64.tar.gz"
-          test -f "T3-Code-${VERSION}-x64.exe"
-          sha256sum "t3-${VERSION}-linux-x64.tar.gz" "T3-Code-${VERSION}-x64.exe" > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          [[ "$(find . -maxdepth 1 -type f | wc -l)" -eq 3 ]]
-
-      # Not a prerelease, so the release is the repo's latest and
-      # `gh release view` / the harness updater find it cleanly. When the run
-      # was triggered by the tag push, this attaches assets to that tag.
-      - name: Publish release
+      - name: Generate SHA256SUMS.txt & Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          mkdir -p dist-release
+          cp "release-cli/t3-${VERSION}-linux-x64.tar.gz" dist-release/
+          cp "release-win/T3-Code-${VERSION}-x64.exe" dist-release/
+          cd dist-release
+          sha256sum "t3-${VERSION}-linux-x64.tar.gz" "T3-Code-${VERSION}-x64.exe" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          [[ "$(find . -maxdepth 1 -type f | wc -l)" -eq 3 ]]
           gh release create "v${VERSION}" \
-            "dist-release/t3-${VERSION}-linux-x64.tar.gz" \
-            "dist-release/T3-Code-${VERSION}-x64.exe" \
-            "dist-release/SHA256SUMS.txt" \
+            "t3-${VERSION}-linux-x64.tar.gz" \
+            "T3-Code-${VERSION}-x64.exe" \
+            "SHA256SUMS.txt" \
             --title "v${VERSION}" \
             --notes "Custom nightly build of Noisemaker111/t3code-custom.
 
