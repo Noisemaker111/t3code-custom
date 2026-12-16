@@ -190,6 +190,20 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+// Codex hides `minimum` and `maximum` from the model, so a value above the maximum clamps on
+// decode instead of failing the call; pagination returns the rest. Values below 1 still fail:
+// 0 asks for nothing, and answering it with one item would be a different request.
+export const clampedPositiveInt = (maximum: number) =>
+  PositiveInt.pipe(
+    Schema.decodeTo(
+      PositiveInt.check(Schema.isLessThanOrEqualTo(maximum)),
+      SchemaTransformation.transform({
+        decode: (value) => Math.min(value, maximum),
+        encode: (value) => value,
+      }),
+    ),
+  );
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
@@ -229,6 +243,77 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
+
+export const OrchestratorMcpDelegateBatchTaskInput = Schema.Struct({
+  key: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(128)).annotate({
+      description:
+        "Stable per-pipeline id, for dependsOn and idempotent retry. Defaults to the task index.",
+    }),
+  ),
+  task: OrchestratorMcpPrompt,
+  title: Schema.optional(OrchestratorMcpTitle),
+  target: Schema.optional(
+    Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
+  ),
+  role: Schema.optional(OrchestratorMcpTaskRole),
+  isolation: Schema.optional(Schema.Literals(["shared", "worktree"])),
+  runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
+  interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
+  dependsOn: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128)))
+      .check(Schema.isMaxLength(32))
+      .annotate({
+        description:
+          "Keys within this batch that must complete first. Default: none. The graph is cycle-checked at dispatch.",
+      }),
+  ),
+});
+export type OrchestratorMcpDelegateBatchTaskInput =
+  typeof OrchestratorMcpDelegateBatchTaskInput.Type;
+
+export const OrchestratorMcpDelegateBatchInput = Schema.Struct({
+  tasks: Schema.Array(OrchestratorMcpDelegateBatchTaskInput).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(32),
+  ),
+  maxConcurrent: Schema.optional(clampedPositiveInt(16)).annotate({
+    description:
+      "Most children running at once. Default 4, clamped 1..16. Surplus tasks queue until a slot frees.",
+  }),
+  wakeOn: Schema.optional(
+    Schema.Literals(["pipeline", "each", "wave"]).annotate({
+      description:
+        "Default 'pipeline': successful completions are parked server-side with no parent wake; the parent wakes once when the whole pipeline settles (immediately on a failure, interrupt, question or approval, still backfilling first). 'each': every completion wakes the parent. 'wave': hold successes until every admitted sibling settles.",
+    }),
+  ),
+  onError: Schema.optional(
+    Schema.Literals(["continue", "stop"]).annotate({
+      description:
+        "Default 'continue': keep admitting queued tasks after a failure (a failed dependency cancels its dependents). 'stop': cancel remaining queued tasks on the first failure; running siblings finish.",
+    }),
+  ),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+});
+export type OrchestratorMcpDelegateBatchInput = typeof OrchestratorMcpDelegateBatchInput.Type;
+
+export const OrchestratorMcpDelegateBatchTaskResult = Schema.Struct({
+  key: Schema.String,
+  taskId: Schema.NullOr(NodeId),
+  childThreadId: Schema.NullOr(ThreadId),
+  status: OrchestratorMcpDelegatedTaskStatus,
+});
+export type OrchestratorMcpDelegateBatchTaskResult =
+  typeof OrchestratorMcpDelegateBatchTaskResult.Type;
+
+export const OrchestratorMcpDelegateBatchResult = Schema.Struct({
+  pipelineId: Schema.String,
+  tasks: Schema.Array(OrchestratorMcpDelegateBatchTaskResult),
+  running: Schema.Number,
+  queued: Schema.Number,
+  next: Schema.String,
+});
+export type OrchestratorMcpDelegateBatchResult = typeof OrchestratorMcpDelegateBatchResult.Type;
 
 /** Why `t3_thread_send` refused a thread whose turn waits on these live questions. */
 export const orchestratorMcpQuestionBlocksSend = (
@@ -402,20 +487,6 @@ export const OrchestratorMcpEnvironmentTarget = Schema.optional(
       "Linked environment to act in. Omit for this one. Ids are then that environment's.",
   }),
 );
-
-// Codex hides `minimum` and `maximum` from the model, so a value above the maximum clamps on
-// decode instead of failing the call; pagination returns the rest. Values below 1 still fail:
-// 0 asks for nothing, and answering it with one item would be a different request.
-export const clampedPositiveInt = (maximum: number) =>
-  PositiveInt.pipe(
-    Schema.decodeTo(
-      PositiveInt.check(Schema.isLessThanOrEqualTo(maximum)),
-      SchemaTransformation.transform({
-        decode: (value) => Math.min(value, maximum),
-        encode: (value) => value,
-      }),
-    ),
-  );
 
 export const OrchestratorMcpThreadListInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
@@ -910,6 +981,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     asyncPolling: Schema.Boolean,
     cancellation: Schema.Boolean,
     batchThreadCreation: Schema.Boolean,
+    batchDelegation: Schema.optional(Schema.Boolean),
     threadManagement: Schema.Boolean,
     incrementalThreadRead: Schema.Boolean,
     scheduledTasks: Schema.Boolean,

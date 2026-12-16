@@ -163,6 +163,16 @@ export function resolveCompletionWake(
   return input.wakeOn === "wave" ? "settled_only" : "wave_default";
 }
 
+/** Batch wake policy: `each` wakes per completion; `wave`/`pipeline` park successes. */
+export function batchCompletionWake(
+  wakeOn: "pipeline" | "each" | "wave",
+  waveWakeOff: boolean = process.env.T3_WAVE_WAKE_OFF === "1",
+): "always" | "settled_only" {
+  if (wakeOn === "each") return "always";
+  if (wakeOn === "wave" && waveWakeOff) return "always";
+  return "settled_only";
+}
+
 /** The task as its child receives it, with the role the caller asked for. */
 export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
   return input.role === undefined || input.role === "general"

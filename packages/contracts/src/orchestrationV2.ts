@@ -28,6 +28,7 @@ import {
   MessageId,
   EnvironmentId,
   NodeId,
+  PipelineId,
   ForwardCompatibleUnion,
   ForwardCompatibleUnionArray,
   hasUnknownUnionTag,
@@ -934,6 +935,46 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+/**
+ * Membership of one task in a server-admitted pipelined batch. `dependsOn` holds
+ * the per-batch keys this task waits for; `dependsOnTaskIds` the resolved task
+ * node ids once they are known (also for not-yet-admitted tasks).
+ */
+export const OrchestrationV2SubagentPipeline = Schema.Struct({
+  pipelineId: PipelineId,
+  key: Schema.String,
+  dependsOn: Schema.Array(Schema.String),
+  dependsOnTaskIds: Schema.Array(NodeId),
+  /** The `delegated_task.request` command id that admits this task; stable across restarts. */
+  pipelineCommandId: CommandId,
+  /** Omitted only on tasks admitted before their mode was recorded; admission defaults apply. */
+  runtimeMode: Schema.optional(RuntimeMode),
+  interactionMode: Schema.optional(ProviderInteractionMode),
+});
+export type OrchestrationV2SubagentPipeline = typeof OrchestrationV2SubagentPipeline.Type;
+
+/** The queued→admitted state of one pipeline; persisted by its own command events. */
+export const OrchestrationV2DelegatedPipelineTask = Schema.Struct({
+  key: Schema.String,
+  taskId: NodeId,
+  state: Schema.Literals(["queued", "admitted", "cancelled"]),
+});
+export type OrchestrationV2DelegatedPipelineTask = typeof OrchestrationV2DelegatedPipelineTask.Type;
+
+export const OrchestrationV2DelegatedPipeline = Schema.Struct({
+  pipelineId: PipelineId,
+  parentThreadId: ThreadId,
+  parentRunId: RunId,
+  parentNodeId: NodeId,
+  maxConcurrent: PositiveInt,
+  wakeOn: Schema.Literals(["pipeline", "each", "wave"]),
+  onError: Schema.Literals(["continue", "stop"]),
+  // True once a failure has stopped admission for good (`onError: "stop"`).
+  stopped: Schema.optional(Schema.Boolean),
+  tasks: Schema.Array(OrchestrationV2DelegatedPipelineTask),
+});
+export type OrchestrationV2DelegatedPipeline = typeof OrchestrationV2DelegatedPipeline.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -970,6 +1011,7 @@ export const OrchestrationV2Run = Schema.Struct({
     }),
   ),
   delegatedCompletion: Schema.optional(OrchestrationV2DelegatedCompletionCohort),
+  delegatedPipeline: Schema.optional(OrchestrationV2DelegatedPipeline),
   workspacePreparation: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
   /** Starts a new provider conversation; earlier runs stay visible but never reach the provider. */
   freshContext: Schema.optional(Schema.Boolean),
@@ -1166,6 +1208,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   providerThreadId: Schema.NullOr(ProviderThreadId),
   childThreadId: Schema.NullOr(ThreadId),
   remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
+  pipeline: Schema.optional(OrchestrationV2SubagentPipeline),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
@@ -4047,6 +4090,13 @@ export const OrchestrationV2Command = Schema.Union([
     // async default: wakes like always alone, but successful completions batch at the wave
     // barrier when the spawning run has 2+ async siblings.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "wave_default"])),
+    pipelineKey: Schema.optional(Schema.String),
+    pipelineId: Schema.optional(PipelineId),
+    pipelineDependsOn: Schema.optional(Schema.Array(Schema.String)),
+    pipelineDependsOnKeys: Schema.optional(Schema.Array(NodeId)),
+    pipelineMaxConcurrent: Schema.optional(PositiveInt),
+    pipelineWakeOn: Schema.optional(Schema.Literals(["pipeline", "each", "wave"])),
+    pipelineOnError: Schema.optional(Schema.Literals(["continue", "stop"])),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({

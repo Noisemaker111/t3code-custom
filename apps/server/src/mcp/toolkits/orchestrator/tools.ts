@@ -13,6 +13,8 @@ import {
   OrchestratorMcpCreateThreadsResult,
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpDelegateBatchInput,
+  OrchestratorMcpDelegateBatchResult,
   OrchestratorMcpDeleteScheduledTaskInput,
   OrchestratorMcpDeleteScheduledTaskResult,
   OrchestratorMcpEnvironmentTarget,
@@ -101,6 +103,20 @@ const DelegateTaskTool = Tool.make("delegate_task", {
   dependencies,
 })
   .annotate(Tool.Title, "Delegate a child task")
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const DelegateBatchTool = Tool.make("delegate_batch", {
+  description:
+    "Start a pipelined batch of child agents. At most `maxConcurrent` run at once; the rest queue server-side and start automatically as slots free, with no parent turn in between. `dependsOn` names keys that must complete first. Successful completions are parked silently; you wake once when the whole pipeline settles (immediately on a failure, interrupt, question or approval). Retry with the same `clientRequestId` to get the original pipeline back.",
+  parameters: OrchestratorMcpDelegateBatchInput,
+  success: OrchestratorMcpDelegateBatchResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Delegate a pipelined batch")
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
@@ -399,6 +415,7 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   DelegateTaskTool,
+  DelegateBatchTool,
   TaskStatusTool,
   TaskCancelTool,
   WorkflowStopTool,

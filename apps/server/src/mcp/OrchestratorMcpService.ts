@@ -24,6 +24,11 @@ import {
   type OrchestratorMcpCreateThreadsResult,
   type OrchestratorMcpCreatedThread,
   type OrchestratorMcpDelegateTaskInput,
+  type OrchestratorMcpDelegateBatchInput,
+  type OrchestratorMcpDelegateBatchResult,
+  type OrchestratorMcpDelegateBatchTaskResult,
+  PipelineId,
+  PositiveInt,
   type OrchestratorMcpDelegateTaskResult,
   type OrchestratorMcpDeleteScheduledTaskInput,
   type OrchestratorMcpRequestSecretInput,
@@ -150,6 +155,7 @@ import * as SpawnGroup from "./spawnGroup.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import {
+  batchCompletionWake,
   interactionModeRank,
   refuseAgentModePick,
   resolveCompletionWake,
@@ -229,6 +235,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpDelegateTaskInput,
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+  readonly delegateBatch: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpDelegateBatchInput,
+  ) => Effect.Effect<OrchestratorMcpDelegateBatchResult, OrchestratorMcpFailure>;
   readonly taskStatus: (
     scope: McpInvocationScope,
     taskId: NodeId,
@@ -2148,6 +2158,33 @@ const make = Effect.gen(function* () {
         candidate.origin === "app_owned" &&
         candidate.threadId === scope.thread.threadId,
     );
+    if (task !== undefined && task.childThreadId === null && task.pipeline !== undefined) {
+      // Stored-queued pipeline task: no child thread exists until admission.
+      return {
+        taskId: task.id,
+        childThreadId: null,
+        childRunId: null,
+        childNodeId: task.id,
+        status:
+          task.status === "pending"
+            ? "queued"
+            : (task.status as OrchestratorMcpDelegateTaskResult["status"]),
+        workState: "waiting_for_children",
+        hasPendingChildRuns: false,
+        latestTerminalRunId: null,
+        latestTerminalStatus: null,
+        latestTerminalSummary: null,
+        latestTerminalResultContextTransferId: null,
+        providerInstanceId: task.providerInstanceId,
+        model: task.model,
+        summary: task.result,
+        resultContextTransferId: null,
+        hasPendingQuestion: false,
+        pendingApproval: null,
+        waitTimedOut,
+        next: "Queued in its pipeline: it starts automatically when a slot frees. Completion wakes this thread. Do not poll.",
+      } satisfies OrchestratorMcpDelegateTaskResult;
+    }
     if (task === undefined || (task.childThreadId === null && task.remoteChild === undefined)) {
       return yield* taskNotFound(scope, taskId);
     }
@@ -3274,6 +3311,7 @@ const make = Effect.gen(function* () {
           asyncPolling: true,
           cancellation: true,
           batchThreadCreation: true,
+          batchDelegation: true,
           threadManagement: true,
           incrementalThreadRead: true,
           scheduledTasks: true,
@@ -3545,6 +3583,372 @@ const make = Effect.gen(function* () {
         }),
       );
     }),
+    delegateBatch: Effect.fn("OrchestratorMcpService.delegateBatch")(
+      function* (callerScope, input) {
+        const wakeOn = input.wakeOn ?? "pipeline";
+        const onError = input.onError ?? "continue";
+        const maxConcurrent = Math.min(16, Math.max(1, input.maxConcurrent ?? 4));
+        const keys = input.tasks.map((task, index) => task.key ?? String(index));
+        const seenKeys = new Set<string>();
+        for (const key of keys) {
+          if (seenKeys.has(key)) {
+            return yield* failure(
+              "invalid_request",
+              `Duplicate pipeline task key "${key}". Keys name tasks for dependsOn and must be unique within a batch.`,
+            );
+          }
+          seenKeys.add(key);
+        }
+        for (const [index, task] of input.tasks.entries()) {
+          if (task.target?.environmentId !== undefined) {
+            return yield* failure(
+              "invalid_request",
+              `delegate_batch does not support remote target.environmentId (task "${keys[index]}"). Use delegate_task for a linked environment, or omit environmentId to run the batch here.`,
+            );
+          }
+          for (const dependency of task.dependsOn ?? []) {
+            if (dependency === keys[index]) {
+              return yield* failure(
+                "invalid_request",
+                `Pipeline task "${keys[index]}" depends on itself.`,
+              );
+            }
+            if (!seenKeys.has(dependency)) {
+              return yield* failure(
+                "invalid_request",
+                `Pipeline task "${keys[index]}" depends on unknown key "${dependency}". dependsOn names keys in this batch.`,
+              );
+            }
+          }
+        }
+        // Cycle-check the DAG before anything starts (Kahn's algorithm).
+        {
+          const indegree = new Map<string, number>(keys.map((key) => [key, 0] as const));
+          const dependents = new Map<string, Array<string>>();
+          for (const [index, task] of input.tasks.entries()) {
+            for (const dependency of task.dependsOn ?? []) {
+              indegree.set(keys[index]!, (indegree.get(keys[index]!) ?? 0) + 1);
+              dependents.set(dependency, [...(dependents.get(dependency) ?? []), keys[index]!]);
+            }
+          }
+          const ready = keys.filter((key) => (indegree.get(key) ?? 0) === 0);
+          let visited = 0;
+          while (ready.length > 0) {
+            const key = ready.pop()!;
+            visited += 1;
+            for (const dependent of dependents.get(key) ?? []) {
+              const next = (indegree.get(dependent) ?? 0) - 1;
+              indegree.set(dependent, next);
+              if (next === 0) ready.push(dependent);
+            }
+          }
+          if (visited < keys.length) {
+            const cyclic = keys.filter((key) => (indegree.get(key) ?? 0) > 0);
+            return yield* failure(
+              "invalid_request",
+              `Pipeline dependsOn graph has a cycle involving: ${cyclic.join(", ")}. Remove the cycle and retry.`,
+            );
+          }
+        }
+
+        const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_batch");
+        const parentRun =
+          ThreadManagementService.latestActiveRun(parent) ??
+          (yield* backgroundSubagentRun(scope, parent.thread.id));
+        if (
+          parentRun === undefined ||
+          parentRun.rootNodeId === null ||
+          parentRun.providerInstanceId !== scope.thread.providerInstanceId
+        ) {
+          return yield* failure(
+            "parent_not_active",
+            "Delegated batches require an active run owned by this MCP provider session.",
+          );
+        }
+        const providers = yield* loadProviders;
+        const batchKey = yield* requestKey(input.clientRequestId);
+        const pipelineId = PipelineId.make(
+          stableCommandId({
+            scope,
+            requestKey: batchKey,
+            operation: "delegate-batch",
+          }) as unknown as string,
+        );
+        const perTaskKey = (index: number) => `${batchKey}:${keys[index]}`;
+        const admitsAtLaunch = (index: number) => {
+          let live = 0;
+          const admitted = new Set<number>();
+          for (let candidate = 0; candidate < input.tasks.length; candidate += 1) {
+            if (live >= maxConcurrent) break;
+            const dependencies = input.tasks[candidate]!.dependsOn ?? [];
+            const dependsOnAdmittedOnly = dependencies.every((key) =>
+              admitted.has(keys.indexOf(key)),
+            );
+            void dependsOnAdmittedOnly;
+            // Phase 1 launches only dependency-free tasks; dependents admit on completion.
+            if (dependencies.length > 0) continue;
+            admitted.add(candidate);
+            live += 1;
+          }
+          void index;
+          return admitted;
+        };
+        const launchAdmitted = admitsAtLaunch(0);
+
+        const results: Array<{
+          key: string;
+          taskId: NodeId | null;
+          childThreadId: ThreadId | null;
+          status: OrchestratorMcpDelegateBatchTaskResult["status"];
+        }> = [];
+
+        for (const [index, taskInput] of input.tasks.entries()) {
+          const key = keys[index]!;
+          const title = firstLineTitle(taskInput.title);
+          if (
+            taskInput.target?.projectId !== undefined &&
+            taskInput.target.projectId !== parent.thread.projectId
+          ) {
+            return yield* failure(
+              "invalid_request",
+              "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
+            );
+          }
+          const commandId = stableCommandId({
+            scope,
+            requestKey: perTaskKey(index),
+            operation: "delegate-task",
+          });
+          const isRetry = yield* threadManagement.hasReceipt(commandId);
+          const cwd = yield* parentWorkspaceCwd(parent);
+          let effectiveTarget = taskInput.target;
+          if (shouldAutoRoute({ target: taskInput.target, env: process.env })) {
+            const capable = yield* loadOrchestrationCapableInstanceIds();
+            const scoped = withWorkspaceModels(providers, cwd).filter(
+              (candidate) =>
+                providerConstraints(candidate, capable.has(candidate.instanceId)).length === 0 &&
+                (taskInput.target?.providerInstanceId === undefined ||
+                  candidate.instanceId === taskInput.target.providerInstanceId) &&
+                (taskInput.target?.driverKind === undefined ||
+                  candidate.driver === taskInput.target.driverKind),
+            );
+            const route = isRetry
+              ? null
+              : yield* Effect.promise(() =>
+                  resolveAutoModelRoute({
+                    task: taskInput.task,
+                    cwd,
+                    availableProviders: scoped,
+                    env: process.env,
+                  }),
+                );
+            if (route !== null) {
+              const requestedOptions = normalizeTargetOptions(taskInput.target?.options);
+              const options = [...route.options, ...requestedOptions];
+              effectiveTarget = {
+                ...taskInput.target,
+                providerInstanceId: ProviderInstanceId.make(route.instanceId),
+                model: route.model,
+                ...(options.length === 0 ? {} : { options }),
+              };
+            } else if (taskInput.target?.model === "auto") {
+              const withoutAuto = { ...taskInput.target };
+              delete withoutAuto.model;
+              effectiveTarget = withoutAuto;
+            }
+          }
+          const target = yield* resolveTargetRechecking({
+            parent,
+            target: effectiveTarget,
+            providers,
+            cwd,
+            skipProjectEnablementFilter: isRetry,
+            skipAgentModeRefusal: isRetry,
+          });
+          const runtimeMode = yield* resolveRuntimeMode(
+            parent.thread.runtimeMode,
+            taskInput.runtimeMode,
+            target,
+          );
+          const interactionMode = yield* resolveInteractionMode(
+            parent.thread.interactionMode,
+            taskInput.interactionMode,
+          );
+          let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+          if (taskInput.isolation === "worktree" && !isRetry) {
+            // Same worktree preparation as `delegate_task`, per task at admission.
+            if (yield* threadLaunch.isNonGitProject(parent.thread.projectId)) {
+              const repositories = yield* threadLaunch
+                .childWorktreeRepositories({
+                  projectId: parent.thread.projectId,
+                  parentWorktreePath: parent.thread.worktreePath,
+                })
+                .pipe(
+                  Effect.mapError((error) =>
+                    failure(
+                      "invalid_request",
+                      `${error.detail} Use isolation "shared" to work in the parent's folder.`,
+                    ),
+                  ),
+                );
+              workspaceStrategy = {
+                type: "worktree",
+                baseRef: parent.thread.branch ?? "HEAD",
+                ...(repositories === undefined ? {} : { repositories }),
+              };
+            } else {
+              const project = yield* requireProject(parent.thread.projectId);
+              const base = yield* gitDriver
+                .resolveCommit({
+                  cwd: parent.thread.worktreePath ?? project.workspaceRoot,
+                  revision: "HEAD",
+                })
+                .pipe(
+                  Effect.mapError(() =>
+                    failure("invalid_request", "Unable to resolve the parent checkout commit."),
+                  ),
+                );
+              if (parent.thread.worktreePath !== null) {
+                yield* gitDriver
+                  .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
+                  .pipe(
+                    Effect.mapError(() =>
+                      failure(
+                        "invalid_request",
+                        `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
+                      ),
+                    ),
+                  );
+              }
+              const branch = parent.thread.branch;
+              const branchAtBase =
+                branch !== null &&
+                (yield* gitDriver
+                  .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
+                  .pipe(
+                    Effect.map((resolved) => resolved.commitSha === base.commitSha),
+                    Effect.orElseSucceed(() => false),
+                  ));
+              workspaceStrategy = {
+                type: "worktree",
+                baseRef: branchAtBase ? branch : base.commitSha,
+                startFromOrigin: false,
+              };
+            }
+          }
+          const completionWake = batchCompletionWake(wakeOn);
+          const dependsOnKeys = (taskInput.dependsOn ?? []).map((dependencyKey) => {
+            const dependencyIndex = keys.indexOf(dependencyKey);
+            return NodeId.make(
+              `node:delegated-task:${encodeURIComponent(
+                stableCommandId({
+                  scope,
+                  requestKey: perTaskKey(dependencyIndex),
+                  operation: "delegate-task",
+                }),
+              )}`,
+            );
+          });
+          const admitted = launchAdmitted.has(index) || isRetry;
+          const dispatchResult = yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const result = yield* threadManagement
+                .dispatch({
+                  type: "delegated_task.request",
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  commandId,
+                  parentThreadId: scope.thread.threadId,
+                  parentRunId: parentRun.id,
+                  parentNodeId: parentRun.rootNodeId!,
+                  task: taskPrompt({
+                    task: taskInput.task,
+                    ...(taskInput.role === undefined ? {} : { role: taskInput.role }),
+                  } as OrchestratorMcpDelegateTaskInput),
+                  ...(title === undefined ? {} : { title }),
+                  modelSelection: target.modelSelection,
+                  runtimeMode,
+                  interactionMode,
+                  ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+                  completionWake,
+                  pipelineKey: key,
+                  pipelineId,
+                  pipelineDependsOn: taskInput.dependsOn ?? [],
+                  pipelineMaxConcurrent: PositiveInt.make(maxConcurrent),
+                  pipelineWakeOn: wakeOn,
+                  pipelineOnError: onError,
+                  ...(admitted ? {} : { pipelineDependsOnKeys: dependsOnKeys }),
+                })
+                .pipe(
+                  Effect.mapError((error) =>
+                    error._tag === "ThreadManagementProviderInstanceDisabledError"
+                      ? threadManagementFailure(error)
+                      : failure(
+                          "orchestration_error",
+                          `Unable to create delegated task ${key}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                        ),
+                  ),
+                );
+              const taskEvent = result.storedEvents.find(
+                (stored) =>
+                  stored.event.type === "subagent.updated" &&
+                  stored.event.payload.origin === "app_owned",
+              );
+              if (taskEvent?.event.type !== "subagent.updated") {
+                return yield* failure(
+                  "orchestration_error",
+                  "Delegated task command did not produce a task projection.",
+                );
+              }
+              const childThreadId = taskEvent.event.payload.childThreadId;
+              const childRunEvent = result.storedEvents.find(
+                (stored) =>
+                  stored.event.type === "run.created" && stored.event.threadId === childThreadId,
+              );
+              if (
+                admitted &&
+                childThreadId !== null &&
+                childRunEvent?.event.type === "run.created" &&
+                childRunEvent.event.payload.workspacePreparation !== undefined
+              ) {
+                yield* restore(
+                  threadLaunch.prepareRun({
+                    commandId,
+                    threadId: childThreadId,
+                    runId: childRunEvent.event.payload.id,
+                  }),
+                );
+              }
+              return {
+                taskId: taskEvent.event.payload.id,
+                childThreadId,
+                // A stored-queued task reads `pending` on its subagent row; the MCP
+                // status for a not-yet-admitted pipeline task is `queued`.
+                status:
+                  taskEvent.event.payload.childThreadId === null &&
+                  taskEvent.event.payload.status === "pending"
+                    ? ("queued" as const)
+                    : (taskEvent.event.payload
+                        .status as OrchestratorMcpDelegateBatchTaskResult["status"]),
+              };
+            }),
+          );
+          results.push({ key, ...dispatchResult });
+        }
+
+        const running = results.filter(
+          (result) => result.childThreadId !== null && result.status !== "queued",
+        ).length;
+        const queued = results.filter((result) => result.status === "queued").length;
+        return {
+          pipelineId: String(pipelineId),
+          tasks: results,
+          running,
+          queued,
+          next: "Completion wakes this thread once when the pipeline finishes (or immediately on error/question). Do not poll. Queued tasks start automatically as slots free.",
+        };
+      },
+    ),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
       return yield* readTask(scope, taskId, false, true);

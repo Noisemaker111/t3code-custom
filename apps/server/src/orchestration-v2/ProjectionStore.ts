@@ -228,6 +228,7 @@ export type ProjectionRecoveryKind =
   | "restart-continuations"
   | "subagent-results"
   | "delegated-completions"
+  | "delegated-pipelines"
   | "unread-steers";
 
 export type ProjectionLimitRecoveryCandidate = Pick<
@@ -6740,6 +6741,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 SELECT thread_id FROM orchestration_v2_projection_runs
                 WHERE CASE WHEN json_valid(payload_json)
                   THEN json_type(payload_json, '$.delegatedCompletion.delivery') = 'object'
+                  ELSE 0 END
+              `;
+            case "delegated-pipelines":
+              return sql`
+                SELECT thread_id FROM orchestration_v2_projection_runs
+                WHERE CASE WHEN json_valid(payload_json)
+                  THEN json_type(payload_json, '$.delegatedPipeline') = 'object'
                   ELSE 0 END
               `;
             case "subagent-results":

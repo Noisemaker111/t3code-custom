@@ -53,6 +53,8 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DelegatedCompletionCohort,
   type OrchestrationV2DelegatedCompletionDelivery,
+  type OrchestrationV2DelegatedPipeline,
+  type PipelineId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderSession,
@@ -1213,6 +1215,26 @@ function delegatedTaskTerminalStatus(
     case "waiting":
       return null;
   }
+}
+
+/** Pipelines flush parked completions after this quiet window instead of the wave default. */
+function pipelineFlushMs(): number {
+  const raw = process.env.T3_PIPELINE_FLUSH_MS;
+  if (raw === undefined) return 120_000;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+type DelegatedPipelineTaskState = OrchestrationV2DelegatedPipeline["tasks"][number]["state"];
+
+function pipelineIdsOfParent(projection: {
+  runs: ReadonlyArray<OrchestrationV2Run>;
+}): Array<PipelineId> {
+  const ids = new Set<PipelineId>();
+  for (const run of projection.runs) {
+    if (run.delegatedPipeline !== undefined) ids.add(run.delegatedPipeline.pipelineId);
+  }
+  return [...ids];
 }
 
 /**
@@ -2445,6 +2467,192 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return { thread, parentRun, runs, messages, subagents };
     });
 
+  /** The stored admission command for a queued task; undefined when it lacks a selection. */
+  const pipelineQueuedTaskCommand = (
+    parentThreadId: ThreadId,
+    pipeline: OrchestrationV2DelegatedPipeline,
+    task: OrchestrationV2Subagent,
+  ): Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }> | undefined => {
+    if (task.pipeline === undefined || task.modelSelection === undefined) return undefined;
+    // Stay on the spawning run, as `delegate_task` itself already does. The admission
+    // id derives from the stored command id so its receipt cannot replay the queued
+    // storage dispatch, while restarts recompute the same admission id.
+    return {
+      type: "delegated_task.request" as const,
+      createdBy: task.createdBy,
+      creationSource: "mcp" as const,
+      commandId: CommandId.make(`${task.pipeline.pipelineCommandId}:admit`),
+      parentThreadId,
+      parentRunId: pipeline.parentRunId,
+      parentNodeId: pipeline.parentNodeId,
+      task: task.prompt,
+      ...(task.title === null ? {} : { title: task.title }),
+      modelSelection: task.modelSelection,
+      runtimeMode: task.pipeline.runtimeMode ?? "full-access",
+      interactionMode: task.pipeline.interactionMode ?? "default",
+      completionWake: task.completionWake ?? "settled_only",
+      pipelineKey: task.pipeline.key,
+      pipelineId: task.pipeline.pipelineId,
+      pipelineDependsOn: task.pipeline.dependsOn,
+      pipelineMaxConcurrent: pipeline.maxConcurrent,
+      pipelineWakeOn: pipeline.wakeOn,
+      pipelineOnError: pipeline.onError,
+    } satisfies Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>;
+  };
+
+  /** Admits DAG-ready pipeline tasks into freed slots; callers hold the parent lock. */
+  const admitPipelineTasks = Effect.fn("Orchestrator.admitPipelineTasks")(function* (
+    parentThreadId: ThreadId,
+    pipelineId: PipelineId,
+    options?: {
+      readonly failedTaskId?: NodeId;
+      readonly failedStatus?: OrchestrationV2Subagent["status"];
+    },
+  ) {
+    const projection = yield* projectionStore.getThreadRecords(parentThreadId, [
+      "runs",
+      "subagents",
+    ]);
+    const pipelineRun = projection.runs.find(
+      (run) => run.delegatedPipeline?.pipelineId === pipelineId,
+    );
+    const pipeline = pipelineRun?.delegatedPipeline;
+    if (pipelineRun === undefined || pipeline === undefined) return;
+    const pipelineTasks = pipeline.tasks;
+    const tasksById = new Map(projection.subagents.map((task) => [task.id, task] as const));
+    const tasksByKey = new Map<string, OrchestrationV2Subagent>();
+    for (const task of projection.subagents) {
+      if (task.pipeline?.pipelineId === pipelineId) tasksByKey.set(task.pipeline.key, task);
+    }
+    const states = new Map<NodeId, DelegatedPipelineTaskState>(
+      pipelineTasks.map((task) => [task.taskId, task.state] as const),
+    );
+    const failed =
+      options?.failedTaskId !== undefined &&
+      options.failedStatus !== undefined &&
+      options.failedStatus !== "completed" &&
+      isTerminalDelegatedTaskStatus(options.failedStatus);
+    const stopOnError = failed && pipeline.onError === "stop";
+    let stopped = pipeline.stopped === true || stopOnError;
+
+    // Stored-queued tasks read `pending` on the subagent row; the pipeline state
+    // map is what separates queued from admitted work.
+    const isLive = (task: OrchestrationV2Subagent | undefined): boolean =>
+      task !== undefined &&
+      states.get(task.id) === "admitted" &&
+      !isTerminalDelegatedTaskStatus(task.status) &&
+      task.completionDelivery?.state !== "disposed";
+
+    // Cascade: a failed dependency cancels its queued dependents, transitively;
+    // `stop` also cancels every queued task. Each cancellation cancels that key's
+    // own dependents in turn through this worklist.
+    const cancelQueued = new Set<NodeId>();
+    const queue: Array<NodeId> = [];
+    if (stopOnError) {
+      for (const [taskId, state] of states) {
+        if (state === "queued") queue.push(taskId);
+      }
+    }
+    if (options?.failedTaskId !== undefined && failed) queue.push(options.failedTaskId);
+    while (queue.length > 0) {
+      const failedId = queue.shift()!;
+      for (const task of projection.subagents) {
+        if (task.pipeline?.pipelineId !== pipelineId) continue;
+        if (states.get(task.id) !== "queued") continue;
+        const dependsOnFailed =
+          task.pipeline.dependsOnTaskIds.includes(failedId) ||
+          task.pipeline.dependsOn.some((key) => tasksByKey.get(key)?.id === failedId);
+        if (!dependsOnFailed && !stopOnError) continue;
+        if (cancelQueued.has(task.id)) continue;
+        cancelQueued.add(task.id);
+        queue.push(task.id);
+      }
+    }
+    if (stopOnError) stopped = true;
+
+    const now = yield* DateTime.now;
+    if (cancelQueued.size > 0 || stopped !== (pipeline.stopped === true)) {
+      const nextTasks = pipelineTasks.map((task) =>
+        cancelQueued.has(task.taskId) ? { ...task, state: "cancelled" as const } : task,
+      );
+      yield* writeSystemEvents([
+        {
+          type: "run.updated" as const,
+          threadId: parentThreadId,
+          runId: pipelineRun.id,
+          providerInstanceId: pipelineRun.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...pipelineRun,
+            delegatedPipeline: {
+              ...pipeline,
+              ...(stopped ? { stopped: true as const } : {}),
+              tasks: nextTasks,
+            },
+          },
+        },
+        ...[...cancelQueued]
+          .map((taskId) => tasksById.get(taskId))
+          .filter((task): task is OrchestrationV2Subagent => task !== undefined)
+          .map((task) => ({
+            type: "subagent.updated" as const,
+            threadId: parentThreadId,
+            ...(task.runId === null ? {} : { runId: task.runId }),
+            nodeId: task.id,
+            driver: task.driver,
+            occurredAt: now,
+            payload: {
+              ...task,
+              status: "cancelled" as const,
+              result: "Cancelled: a dependency failed or the pipeline stopped on error.",
+              completedAt: now,
+              updatedAt: now,
+              completionDelivery: { state: "disposed" as const, observedByRunId: null },
+            },
+          })),
+      ]);
+      for (const taskId of cancelQueued) states.set(taskId, "cancelled");
+    }
+
+    if (stopped) return;
+    let live = 0;
+    for (const task of projection.subagents) {
+      if (task.pipeline?.pipelineId === pipelineId && isLive(task)) live += 1;
+    }
+    // Include tasks admitted in this pass so the cap is never overshot.
+    const slots = pipeline.maxConcurrent - live;
+    if (slots <= 0) return;
+
+    const ready = pipelineTasks.filter((task) => {
+      if (states.get(task.taskId) !== "queued") return false;
+      const candidate = tasksById.get(task.taskId);
+      if (candidate?.pipeline === undefined) return false;
+      return candidate.pipeline.dependsOn.every((key) => {
+        const dependency = tasksByKey.get(key);
+        return dependency !== undefined && dependency.status === "completed";
+      });
+    });
+
+    let admitted = 0;
+    for (const task of ready) {
+      if (admitted >= slots) break;
+      const candidate = tasksById.get(task.taskId)!;
+      const command = pipelineQueuedTaskCommand(parentThreadId, pipeline, candidate);
+      if (command === undefined) continue;
+      admitted += 1;
+      yield* dispatchWithReceiptEffect(command).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to admit a queued pipeline task", {
+            parentThreadId,
+            pipelineId,
+            taskId: task.taskId,
+            cause,
+          }),
+        ),
+      );
+    }
+  });
+
   // Returns the remaining quiet-window milliseconds when a wave delivery stays held
   // (`>= 0`, for the flush timer to retry after), or -1 when nothing is left to flush.
   const offerDelegatedCompletionDelivery =
@@ -2480,6 +2688,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         subagents.find((task) => task.id === taskId),
       );
       const liveSiblings = liveWaveBarrierSiblings(subagents, parentRunId, delivery.taskIds);
+      // Pipeline barrier: successes in a `pipeline` batch park silently while any
+      // sibling of the same batch is still live or still queued. The batch's tasks
+      // all ride one spawning run, so its cohort merges every wake into one.
+      const pipeline = parentRun.delegatedPipeline;
+      const pipelineDeliveries = pipeline?.tasks ?? [];
+      const pipelineTasks = pipelineDeliveries
+        .map((task) => subagents.find((candidate) => candidate.id === task.taskId))
+        .filter((task): task is OrchestrationV2Subagent => task !== undefined);
+      const pipelineHasLiveOrQueued = pipelineTasks.some(
+        (task) =>
+          !isTerminalDelegatedTaskStatus(task.status) &&
+          task.completionDelivery?.state !== "disposed",
+      );
+      const pipelineAllSucceeded =
+        pipeline !== undefined &&
+        pipeline.wakeOn === "pipeline" &&
+        pipelineTasks.length > 0 &&
+        pipelineTasks.every((task) => task.status === "completed") &&
+        deliveryTasks.every(
+          (task) =>
+            task !== undefined && task.status === "completed" && task.pipeline !== undefined,
+        );
       let waveFlushStillRunning: ReadonlyArray<OrchestrationV2Subagent> = [];
       if (
         deliveryTasks.length > 0 &&
@@ -2488,7 +2718,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) &&
         liveSiblings.length > 0
       ) {
-        const flushMs = waveFlushMs();
+        const flushMs = pipelineAllSucceeded ? pipelineFlushMs() : waveFlushMs();
         if (flushMs <= 0) return -1;
         const now = yield* DateTime.now;
         const lastChangeMs = Math.max(
@@ -2508,6 +2738,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return retryAfterMs;
         }
         waveFlushStillRunning = liveSiblings;
+      } else if (
+        pipeline !== undefined &&
+        pipeline.wakeOn === "pipeline" &&
+        deliveryTasks.length > 0 &&
+        deliveryTasks.every(
+          (task) =>
+            task !== undefined && task.pipeline !== undefined && task.status === "completed",
+        ) &&
+        pipelineHasLiveOrQueued
+      ) {
+        // PARK_AND_BACKFILL: park silently. Admission already ran in the terminal
+        // handler; the next sibling continues without this wake. The quiet flush
+        // above still fires after `T3_PIPELINE_FLUSH_MS` if a child stalls.
+        const flushMs = pipelineFlushMs();
+        if (flushMs <= 0) return -1;
+        const now = yield* DateTime.now;
+        const lastChangeMs = Math.max(
+          ...deliveryTasks.map((task) =>
+            DateTime.toEpochMillis(task?.completedAt ?? task?.updatedAt ?? now),
+          ),
+          ...pipelineTasks
+            .filter((task) => !isTerminalDelegatedTaskStatus(task.status))
+            .map((task) => DateTime.toEpochMillis(task.updatedAt)),
+        );
+        const elapsedMs = DateTime.toEpochMillis(now) - lastChangeMs;
+        if (elapsedMs < flushMs) {
+          const retryAfterMs = Math.max(1, flushMs - elapsedMs);
+          if (options?.waveFlush !== true) {
+            yield* scheduleWaveFlush(threadId, parentRunId, delivery.generation, retryAfterMs);
+          }
+          return retryAfterMs;
+        }
       }
       const messages = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
         messageIds: [delivery.messageId],
@@ -11173,9 +11435,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const parentRun = parentProjection.runs.find(
         (candidate) => candidate.id === command.parentRunId,
       );
+      // A known pipeline outlives its spawning run: server-side backfill may admit
+      // after that run settles, while caller dispatches still need a live run.
+      const knownPipelineAdmission =
+        command.pipelineId !== undefined &&
+        parentRun !== undefined &&
+        parentRun.delegatedPipeline?.pipelineId === command.pipelineId;
       if (
         parentRun === undefined ||
-        !(isActiveRun(parentRun) || (yield* backgroundSubagentOutlivesRun(parentRun)))
+        !(
+          isActiveRun(parentRun) ||
+          knownPipelineAdmission ||
+          (yield* backgroundSubagentOutlivesRun(parentRun))
+        )
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -11215,6 +11487,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+
+      // A batch's later tasks are stored queued (no thread yet); admission re-dispatches
+      // this command and lands here with `pipelineDependsOnKeys` set, creating the child.
+      const isQueuedStoredTask =
+        command.pipelineId !== undefined && command.pipelineDependsOnKeys !== undefined;
+      if (isQueuedStoredTask) {
+        return yield* dispatchQueuedPipelineTask(
+          command,
+          events,
+          effects,
+          parentRun,
+          targetAdapter,
+        );
+      }
 
       const now = command.createdAt ?? (yield* DateTime.now);
       const taskNodeId = idAllocator.derive.delegatedTaskNode({
@@ -11269,12 +11555,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
+        ...(command.pipelineId === undefined || command.pipelineKey === undefined
+          ? {}
+          : {
+              pipeline: {
+                pipelineId: command.pipelineId,
+                key: command.pipelineKey,
+                dependsOn: command.pipelineDependsOn ?? [],
+                dependsOnTaskIds: command.pipelineDependsOnKeys ?? [],
+                pipelineCommandId: command.commandId,
+                runtimeMode: command.runtimeMode,
+                interactionMode: command.interactionMode,
+              },
+            }),
         status: "running",
         result: null,
         startedAt: now,
         completedAt: null,
         updatedAt: now,
       };
+      const delegation: OrchestrationV2DelegatedPipeline | undefined =
+        command.pipelineId === undefined || command.pipelineKey === undefined
+          ? undefined
+          : {
+              pipelineId: command.pipelineId,
+              parentThreadId: command.parentThreadId,
+              parentRunId: command.parentRunId,
+              parentNodeId: command.parentNodeId,
+              maxConcurrent: command.pipelineMaxConcurrent ?? (1 as never),
+              wakeOn: command.pipelineWakeOn ?? "pipeline",
+              onError: command.pipelineOnError ?? "continue",
+              tasks: [
+                ...(parentRun.delegatedPipeline?.pipelineId === command.pipelineId
+                  ? parentRun.delegatedPipeline.tasks.filter(
+                      (task) => task.key !== command.pipelineKey,
+                    )
+                  : []),
+                {
+                  key: command.pipelineKey,
+                  taskId: taskNodeId,
+                  state: "admitted" as const,
+                },
+              ],
+            };
       const taskNode: OrchestrationV2ExecutionNode = {
         id: taskNodeId,
         threadId: command.parentThreadId,
@@ -11318,6 +11641,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         result: null,
       };
       const emitEvent = emit(events, command);
+      if (delegation !== undefined) {
+        yield* emitEvent({
+          type: "run.updated",
+          threadId: command.parentThreadId,
+          runId: parentRun.id,
+          driver: targetAdapter.driver,
+          providerInstanceId: command.modelSelection.instanceId,
+          occurredAt: now,
+          payload: { ...parentRun, delegatedPipeline: delegation },
+        });
+      }
 
       yield* emitEvent({
         type: "thread.created",
@@ -11420,6 +11754,112 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: command.modelSelection.instanceId,
         occurredAt: now,
         payload: spawnTransfer,
+      });
+    },
+  );
+
+  /** Stores a not-yet-admitted batch task; admission re-dispatches its plain command. */
+  const dispatchQueuedPipelineTask = Effect.fn("orchestrationV2.dispatch.queuedPipelineTask")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+      parentRun: OrchestrationV2Run,
+      targetAdapter: { readonly driver: OrchestrationV2Subagent["driver"] },
+    ) {
+      const pipelineId = command.pipelineId!;
+      const pipelineKey = command.pipelineKey!;
+      const now = command.createdAt ?? (yield* DateTime.now);
+      // Derive from the admission command id (`<id>:admit`) so the later admission
+      // dispatch lands on this same task row instead of creating a second one.
+      const taskNodeId = idAllocator.derive.delegatedTaskNode({
+        commandId: CommandId.make(`${command.commandId}:admit`),
+      });
+      const dependsOnKeys = command.pipelineDependsOnKeys ?? [];
+      const { subagents: siblings } = yield* projectionStore
+        .getThreadRecords(command.parentThreadId, ["subagents"], {
+          subagentRunIds: [parentRun.id],
+        })
+        .pipe(mapDispatchError(command));
+      const tasksByKey = new Map(
+        siblings
+          .filter((task) => task.pipeline?.pipelineId === pipelineId)
+          .map((task) => [task.pipeline!.key, task] as const),
+      );
+      const queuedTask: OrchestrationV2Subagent = {
+        id: taskNodeId,
+        threadId: command.parentThreadId,
+        runId: parentRun.id,
+        parentNodeId: command.parentNodeId,
+        origin: "app_owned",
+        createdBy: command.createdBy,
+        driver: targetAdapter.driver,
+        providerInstanceId: command.modelSelection.instanceId,
+        providerThreadId: null,
+        childThreadId: null,
+        nativeTaskRef: null,
+        prompt: command.task,
+        title: command.title ?? null,
+        model: command.modelSelection.model,
+        modelSelection: command.modelSelection,
+        ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
+        pipeline: {
+          pipelineId,
+          key: pipelineKey,
+          dependsOn: command.pipelineDependsOn ?? [],
+          dependsOnTaskIds: (() => {
+            const resolved = (command.pipelineDependsOn ?? []).flatMap((key) => {
+              const dependency = tasksByKey.get(key);
+              return dependency === undefined ? [] : [dependency.id];
+            });
+            return resolved.length > 0 ? resolved : dependsOnKeys;
+          })(),
+          pipelineCommandId: command.commandId,
+          runtimeMode: command.runtimeMode,
+          interactionMode: command.interactionMode,
+        },
+        // `pending`: the subagent status union has no `queued`; the pipeline state
+        // record above is what marks this task as not yet admitted.
+        status: "pending",
+        result: null,
+        startedAt: null,
+        completedAt: null,
+        updatedAt: now,
+      };
+      const delegation: OrchestrationV2DelegatedPipeline = {
+        pipelineId,
+        parentThreadId: command.parentThreadId,
+        parentRunId: command.parentRunId,
+        parentNodeId: command.parentNodeId,
+        maxConcurrent: command.pipelineMaxConcurrent ?? (1 as never),
+        wakeOn: command.pipelineWakeOn ?? "pipeline",
+        onError: command.pipelineOnError ?? "continue",
+        tasks: [
+          ...(parentRun.delegatedPipeline?.pipelineId === pipelineId
+            ? parentRun.delegatedPipeline.tasks.filter((task) => task.key !== pipelineKey)
+            : []),
+          { key: pipelineKey, taskId: taskNodeId, state: "queued" as const },
+        ],
+      };
+      const emitEvent = emit(events, command);
+      yield* emitEvent({
+        type: "run.updated",
+        threadId: command.parentThreadId,
+        runId: parentRun.id,
+        driver: targetAdapter.driver,
+        providerInstanceId: command.modelSelection.instanceId,
+        occurredAt: now,
+        payload: { ...parentRun, delegatedPipeline: delegation },
+      });
+      yield* emitEvent({
+        type: "subagent.updated",
+        threadId: command.parentThreadId,
+        runId: parentRun.id,
+        nodeId: taskNodeId,
+        driver: targetAdapter.driver,
+        providerInstanceId: command.modelSelection.instanceId,
+        occurredAt: now,
+        payload: queuedTask,
       });
     },
   );
@@ -17622,6 +18062,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       yield* releaseFinishedDelegateSessions(childThreadId, childRun.id, task.id);
 
+      // Pipelined queue: park routine successes silently, backfill freed slots at once,
+      // and let the merged wake happen only when the whole pipeline settles.
+      if (task.pipeline !== undefined) {
+        yield* admitPipelineTasks(parentThreadId, task.pipeline.pipelineId, {
+          failedTaskId: task.id,
+          failedStatus: terminalStatus,
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to admit pipeline tasks after a completion", {
+              parentThreadId,
+              pipelineId: task.pipeline!.pipelineId,
+              cause,
+            }),
+          ),
+        );
+      }
+
       if (completionPlan.offer && completionPlan.parentRun !== undefined) {
         yield* offerDelegatedCompletionDelivery(parentThreadId, completionPlan.parentRun.id);
       }
@@ -19512,12 +19969,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // re-offers under the same locks the other offer callers take, and re-offers again
   // after the remaining quiet window while sibling activity keeps resetting it.
   const waveFlushWaits = yield* FiberMap.make<string>();
-  const waitForWaveFlush = (
-    threadId: ThreadId,
-    parentRunId: RunId,
-    initialDelayMs: number,
-  ): Effect.Effect<void> =>
-    Effect.gen(function* () {
+  const waitForWaveFlush = Effect.fn("Orchestrator.waitForWaveFlush")(
+    function* (threadId: ThreadId, parentRunId: RunId, initialDelayMs: number) {
       let delayMs = initialDelayMs;
       while (true) {
         yield* Effect.sleep(Duration.millis(delayMs));
@@ -19531,15 +19984,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (retryAfterMs < 0) return;
         delayMs = retryAfterMs;
       }
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Failed to flush a quiet wave delivery", {
-          threadId,
-          parentRunId,
-          cause,
-        }),
+    },
+    (effect, threadId, parentRunId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to flush a quiet wave delivery", {
+            threadId,
+            parentRunId,
+            cause,
+          }),
+        ),
       ),
-    );
+  );
   const scheduleWaveFlush = (
     threadId: ThreadId,
     parentRunId: RunId,
@@ -19764,6 +20220,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.logWarning("Failed to inspect app-owned subagents during recovery", {
           cause,
         }),
+      ),
+    );
+    // Pipelines stranded mid-flight by a restart: counts re-derive from subagent
+    // statuses, so one admission pass per pipeline frees every stalled slot.
+    yield* projectionStore.getRecoveryThreadIds("delegated-pipelines").pipe(
+      Effect.tap((threadIds) =>
+        Effect.annotateCurrentSpan("recovery.delegatedPipelineThreads", threadIds.length),
+      ),
+      Effect.flatMap((threadIds) =>
+        Effect.forEach(
+          threadIds,
+          (threadId) =>
+            threadDispatch
+              .withLock(
+                threadId,
+                Effect.gen(function* () {
+                  const projection = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+                  for (const pipelineId of pipelineIdsOfParent(projection)) {
+                    yield* admitPipelineTasks(threadId, pipelineId);
+                  }
+                }),
+              )
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Failed to recover a delegated pipeline admission", {
+                    threadId,
+                    cause,
+                  }),
+                ),
+              ),
+          { concurrency: 8, discard: true },
+        ),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to inspect delegated pipelines during recovery", { cause }),
       ),
     );
     yield* projectionStore.getRecoveryThreadIds("delegated-completions").pipe(

@@ -6,6 +6,8 @@ import {
   MessageId,
   EventId,
   NodeId,
+  PipelineId,
+  PositiveInt,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2Run,
@@ -2136,6 +2138,227 @@ it.effect(
         }).pipe(Effect.provide(layerWave)),
       );
     }),
+);
+
+const setupPipelineLive = Effect.fn("test.setupPipelineLive")(function* (input: {
+  readonly name: string;
+  readonly specs: ReadonlyArray<{
+    readonly key: string;
+    readonly dependsOn?: ReadonlyArray<string>;
+    readonly admitted: boolean;
+  }>;
+  readonly maxConcurrent: number;
+  readonly onError?: "continue" | "stop";
+}) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const parentThreadId = ThreadId.make(`thread:${input.name}-parent`);
+  const pipelineId = PipelineId.make(`pipeline:${input.name}`);
+  const now = yield* DateTime.now;
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`create-${input.name}-parent`),
+    threadId: parentThreadId,
+    projectId: ProjectId.make(`project:${input.name}`),
+    title: "Parent",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make(`start-${input.name}-parent`),
+    threadId: parentThreadId,
+    messageId: MessageId.make(`message:${input.name}-parent`),
+    text: "Delegate a pipeline",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+  for (const spec of input.specs) {
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make(`delegate-${input.name}-${spec.key}`),
+      parentThreadId,
+      parentRunId: parentRun.id,
+      parentNodeId: parentRun.rootNodeId!,
+      task: `Task ${spec.key}`,
+      completionWake: "settled_only",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdBy: "agent",
+      creationSource: "mcp",
+      pipelineKey: spec.key,
+      pipelineId,
+      pipelineDependsOn: spec.dependsOn ?? [],
+      pipelineMaxConcurrent: PositiveInt.make(input.maxConcurrent),
+      pipelineWakeOn: "pipeline",
+      pipelineOnError: input.onError ?? "continue",
+      ...(spec.admitted ? {} : { pipelineDependsOnKeys: [] }),
+    });
+  }
+  // Re-read the run so the completion write carries the pipeline record, as a
+  // real run-end writer holding current state would.
+  const latestParentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+  yield* projections.apply({
+    id: EventId.make(`event:${input.name}-parent-completed`),
+    type: "run.updated",
+    threadId: parentThreadId,
+    runId: parentRun.id,
+    occurredAt: now,
+    payload: { ...latestParentRun, status: "completed", completedAt: now },
+  });
+  const completeChild = (task: OrchestrationV2Subagent, status: "completed" | "failed") =>
+    Effect.gen(function* () {
+      const completedAt = yield* DateTime.now;
+      const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"]))
+        .runs[0]!;
+      yield* eventSink.write({
+        commandId: CommandId.make(`command:runtime-reconcile:${input.name}:${task.id}:${status}`),
+        events: [
+          {
+            id: EventId.make(`event:${input.name}:${task.id}:${status}`),
+            type: "run.updated",
+            threadId: task.childThreadId!,
+            runId: childRun.id,
+            occurredAt: completedAt,
+            payload: { ...childRun, status, completedAt },
+          },
+        ],
+      });
+      yield* orchestrator.recoverDelegatedTasks;
+    });
+  const subagents = () =>
+    Effect.map(
+      projections.getThreadRecords(parentThreadId, ["subagents"]),
+      ({ subagents }) => subagents,
+    );
+  const byKey = (tasks: ReadonlyArray<OrchestrationV2Subagent>) =>
+    new Map(tasks.map((task) => [task.pipeline?.key ?? "", task] as const));
+  return { orchestrator, parentThreadId, pipelineId, parentRun, completeChild, subagents, byKey };
+});
+
+it.effect("pipeline: cap 2 over 6 tasks backfills instantly and wakes once at the end", () =>
+  Effect.gen(function* () {
+    const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+    const layerWave = waveFlushLayer("pipeline-cap", offers);
+    yield* withWaveFlushMs(
+      undefined,
+      Effect.gen(function* () {
+        const specs = ["a", "b", "c", "d", "e", "f"].map((key, index) => ({
+          key,
+          admitted: index < 2,
+        }));
+        const { completeChild, subagents, byKey } = yield* setupPipelineLive({
+          name: "pipeline-cap",
+          specs,
+          maxConcurrent: 2,
+        });
+        let tasks = byKey(yield* subagents());
+        assert.equal(tasks.size, 6);
+        assert.isNotNull(tasks.get("a")?.childThreadId);
+        assert.isNotNull(tasks.get("b")?.childThreadId);
+        assert.isNull(tasks.get("c")?.childThreadId, "task c queued without a child thread");
+        assert.equal(wakeOffersOf(offers).length, 0);
+
+        yield* completeChild(tasks.get("a")!, "completed");
+        tasks = byKey(yield* subagents());
+        assert.isNotNull(
+          tasks.get("c")?.childThreadId,
+          "task c backfilled into the freed slot with no parent turn",
+        );
+        assert.isNull(tasks.get("d")?.childThreadId, "cap still holds at 2 running");
+        assert.equal(wakeOffersOf(offers).length, 0, "no intermediate parent wake");
+
+        for (const key of ["b", "c", "d", "e"]) {
+          yield* completeChild(tasks.get(key)!, "completed");
+          tasks = byKey(yield* subagents());
+        }
+        assert.equal(wakeOffersOf(offers).length, 0, "still no wake while f runs");
+        yield* completeChild(tasks.get("f")!, "completed");
+        assert.isTrue(yield* awaitWaveWake(offers), "one merged wake when the pipeline settles");
+        assert.equal(wakeOffersOf(offers).length, 1);
+        const final = byKey(yield* subagents());
+        for (const key of ["a", "b", "c", "d", "e", "f"]) {
+          assert.equal(final.get(key)?.status, "completed", `task ${key} completed`);
+        }
+      }).pipe(Effect.provide(layerWave)),
+    );
+  }),
+);
+
+it.effect("pipeline: dependsOn waits for all deps; a failed dep cancels dependents and wakes", () =>
+  Effect.gen(function* () {
+    const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+    const layerWave = waveFlushLayer("pipeline-dag", offers);
+    yield* withWaveFlushMs(
+      undefined,
+      Effect.gen(function* () {
+        const { completeChild, subagents, byKey } = yield* setupPipelineLive({
+          name: "pipeline-dag",
+          specs: [
+            { key: "a", admitted: true },
+            { key: "b", admitted: true },
+            { key: "c", dependsOn: ["a", "b"], admitted: false },
+            { key: "d", dependsOn: ["c"], admitted: false },
+          ],
+          maxConcurrent: 4,
+        });
+        let tasks = byKey(yield* subagents());
+        assert.isNull(tasks.get("c")?.childThreadId, "c waits for a and b");
+        yield* completeChild(tasks.get("a")!, "completed");
+        tasks = byKey(yield* subagents());
+        assert.isNull(tasks.get("c")?.childThreadId, "c still waits for b");
+        yield* completeChild(tasks.get("b")!, "failed");
+        tasks = byKey(yield* subagents());
+        assert.equal(tasks.get("c")?.status, "cancelled", "failed dep cancels c");
+        assert.equal(tasks.get("d")?.status, "cancelled", "cancellation cascades to d");
+        assert.isTrue(yield* awaitWaveWake(offers), "failure wakes the parent at once");
+      }).pipe(Effect.provide(layerWave)),
+    );
+  }),
+);
+
+it.effect("pipeline: onError stop cancels queued tasks but lets running siblings finish", () =>
+  Effect.gen(function* () {
+    const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+    const layerWave = waveFlushLayer("pipeline-stop", offers);
+    yield* withWaveFlushMs(
+      undefined,
+      Effect.gen(function* () {
+        const { completeChild, subagents, byKey } = yield* setupPipelineLive({
+          name: "pipeline-stop",
+          specs: [
+            { key: "a", admitted: true },
+            { key: "b", admitted: true },
+            { key: "c", admitted: false },
+            { key: "d", admitted: false },
+          ],
+          maxConcurrent: 2,
+          onError: "stop",
+        });
+        let tasks = byKey(yield* subagents());
+        yield* completeChild(tasks.get("a")!, "failed");
+        tasks = byKey(yield* subagents());
+        assert.equal(tasks.get("c")?.status, "cancelled", "stop cancels queued c");
+        assert.equal(tasks.get("d")?.status, "cancelled", "stop cancels queued d");
+        assert.isNotNull(tasks.get("b")?.childThreadId, "running sibling b untouched");
+        assert.isTrue(yield* awaitWaveWake(offers), "failure wakes the parent at once");
+        yield* completeChild(tasks.get("b")!, "completed");
+        tasks = byKey(yield* subagents());
+        assert.equal(tasks.get("b")?.status, "completed", "running sibling finishes");
+        assert.equal(tasks.get("c")?.childThreadId, null, "c never admitted");
+      }).pipe(Effect.provide(layerWave)),
+    );
+  }),
 );
 
 it.effect.each([false])("drops a stale question wake (missed terminal event: %s)", (missedEvent) =>

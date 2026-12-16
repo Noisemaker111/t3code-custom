@@ -3034,6 +3034,183 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     }),
   );
 
+  describe("delegate_batch", () => {
+    const makeBatchHarness = () => {
+      const dispatched: Array<OrchestrationV2ServerCommand> = [];
+      const accepted = new Set<string>();
+      const tasksByCommand = new Map<string, OrchestrationV2Subagent>();
+      const taskFor = (command: OrchestrationV2ServerCommand) => {
+        const existing = tasksByCommand.get(String(command.commandId));
+        if (existing !== undefined) return existing;
+        const request = command as Extract<
+          OrchestrationV2ServerCommand,
+          { readonly type: "delegated_task.request" }
+        >;
+        const queued = request.pipelineDependsOnKeys !== undefined;
+        const task = makeSubagent({
+          id: NodeId.make(`node:${command.commandId}`),
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          providerInstanceId: codexInstanceId,
+          childThreadId: queued ? null : ThreadId.make(`thread:${command.commandId}`),
+          prompt: request.task,
+          model: "gpt-5.4",
+          status: queued ? "pending" : "running",
+        });
+        tasksByCommand.set(String(command.commandId), task);
+        return task;
+      };
+      const layer = layerOrchestratorMcp({
+        providers: [
+          providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+        ],
+        adapterInstanceIds: [codexInstanceId],
+        wrapThreads: (real) =>
+          ThreadManagementService.ThreadManagementService.of({
+            ...real,
+            hasReceipt: (commandId) => Effect.succeed(accepted.has(String(commandId))),
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                threadId === parentThreadId
+                  ? parentProjection([...tasksByCommand.values()])
+                  : childProjection,
+              ),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatched.push(command);
+                accepted.add(String(command.commandId));
+              }).pipe(
+                Effect.as({
+                  sequence: 1,
+                  storedEvents: [subagentUpdatedEvent(1, taskFor(command))],
+                }),
+              ),
+          }),
+      });
+      return { dispatched, layer };
+    };
+
+    it.effect("queues past maxConcurrent and past unmet dependencies", () =>
+      Effect.gen(function* () {
+        const { dispatched, layer } = makeBatchHarness();
+        const result = yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.delegateBatch(scope, {
+            tasks: [
+              { key: "a", task: "Task a" },
+              { key: "b", task: "Task b" },
+              { key: "c", task: "Task c" },
+              { key: "d", task: "Task d", dependsOn: ["a"] },
+            ],
+            maxConcurrent: 2,
+            clientRequestId: "batch-cap",
+          });
+        }).pipe(Effect.provide(layer));
+        assert.equal(result.running, 2);
+        assert.equal(result.queued, 2);
+        assert.deepEqual(
+          result.tasks.map((task) => task.status),
+          ["running", "running", "queued", "queued"],
+        );
+        assert.equal(result.tasks[2]?.childThreadId, null);
+        const requests = dispatched.filter(
+          (
+            command,
+          ): command is Extract<
+            OrchestrationV2ServerCommand,
+            { readonly type: "delegated_task.request" }
+          > => command.type === "delegated_task.request",
+        );
+        assert.equal(requests.length, 4);
+        assert.isTrue(
+          requests.every(
+            (command) =>
+              command.pipelineWakeOn === "pipeline" && command.completionWake === "settled_only",
+          ),
+        );
+      }),
+    );
+
+    it.effect("rejects cycles, unknown keys, duplicates and remote targets before dispatch", () =>
+      Effect.gen(function* () {
+        const cases = [
+          {
+            name: "cycle",
+            input: {
+              tasks: [
+                { key: "a", task: "Task a", dependsOn: ["b"] },
+                { key: "b", task: "Task b", dependsOn: ["a"] },
+              ],
+            },
+          },
+          {
+            name: "unknown-key",
+            input: { tasks: [{ key: "a", task: "Task a", dependsOn: ["ghost"] }] },
+          },
+          {
+            name: "duplicate-key",
+            input: {
+              tasks: [
+                { key: "a", task: "Task a" },
+                { key: "a", task: "Task again" },
+              ],
+            },
+          },
+          {
+            name: "remote-target",
+            input: {
+              tasks: [
+                {
+                  key: "a",
+                  task: "Task a",
+                  target: { environmentId: EnvironmentId.make("environment:elsewhere") },
+                },
+              ],
+            },
+          },
+        ] as const;
+        for (const testCase of cases) {
+          const { dispatched, layer } = makeBatchHarness();
+          const error = yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service.delegateBatch(scope, testCase.input).pipe(Effect.flip);
+          }).pipe(Effect.provide(layer));
+          assert.equal(error.code, "invalid_request", testCase.name);
+          assert.equal(dispatched.length, 0, `${testCase.name} dispatched nothing`);
+        }
+      }),
+    );
+
+    it.effect("idempotent retry with the same clientRequestId returns the original tasks", () =>
+      Effect.gen(function* () {
+        const { dispatched, layer } = makeBatchHarness();
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const input = {
+            tasks: [
+              { key: "a", task: "Task a" },
+              { key: "b", task: "Task b" },
+            ],
+            maxConcurrent: 1,
+            clientRequestId: "batch-retry",
+          } as const;
+          const first = yield* service.delegateBatch(scope, input);
+          const retry = yield* service.delegateBatch(scope, input);
+          assert.deepEqual(retry.tasks, first.tasks);
+          assert.equal(retry.pipelineId, first.pipelineId);
+          const commandIds = dispatched.map((command) => String(command.commandId));
+          assert.equal(commandIds.length, 4);
+          assert.equal(new Set(commandIds).size, 2, "retry replays the same command ids");
+        }).pipe(Effect.provide(layer));
+      }),
+    );
+  });
+
   it.effect.each(["async", "wait"] as const)(
     "prepares a delegated child whose %s caller goes away after its run commits",
     (mode) =>
