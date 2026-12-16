@@ -23,6 +23,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { SourceControlProcessInput } from "@t3tools/source-control-core/server/SourceControlHost";
 
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
+import { annotateProcessExitCode } from "../observability/ProcessTraceSampling.ts";
 import * as ProcessRunner from "../processRunner.ts";
 
 export interface VcsProcessInput {
@@ -294,7 +295,7 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.tap((result) => {
           failedExit = result.code === null || (!input.allowNonZeroExit && result.code !== 0);
-          return Effect.void;
+          return annotateProcessExitCode(result.code);
         }),
         Effect.mapError(
           Match.valueTags({
@@ -376,6 +377,7 @@ export const make = Effect.gen(function* () {
       return yield* new VcsProcessMissingExitCodeError(baseError);
     }
 
+    yield* annotateProcessExitCode(result.code);
     if (!input.allowNonZeroExit && result.code !== 0) {
       const failureKind = classifyNonZeroExit(result.stderr, input.classifyFailure);
       const error = VcsProcessExitError.fromProcessExit(
@@ -419,40 +421,44 @@ export const make = Effect.gen(function* () {
     } satisfies VcsProcessOutput;
   });
 
-  const run = Effect.fn("VcsProcess.run")(function* (input: VcsProcessInput) {
-    const bounded = vcsProcesses.withPermits(1)(runUnbounded(input));
-    if (
-      input.command === "git" &&
-      input.operation === CHECKPOINT_CAPTURE_OPERATION &&
-      input.onStdoutChunk === undefined
-    ) {
-      return yield* bounded.pipe(
-        Effect.tapError((error) =>
-          Effect.logDebug("checkpoint Git command failed", {
-            operation: input.operation,
-            errorTag: error._tag,
+  const run = Effect.fn("VcsProcess.run")(
+    function* (input: VcsProcessInput) {
+      const bounded = vcsProcesses.withPermits(1)(runUnbounded(input));
+      if (
+        input.command === "git" &&
+        input.operation === CHECKPOINT_CAPTURE_OPERATION &&
+        input.onStdoutChunk === undefined
+      ) {
+        return yield* bounded.pipe(
+          Effect.tapError((error) =>
+            Effect.logDebug("checkpoint Git command failed", {
+              operation: input.operation,
+              errorTag: error._tag,
+            }),
+          ),
+          Effect.retry({
+            times: 2,
+            while: (error) => error._tag === "VcsProcessExitError" && error.retryable === true,
+            schedule: Schedule.spaced(Duration.millis(75)),
           }),
-        ),
-        Effect.retry({
-          times: 2,
-          while: (error) => error._tag === "VcsProcessExitError" && error.retryable === true,
-          schedule: Schedule.spaced(Duration.millis(75)),
-        }),
-      );
-    }
-    const background = input.command !== "git" && (yield* Background);
-    const shared =
-      input.command === "git"
-        ? bounded
-        : background
-          ? runUnbounded(input)
-          : nonGitProcesses.withPermits(1)(bounded);
-    const keyed = input.concurrency === undefined ? shared : keyedPermit(input.concurrency)(shared);
-    if (input.command === "git" && (yield* BackgroundGitWork))
-      return yield* backgroundGitProcesses.withPermit(keyed);
-    // Taken first, so a background call still waiting holds no keyed permit another call needs.
-    return yield* background ? backgroundProcesses.withPermits(1)(keyed) : keyed;
-  });
+        );
+      }
+      const background = input.command !== "git" && (yield* Background);
+      const shared =
+        input.command === "git"
+          ? bounded
+          : background
+            ? runUnbounded(input)
+            : nonGitProcesses.withPermits(1)(bounded);
+      const keyed =
+        input.concurrency === undefined ? shared : keyedPermit(input.concurrency)(shared);
+      if (input.command === "git" && (yield* BackgroundGitWork))
+        return yield* backgroundGitProcesses.withPermit(keyed);
+      // Taken first, so a background call still waiting holds no keyed permit another call needs.
+      return yield* background ? backgroundProcesses.withPermits(1)(keyed) : keyed;
+    },
+    Effect.tap((result) => annotateProcessExitCode(result.exitCode)),
+  );
 
   return VcsProcess.of({ run });
 });

@@ -285,7 +285,12 @@ function makeIdleCompactionRuntime(input: {
 describe("idleCompactionWindow", () => {
   it("skips small contexts, unknown expiry, other providers, switched threads, compactions, and side chats", () => {
     const cache = { cacheExpiresInMs: 60 * MINUTE_MS };
-    expect(idleCompactionWindow(records({ ...cache, usedTokens: 199_999 }), NOW_MS)).toBeNull();
+    expect(idleCompactionWindow(records({ ...cache, usedTokens: 249_999 }), NOW_MS)).toBeNull();
+    expect(idleCompactionWindow(records({ ...cache, usedTokens: 250_000 }), NOW_MS)).toEqual({
+      runId,
+      startMs: NOW_MS + 58 * MINUTE_MS,
+      endMs: NOW_MS + 60 * MINUTE_MS,
+    });
     expect(idleCompactionWindow(records(), NOW_MS)).toBeNull();
     const codex = records(cache);
     codex.providerThreads = [
@@ -335,8 +340,10 @@ describe("IdleCompactionService", () => {
     { mode: "beforeCacheExpires", projectDisabled: true, reads: 0 },
     { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0 },
     { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
+    { mode: "beforeCacheExpires", usedTokens: 249_999, reads: 1, dispatches: 0 },
+    { mode: "beforeCacheExpires", running: true, reads: 1, dispatches: 0 },
   ] as const)(
-    "loads history only for eligible idle compaction: $mode/$override/$projectDisabled/$instance/$unconfigured",
+    "gates idle compaction: $mode/$override/$projectDisabled/$instance/$unconfigured/$usedTokens/$running",
     (scenario) => {
       const test = {
         override: "default",
@@ -349,7 +356,22 @@ describe("IdleCompactionService", () => {
           "instance" in test ? test.instance : "claudeAgent",
         );
         const driver = ProviderDriverKind.make("driver" in test ? test.driver : "claudeAgent");
-        const base = records({ cacheExpiresInMs: 2 * MINUTE_MS });
+        const base = records({
+          cacheExpiresInMs: 2 * MINUTE_MS,
+          ...("usedTokens" in test ? { usedTokens: test.usedTokens } : {}),
+        });
+        if ("running" in test) {
+          base.runs = [
+            ...base.runs,
+            {
+              ...base.runs[0]!,
+              id: RunId.make("running"),
+              ordinal: 2,
+              status: "running",
+              completedAt: null,
+            },
+          ];
+        }
         const data: IdleCompactionRecords = {
           ...base,
           thread: {
@@ -433,7 +455,7 @@ describe("IdleCompactionService", () => {
           yield* Deferred.await(done);
         }).pipe(Effect.provide(runtimeLayer), Effect.withTracer(tracer));
         expect(historyReads).toBe(test.reads);
-        expect(dispatches).toBe(test.reads);
+        expect(dispatches).toBe("dispatches" in test ? test.dispatches : test.reads);
       });
     },
   );
@@ -499,7 +521,9 @@ describe("IdleCompactionService", () => {
         });
         yield* Effect.yieldNow;
         yield* Effect.yieldNow;
-        yield* TestClock.adjust(9 * MINUTE_MS);
+        yield* TestClock.adjust(8 * MINUTE_MS - 1);
+        expect(dispatched).toEqual([]);
+        yield* TestClock.adjust(1);
         yield* Deferred.await(dispatchedSignal);
       }).pipe(Effect.provide(runtimeLayer));
       expect(dispatched).toEqual(["server:idle-compact:idle-thread:run-2"]);

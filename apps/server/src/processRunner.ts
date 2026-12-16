@@ -17,6 +17,7 @@ import {
   decodeUtf8,
   type CollectedUint8StreamText,
 } from "@t3tools/provider-core/server/collectStreamText";
+import { annotateProcessExitCode } from "./observability/ProcessTraceSampling.ts";
 
 export interface ProcessRunInput {
   readonly command: string;
@@ -411,6 +412,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
         }),
     ),
   );
+  yield* annotateProcessExitCode(exitCode);
 
   return {
     stdout: stdout.text,
