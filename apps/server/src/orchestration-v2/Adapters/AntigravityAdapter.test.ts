@@ -26,7 +26,6 @@ import {
   acpTransportError,
   defaultAcpInitializeResult,
   makeFakeAcpRuntime,
-  type FakeAcpRuntimeAttachment,
   type FakeAcpRuntimeController,
   type FakeAcpRuntimeOptions,
 } from "@t3tools/provider-acp/testing";
@@ -76,6 +75,7 @@ import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
 import {
   type AntigravityAdapterOptions,
+  type AntigravityAdapterRuntimeInput,
   makeAntigravityAcpAdapterFlavor,
   makeAntigravityAdapter,
 } from "./AntigravityAdapter.ts";
@@ -378,7 +378,7 @@ interface OpenAgyOptions {
   readonly ensureThread?: boolean;
   readonly runtime?:
     | FakeAcpRuntimeOptions
-    | ((index: number, input: FakeAcpRuntimeAttachment) => FakeAcpRuntimeOptions);
+    | ((index: number, input: AntigravityAdapterRuntimeInput) => FakeAcpRuntimeOptions);
 }
 
 const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOptions = {}) {
@@ -2890,6 +2890,51 @@ describe("AntigravityAdapter session system prompt", () => {
         assert.include(sent, "through the Antigravity harness, as gemini-test-low");
         assert.include(sent, "<pull_request_linking>");
         assert.isUndefined(agy.controller().attachedInput().sessionMeta?.(agyInit("1.5.1")));
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "moves static T3 orchestration and PR linking into systemPrompt.append on 1.5.31+",
+    () =>
+      Effect.gen(function* () {
+        const initWithSystemPrompt = agyInit("1.5.31", {
+          agentCapabilities: {
+            loadSession: true,
+            sessionCapabilities: { resume: {} },
+            promptCapabilities: { image: true, audio: false, embeddedContext: true },
+            _meta: {
+              antigravity: {
+                systemPrompt: { append: true },
+              },
+            },
+          },
+        });
+        let capturedSystemPromptAppend: string | undefined;
+        const agy = yield* openAgyHarness({
+          agentVersion: "1.5.31",
+          runtime: (_index, runtimeInput) => {
+            capturedSystemPromptAppend = runtimeInput.sessionSystemPromptAppend;
+            return {
+              initializeResult: initWithSystemPrompt,
+            };
+          },
+        });
+        yield* agy.thread.turn("ship it");
+        const sent = encodeJson(agy.controller().prompts()[0]?.prompt);
+        assert.isDefined(capturedSystemPromptAppend);
+        assert.include(capturedSystemPromptAppend!, "<pull_request_linking>");
+        assert.include(capturedSystemPromptAppend!, "## T3 Code orchestration");
+        assert.include(capturedSystemPromptAppend!, "tool_call({ name, arguments })");
+        assert.include(capturedSystemPromptAppend!, "ACP fallback:");
+        assert.notInclude(sent, "<pull_request_linking>");
+        assert.notInclude(sent, "## T3 Code orchestration");
+        assert.notInclude(sent, "ACP fallback:");
+        assert.include(sent, "## T3 Code interaction mode: Default");
+
+        // Turn 2 on the same session omits <t3_code_instructions> entirely.
+        yield* agy.thread.turn("follow up");
+        const sent2 = encodeJson(agy.controller().prompts()[1]?.prompt);
+        assert.notInclude(sent2, "<t3_code_instructions>");
       }).pipe(Effect.provide(layerSession)),
   );
 });

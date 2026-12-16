@@ -4,6 +4,7 @@ import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  t3AcpOrchestrationSystemPrompt,
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
@@ -124,5 +125,30 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "including `delegate_task`");
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
+  });
+
+  it("omits static orchestration from ACP user prompts when carried in systemPrompt.append", () => {
+    const state = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: true,
+      toolExposure: "deferred-proxy",
+    } as const;
+    const systemAppend = t3AcpOrchestrationSystemPrompt("deferred-proxy");
+    assert.include(systemAppend, "## T3 Code orchestration");
+    assert.include(systemAppend, "tool_call({ name, arguments })");
+    assert.include(systemAppend, "ACP fallback:");
+
+    const prompt = t3AcpPromptWithInstructions({
+      prompt: "Ship it.",
+      state,
+      omitOrchestration: true,
+    });
+    assert.include(prompt, "## T3 Code interaction mode: Default");
+    assert.include(prompt, "## T3 Code browser");
+    assert.notInclude(prompt, "## T3 Code orchestration");
+    assert.notInclude(prompt, "tool_call({ name, arguments })");
+    assert.notInclude(prompt, "ACP fallback:");
   });
 });

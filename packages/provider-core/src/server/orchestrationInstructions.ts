@@ -98,11 +98,22 @@ export interface T3AcpInstructionState {
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
 
+/** Static T3 orchestration block safe to carry in a session-level system prompt append. */
+export function t3AcpOrchestrationSystemPrompt(toolExposure?: McpToolExposureMode): string {
+  return [
+    T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+    ...(toolExposure === "deferred-proxy" ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS] : []),
+    T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+  ].join("\n\n");
+}
+
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
 export function t3AcpPromptWithInstructions(input: {
   readonly prompt: string;
   readonly state: T3AcpInstructionState;
   readonly previousState?: T3AcpInstructionState;
+  /** Omit static orchestration/proxy/fallback blocks when the session system prompt carries them. */
+  readonly omitOrchestration?: boolean;
 }): string {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/")) return input.prompt;
@@ -123,11 +134,15 @@ export function t3AcpPromptWithInstructions(input: {
       ? [
           ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
-          ...(input.state.toolExposure === "deferred-proxy"
-            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
-            : []),
-          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+          ...(input.omitOrchestration === true
+            ? []
+            : [
+                T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+                ...(input.state.toolExposure === "deferred-proxy"
+                  ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
+                  : []),
+                T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+              ]),
         ]
       : []),
   ];

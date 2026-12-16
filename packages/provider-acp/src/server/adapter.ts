@@ -907,6 +907,14 @@ export interface AcpAdapterFlavor {
   readonly sessionCarriesPullRequestLinking?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
   ) => boolean;
+  /**
+   * True when this session's native system prompt carries T3's static orchestration instructions
+   * (orchestration, deferred-proxy, and ACP MCP fallback), so turns omit them from
+   * `<t3_code_instructions>`. Must use the same negotiated check that sent them on session setup.
+   */
+  readonly sessionCarriesOrchestrationInstructions?: (
+    initializeResult: EffectAcpSchema.InitializeResponse,
+  ) => boolean;
 }
 
 /**
@@ -1517,8 +1525,7 @@ export function withAcpDeliveredInstructionsMetadata(
   if (nextInstructionState === undefined) {
     return metadata ?? null;
   }
-  const nextRuntimeDigest =
-    update.runtimeInstructionsDigest ?? existing?.runtimeInstructionsDigest;
+  const nextRuntimeDigest = update.runtimeInstructionsDigest ?? existing?.runtimeInstructionsDigest;
   const nextDelivered: AcpDeliveredInstructionsMetadata = {
     interactionMode: nextInstructionState.interactionMode,
     hasT3Mcp: nextInstructionState.hasT3Mcp,
@@ -12261,14 +12268,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             deliveredContext,
             isNativeSlashCommand,
           );
+          const sessionSetup = yield* Ref.get(activeSessionSetup);
+          const omitOrchestration =
+            sessionSetup !== null &&
+            flavor.sessionCarriesOrchestrationInstructions?.(sessionSetup.initializeResult) ===
+              true;
           const text = t3AcpPromptWithInstructions({
             prompt: messageText,
             state: instructionState,
+            ...(omitOrchestration ? { omitOrchestration: true } : {}),
             ...(previousInstructionState === undefined || compactionMarker !== undefined
               ? {}
               : { previousState: previousInstructionState }),
           });
-          const sessionSetup = yield* Ref.get(activeSessionSetup);
           const runtimeInstructions = buildRuntimeInstructions({
             agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
             harness: flavor.runtimeHarness ?? driver,
