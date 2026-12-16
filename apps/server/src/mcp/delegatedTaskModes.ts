@@ -149,15 +149,18 @@ export const providerOptionDescriptors = (
   provider?.models.flatMap((model) => model.capabilities?.optionDescriptors ?? []) ?? [];
 
 /**
- * `wakeOn: "wave"` settles quietly (`settled_only`); everything else keeps the
- * wait/async split. `T3_WAVE_WAKE_OFF=1` rolls wave back.
+ * `wave` settles quietly (`settled_only`); a `wait` always does. Omitted `wakeOn` on
+ * async is `wave_default` (wakes like `each` alone, batches with live siblings);
+ * `each` is `always`. `T3_WAVE_WAKE_OFF=1` rolls wave batching back to `always`.
  */
 export function resolveCompletionWake(
   input: Pick<OrchestratorMcpDelegateTaskInput, "mode" | "wakeOn">,
   waveWakeOff: boolean = process.env.T3_WAVE_WAKE_OFF === "1",
-): "always" | "settled_only" {
-  if (input.wakeOn === "wave" && !waveWakeOff) return "settled_only";
-  return input.mode === "wait" ? "settled_only" : "always";
+): "always" | "settled_only" | "wave_default" {
+  if (input.mode === "wait") return "settled_only";
+  if (input.wakeOn === "each") return "always";
+  if (waveWakeOff) return "always";
+  return input.wakeOn === "wave" ? "settled_only" : "wave_default";
 }
 
 /** The task as its child receives it, with the role the caller asked for. */

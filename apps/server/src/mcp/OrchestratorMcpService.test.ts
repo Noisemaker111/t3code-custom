@@ -2951,9 +2951,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     { name: "wave maps to settled_only", waveWakeOff: false, expected: "settled_only" },
     { name: "wave rolls back with T3_WAVE_WAKE_OFF=1", waveWakeOff: true, expected: "always" },
     {
-      name: "omitted wakeOn keeps the per-completion default",
+      name: "omitted wakeOn defaults async delegations to the wave barrier",
       wake: false,
       waveWakeOff: false,
+      expected: "wave_default",
+    },
+    {
+      name: "omitted wakeOn rolls back to per-completion wakes with T3_WAVE_WAKE_OFF=1",
+      wake: false,
+      waveWakeOff: true,
       expected: "always",
     },
   ] as const)("delegate_task wakeOn: $name", (scenario) =>

@@ -213,7 +213,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   wakeOn: Schema.optional(
     Schema.Literals(["each", "wave"]).annotate({
       description:
-        "Default 'each': this task's completion wakes the parent on its own. 'wave': hold successful completions until every sibling delegated from this run settles, then wake the parent once for the whole wave; a failed or interrupted sibling still wakes the parent immediately. 'wave' is a no-op with mode 'wait'.",
+        "Default: a lone async task wakes the parent on its own completion, but when this run delegated 2+ async tasks, their successful completions are held and merged into one wake once every sibling settles. 'each' opts out: every completion wakes the parent on its own, even in a multi-task wave. 'wave': hold successful completions until every sibling delegated from this run settles, then wake the parent once for the whole wave, even if this run's turn is still live. A failed, interrupted, cancelled or question-asking sibling always wakes the parent immediately in every mode. 'wave' and 'each' are no-ops with mode 'wait'.",
     }),
   ),
   timeoutMs: Schema.optional(Schema.Finite).annotate({

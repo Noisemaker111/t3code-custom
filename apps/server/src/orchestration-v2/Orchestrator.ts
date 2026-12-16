@@ -1106,9 +1106,9 @@ function legacyPullRequestLink(
 const DELEGATED_RESULT_INLINE_BYTES = 16_000;
 
 /**
- * Quiet window after which a held wave (`settled_only`) delivery flushes anyway, so a hung
- * sibling cannot hold completed results hostage. `T3_WAVE_FLUSH_MS` overrides; `0`, negative
- * or unparseable disables the flush entirely (the plain wave-barrier behavior).
+ * Quiet window after which a held wave delivery flushes anyway, so a hung sibling cannot
+ * hold completed results hostage. `T3_WAVE_FLUSH_MS` overrides; `0`, negative or
+ * unparseable disables the flush entirely (the plain wave-barrier behavior).
  */
 function waveFlushMs(): number {
   const raw = process.env.T3_WAVE_FLUSH_MS;
@@ -1117,8 +1117,19 @@ function waveFlushMs(): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
-/** Live `settled_only` siblings of a delivery that are not part of it yet. */
-function liveSettledOnlySiblings(
+/**
+ * Tasks the wave barrier may hold: `settled_only` (`wakeOn: "wave"`) and default
+ * async delegations (`wave_default`, no `wakeOn` passed). Unlike `settled_only`,
+ * `wave_default` plans and wakes like `always` while its run is live; alone it
+ * never waits. `always` (`wakeOn: "each"`) is never held and never holds siblings.
+ */
+function isWaveBarrierWake(task: Pick<OrchestrationV2Subagent, "completionWake">): boolean {
+  const wake = task.completionWake ?? "settled_only";
+  return wake === "settled_only" || wake === "wave_default";
+}
+
+/** Live wave-barrier siblings of a delivery that are not part of it yet. */
+function liveWaveBarrierSiblings(
   subagents: ReadonlyArray<OrchestrationV2Subagent>,
   parentRunId: string,
   deliveryTaskIds: ReadonlyArray<string>,
@@ -1128,7 +1139,7 @@ function liveSettledOnlySiblings(
       task.origin === "app_owned" &&
       task.runId === parentRunId &&
       !deliveryTaskIds.includes(task.id) &&
-      (task.completionWake ?? "settled_only") === "settled_only" &&
+      isWaveBarrierWake(task) &&
       !isTerminalDelegatedTaskStatus(task.status) &&
       task.completionDelivery?.state !== "disposed" &&
       task.completionDelivery?.state !== "acknowledged",
@@ -1138,9 +1149,7 @@ function liveSettledOnlySiblings(
 function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
-  stillRunning?: ReadonlyArray<
-    Pick<OrchestrationV2Subagent, "id" | "title" | "startedAt">
-  >,
+  stillRunning?: ReadonlyArray<Pick<OrchestrationV2Subagent, "id" | "title" | "startedAt">>,
 ): string {
   let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
   const detail = taskIds
@@ -2460,28 +2469,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         controls.thread.deletedAt !== null
       )
         return -1;
-      // Wave barrier: a delivery of only successful settled_only completions waits
-      // until every settled_only sibling of the spawning run settles, then wakes
-      // once for the merged delivery. Any failure (or an `always` task) in the
-      // delivery, or no live sibling left, wakes immediately as before. A quiet
-      // window (`T3_WAVE_FLUSH_MS`) flushes a held delivery anyway so a hung sibling
-      // cannot hold completed results hostage; the age check also applies on the
-      // first offer after a restart, with no persisted timer state.
+      // Wave barrier, evaluated at offer time when every sibling of the spawning run is
+      // in the projection: all-success wave-barrier deliveries wait for every such
+      // sibling to settle, then wake once merged; failures, `always` tasks, or no live
+      // sibling wake at once. The quiet window below still flushes held deliveries.
       const { subagents } = yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
         subagentRunIds: [parentRunId],
       });
       const deliveryTasks = delivery.taskIds.map((taskId) =>
         subagents.find((task) => task.id === taskId),
       );
-      const liveSiblings = liveSettledOnlySiblings(subagents, parentRunId, delivery.taskIds);
+      const liveSiblings = liveWaveBarrierSiblings(subagents, parentRunId, delivery.taskIds);
       let waveFlushStillRunning: ReadonlyArray<OrchestrationV2Subagent> = [];
       if (
         deliveryTasks.length > 0 &&
         deliveryTasks.every(
-          (task) =>
-            task !== undefined &&
-            (task.completionWake ?? "settled_only") === "settled_only" &&
-            task.status === "completed",
+          (task) => task !== undefined && isWaveBarrierWake(task) && task.status === "completed",
         ) &&
         liveSiblings.length > 0
       ) {
@@ -2540,11 +2543,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const now = yield* DateTime.now;
         const updatedMessage = {
           ...message,
-          text: delegatedCompletionWakeDetail(
-            delivery.taskIds,
-            subagents,
-            waveFlushStillRunning,
-          ),
+          text: delegatedCompletionWakeDetail(delivery.taskIds, subagents, waveFlushStillRunning),
           delegatedCompletion: {
             parentRunId,
             generation: delivery.generation,
@@ -2647,7 +2646,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 task.runId === parentRun.id &&
                 task.completionDelivery?.state === "pending" &&
                 isTerminalDelegatedTaskStatus(task.status) &&
-                (!parentIsLive || task.completionWake === "always"),
+                (!parentIsLive ||
+                  task.completionWake === "always" ||
+                  task.completionWake === "wave_default"),
             )
             .map((task) => task.id)
         : [];
@@ -8926,10 +8927,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Steering refuses a command, so a notice that reads like one stays queued.
       !isSlashCommand(command) &&
       (delegatedCompletion !== undefined
-        ? delegatedCompletion.taskIds.every(
-            (id) =>
-              projection.subagents.find((task) => task.id === id)?.completionWake === "always",
-          )
+        ? delegatedCompletion.taskIds.every((id) => {
+            const wake = projection.subagents.find((task) => task.id === id)?.completionWake;
+            return wake === "always" || wake === "wave_default";
+          })
         : noticeKind === "delegated_task" || goalNotice)
     ) {
       const active = projection.runs.find((run) => run.status === "running");
@@ -8978,7 +8979,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : delegatedCompletionWakeDetail(
               delegatedCompletion.taskIds,
               projection.subagents,
-              liveSettledOnlySiblings(
+              liveWaveBarrierSiblings(
                 projection.subagents,
                 delegatedCompletion.parentRunId,
                 delegatedCompletion.taskIds,

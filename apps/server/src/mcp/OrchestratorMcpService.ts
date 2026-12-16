@@ -3483,10 +3483,8 @@ const make = Effect.gen(function* () {
               runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
-              // Async delegations wake the parent on every child terminal, unless
-              // the caller asked for one wake per wave; wait delegations deliver
-              // through the blocking tool call until `awaitTask` gives up the wait
-              // (timeout, cancelled call) and upgrades the wake.
+              // Async defaults to the wave barrier (`wave_default`); `each` opts out.
+              // Waits deliver through the blocking call until `awaitTask` upgrades.
               completionWake: resolveCompletionWake(input),
             })
             .pipe(
