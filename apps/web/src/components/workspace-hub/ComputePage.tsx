@@ -57,6 +57,47 @@ interface ComputePlace {
   history?: HistoryPoint[];
 }
 
+interface ColabSessionInfo {
+  name: string;
+  endpoint: string;
+  accelerator: string;
+  tier: string;
+  shape: string;
+  variant: string;
+  busy: boolean;
+  busyBy: string | null;
+  activeJobCmd: string | null;
+  activeJobId: string | null;
+  cuBurned: string | null;
+  cuPerHour: number | null;
+  startedAt: string | null;
+  tokenExpiresAt: string | null;
+}
+
+interface HostProcessRow {
+  hostId: string;
+  hostLabel: string;
+  name: string;
+  group: string;
+  kind: "pool" | "game" | "app" | "system";
+  cpuPct: number;
+  cores: number;
+  ramGb: number;
+  count: number;
+  sampleCmd?: string;
+}
+
+interface CloudSummary {
+  boatPlanH: number | null;
+  boatPackH: number | null;
+  boatWarmCount: number;
+  boatStartsLeftToday: number | null;
+  colabCuRemaining: number | null;
+  colabBurnPerDay: number | null;
+  colabForecastLapse: number | null;
+  gcpCreditUsd: number | null;
+}
+
 interface ComputeJob {
   id: string;
   source?: string;
@@ -74,6 +115,8 @@ interface ComputeJob {
   durationMs?: number;
   cores?: number;
   ramGb?: number;
+  liveCpuPct?: number | null;
+  lastLine?: string | null;
   procMemoryMb?: number;
   costLabel?: string;
   estCuPerHour?: number;
@@ -138,6 +181,9 @@ interface ComputePoolResponse {
   recentJobs: ComputeJob[];
   recentEvents: ComputeEvent[];
   expiring: ExpiringPool[];
+  colabSessions?: ColabSessionInfo[];
+  hostProcesses?: HostProcessRow[];
+  cloudSummary?: CloudSummary;
   routing?: RoutingPolicy;
   guardPolicy?: GuardPolicy;
   queue?: { summary?: { queued: number; running: number } };
@@ -145,7 +191,8 @@ interface ComputePoolResponse {
 
 type FocusZone = "all" | "cpu" | "gpu" | "ram" | "cloud";
 type ProcViewMode = "split" | "gantt" | "table";
-type ProcScope = "pool" | "recent" | "all";
+type ProcScope = "procs" | "pool" | "recent" | "all";
+type ProcSortKey = "cpu" | "ram";
 type GanttWindowMin = 5 | 15 | 60;
 
 interface InspectorPayload {
@@ -161,6 +208,7 @@ interface UnifiedRow {
   project: string;
   cmd: string;
   fullCmd: string;
+  lastLine?: string | null;
   host: string;
   alloc: string;
   durText: string;
@@ -186,9 +234,41 @@ const PROJECT_PASTELS = [
 ] as const;
 
 const COLOR_HOST = "#94A3B8";
+const COLOR_SYSTEM = "#CBD5E1";
 const COLOR_CAP = "#FDE047";
 const COLOR_GPU = "#67E8F9";
 const COLOR_VRAM = "#F9A8D4";
+
+const PROCESS_PASTELS: Record<string, string> = {
+  "ark servers": "#FDBA74",
+  "ark ascended": "#FCA5A5",
+  "ark-server": "#FCD34D",
+  "t3 code": "#7DD3FC",
+  "t3 server": "#7DD3FC",
+  browser: "#67E8F9",
+  "ai agents": "#F9A8D4",
+  "mchyper-server": "#BEF264",
+  "minecraft / java": "#BEF264",
+  "rust / cargo": "#6EE7B7",
+  "bun / node": "#93C5FD",
+  "compute agent": "#93C5FD",
+  python: "#5EEAD4",
+  "python train": "#5EEAD4",
+  discord: "#FDA4AF",
+  "kache-engine": "#A7F3D0",
+  defender: COLOR_SYSTEM,
+  "windows os": COLOR_SYSTEM,
+  "linux system": COLOR_SYSTEM,
+};
+
+function friendlyProcessGroup(row: HostProcessRow): string {
+  const g = row.group || row.name;
+  const cmd = (row.sampleCmd || "").toLowerCase();
+  if (g === "GameThread" && cmd.includes("arkascended")) return "ARK Ascended";
+  if (g === "MainThread" && (cmd.includes("compute-worker") || cmd.includes("compute-daemon"))) return "Compute Agent";
+  if (g === "t3" && cmd.includes("t3 serve")) return "T3 Server";
+  return g;
+}
 
 const FIXED_OWNED_SKELETON: ComputePlace[] = [
   { id: "fleet:dev-box-68e543", label: "Contabo", kind: "fleet", online: true, status: "ready", cpuCoresTotal: 12, cpuCoresInUse: 0, cpuPct: 0, ramTotalGb: 47, ramInUseGb: 0 },
@@ -219,12 +299,14 @@ function deriveProjectLabel(repo?: string, cmd?: string): string {
 
 function pastelForProject(name: string): string {
   const key = name.toLowerCase();
-  if (key === "host" || key === "os" || key === "ark" || key === "t3-sandbox" || key === "pc-sandbox") {
+  if (PROCESS_PASTELS[key]) return PROCESS_PASTELS[key]!;
+  if (key === "host" || key === "os" || key === "t3-sandbox" || key === "pc-sandbox") {
     return COLOR_HOST;
   }
   if (key === "cap" || key === "reserved") return COLOR_CAP;
   if (key === "gpu") return COLOR_GPU;
   if (key === "vram") return COLOR_VRAM;
+  if (key === "colab") return "#5EEAD4";
   if (key === "train" || key === "openark") return "#7DD3FC";
   if (key === "compute" || key === "rust") return "#6EE7B7";
   if (key === "mchyper" || key === "bun") return "#FDBA74";
@@ -309,12 +391,12 @@ function friendlyOrderLabel(id: string): string {
 }
 
 function cloudHeadline(c: ComputePlace, exp?: ExpiringPool, activeCount = 0): string {
+  const bill = (c.billingSummary || "").trim();
+  if (bill && !/^0(\.0+)?\s/.test(bill) && !/^ready$/i.test(bill)) return bill;
   if (exp && exp.remaining > 0) {
-    return exp.unit === "USD" ? `$${exp.remaining.toFixed(2)}` : `${Math.round(exp.remaining)} ${exp.unit}`;
+    return exp.unit === "USD" ? `$${exp.remaining.toFixed(2)}` : `${Math.round(exp.remaining).toLocaleString()} ${exp.unit}`;
   }
   if (activeCount > 0) return `${activeCount} running`;
-  const bill = (c.billingSummary || "").trim();
-  if (bill && !/^0(\.0+)?\s/.test(bill)) return bill;
   return c.id === "boat" ? "Paid plan" : c.id === "colab" ? "GPU ready" : "Ready";
 }
 
@@ -547,7 +629,8 @@ export function ComputePage() {
   const [selectedHost, setSelectedHost] = useState<string>("all");
   const [activeProject, setActiveProject] = useState<string>("all");
   const [procView, setProcView] = useState<ProcViewMode>("split");
-  const [procScope, setProcScope] = useState<ProcScope>("pool");
+  const [procScope, setProcScope] = useState<ProcScope>("procs");
+  const [procSort, setProcSort] = useState<ProcSortKey>("cpu");
   const [ganttMin, setGanttMin] = useState<GanttWindowMin>(15);
   const [showAllProcs, setShowAllProcs] = useState(false);
   const [inspector, setInspector] = useState<InspectorPayload | null>(null);
@@ -613,12 +696,55 @@ export function ComputePage() {
   }, [pool]);
 
   const visibleOwned = useMemo(
-    () => (selectedHost === "all" ? ownedPlaces : ownedPlaces.filter((p) => p.id === selectedHost)),
+    () => (selectedHost === "all" || selectedHost === "colab" ? ownedPlaces : ownedPlaces.filter((p) => p.id === selectedHost)),
     [ownedPlaces, selectedHost],
   );
 
   const runningJobs = pool?.runningJobs ?? [];
   const poolRunning = useMemo(() => runningJobs.filter(isPoolJobRow), [runningJobs]);
+  const colabSessions = useMemo(() => pool?.colabSessions ?? [], [pool?.colabSessions]);
+  const colabBusyCount = useMemo(() => colabSessions.filter((s) => s.busy).length, [colabSessions]);
+
+  // Normalized per-host processes (clean display labels, merged if same label on same host)
+  const hostProcesses = useMemo<HostProcessRow[]>(() => {
+    const raw = pool?.hostProcesses ?? [];
+    const merged = new Map<string, HostProcessRow>();
+    for (const row of raw) {
+      const group = friendlyProcessGroup(row);
+      const key = `${row.hostId}::${group}`;
+      const existing = merged.get(key);
+      if (existing) {
+        existing.cpuPct = Math.min(100, Math.round((existing.cpuPct + row.cpuPct) * 10) / 10);
+        existing.cores = Math.round((existing.cores + row.cores) * 100) / 100;
+        existing.ramGb = Math.round((existing.ramGb + row.ramGb) * 100) / 100;
+        existing.count += row.count;
+      } else {
+        merged.set(key, { ...row, name: group, group });
+      }
+    }
+    return [...merged.values()];
+  }, [pool?.hostProcesses]);
+
+  const hostProcsByHost = useMemo(() => {
+    const map = new Map<string, HostProcessRow[]>();
+    for (const p of hostProcesses) {
+      const list = map.get(p.hostId) ?? [];
+      list.push(p);
+      map.set(p.hostId, list);
+    }
+    return map;
+  }, [hostProcesses]);
+
+  const sortedHostProcesses = useMemo(() => {
+    return hostProcesses
+      .filter((p) => {
+        if (selectedHost !== "all" && selectedHost !== "colab" && p.hostId !== selectedHost) return false;
+        if (selectedHost === "colab") return false;
+        if (activeProject !== "all" && p.group.toLowerCase() !== activeProject.toLowerCase()) return false;
+        return true;
+      })
+      .sort((a, b) => (procSort === "cpu" ? b.cores - a.cores || b.ramGb - a.ramGb : b.ramGb - a.ramGb || b.cores - a.cores));
+  }, [hostProcesses, selectedHost, activeProject, procSort]);
 
   const totals = useMemo(() => {
     const totalCores = ownedPlaces.reduce((s, p) => s + (p.cpuCoresTotal || 0), 0);
@@ -645,8 +771,19 @@ export function ComputePage() {
     for (const j of poolRunning) {
       names.add(deriveProjectLabel(j.repo, j.displayCmd || j.cmd));
     }
-    return ["all", ...[...names].sort(), "host", "cap"];
-  }, [poolRunning]);
+    // Add top real processes across hosts so Jon can cross-highlight what's eating CPU & RAM
+    const procScore = new Map<string, number>();
+    for (const p of hostProcesses) {
+      if (p.kind === "system") continue;
+      procScore.set(p.group, (procScore.get(p.group) ?? 0) + p.cores * 5 + p.ramGb);
+    }
+    const topProcs = [...procScore.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([name]) => name);
+    for (const tp of topProcs) names.add(tp);
+    return ["all", ...names];
+  }, [poolRunning, hostProcesses]);
 
   const railHistory = useMemo(() => {
     const len = Math.max(2, ...ownedPlaces.map((p) => p.history?.length ?? 0));
@@ -721,7 +858,7 @@ export function ComputePage() {
 
     const bars: Bar[] = [];
     for (const j of runningJobs) {
-      if (procScope === "pool" && !isPoolJobRow(j)) continue;
+      if ((procScope === "pool" || procScope === "procs") && !isPoolJobRow(j)) continue;
       const host = normHostName(j.placeLabel || j.place || j.nodeId);
       const st = j.startedAt ? Date.parse(j.startedAt) : nowMs - 30_000;
       const project = deriveProjectLabel(j.repo, j.displayCmd || j.cmd);
@@ -742,7 +879,7 @@ export function ComputePage() {
 
     for (const ev of pool?.recentEvents ?? []) {
       if (ev.phase !== "exit") continue;
-      if (procScope === "pool" && (ev.repo === "pc-sandbox" || ev.repo === "t3-sandbox")) continue;
+      if ((procScope === "pool" || procScope === "procs") && (ev.repo === "pc-sandbox" || ev.repo === "t3-sandbox")) continue;
       const endMs = Date.parse(ev.ts);
       if (!Number.isFinite(endMs) || endMs < startWindow) continue;
       const dur = Math.max(1500, ev.durationMs ?? 2000);
@@ -769,7 +906,12 @@ export function ComputePage() {
       map.set(b.host, list);
     }
 
-    const selectedLabel = selectedHost === "all" ? null : ownedPlaces.find((p) => p.id === selectedHost)?.label ?? null;
+    const selectedLabel =
+      selectedHost === "all"
+        ? null
+        : selectedHost === "colab"
+          ? "Colab"
+          : ownedPlaces.find((p) => p.id === selectedHost)?.label ?? null;
     const lanes = FIXED_GANTT_LANES.map((name) => ({
       name,
       dimmed: selectedLabel != null && name !== selectedLabel,
@@ -783,13 +925,21 @@ export function ComputePage() {
     const toRow = (j: ComputeJob): UnifiedRow => {
       const project = deriveProjectLabel(j.repo, j.displayCmd || j.cmd);
       const elapsed = j.startedAt ? Math.max(0, nowMs - Date.parse(j.startedAt)) : 0;
+      const cpuStr =
+        j.liveCpuPct != null && j.liveCpuPct > 0
+          ? `${(j.liveCpuPct / 100).toFixed(1)}c`
+          : j.cores
+            ? `${j.cores}c`
+            : "";
+      const memStr = j.ramGb ? `${fmtGb(j.ramGb)}G` : j.procMemoryMb ? `${j.procMemoryMb}M` : "";
       return {
         id: j.id,
         project,
         cmd: j.displayCmd || j.cmd,
         fullCmd: j.decodedCmd || j.cmd,
+        lastLine: j.lastLine,
         host: normHostName(j.placeLabel || j.place || j.nodeId),
-        alloc: `${j.cores ? `${j.cores}c` : ""}${j.cores && j.ramGb ? " · " : ""}${j.ramGb ? `${fmtGb(j.ramGb)}G` : j.procMemoryMb ? `${j.procMemoryMb}M` : "—"}`,
+        alloc: cpuStr && memStr ? `${cpuStr} · ${memStr}` : cpuStr || memStr || "—",
         durText: fmtDurMs(elapsed),
         color: pastelForProject(project),
         running: true,
@@ -803,10 +953,12 @@ export function ComputePage() {
     const base =
       procScope === "recent"
         ? recentExitRows
-        : (procScope === "pool" ? poolRunning : runningJobs).map(toRow);
+        : (procScope === "pool" || procScope === "procs" ? poolRunning : runningJobs).map(toRow);
 
     return base.filter((row) => {
-      if (selectedHost !== "all") {
+      if (selectedHost === "colab") {
+        if (row.host !== "Colab") return false;
+      } else if (selectedHost !== "all") {
         const sel = ownedPlaces.find((p) => p.id === selectedHost)?.label;
         if (sel && row.host !== sel) return false;
       }
@@ -819,6 +971,7 @@ export function ComputePage() {
   }, [procScope, recentExitRows, poolRunning, runningJobs, selectedHost, ownedPlaces, activeProject, nowMs]);
 
   const displayedRows = showAllProcs ? tableRows : tableRows.slice(0, 6);
+  const displayedProcs = showAllProcs ? sortedHostProcesses : sortedHostProcesses.slice(0, 8);
 
   const routingOrder = orderDraft ?? pool?.routing?.cpuOrder ?? ["fleet:dev-box-68e543", "vps", "boat", "colab", "gcp", "pc"];
   const routingDisabled = disabledDraft ?? pool?.routing?.disabled ?? ["pc"];
@@ -910,12 +1063,15 @@ export function ComputePage() {
     }
   };
 
-  // Fluid GPU-composited per-thread CPU pastel cells (every core breathes smoothly via scaleY)
+  // Fluid GPU-composited per-thread CPU pastel cells colored by real pool jobs + top host processes
   const renderCpuCells = (p: ComputePlace) => {
     const count = Math.max(1, p.coreUtilPct?.length || p.cpuCoresTotal || 8);
     const guard = guardHosts[hostKeyForGuard(p)];
     const capPct = guard?.cpuCapPct ?? (p.kind === "pc" ? 35 : 70);
     const hostJobs = poolRunning.filter((j) => normHostName(j.placeLabel || j.place || j.nodeId) === p.label);
+    const hostProcs = [...(hostProcsByHost.get(p.id) ?? [])]
+      .filter((r) => r.cores >= 0.02)
+      .sort((a, b) => b.cores - a.cores);
 
     const poolAssignments: Array<{ project: string; color: string; job: ComputeJob }> = [];
     for (const j of hostJobs) {
@@ -924,63 +1080,119 @@ export function ComputePage() {
       for (let k = 0; k < c; k++) poolAssignments.push({ project, color: pastelForProject(project), job: j });
     }
 
+    // Build proportional per-thread process assignments for busy non-pool cores
+    const busyNonPoolIdxs: number[] = [];
+    for (let i = 0; i < count; i++) {
+      if (poolAssignments[i]) continue;
+      const u = Math.max(0, Math.min(100, p.coreUtilPct?.[i] ?? (i < Math.round((p.cpuPct / 100) * count) ? p.cpuPct : 0)));
+      if (u >= 4) busyNonPoolIdxs.push(i);
+    }
+
+    const procByIdx = new Map<number, HostProcessRow>();
+    if (hostProcs.length > 0 && busyNonPoolIdxs.length > 0) {
+      const totalProcCores = hostProcs.reduce((s, r) => s + r.cores, 0) || 1;
+      let cursor = 0;
+      for (let pi = 0; pi < hostProcs.length && cursor < busyNonPoolIdxs.length; pi++) {
+        const proc = hostProcs[pi]!;
+        const share = Math.max(1, Math.round((proc.cores / totalProcCores) * busyNonPoolIdxs.length));
+        for (let k = 0; k < share && cursor < busyNonPoolIdxs.length; k++) {
+          procByIdx.set(busyNonPoolIdxs[cursor++]!, proc);
+        }
+      }
+    }
+
     const capSlots = p.kind === "pc" ? Math.round(((100 - capPct) / 100) * count * 0.25) : 0;
     const cols = count >= 20 ? 12 : count >= 12 ? 12 : 8;
+    const topLegend = hostProcs.slice(0, 3);
 
     return (
-      <div className="grid gap-[3px]" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
-        {Array.from({ length: count }, (_, idx) => {
-          const util = Math.max(0, Math.min(100, p.coreUtilPct?.[idx] ?? (idx < Math.round((p.cpuPct / 100) * count) ? p.cpuPct : 0)));
-          const poolSlot = poolAssignments[idx];
-          let proj = "free";
-          let fillBg = COLOR_HOST;
-          let fillScale = 0;
-          let label = `${p.label} · T${idx + 1}/${count} · ${util}%`;
+      <div className="flex flex-col gap-1.5">
+        <div className="grid gap-[3px]" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+          {Array.from({ length: count }, (_, idx) => {
+            const util = Math.max(0, Math.min(100, p.coreUtilPct?.[idx] ?? (idx < Math.round((p.cpuPct / 100) * count) ? p.cpuPct : 0)));
+            const poolSlot = poolAssignments[idx];
+            const procSlot = procByIdx.get(idx);
+            let proj = "free";
+            let fillBg = COLOR_HOST;
+            let fillScale = 0;
+            let label = `${p.label} · T${idx + 1}/${count} · ${util}%`;
+            let cmdPreview: string | undefined;
 
-          if (poolSlot) {
-            proj = poolSlot.project.toLowerCase();
-            fillBg = poolSlot.color;
-            fillScale = Math.max(0.35, util / 100);
-            label = `${p.label} · Core ${idx + 1} · ${poolSlot.project} (${poolSlot.job.displayCmd || poolSlot.job.cmd}) · ${Math.max(util, 55)}%`;
-          } else if (util >= 4) {
-            proj = "host";
-            fillBg = COLOR_HOST;
-            fillScale = Math.max(0.18, util / 100);
-            label = `${p.label} · T${idx + 1} · Host/OS · ${util}%${p.cpuTempC ? ` · ${p.cpuTempC}°C` : ""}`;
-          } else if (p.kind === "pc" && idx >= count - capSlots) {
-            proj = "cap";
-            fillBg = COLOR_CAP;
-            fillScale = 1;
-            label = `${p.label} · T${idx + 1} · Guard cap reserve (${capPct}% max)`;
-          }
+            if (poolSlot) {
+              proj = poolSlot.project.toLowerCase();
+              fillBg = poolSlot.color;
+              fillScale = Math.max(0.35, util / 100);
+              cmdPreview = poolSlot.job.decodedCmd;
+              label = `${p.label} · Core ${idx + 1} · ${poolSlot.project} (${poolSlot.job.displayCmd || poolSlot.job.cmd}) · ${Math.max(util, 55)}%`;
+            } else if (procSlot) {
+              proj = procSlot.group.toLowerCase();
+              fillBg = pastelForProject(procSlot.group);
+              fillScale = Math.max(0.22, util / 100);
+              cmdPreview = procSlot.sampleCmd;
+              label = `${p.label} · T${idx + 1} · ${procSlot.group} (${procSlot.cores.toFixed(2)}c · ${procSlot.cpuPct}% · ${fmtGb(procSlot.ramGb)}G)${p.cpuTempC ? ` · ${p.cpuTempC}°C` : ""}`;
+            } else if (util >= 4) {
+              proj = "host";
+              fillBg = COLOR_SYSTEM;
+              fillScale = Math.max(0.18, util / 100);
+              label = `${p.label} · T${idx + 1} · Host/OS · ${util}%${p.cpuTempC ? ` · ${p.cpuTempC}°C` : ""}`;
+            } else if (p.kind === "pc" && idx >= count - capSlots) {
+              proj = "cap";
+              fillBg = COLOR_CAP;
+              fillScale = 1;
+              label = `${p.label} · T${idx + 1} · Guard cap reserve (${capPct}% max)`;
+            }
 
-          const dimmed = activeProject !== "all" && proj !== activeProject.toLowerCase();
-          return (
-            <button
-              key={idx}
-              type="button"
-              aria-label={label}
-              onMouseEnter={() => setInspector({ title: `${p.label} T${idx + 1}`, meta: label, job: poolSlot?.job, command: poolSlot?.job?.decodedCmd })}
-              onClick={() => setPinnedInspector({ title: `${p.label} T${idx + 1}`, meta: label, job: poolSlot?.job, command: poolSlot?.job?.decodedCmd })}
-              className="relative h-[16px] overflow-hidden rounded-[3px] bg-muted/75 hover:ring-1 hover:ring-foreground"
-              style={{ opacity: dimmed ? 0.16 : 1, transition: "opacity 300ms ease" }}
-            >
-              <span
-                className="pointer-events-none absolute inset-0 origin-bottom rounded-[3px]"
-                style={{
-                  background: fillBg,
-                  transform: `scaleY(${fillScale.toFixed(3)})`,
-                  transition: FLUID_TRANSITION,
-                }}
-              />
-            </button>
-          );
-        })}
+            const dimmed = activeProject !== "all" && proj !== activeProject.toLowerCase();
+            return (
+              <button
+                key={idx}
+                type="button"
+                aria-label={label}
+                onMouseEnter={() => setInspector({ title: `${p.label} T${idx + 1}`, meta: label, job: poolSlot?.job, command: cmdPreview })}
+                onClick={() => setPinnedInspector({ title: `${p.label} T${idx + 1}`, meta: label, job: poolSlot?.job, command: cmdPreview })}
+                className="relative h-[16px] overflow-hidden rounded-[3px] bg-muted/75 hover:ring-1 hover:ring-foreground"
+                style={{ opacity: dimmed ? 0.16 : 1, transition: "opacity 300ms ease" }}
+              >
+                <span
+                  className="pointer-events-none absolute inset-0 origin-bottom rounded-[3px]"
+                  style={{
+                    background: fillBg,
+                    transform: `scaleY(${fillScale.toFixed(3)})`,
+                    transition: FLUID_TRANSITION,
+                  }}
+                />
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex h-[16px] items-center gap-2 overflow-hidden whitespace-nowrap font-mono text-[10px] tabular-nums text-muted-foreground">
+          {topLegend.length > 0 ? (
+            topLegend.map((r) => {
+              const active = activeProject.toLowerCase() === r.group.toLowerCase();
+              return (
+                <button
+                  key={r.group}
+                  type="button"
+                  onClick={() => setActiveProject(active ? "all" : r.group)}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded px-0.5 transition-colors hover:text-foreground ${
+                    active ? "font-semibold text-foreground underline" : ""
+                  }`}
+                >
+                  <span className="size-1.5 rounded-[2px]" style={{ background: pastelForProject(r.group) }} />
+                  <span className="max-w-[82px] truncate">{r.group}</span>
+                  <span>{r.cpuPct >= 1 ? `${Math.round(r.cpuPct)}%` : `${r.cpuPct}%`}</span>
+                </button>
+              );
+            })
+          ) : (
+            <span className="opacity-60">Idle</span>
+          )}
+        </div>
       </div>
     );
   };
 
-  // Fluid RAM pastel block grid (32 cells per host, smooth fill transitions)
+  // Fluid RAM pastel block grid colored proportionally by real top host processes (32 cells per host)
   const renderRamCells = (p: ComputePlace) => {
     const total = Math.max(1, p.ramTotalGb || 1);
     const cells = 32;
@@ -988,58 +1200,110 @@ export function ComputePage() {
     const ram = effectiveRamUsedGb(p);
     const guard = guardHosts[hostKeyForGuard(p)];
     const capPct = guard?.ramCapPct ?? (p.kind === "pc" ? 60 : 75);
-
-    const poolExact = ram.pool / gbPerCell;
-    const usedExact = (ram.pool + ram.host) / gbPerCell;
+    const usedExact = Math.min(cells, (ram.pool + ram.host) / gbPerCell);
     const capCellIdx = Math.min(cells - 1, Math.round((capPct / 100) * cells));
 
+    const hostProcs = [...(hostProcsByHost.get(p.id) ?? [])]
+      .filter((r) => r.ramGb >= 0.08)
+      .sort((a, b) => b.ramGb - a.ramGb);
+
+    // Map each cell index to the process occupying that GB slice
+    const cellOwner: Array<HostProcessRow | null> = [];
+    let accGb = 0;
+    let pIdx = 0;
+    let procAccGb = hostProcs[0]?.ramGb ?? 0;
+    for (let i = 0; i < cells; i++) {
+      const cellMidGb = (i + 0.5) * gbPerCell;
+      while (pIdx < hostProcs.length && cellMidGb > procAccGb) {
+        pIdx++;
+        if (pIdx < hostProcs.length) procAccGb += hostProcs[pIdx]!.ramGb;
+      }
+      if (pIdx < hostProcs.length && cellMidGb <= usedExact * gbPerCell) {
+        cellOwner.push(hostProcs[pIdx]!);
+      } else {
+        cellOwner.push(null);
+      }
+      accGb += gbPerCell;
+    }
+    void accGb;
+
+    const topLegend = hostProcs.slice(0, 3);
+
     return (
-      <div className="grid grid-cols-16 gap-[2.5px]">
-        {Array.from({ length: cells }, (_, idx) => {
-          let proj = "free";
-          let fillBg = COLOR_HOST;
-          let fillScale = 0;
-          let detail = `${p.label} · RAM ${fmtGb((idx + 1) * gbPerCell)}/${fmtGb(total)} GB · Free`;
+      <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-16 gap-[2.5px]">
+          {Array.from({ length: cells }, (_, idx) => {
+            let proj = "free";
+            let fillBg = COLOR_SYSTEM;
+            let fillScale = 0;
+            let detail = `${p.label} · RAM ${fmtGb((idx + 1) * gbPerCell)}/${fmtGb(total)} GB · Free`;
+            let cmdPreview: string | undefined;
 
-          if (idx < Math.floor(poolExact)) {
-            proj = poolRunning[0] ? deriveProjectLabel(poolRunning[0].repo, poolRunning[0].cmd).toLowerCase() : "pool";
-            fillBg = pastelForProject(proj);
-            fillScale = 1;
-            detail = `${p.label} · RAM ${fmtGb(gbPerCell)} GB · Pool`;
-          } else if (idx < usedExact) {
-            proj = "host";
-            fillBg = COLOR_HOST;
-            fillScale = Math.min(1, Math.max(0.25, usedExact - idx));
-            detail = `${p.label} · RAM ${fmtGb(gbPerCell)} GB · ${p.label === "dev-box" ? "ARK / Host" : p.kind === "pc" ? "Windows / Desktop" : "OS / Cache"}`;
-          } else if (idx === capCellIdx) {
-            proj = "cap";
-            fillBg = COLOR_CAP;
-            fillScale = 1;
-            detail = `${p.label} · Guard RAM cap (${capPct}%)`;
-          }
+            const owner = cellOwner[idx];
+            if (owner && idx < usedExact) {
+              proj = owner.group.toLowerCase();
+              fillBg = pastelForProject(owner.group);
+              fillScale = Math.min(1, Math.max(0.25, usedExact - idx));
+              cmdPreview = owner.sampleCmd;
+              detail = `${p.label} · RAM · ${owner.group} · ${fmtGb(owner.ramGb)} GB${owner.count > 1 ? ` (${owner.count} procs)` : ""}`;
+            } else if (idx < usedExact) {
+              proj = "host";
+              fillBg = COLOR_SYSTEM;
+              fillScale = Math.min(1, Math.max(0.25, usedExact - idx));
+              detail = `${p.label} · RAM ${fmtGb(gbPerCell)} GB · OS / Page Cache`;
+            } else if (idx === capCellIdx) {
+              proj = "cap";
+              fillBg = COLOR_CAP;
+              fillScale = 1;
+              detail = `${p.label} · Guard RAM cap (${capPct}%)`;
+            }
 
-          const dimmed = activeProject !== "all" && proj !== activeProject.toLowerCase();
-          return (
-            <button
-              key={idx}
-              type="button"
-              aria-label={detail}
-              onMouseEnter={() => setInspector({ title: `${p.label} RAM`, meta: detail })}
-              onClick={() => setPinnedInspector({ title: `${p.label} RAM`, meta: detail })}
-              className="relative h-[12px] overflow-hidden rounded-[2.5px] bg-muted/75 hover:ring-1 hover:ring-foreground"
-              style={{ opacity: dimmed ? 0.16 : 1, transition: "opacity 300ms ease" }}
-            >
-              <span
-                className="pointer-events-none absolute inset-0 origin-left rounded-[2.5px]"
-                style={{
-                  background: fillBg,
-                  transform: `scaleX(${fillScale.toFixed(3)})`,
-                  transition: FLUID_TRANSITION,
-                }}
-              />
-            </button>
-          );
-        })}
+            const dimmed = activeProject !== "all" && proj !== activeProject.toLowerCase();
+            return (
+              <button
+                key={idx}
+                type="button"
+                aria-label={detail}
+                onMouseEnter={() => setInspector({ title: `${p.label} RAM`, meta: detail, command: cmdPreview })}
+                onClick={() => setPinnedInspector({ title: `${p.label} RAM`, meta: detail, command: cmdPreview })}
+                className="relative h-[12px] overflow-hidden rounded-[2.5px] bg-muted/75 hover:ring-1 hover:ring-foreground"
+                style={{ opacity: dimmed ? 0.16 : 1, transition: "opacity 300ms ease" }}
+              >
+                <span
+                  className="pointer-events-none absolute inset-0 origin-left rounded-[2.5px]"
+                  style={{
+                    background: fillBg,
+                    transform: `scaleX(${fillScale.toFixed(3)})`,
+                    transition: FLUID_TRANSITION,
+                  }}
+                />
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex h-[16px] items-center gap-2 overflow-hidden whitespace-nowrap font-mono text-[10px] tabular-nums text-muted-foreground">
+          {topLegend.length > 0 ? (
+            topLegend.map((r) => {
+              const active = activeProject.toLowerCase() === r.group.toLowerCase();
+              return (
+                <button
+                  key={r.group}
+                  type="button"
+                  onClick={() => setActiveProject(active ? "all" : r.group)}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded px-0.5 transition-colors hover:text-foreground ${
+                    active ? "font-semibold text-foreground underline" : ""
+                  }`}
+                >
+                  <span className="size-1.5 rounded-[2px]" style={{ background: pastelForProject(r.group) }} />
+                  <span className="max-w-[82px] truncate">{r.group}</span>
+                  <span>{fmtGb(r.ramGb)}G</span>
+                </button>
+              );
+            })
+          ) : (
+            <span className="opacity-60">OS / Cache</span>
+          )}
+        </div>
       </div>
     );
   };
@@ -1130,6 +1394,13 @@ export function ComputePage() {
           <span className="font-semibold text-foreground">
             3070 <span className="inline-block w-[3ch] text-right">{totals.gpuPct}</span>%
             <span className="inline-block w-[5ch] text-right">{totals.gpuTemp != null ? `${totals.gpuTemp}°C` : "—"}</span>
+          </span>
+          <span>·</span>
+          <span className="font-semibold text-foreground">
+            Colab{" "}
+            <span className="inline-block w-[3ch] text-right">
+              {colabBusyCount > 0 ? `${colabBusyCount}/${colabSessions.length}` : colabSessions.length}
+            </span>
           </span>
           <span>·</span>
           <span className="inline-block w-[7ch]">
@@ -1247,6 +1518,26 @@ export function ComputePage() {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => {
+              const next = selectedHost === "colab" ? "all" : "colab";
+              setSelectedHost(next);
+              if (next === "colab") setProcScope("pool");
+            }}
+            aria-pressed={selectedHost === "colab"}
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-dashed px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+              selectedHost === "colab"
+                ? "border-foreground bg-foreground text-background"
+                : "border-border bg-background text-foreground hover:bg-muted"
+            }`}
+          >
+            <span className="size-2 rounded-[2px]" style={{ background: "#5EEAD4" }} />
+            <span className="font-semibold">Colab</span>
+            <span className="font-mono text-[11px] tabular-nums opacity-85">
+              {colabBusyCount > 0 ? `${colabBusyCount}/${colabSessions.length} busy` : `${colabSessions.length} warm`}
+            </span>
+          </button>
         </div>
 
         <div className="flex shrink-0 flex-nowrap items-center gap-1" role="group" aria-label="Highlight project">
@@ -1308,9 +1599,9 @@ export function ComputePage() {
               },
               {
                 id: "gpu" as FocusZone,
-                title: "GPU",
+                title: "GPU & Colab",
                 stat: `${totals.gpuPct}%`,
-                sub: `${fmtGb(totals.gpuHost.vramInUseGb)}/${totals.gpuHost.vramTotalGb ?? 8}G`,
+                sub: `${fmtGb(totals.gpuHost.vramInUseGb)}/${totals.gpuHost.vramTotalGb ?? 8}G · ${colabSessions.length} Colab`,
                 temp: totals.gpuTemp != null ? `${totals.gpuTemp}°C` : "—",
                 pts: railHistory.gpuPts,
                 color: "#67E8F9",
@@ -1469,30 +1760,109 @@ export function ComputePage() {
             </section>
           )}
 
-          {/* ── GPU Fluid Pastel Grid ── */}
+          {/* ── GPU & Colab Runtimes Fluid Pastel Grid ── */}
           {(focus === "all" || focus === "gpu") && (
             <section className="rounded-xl border border-border/85 bg-card p-3.5" style={{ contain: "layout style" }}>
               <div className="mb-2.5 flex h-[20px] items-baseline justify-between gap-2 whitespace-nowrap">
                 <h2 className="truncate text-[13px] font-semibold text-foreground">
-                  GPU · {totals.gpuHost.gpuName || "RTX 3070"}
+                  GPU &amp; Colab · {totals.gpuHost.gpuName || "RTX 3070"}
                 </h2>
                 <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
                   <span className="inline-block w-[3ch] text-right text-foreground">{totals.gpuPct}</span>% · {fmtGb(totals.gpuHost.vramInUseGb)}/{totals.gpuHost.vramTotalGb ?? 8} GB VRAM
                   {totals.gpuTemp != null ? ` · ${totals.gpuTemp}°C` : ""}
                 </span>
               </div>
-              <div className="grid grid-cols-1 items-center gap-3 md:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
+              <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-[minmax(0,1.35fr)_minmax(0,1.15fr)]">
                 {renderGpuRows(totals.gpuHost)}
-                <div className="flex h-[44px] items-center justify-between rounded-lg border border-dashed border-border bg-background/60 px-3 text-[11.5px]">
-                  <div>
-                    <div className="font-semibold text-foreground">Colab GPU</div>
-                    <div className="font-mono text-[10px] text-muted-foreground">L4 · T4 · A100</div>
+                <div className="flex min-h-[68px] flex-col gap-1.5 border-t border-border/70 pt-2.5 md:border-t-0 md:border-l md:pt-0 md:pl-3.5">
+                  <div className="flex h-[18px] items-baseline justify-between gap-2 whitespace-nowrap text-[11.5px]">
+                    <span className="font-semibold text-foreground">Google Colab Runtimes</span>
+                    <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">
+                      <span className="font-semibold text-foreground">
+                        {pool?.cloudSummary?.colabCuRemaining != null
+                          ? `${Math.round(pool.cloudSummary.colabCuRemaining).toLocaleString()} CU`
+                          : "Ready"}
+                      </span>
+                      {pool?.cloudSummary?.colabBurnPerDay != null ? ` · ${pool.cloudSummary.colabBurnPerDay.toFixed(1)}/d` : ""}
+                    </span>
                   </div>
-                  <div className="text-right font-mono text-[11.5px] font-semibold tabular-nums text-foreground">
-                    {poolRunning.filter((j) => (j.place || "").startsWith("colab")).length > 0
-                      ? `${poolRunning.filter((j) => (j.place || "").startsWith("colab")).length} running`
-                      : "Ready"}
-                  </div>
+                  {colabSessions.length === 0 ? (
+                    <div className="flex h-[32px] items-center justify-between font-mono text-[10.5px] text-muted-foreground">
+                      <span>No warm sessions</span>
+                      <span>L4 · T4 · A100 on demand</span>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1">
+                      {colabSessions.slice(0, 4).map((s) => {
+                        const matchedJob = s.activeJobId ? runningJobs.find((j) => j.id === s.activeJobId) : undefined;
+                        const meta = `${s.name} · ${s.tier} (${s.shape}) · ${s.busy ? s.activeJobCmd || "Running job" : "Warm standby"}${s.cuBurned ? ` · ${s.cuBurned}` : ""}${s.cuPerHour ? ` · ${s.cuPerHour} CU/h` : ""} · ${s.endpoint}`;
+                        return (
+                          <div
+                            key={s.name}
+                            onMouseEnter={() =>
+                              setInspector({
+                                title: `Colab · ${s.name}`,
+                                meta,
+                                command: matchedJob?.decodedCmd ?? s.activeJobCmd ?? undefined,
+                                job: matchedJob,
+                              })
+                            }
+                            onClick={() =>
+                              setPinnedInspector({
+                                title: `Colab · ${s.name}`,
+                                meta,
+                                command: matchedJob?.decodedCmd ?? s.activeJobCmd ?? undefined,
+                                job: matchedJob,
+                              })
+                            }
+                            className="flex h-[26px] cursor-pointer items-center justify-between gap-2 rounded-md bg-muted/45 px-2 text-[11px] hover:bg-muted/75"
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <div className="grid w-[38px] shrink-0 grid-cols-6 gap-[1.5px]" aria-hidden="true">
+                                {Array.from({ length: 6 }, (_, i) => (
+                                  <span
+                                    key={i}
+                                    className="h-[10px] rounded-[1.5px]"
+                                    style={{
+                                      background: s.busy ? "#7DD3FC" : i < 2 ? "#5EEAD4" : "var(--muted)",
+                                      opacity: s.busy ? 1 : i < 2 ? 0.85 : 0.45,
+                                      transition: FLUID_TRANSITION,
+                                    }}
+                                  />
+                                ))}
+                              </div>
+                              <span className="shrink-0 rounded bg-background/80 px-1 py-0.5 font-mono text-[9.5px] font-bold text-foreground">
+                                {s.tier}
+                              </span>
+                              <span className="truncate font-mono text-[10.5px] font-medium text-foreground">{s.name}</span>
+                              {s.activeJobCmd ? (
+                                <span className="truncate font-mono text-[10px] text-muted-foreground">{s.activeJobCmd}</span>
+                              ) : null}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+                              <span className={s.busy ? "font-semibold text-foreground" : ""}>
+                                {s.busy ? s.cuBurned || "Running" : "Warm"}
+                              </span>
+                              {matchedJob?.stoppable ? (
+                                <button
+                                  type="button"
+                                  disabled={stoppingId === matchedJob.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleStopJob(matchedJob);
+                                  }}
+                                  className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1 py-0 text-[9.5px] font-semibold text-foreground hover:border-destructive hover:text-destructive"
+                                >
+                                  <SquareIcon className="size-2" />
+                                  Stop
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             </section>
@@ -1534,7 +1904,10 @@ export function ComputePage() {
                 <div className="flex items-center gap-2 whitespace-nowrap">
                   <h2 className="text-[13px] font-semibold text-foreground">Processes &amp; Runs</h2>
                   <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                    <span className="inline-block w-[2ch] text-right">{tableRows.length}</span> shown · {pool?.queue?.summary?.queued ?? 0} queued
+                    <span className="inline-block w-[2ch] text-right">
+                      {procScope === "procs" ? sortedHostProcesses.length : tableRows.length}
+                    </span>{" "}
+                    shown · {pool?.queue?.summary?.queued ?? 0} queued
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1545,11 +1918,22 @@ export function ComputePage() {
                       setShowAllProcs(false);
                     }}
                     options={[
+                      { value: "procs" as ProcScope, label: `Top Procs (${sortedHostProcesses.length})` },
                       { value: "pool" as ProcScope, label: `Pool (${poolRunning.length})` },
                       { value: "recent" as ProcScope, label: `Recent (${recentExitRows.length})` },
                       { value: "all" as ProcScope, label: `All (${runningJobs.length})` },
                     ]}
                   />
+                  {procScope === "procs" ? (
+                    <HubSegmented
+                      value={procSort}
+                      onChange={setProcSort}
+                      options={[
+                        { value: "cpu" as ProcSortKey, label: "By CPU" },
+                        { value: "ram" as ProcSortKey, label: "By RAM" },
+                      ]}
+                    />
+                  ) : null}
                   <HubSegmented
                     value={procView}
                     onChange={setProcView}
@@ -1667,9 +2051,97 @@ export function ComputePage() {
               )}
 
               {/* Locked min-height Process & Command Table */}
-              {procView !== "gantt" && (
+              {procView !== "gantt" && procScope === "procs" && (
+                <div className="flex min-h-[224px] flex-col">
+                  <div className="grid h-[22px] grid-cols-[minmax(0,1.6fr)_84px_102px_72px_minmax(76px,1fr)] items-center gap-2 border-b border-border/70 text-[10.5px] font-semibold text-muted-foreground">
+                    <span>Process</span>
+                    <span>Host</span>
+                    <span>CPU</span>
+                    <span>RAM</span>
+                    <span>Share ({procSort === "cpu" ? "CPU" : "RAM"})</span>
+                  </div>
+                  {displayedProcs.length === 0 ? (
+                    <div className="flex flex-1 items-center justify-center font-mono text-[11px] text-muted-foreground">
+                      Sampling host processes…
+                    </div>
+                  ) : (
+                    (() => {
+                      const maxVal = Math.max(
+                        0.1,
+                        ...displayedProcs.map((r) => (procSort === "cpu" ? r.cores : r.ramGb)),
+                      );
+                      return displayedProcs.map((proc) => {
+                        const swatch = pastelForProject(proc.group);
+                        const ratio = Math.max(0.03, Math.min(1, (procSort === "cpu" ? proc.cores : proc.ramGb) / maxVal));
+                        const highlighted = activeProject.toLowerCase() === proc.group.toLowerCase();
+                        const meta = `${proc.hostLabel} · ${proc.group} (${proc.count} proc${proc.count === 1 ? "" : "s"}) · ${proc.cores.toFixed(2)}c (${proc.cpuPct}%) · ${fmtGb(proc.ramGb)} GB${proc.sampleCmd ? ` · ${proc.sampleCmd}` : ""}`;
+                        return (
+                          <div
+                            key={`${proc.hostId}-${proc.group}`}
+                            onMouseEnter={() =>
+                              setInspector({
+                                title: `${proc.group} · ${proc.hostLabel}`,
+                                meta,
+                                command: proc.sampleCmd,
+                              })
+                            }
+                            onClick={() => {
+                              setActiveProject(highlighted ? "all" : proc.group);
+                              setPinnedInspector({
+                                title: `${proc.group} · ${proc.hostLabel}`,
+                                meta,
+                                command: proc.sampleCmd,
+                              });
+                            }}
+                            className={`grid h-[30px] cursor-pointer grid-cols-[minmax(0,1.6fr)_84px_102px_72px_minmax(76px,1fr)] items-center gap-2 border-b border-border/50 text-[11.5px] last:border-b-0 hover:bg-muted/40 ${
+                              highlighted ? "bg-muted/50" : ""
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="size-2.5 shrink-0 rounded-[2px]" style={{ background: swatch }} />
+                              <span className="truncate font-semibold text-foreground">{proc.group}</span>
+                              {proc.count > 1 ? (
+                                <span className="shrink-0 font-mono text-[10px] text-muted-foreground">×{proc.count}</span>
+                              ) : null}
+                            </div>
+                            <span className="truncate text-[11px] text-foreground/85">{proc.hostLabel}</span>
+                            <span className="font-mono text-[11px] tabular-nums text-foreground">
+                              {proc.cores.toFixed(2)}c{" "}
+                              <span className="text-muted-foreground">({proc.cpuPct}%)</span>
+                            </span>
+                            <span className="font-mono text-[11px] tabular-nums text-foreground">
+                              {fmtGb(proc.ramGb)} GB
+                            </span>
+                            <div className="relative h-[10px] overflow-hidden rounded-[3px] bg-muted/70">
+                              <span
+                                className="pointer-events-none absolute inset-0 origin-left rounded-[3px]"
+                                style={{
+                                  background: swatch,
+                                  transform: `scaleX(${ratio.toFixed(3)})`,
+                                  transition: FLUID_TRANSITION,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      });
+                    })()
+                  )}
+                  {sortedHostProcesses.length > 8 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllProcs((v) => !v)}
+                      className="mt-2 self-start rounded-md border border-border px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-muted"
+                    >
+                      {showAllProcs ? "Show fewer" : `Show all (+${sortedHostProcesses.length - 8})`}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {procView !== "gantt" && procScope !== "procs" && (
                 <div className="flex min-h-[164px] flex-col">
-                  <div className="grid h-[22px] grid-cols-[minmax(0,2fr)_88px_76px_70px_60px] items-center gap-2 border-b border-border/70 text-[10.5px] font-semibold text-muted-foreground">
+                  <div className="grid h-[22px] grid-cols-[minmax(0,2fr)_88px_92px_70px_60px] items-center gap-2 border-b border-border/70 text-[10.5px] font-semibold text-muted-foreground">
                     <span>Command</span>
                     <span>Host</span>
                     <span>Alloc</span>
@@ -1687,7 +2159,7 @@ export function ComputePage() {
                         onMouseEnter={() =>
                           setInspector({
                             title: `${row.project} · ${row.host}`,
-                            meta: `${row.cmd}${row.costLabel ? ` · ${row.costLabel}` : ""}`,
+                            meta: `${row.lastLine ? `${row.lastLine} · ` : ""}${row.cmd}${row.costLabel ? ` · ${row.costLabel}` : ""}`,
                             command: row.fullCmd,
                             reason: row.reason,
                             job: row.job,
@@ -1696,19 +2168,19 @@ export function ComputePage() {
                         onClick={() =>
                           setPinnedInspector({
                             title: `${row.project} · ${row.host}`,
-                            meta: `${row.cmd}${row.costLabel ? ` · ${row.costLabel}` : ""}`,
+                            meta: `${row.lastLine ? `${row.lastLine} · ` : ""}${row.cmd}${row.costLabel ? ` · ${row.costLabel}` : ""}`,
                             command: row.fullCmd,
                             reason: row.reason,
                             job: row.job,
                           })
                         }
-                        className="grid h-[30px] cursor-pointer grid-cols-[minmax(0,2fr)_88px_76px_70px_60px] items-center gap-2 border-b border-border/50 text-[11.5px] last:border-b-0 hover:bg-muted/40"
+                        className="grid h-[30px] cursor-pointer grid-cols-[minmax(0,2fr)_88px_92px_70px_60px] items-center gap-2 border-b border-border/50 text-[11.5px] last:border-b-0 hover:bg-muted/40"
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           <span className="size-2.5 shrink-0 rounded-[2px]" style={{ background: row.failed ? "#FCA5A5" : row.color }} />
                           <span className="shrink-0 font-semibold text-foreground">{row.project}</span>
-                          <span className="truncate font-mono text-[11px] text-muted-foreground" title={row.fullCmd}>
-                            {row.cmd}
+                          <span className="truncate font-mono text-[11px] text-muted-foreground" title={row.lastLine || row.fullCmd}>
+                            {row.lastLine || row.cmd}
                           </span>
                         </div>
                         <span className="truncate text-[11px] text-foreground/85">{row.host}</span>
@@ -1770,15 +2242,15 @@ export function ComputePage() {
                   const exp = pool?.expiring?.find((e) => e.id === c.id);
                   const activeOnCloud = poolRunning.filter((j) => (j.place || "").startsWith(c.id)).length;
                   return (
-                    <div key={c.id} className="h-[52px] rounded-lg border border-border/70 bg-background/70 px-3 py-2">
+                    <div key={c.id} className="h-[58px] rounded-lg border border-border/70 bg-background/70 px-3 py-2">
                       <div className="flex items-baseline justify-between gap-2 whitespace-nowrap">
                         <span className="text-[12px] font-semibold text-foreground">{c.label}</span>
                         <span className="font-mono text-[11px] font-bold tabular-nums text-foreground">
                           {cloudHeadline(c, exp, activeOnCloud)}
                         </span>
                       </div>
-                      <div className="mt-0.5 flex items-center justify-between whitespace-nowrap font-mono text-[10.5px] text-muted-foreground">
-                        <span className="truncate">{exp?.floor ? `$${exp.floor} floor` : c.statusDetail || c.status}</span>
+                      <div className="mt-1 flex items-center justify-between whitespace-nowrap font-mono text-[10.5px] text-muted-foreground">
+                        <span className="truncate">{c.statusDetail || (exp?.floor ? `$${exp.floor} floor` : c.status)}</span>
                         {activeOnCloud > 0 ? <span className="ml-2 shrink-0 font-semibold text-foreground">{activeOnCloud} running</span> : null}
                       </div>
                     </div>
