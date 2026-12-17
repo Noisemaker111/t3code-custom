@@ -1,6 +1,7 @@
 import {
   ActivityIcon,
   BarChart3Icon,
+  CpuIcon,
   DatabaseIcon,
   HomeIcon,
   PresentationIcon,
@@ -38,6 +39,16 @@ export function WorkspaceSidebarTabs({
       onClick: () => {
         closeIfMobile();
         onDashboardClick();
+      },
+    },
+    {
+      id: "compute",
+      label: "Compute",
+      icon: CpuIcon,
+      active: pathname === "/compute",
+      onClick: () => {
+        closeIfMobile();
+        void navigate({ to: "/compute" });
       },
     },
     {
