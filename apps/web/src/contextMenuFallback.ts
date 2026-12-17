@@ -217,16 +217,46 @@ function createIconElement(name: string, tone: "neutral" | "destructive"): SVGSV
   return svg;
 }
 
+function getViewportBounds() {
+  const vv = typeof window !== "undefined" ? window.visualViewport : undefined;
+  if (vv && vv.width > 0 && vv.height > 0) {
+    return {
+      left: vv.offsetLeft,
+      top: vv.offsetTop,
+      width: vv.width,
+      height: vv.height,
+    };
+  }
+  return {
+    left: 0,
+    top: 0,
+    width: window.innerWidth,
+    height: window.innerHeight,
+  };
+}
+
+function isCoarsePointerDevice(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  );
+}
+
+function isCompactPhoneViewport(): boolean {
+  return getViewportBounds().width < 640;
+}
+
 function clampMenuPosition(menu: HTMLDivElement, preferredLeft: number, preferredTop: number) {
   const rect = menu.getBoundingClientRect();
-  const left = Math.min(
-    Math.max(4, preferredLeft),
-    Math.max(4, window.innerWidth - rect.width - 4),
-  );
-  const top = Math.min(
-    Math.max(4, preferredTop),
-    Math.max(4, window.innerHeight - rect.height - 4),
-  );
+  const vp = getViewportBounds();
+  const margin = vp.width < 640 ? 8 : 4;
+  const minLeft = vp.left + margin;
+  const maxLeft = Math.max(minLeft, vp.left + vp.width - rect.width - margin);
+  const minTop = vp.top + margin;
+  const maxTop = Math.max(minTop, vp.top + vp.height - rect.height - margin);
+  const left = Math.min(Math.max(minLeft, preferredLeft), maxLeft);
+  const top = Math.min(Math.max(minTop, preferredTop), maxTop);
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
 }
@@ -290,6 +320,10 @@ export function showContextMenuFallback<T extends string>(
     const menuStack: HTMLDivElement[] = [];
     const submenuTriggerStack: Array<HTMLButtonElement | undefined> = [];
     const safePolygonByLevel: Array<SubmenuSafePolygon | undefined> = [];
+    const isCoarsePointer = isCoarsePointerDevice();
+    const isCompactPhone = isCompactPhoneViewport();
+    const useTouchSizing = isCoarsePointer || isCompactPhone;
+    let backdrop: HTMLDivElement | null = null;
     let isDisposed = false;
     let canDismissFromPointer = false;
 
@@ -324,6 +358,8 @@ export function showContextMenuFallback<T extends string>(
       for (const menu of menuStack) {
         menu.remove();
       }
+      backdrop?.remove();
+      backdrop = null;
       if (shouldRestoreFocus && previouslyFocusedElement?.isConnected) {
         previouslyFocusedElement.focus({ preventScroll: true });
       }
@@ -444,10 +480,15 @@ export function showContextMenuFallback<T extends string>(
       closeMenusFromLevel(level);
 
       const menu = document.createElement("div");
+      const vp = getViewportBounds();
+      const maxWidthCss = "min(24rem, calc(100vw - 1rem))";
+      const maxHeightCss =
+        vp.height > 0
+          ? `min(calc(100dvh - 1rem), ${Math.max(160, Math.floor(vp.height - 16))}px)`
+          : "calc(100dvh - 1rem)";
       menu.className =
-        "dropdown-glass fixed z-[10000] min-w-32 max-w-sm overflow-hidden rounded-lg bg-clip-padding text-popover-foreground outline-none";
-      menu.style.cssText =
-        "position:fixed;z-index:10000;min-width:8rem;max-width:24rem;overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;";
+        "dropdown-glass fixed z-[10000] min-w-32 max-w-[min(24rem,calc(100vw-1rem))] overflow-hidden rounded-lg bg-clip-padding text-popover-foreground outline-none";
+      menu.style.cssText = `position:fixed;z-index:${10000 + level};min-width:8rem;max-width:${maxWidthCss};overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;`;
       menu.style.left = `${preferredLeft}px`;
       menu.style.top = `${preferredTop}px`;
       menu.dataset.level = String(level);
@@ -458,9 +499,29 @@ export function showContextMenuFallback<T extends string>(
 
       const inner = document.createElement("div");
       inner.className =
-        "max-h-[calc(100vh-0.5rem)] min-w-0 max-w-sm overflow-y-auto overflow-x-hidden p-1";
-      inner.style.cssText =
-        "max-height:calc(100vh - 0.5rem);min-width:0;max-width:24rem;overflow-x:hidden;overflow-y:auto;padding:0.25rem;";
+        "max-h-[calc(100dvh-1rem)] min-w-0 max-w-full overflow-y-auto overflow-x-hidden overscroll-contain p-1";
+      inner.style.cssText = `max-height:${maxHeightCss};min-width:0;max-width:100%;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:0.25rem;`;
+
+      if (level > 0 && isCompactPhone && parentTrigger) {
+        const backButton = document.createElement("button");
+        backButton.type = "button";
+        backButton.tabIndex = -1;
+        backButton.setAttribute("role", "menuitem");
+        backButton.className =
+          "flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2.5 py-2 text-left text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-accent-foreground";
+        backButton.style.cssText =
+          "display:flex;width:100%;min-height:2.5rem;align-items:center;gap:0.5rem;border:0;border-bottom:1px solid var(--contrast-border);border-radius:var(--radius-sm);background:transparent;padding:0.375rem 0.625rem;margin-bottom:0.25rem;color:var(--contrast-muted-foreground);font-family:var(--font-sans,system-ui,sans-serif);font-size:0.875rem;font-weight:500;line-height:1.25rem;text-align:left;cursor:default;";
+        const backLabel = document.createElement("span");
+        backLabel.className = "min-w-0 flex-1 truncate";
+        backLabel.textContent = `‹ ${parentTrigger.textContent?.trim() || m(msg("Back"))}`;
+        backButton.appendChild(backLabel);
+        backButton.addEventListener("click", (event) => {
+          event.preventDefault();
+          closeMenusFromLevel(level);
+          parentTrigger.focus({ preventScroll: true });
+        });
+        inner.appendChild(backButton);
+      }
 
       for (const item of entries) {
         if (item.separatorBefore === true && inner.children.length > 0) {
@@ -493,14 +554,15 @@ export function showContextMenuFallback<T extends string>(
         button.setAttribute("role", "menuitem");
         button.setAttribute("aria-disabled", String(isDisabled));
         const rowBase =
-          "flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2 py-1 text-left outline-none transition-colors sm:min-h-7 sm:text-sm min-h-8 text-base";
+          "flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2 py-1 text-left outline-none transition-colors sm:min-h-7 sm:text-sm min-h-10 text-base";
         button.className = isDisabled
           ? `${rowBase} pointer-events-none cursor-not-allowed text-muted-foreground opacity-64`
           : isLeafDestructive
             ? `${rowBase} text-destructive-foreground hover:bg-destructive/10 hover:text-destructive-foreground`
             : `${rowBase} text-foreground hover:bg-accent hover:text-accent-foreground`;
-        button.style.cssText =
-          "display:flex;width:100%;min-height:1.75rem;align-items:center;gap:0.5rem;border:0;border-radius:var(--radius-sm);background:transparent;padding:0.25rem 0.5rem;color:var(--contrast-foreground);font-family:var(--font-sans,system-ui,sans-serif);font-size:0.875rem;line-height:1.25rem;text-align:left;cursor:default;";
+        button.style.cssText = useTouchSizing
+          ? "display:flex;width:100%;min-height:2.5rem;align-items:center;gap:0.625rem;border:0;border-radius:var(--radius-sm);background:transparent;padding:0.375rem 0.625rem;color:var(--contrast-foreground);font-family:var(--font-sans,system-ui,sans-serif);font-size:0.9375rem;line-height:1.35rem;text-align:left;cursor:default;touch-action:manipulation;"
+          : "display:flex;width:100%;min-height:1.75rem;align-items:center;gap:0.5rem;border:0;border-radius:var(--radius-sm);background:transparent;padding:0.25rem 0.5rem;color:var(--contrast-foreground);font-family:var(--font-sans,system-ui,sans-serif);font-size:0.875rem;line-height:1.25rem;text-align:left;cursor:default;";
         if (isLeafDestructive) {
           button.style.color = "var(--destructive-foreground)";
         }
@@ -615,6 +677,8 @@ export function showContextMenuFallback<T extends string>(
             }
           };
           button.addEventListener("mouseenter", () => {
+            // Touch taps emit synthetic mouseenter; let click open submenus on touch devices.
+            if (isCoarsePointer) return;
             const guard = safePolygonByLevel[level];
             if (guard) {
               if (guard.trigger === button) {
@@ -748,15 +812,44 @@ export function showContextMenuFallback<T extends string>(
         }
         // A fixed menu near the right edge shrinks to the space left; measure its real width.
         menu.style.width = "max-content";
-        menu.style.maxWidth = "min(24rem, calc(100vw - 0.5rem))";
+        menu.style.maxWidth = "min(24rem, calc(100vw - 1rem))";
+        if (isCompactPhone) {
+          const parentMenu = menuStack[level - 1];
+          const parentRect = (parentMenu ?? parentTrigger).getBoundingClientRect();
+          clampMenuPosition(menu, parentRect.left, parentRect.top);
+          return;
+        }
         const { width } = menu.getBoundingClientRect();
-        const roomLeft = parentTrigger.getBoundingClientRect().left - 4;
-        const roomRight = window.innerWidth - preferredLeft;
+        const vp = getViewportBounds();
+        const roomLeft = parentTrigger.getBoundingClientRect().left - vp.left - 4;
+        const roomRight = vp.left + vp.width - preferredLeft;
         const flipLeft = width > roomRight && roomLeft > roomRight;
-        clampMenuPosition(menu, flipLeft ? roomLeft - width : preferredLeft, preferredTop);
+        clampMenuPosition(
+          menu,
+          flipLeft ? vp.left + roomLeft - width : preferredLeft,
+          preferredTop,
+        );
       });
     };
 
+    if (useTouchSizing) {
+      backdrop = document.createElement("div");
+      backdrop.dataset.contextMenuBackdrop = "true";
+      backdrop.style.cssText =
+        "position:fixed;inset:0;z-index:9999;background:transparent;touch-action:none;";
+      backdrop.addEventListener("pointerdown", (event) => {
+        if (!canDismissFromPointer) return;
+        event.preventDefault();
+        event.stopPropagation?.();
+        cleanup(null);
+      });
+      backdrop.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation?.();
+        if (canDismissFromPointer) cleanup(null);
+      });
+      document.body.appendChild(backdrop);
+    }
     document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("contextmenu", onContextMenu, true);

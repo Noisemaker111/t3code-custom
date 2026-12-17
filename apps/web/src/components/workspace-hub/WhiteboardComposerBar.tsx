@@ -13,6 +13,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
 import {
@@ -51,11 +52,13 @@ export type AgentRunRecord = {
 const QUICK_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
   {
     label: "Parking lot",
-    prompt: "Make a parking lot with 16 spaces, 2 rows, a central driving aisle, entrance, and 2 EV spots",
+    prompt:
+      "Make a parking lot with 16 spaces, 2 rows, a central driving aisle, entrance, and 2 EV spots",
   },
   {
     label: "System flow",
-    prompt: "Draw a clean system architecture flow with Frontend, API Gateway, Worker, and Database",
+    prompt:
+      "Draw a clean system architecture flow with Frontend, API Gateway, Worker, and Database",
   },
   {
     label: "Map active threads",
@@ -66,7 +69,9 @@ const QUICK_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
 function formatRunSummary(run: AgentRunRecord): string {
   const time = fmtMs(run.durationMs);
   if (!run.ok) return run.reply || "Draw failed";
-  const opsCount = Array.isArray(run.opsApplied) ? run.opsApplied.length : Number(run.opsApplied) || 0;
+  const opsCount = Array.isArray(run.opsApplied)
+    ? run.opsApplied.length
+    : Number(run.opsApplied) || 0;
   if (run.elementsAdded > 0) {
     return `Added ${run.elementsAdded} shape${run.elementsAdded === 1 ? "" : "s"} in ${time}`;
   }
@@ -187,10 +192,12 @@ type BrowserSpeechRecognition = {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
-  onresult: ((ev: {
-    resultIndex: number;
-    results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
-  }) => void) | null;
+  onresult:
+    | ((ev: {
+        resultIndex: number;
+        results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+      }) => void)
+    | null;
   onerror: ((ev: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
@@ -227,24 +234,21 @@ function BrowserFallbackSpeechSlot({
   const cancelledRef = useRef(false);
   const baseDraftRef = useRef("");
 
-  const stopAndCommit = useCallback(
-    (onSubmit?: (text: string) => void) => {
-      if (onSubmit) submitOnEndRef.current = onSubmit;
-      const rec = recRef.current;
-      if (rec) {
-        try {
-          rec.stop();
-        } catch {
-          // ignore
-        }
-      } else if (onSubmit) {
-        const merged = [baseDraftRef.current, transcriptRef.current].filter(Boolean).join(" ").trim();
-        submitOnEndRef.current = null;
-        if (merged) onSubmit(merged);
+  const stopAndCommit = useCallback((onSubmit?: (text: string) => void) => {
+    if (onSubmit) submitOnEndRef.current = onSubmit;
+    const rec = recRef.current;
+    if (rec) {
+      try {
+        rec.stop();
+      } catch {
+        // ignore
       }
-    },
-    [],
-  );
+    } else if (onSubmit) {
+      const merged = [baseDraftRef.current, transcriptRef.current].filter(Boolean).join(" ").trim();
+      submitOnEndRef.current = null;
+      if (merged) onSubmit(merged);
+    }
+  }, []);
 
   const cancel = useCallback(() => {
     cancelledRef.current = true;
@@ -361,7 +365,9 @@ function BrowserFallbackSpeechSlot({
         onClick={toggle}
         disabled={disabled}
         aria-label={recording ? "Stop voice input" : "Start voice input"}
-        title={recording ? "Stop dictating (or click send arrow to draw immediately)" : "Voice input"}
+        title={
+          recording ? "Stop dictating (or click send arrow to draw immediately)" : "Voice input"
+        }
         className={`inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:pointer-events-none disabled:opacity-45 ${
           recording
             ? "bg-destructive/15 text-destructive ring-1 ring-destructive/40"
@@ -509,7 +515,8 @@ export function WhiteboardComposerBar({
 
   const canSend = agentRunning || speech.active || prompt.trim().length > 0;
   const showStatusLine = !chatOpen && (agentRunning || Boolean(agentError) || Boolean(lastRun));
-  const showQuickChips = runHistory.length === 0 && !agentRunning && !prompt.trim() && !speech.active;
+  const showQuickChips =
+    runHistory.length === 0 && !agentRunning && !prompt.trim() && !speech.active;
   const ownerKey = `whiteboard:${boardId}`;
 
   if (!pinned) {
@@ -522,8 +529,8 @@ export function WhiteboardComposerBar({
         <button
           type="button"
           onClick={() => {
-            onTogglePinned();
-            requestAnimationFrame(() => textareaRef.current?.focus());
+            flushSync(() => onTogglePinned());
+            textareaRef.current?.focus();
           }}
           className="inline-flex items-center gap-2 rounded-full border border-border bg-card/95 px-4 py-2 text-xs font-medium text-foreground shadow-lg backdrop-blur-md transition-colors hover:bg-muted"
         >
@@ -713,7 +720,11 @@ export function WhiteboardComposerBar({
                   <div className="flex flex-col gap-1">
                     {speech.active && speech.hasNativeLevel ? (
                       <div className="flex items-center gap-2">
-                        <ComposerDictationLevel ownerKey={ownerKey} live={speech.recording} size="pill" />
+                        <ComposerDictationLevel
+                          ownerKey={ownerKey}
+                          live={speech.recording}
+                          size="pill"
+                        />
                         {speech.previewText ? (
                           <span className="truncate text-xs text-muted-foreground">
                             {speech.previewText}
@@ -742,7 +753,7 @@ export function WhiteboardComposerBar({
                           : "Ask whiteboard to draw anything, or map a thread…"
                       }
                       disabled={agentRunning || speech.busy}
-                      className="min-h-[40px] max-h-[132px] w-full resize-none bg-transparent text-[14px] leading-relaxed text-foreground placeholder:text-muted-foreground/75 focus:outline-none disabled:opacity-60"
+                      className="min-h-[40px] max-h-[132px] w-full resize-none bg-transparent text-base sm:text-[14px] leading-relaxed text-foreground placeholder:text-muted-foreground/75 focus:outline-none disabled:opacity-60"
                     />
                   </div>
                 )}
@@ -815,7 +826,11 @@ export function WhiteboardComposerBar({
                       className="h-8 max-w-52 cursor-pointer appearance-none truncate rounded-full bg-transparent pr-6 pl-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/65 hover:text-foreground focus:outline-none disabled:opacity-60"
                     >
                       {modelOptions.map((m) => (
-                        <option key={m.id} value={m.id} className="bg-popover text-popover-foreground">
+                        <option
+                          key={m.id}
+                          value={m.id}
+                          className="bg-popover text-popover-foreground"
+                        >
                           {m.label}
                         </option>
                       ))}

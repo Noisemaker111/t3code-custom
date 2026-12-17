@@ -237,4 +237,45 @@ describe("showContextMenuFallback", () => {
 
     await expect(selectionPromise).resolves.toBe("rename");
   });
+
+  it("adds a touch backdrop and stacks submenus with a back button on narrow phone viewports", async () => {
+    vi.stubGlobal("window", {
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      matchMedia: () => ({ matches: true }),
+    });
+
+    const selectionPromise = showContextMenuFallback(
+      [
+        {
+          id: "snooze",
+          label: "Snooze",
+          children: [{ id: "snooze-1h", label: "In 1 hour" }],
+        },
+      ],
+      { x: 350, y: 800 },
+    );
+
+    const fakeDoc = document as unknown as FakeDocument;
+    const backdrop = fakeDoc.body.children.find(
+      (child) => child.dataset.contextMenuBackdrop === "true",
+    );
+    expect(backdrop).toBeDefined();
+
+    const snoozeButton = findButton("Snooze");
+    snoozeButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    const backButton = findButton("‹ Snooze");
+    expect(backButton).toBeDefined();
+
+    const oneHourButton = findButton("In 1 hour");
+    oneHourButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    await expect(selectionPromise).resolves.toBe("snooze-1h");
+    expect(
+      fakeDoc.body.children.find((child) => child.dataset.contextMenuBackdrop === "true"),
+    ).toBeUndefined();
+  });
 });

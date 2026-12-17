@@ -769,7 +769,7 @@ it("copies the Markdown selected in a thread pop-out", async () => {
   expect(clipboardData.getData("text/plain")).toBe(answer);
 });
 
-it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone composers", async () => {
+it("shows and accepts a suggested prompt on touch-only iPad and always-ready phone composers", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   await using _viewport = {
     [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
@@ -815,13 +815,13 @@ it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone 
   });
 
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
-  // Collapsed phone composer surfaces the suggestion before expanding.
+  // Phone composer stays in one always-ready state: no collapsed expand button, immediate first-tap interaction.
   await expect
     .element(page.getByRole("button", { name: "Expand composer" }))
-    .toHaveTextContent("Check the touch composer tests");
-  await page.getByRole("button", { name: "Expand composer" }).click();
-  await page.getByRole("button", { name: "Use suggested prompt" }).click();
+    .not.toBeInTheDocument();
   const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  await page.getByRole("button", { name: "Use suggested prompt" }).click();
   await expect.element(editor).toHaveTextContent("Check the touch composer tests");
   await userEvent.click(editor);
   await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
