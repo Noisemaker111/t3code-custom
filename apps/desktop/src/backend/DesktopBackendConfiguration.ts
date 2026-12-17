@@ -17,6 +17,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -64,6 +65,44 @@ export class DesktopBackendConfiguration extends Context.Service<
     readonly currentBootstrapToken: Effect.Effect<string, PlatformError.PlatformError>;
   }
 >()("@t3tools/desktop/backend/DesktopBackendConfiguration") {}
+
+export class CustomServerMigration extends Context.Service<
+  CustomServerMigration,
+  { readonly run: Effect.Effect<void> }
+>()("@t3tools/desktop/backend/DesktopBackendConfiguration/CustomServerMigration") {}
+
+export const layerCustomServerMigration = Layer.effect(
+  CustomServerMigration,
+  Effect.gen(function* () {
+    const settings = yield* DesktopAppSettings.DesktopAppSettings;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    // Backend startup and the bundle watcher may race. Run migration once so
+    // restoring the bundled server later does not re-adopt the sibling.
+    const run = yield* Effect.cached(
+      Effect.gen(function* () {
+        const { customFrontend, customServer } = yield* settings.get;
+        if (customServer !== null || !customFrontend || !("directory" in customFrontend)) return;
+        const frontend = customFrontend.directory;
+        if (!path.isAbsolute(frontend)) return;
+        // Match the frontend's check that its saved path still resolves to the approved folder.
+        const resolved = yield* fileSystem.realPath(frontend).pipe(Effect.option);
+        if (!Option.contains(resolved, frontend)) return;
+        const directory = path.resolve(frontend, "..", "..", "server", "dist");
+        const info = yield* fileSystem.stat(path.join(directory, "bin.mjs")).pipe(Effect.option);
+        if (!Option.exists(info, (entry) => entry.type === "File")) return;
+        yield* settings
+          .setCustomServer({ directory })
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not save the discovered custom server", cause),
+            ),
+          );
+      }),
+    );
+    return { run };
+  }),
+);
 
 interface BackendObservabilitySettings {
   readonly otlpTracesUrl: Option.Option<string>;
@@ -808,6 +847,7 @@ export const make = Effect.gen(function* () {
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const wslServerTree = yield* DesktopWslServerTree.DesktopWslServerTree;
   const settings = yield* DesktopAppSettings.DesktopAppSettings;
+  const customServerMigration = yield* CustomServerMigration;
   const desktopState = yield* DesktopState.DesktopState;
   const mac = yield* Mac.Mac;
   const random = yield* SecureRandom.SecureRandom;
@@ -890,6 +930,7 @@ export const make = Effect.gen(function* () {
   });
 
   const buildWindowsPrimaryConfig = Effect.gen(function* () {
+    yield* customServerMigration.run;
     const shared = yield* sharedInputs;
     const resourceMonitorPath = yield* resolveResourceMonitorPath().pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -973,4 +1014,6 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(DesktopBackendConfiguration, make);
+export const layer = Layer.effect(DesktopBackendConfiguration, make).pipe(
+  Layer.provideMerge(layerCustomServerMigration),
+);

@@ -1,3 +1,5 @@
+import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -12,20 +14,25 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { msg } from "gt-i18n";
 
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+import { CustomServerMigration } from "../backend/DesktopBackendConfiguration.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "../backend/DesktopLocalEnvironmentAuth.ts";
 
 type Selection = DesktopAppSettings.CustomServer;
 
 const ACTIVE_RUNS_PATH = "/api/thread-companion/active-runs";
-const ActiveRunsResponse = Schema.Struct({ activeRuns: Schema.Number });
-const decodeActiveRunsResponse = Schema.decodeEffect(Schema.fromJsonString(ActiveRunsResponse));
+const DRAIN_FOR_UPDATE_PATH = "/api/thread-companion/drain-for-update";
+const DEFAULT_UPDATE_GRACE_SECONDS = 90;
+const ServerUpdateStatus = Schema.Struct({
+  activeRuns: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  humanRunStreaming: Schema.optionalKey(Schema.Boolean),
+});
+const decodeUpdateStatus = Schema.decodeEffect(Schema.fromJsonString(ServerUpdateStatus));
 
 export class DesktopCustomServer extends Context.Service<
   DesktopCustomServer,
@@ -44,10 +51,19 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const settings = yield* DesktopAppSettings.DesktopAppSettings;
+  const migration = yield* CustomServerMigration;
   const dialog = yield* ElectronDialog.ElectronDialog;
   const pool = yield* DesktopBackendPool.DesktopBackendPool;
   const localAuth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
   const httpClient = yield* HttpClient.HttpClient;
+  const graceMillis =
+    (yield* Config.Int("T3CODE_CUSTOM_SERVER_UPDATE_GRACE_SECONDS").pipe(
+      Effect.filterOrElse(
+        (seconds) => seconds > 0,
+        () => Effect.succeed(DEFAULT_UPDATE_GRACE_SECONDS),
+      ),
+      Effect.orElseSucceed(() => DEFAULT_UPDATE_GRACE_SECONDS),
+    )) * 1000;
   const watcher = yield* FiberHandle.make<void>();
   const poller = yield* FiberHandle.make<void>();
   const switches = yield* Semaphore.make(1);
@@ -74,34 +90,28 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => undefined),
   );
 
-  // Only an explicit `{ activeRuns: 0 }` counts as idle. A 404, a network
-  // error, or a missing config means the server's state is unknown, so the
-  // reload defers instead of killing a possibly busy backend.
-  const fetchActiveRuns: Effect.Effect<Option.Option<number>> = Effect.gen(function* () {
+  const fetchUpdateStatus = Effect.gen(function* () {
     const primary = yield* pool.primary;
     const config = Option.getOrUndefined(yield* primary.currentConfig);
-    if (config === undefined) return Option.none<number>();
-    const token = Option.getOrUndefined(yield* localAuth.getBearerToken.pipe(Effect.option));
-    if (token === undefined) return Option.none<number>();
-    const url = new URL(ACTIVE_RUNS_PATH, config.httpBaseUrl);
-    const request = HttpClientRequest.get(url.href).pipe(
-      HttpClientRequest.setHeader("Authorization", `Bearer ${token}`),
+    if (config === undefined) return Option.none<typeof ServerUpdateStatus.Type>();
+    const token = yield* localAuth.getBearerToken;
+    const send = (request: HttpClientRequest.HttpClientRequest) =>
+      httpClient.execute(HttpClientRequest.setHeader(request, "Authorization", `Bearer ${token}`));
+    let response = yield* send(
+      HttpClientRequest.post(new URL(DRAIN_FOR_UPDATE_PATH, config.httpBaseUrl).href),
     );
-    const response = Option.flatten(
-      yield* httpClient.execute(request).pipe(
-        Effect.asSome,
-        Effect.orElseSucceed(() => Option.none<HttpClientResponse.HttpClientResponse>()),
-        Effect.timeoutOption(Duration.seconds(2)),
-      ),
-    );
-    if (Option.isNone(response) || response.value.status !== 200) {
-      return Option.none<number>();
+    if (response.status === 404 || response.status === 405) {
+      response = yield* send(
+        HttpClientRequest.get(new URL(ACTIVE_RUNS_PATH, config.httpBaseUrl).href),
+      );
     }
-    const text = yield* response.value.text.pipe(Effect.option);
-    if (Option.isNone(text)) return Option.none<number>();
-    const parsed = yield* decodeActiveRunsResponse(text.value).pipe(Effect.option);
-    return Option.isNone(parsed) ? Option.none<number>() : Option.some(parsed.value.activeRuns);
-  }).pipe(Effect.orElseSucceed(() => Option.none<number>()));
+    if (response.status !== 200) return Option.none<typeof ServerUpdateStatus.Type>();
+    return yield* response.text.pipe(Effect.flatMap(decodeUpdateStatus), Effect.asSome);
+  }).pipe(
+    Effect.orElseSucceed(() => Option.none<typeof ServerUpdateStatus.Type>()),
+    Effect.timeoutOption(Duration.seconds(2)),
+    Effect.map(Option.flatten),
+  );
 
   // Caller must hold the switches permit.
   const restartPrimary = Effect.gen(function* () {
@@ -116,34 +126,81 @@ const make = Effect.gen(function* () {
     yield* notify;
   });
 
-  const pollUntilIdle = Effect.gen(function* () {
-    for (;;) {
-      yield* Effect.sleep(Duration.seconds(3));
-      if (current === undefined) {
-        pending = false;
-        return;
-      }
-      const activeRuns = yield* fetchActiveRuns;
-      if (Option.contains(activeRuns, 0)) {
-        yield* switches.withPermits(1)(restartPrimary);
-        return;
-      }
+  const hasRunningCustomPrimary = Effect.fn("desktop.customServer.hasRunningCustomPrimary")(
+    function* (directory: string) {
+      const backend = yield* pool.primary;
+      const config = Option.getOrUndefined(yield* backend.currentConfig);
+      return (
+        config?.entryPath === path.join(directory, "bin.mjs") &&
+        (yield* backend.snapshot).desiredRunning
+      );
+    },
+  );
+
+  // Caller must hold the switches permit. A rebuild may have removed dist during the grace window.
+  const swapIfAvailable = Effect.fn("desktop.customServer.swapIfAvailable")(function* (
+    directory: string,
+  ) {
+    if (
+      current?.directory === directory &&
+      (yield* hasRunningCustomPrimary(directory)) &&
+      (yield* binVersion(directory)) !== undefined
+    ) {
+      yield* restartPrimary;
+    } else if (pending) {
+      pending = false;
+      yield* notify;
     }
   });
 
-  const handleBinChange = Effect.gen(function* () {
-    if (current === undefined) return;
-    const activeRuns = yield* fetchActiveRuns;
-    if (Option.contains(activeRuns, 0)) {
-      yield* switches.withPermits(1)(restartPrimary);
+  const waitForSwap = Effect.fn("desktop.customServer.waitForSwap")(function* (
+    directory: string,
+    deadline: number,
+    initial: Option.Option<typeof ServerUpdateStatus.Type>,
+  ) {
+    let latest = initial;
+    const idle = yield* Effect.gen(function* () {
+      for (;;) {
+        yield* Effect.sleep(Duration.seconds(3));
+        const status = yield* fetchUpdateStatus;
+        if (Option.isSome(status)) latest = status;
+        if (Option.exists(status, (value) => value.activeRuns === 0)) return;
+      }
+    }).pipe(
+      Effect.timeoutOption(
+        Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))),
+      ),
+    );
+    yield* switches.withPermits(1)(
+      Effect.gen(function* () {
+        if (Option.isNone(idle)) {
+          yield* Effect.logWarning("Custom server update grace period ended", {
+            activeRuns: Option.getOrUndefined(latest)?.activeRuns,
+            humanRunStreaming: Option.getOrUndefined(latest)?.humanRunStreaming,
+          });
+        }
+        yield* swapIfAvailable(directory);
+      }),
+    );
+  });
+
+  const handleBinChange = Effect.fn("desktop.customServer.handleBinChange")(function* (
+    directory: string,
+  ) {
+    if (pending || current?.directory !== directory) return;
+    const version = yield* binVersion(directory);
+    if (version === undefined || version === loadedVersion) return;
+    if (!(yield* hasRunningCustomPrimary(directory))) return;
+    const deadline = (yield* Clock.currentTimeMillis) + graceMillis;
+    const status = yield* fetchUpdateStatus;
+    if (Option.exists(status, (value) => value.activeRuns === 0)) {
+      yield* swapIfAvailable(directory);
       return;
     }
-    if (!pending) {
-      pending = true;
-      yield* notify;
-    }
-    yield* FiberHandle.run(poller, pollUntilIdle);
-  });
+    pending = true;
+    yield* notify;
+    yield* FiberHandle.run(poller, waitForSwap(directory, deadline, status));
+  }, switches.withPermits(1));
 
   const watchLoop = (directory: string) => {
     // Some builds replace dist itself. Its old watcher follows the old inode,
@@ -160,16 +217,7 @@ const make = Effect.gen(function* () {
         event === null ? changes : Stream.make(event).pipe(Stream.concat(changes)),
       ),
       Stream.debounce("500 millis"),
-      Stream.filterEffect(() =>
-        binVersion(directory).pipe(
-          Effect.map((version) => {
-            if (version === undefined || version === loadedVersion) return false;
-            loadedVersion = version;
-            return true;
-          }),
-        ),
-      ),
-      Stream.runForEach(() => handleBinChange),
+      Stream.runForEach(() => handleBinChange(directory)),
       Effect.ignore,
       Effect.andThen(Effect.never),
     );
@@ -185,6 +233,7 @@ const make = Effect.gen(function* () {
   });
 
   const start = Effect.gen(function* () {
+    yield* migration.run;
     const saved = (yield* settings.get).customServer;
     if (!saved) return;
     if ((yield* binVersion(saved.directory)) === undefined) return;

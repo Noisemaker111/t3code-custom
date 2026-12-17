@@ -330,6 +330,38 @@ describe("DesktopBackendConfiguration", () => {
       ),
   );
 
+  it.effect(
+    "uses the discovered server on first launch and honors restoring the packaged server",
+    () =>
+      withHarness(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const environment = yield* DesktopEnvironment.DesktopEnvironment;
+          const settings = yield* DesktopAppSettings.DesktopAppSettings;
+          const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+          const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-custom-frontend-" });
+          const frontend = path.join(root, "apps", "web", "dist");
+          const directory = path.join(root, "apps", "server", "dist");
+          const entry = path.join(directory, "bin.mjs");
+          yield* fileSystem.makeDirectory(frontend, { recursive: true });
+          yield* fileSystem.makeDirectory(directory, { recursive: true });
+          yield* fileSystem.writeFileString(entry, "export {}");
+          yield* settings.setCustomFrontend({ directory: frontend });
+
+          assert.equal((yield* configuration.resolvePrimary).entryPath, entry);
+          assert.deepEqual((yield* settings.get).customServer, { directory });
+
+          yield* settings.setCustomServer(null);
+          assert.equal(
+            (yield* configuration.resolvePrimary).entryPath,
+            environment.backendEntryPath,
+          );
+          assert.isNull((yield* settings.get).customServer);
+        }),
+      ),
+  );
+
   it.effect("resolveWsl pins a default-tracking run to the concrete default distro", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

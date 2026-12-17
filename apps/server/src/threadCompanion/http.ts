@@ -229,14 +229,46 @@ const getActiveRunsRoute = HttpRouter.add(
     Effect.gen(function* () {
       yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
       const sql = yield* SqlClient.SqlClient;
-      const rows = yield* sql
-        .unsafe<Record<string, unknown>>(
-          `SELECT COUNT(*) AS cnt FROM orchestration_v2_projection_runs
-           WHERE status IN ('preparing', 'queued', 'starting', 'running', 'waiting')`,
-        )
-        .pipe(Effect.orElseSucceed(() => [] as Array<Record<string, unknown>>));
-      const activeRuns = Number(rows[0]?.cnt ?? 0);
-      return jsonOk({ activeRuns });
+      const [row] = yield* sql<{ activeRuns: number }>`
+        SELECT COUNT(*) AS activeRuns FROM orchestration_v2_projection_runs
+        WHERE status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+      `;
+      return jsonOk({ activeRuns: Number(row?.activeRuns ?? 0) });
+    }),
+  ),
+);
+
+const postDrainForUpdateRoute = HttpRouter.add(
+  "POST",
+  "/api/thread-companion/drain-for-update",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const sql = yield* SqlClient.SqlClient;
+      // Use the current provider turn, and count a human steer into an autonomous run too.
+      const [row] = yield* sql<{ activeRuns: number; humanRunStreaming: number }>`
+        SELECT COUNT(*) AS activeRuns,
+          COALESCE(MAX(CASE WHEN run.status = 'running'
+            AND (
+              SELECT turn.status FROM orchestration_v2_projection_provider_turns turn
+              WHERE turn.run_attempt_id = json_extract(run.payload_json, '$.activeAttemptId')
+              ORDER BY turn.ordinal DESC LIMIT 1
+            ) = 'running'
+            AND EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_messages message
+              WHERE (message.message_id = json_extract(run.payload_json, '$.userMessageId')
+                OR message.run_id = run.run_id)
+                AND message.role = 'user'
+                AND json_extract(message.payload_json, '$.createdBy') = 'user'
+                AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
+            ) THEN 1 ELSE 0 END), 0) AS humanRunStreaming
+        FROM orchestration_v2_projection_runs run
+        WHERE run.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+      `;
+      return jsonOk({
+        activeRuns: Number(row?.activeRuns ?? 0),
+        humanRunStreaming: Number(row?.humanRunStreaming) === 1,
+      });
     }),
   ),
 );
@@ -251,4 +283,5 @@ export const layer = Layer.mergeAll(
   deleteQuickAskRoute,
   postRoutePromptRoute,
   getActiveRunsRoute,
+  postDrainForUpdateRoute,
 );

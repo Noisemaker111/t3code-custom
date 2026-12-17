@@ -1,8 +1,19 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ThreadCompanionHttp from "./http.ts";
 import {
   extractHumanAskText,
   formatOpenAsksForHandoff,
@@ -26,6 +37,99 @@ const runWithMemoryDb = <A, E>(fn: (sql: SqlClient.SqlClient) => Effect.Effect<A
     const sql = yield* SqlClient.SqlClient;
     return yield* fn(sql);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+const layerUpdateTest = EnvironmentAuth.layer.pipe(
+  Layer.provide(ManagedPolicy.layerTest()),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(ServerEnvironment.layerIdentity),
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "thread-companion-update-" })),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+describe("drain-for-update", () => {
+  it.live(
+    "reports idle, autonomous work, and streaming human turns through the authenticated route",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const operate = yield* auth.issueSession({ scopes: [AuthOrchestrationOperateScope] });
+        const read = yield* auth.issueSession({ scopes: [AuthOrchestrationReadScope] });
+        const routes = ThreadCompanionHttp.layer.pipe(
+          Layer.provideMerge(Layer.succeed(SqlClient.SqlClient, sql)),
+          Layer.provideMerge(Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth)),
+        );
+        const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
+        yield* Effect.addFinalizer(() => Effect.promise(dispose));
+        const post = (token: string) =>
+          Effect.promise(() =>
+            handler(
+              new Request("http://localhost/api/thread-companion/drain-for-update", {
+                method: "POST",
+                headers: { authorization: `Bearer ${token}` },
+              }),
+            ),
+          );
+        const check = (activeRuns: number, humanRunStreaming: boolean) =>
+          Effect.gen(function* () {
+            const response = yield* post(operate.token);
+            expect(response.status).toBe(200);
+            expect(response.headers.get("cache-control")).toBe("no-store");
+            expect(yield* Effect.promise(() => response.json())).toEqual({
+              activeRuns,
+              humanRunStreaming,
+            });
+          });
+
+        expect((yield* post(read.token)).status).toBe(403);
+        yield* check(0, false);
+
+        const now = "2026-12-17T00:00:00Z";
+        const addPrompt = (id: string, runId: string, payload: object) => sql`
+        INSERT INTO orchestration_v2_projection_messages (
+          message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json
+        ) VALUES (${id}, 'thread-update', ${runId}, 'user', 0, ${now}, ${now}, ${JSON.stringify(payload)})
+      `;
+        const addTurn = (runId: string) => sql`
+        INSERT INTO orchestration_v2_projection_provider_turns (
+          provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal, status,
+          payload_json
+        ) VALUES (${`turn-${runId}`}, 'thread-update', ${`provider-${runId}`}, ${`node-${runId}`},
+          ${`attempt-${runId}`}, 1, 'running', '{}')
+      `;
+        const addRun = (id: string, ordinal: number, status: string, prompt: object) =>
+          Effect.gen(function* () {
+            const messageId = `prompt-${id}`;
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_runs (
+              run_id, thread_id, ordinal, provider, status, requested_at, payload_json
+            ) VALUES (${id}, 'thread-update', ${ordinal}, 'codex', ${status}, ${now},
+              ${JSON.stringify({ userMessageId: messageId, activeAttemptId: `attempt-${id}` })})
+          `;
+            yield* addPrompt(messageId, id, prompt);
+          });
+
+        yield* addRun("scheduled", 1, "running", { createdBy: "user", scheduledTaskId: "lead" });
+        yield* addTurn("scheduled");
+        yield* addRun("agent", 2, "running", { createdBy: "agent" });
+        yield* addTurn("agent");
+        yield* addRun("human", 3, "queued", { createdBy: "user" });
+        yield* addRun("finished", 4, "completed", { createdBy: "user" });
+        yield* check(3, false);
+
+        yield* addPrompt("human-steer", "agent", { createdBy: "user" });
+        yield* check(3, true);
+        yield* sql`UPDATE orchestration_v2_projection_provider_turns SET status = 'completed'
+        WHERE provider_turn_id = 'turn-agent'`;
+        yield* check(3, false);
+
+        yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'running' WHERE run_id = 'human'`;
+        yield* addTurn("human");
+        yield* check(3, true);
+      }).pipe(Effect.provide(layerUpdateTest)),
+  );
+});
 
 describe("ThreadAsksStore", () => {
   it("strips T3 wrappers and preserves user comments from assistant_citations", () => {
