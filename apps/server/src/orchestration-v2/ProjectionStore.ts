@@ -228,6 +228,7 @@ export type ProjectionRecoveryKind =
   | "restart-continuations"
   | "subagent-results"
   | "delegated-completions"
+  | "unplanned-delegated-completions"
   | "delegated-pipelines"
   | "unread-steers";
 
@@ -6742,6 +6743,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE CASE WHEN json_valid(payload_json)
                   THEN json_type(payload_json, '$.delegatedCompletion.delivery') = 'object'
                   ELSE 0 END
+              `;
+            case "unplanned-delegated-completions":
+              return sql`
+                SELECT sub.thread_id
+                FROM orchestration_v2_projection_subagents AS sub
+                JOIN orchestration_v2_projection_runs AS run ON run.run_id = sub.run_id
+                JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = sub.thread_id
+                WHERE sub.origin = 'app_owned'
+                  AND sub.status IN ('completed', 'failed', 'cancelled', 'interrupted')
+                  AND sub.completion_delivery_state IS NULL
+                  AND run.status IN ('completed', 'failed', 'waiting')
+                  AND thread.archived_at IS NULL
+                  AND thread.deleted_at IS NULL
+                  AND (
+                    NOT json_valid(run.payload_json)
+                    OR json_extract(run.payload_json, '$.delegatedCompletion.disposition') IS NULL
+                    OR json_extract(run.payload_json, '$.delegatedCompletion.disposition') = 'open'
+                  )
               `;
             case "delegated-pipelines":
               return sql`

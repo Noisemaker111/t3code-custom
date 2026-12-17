@@ -1719,6 +1719,263 @@ it.effect.each([
     }),
 );
 
+it.effect(
+  "batches and wakes a wave_default wave even when every sibling finishes while the spawning parent run is still live",
+  () =>
+    Effect.gen(function* () {
+      const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+      const layerWave = ProviderReplayHarness.layerWithRegistry(
+        { name: "wave-live-parent" },
+        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: false,
+          continuationRequests: Layer.succeed(
+            ProviderContinuationRequests.ProviderContinuationRequests,
+            {
+              offer: (request) =>
+                Effect.sync(() => {
+                  offers.push(request);
+                }),
+              take: Effect.never,
+            },
+          ),
+        },
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const parentThreadId = ThreadId.make("thread:wave-live-parent");
+        const now = yield* DateTime.now;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-wave-live-parent"),
+          threadId: parentThreadId,
+          projectId: ProjectId.make("project:wave-live-parent"),
+          title: "Live Parent",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("start-wave-live-parent"),
+          threadId: parentThreadId,
+          messageId: MessageId.make("message:wave-live-parent"),
+          text: "Delegate two wave tasks while staying live",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+        for (const suffix of ["a", "b"] as const) {
+          yield* orchestrator.dispatch({
+            type: "delegated_task.request",
+            commandId: CommandId.make(`delegate-wave-live-${suffix}`),
+            parentThreadId,
+            parentRunId: parentRun.id,
+            parentNodeId: parentRun.rootNodeId!,
+            task: `Task ${suffix}`,
+            completionWake: "wave_default",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+        }
+        const [first, second] = (yield* projections.getThreadRecords(parentThreadId, ["subagents"]))
+          .subagents as [OrchestrationV2Subagent, OrchestrationV2Subagent];
+        // Parent run stays live (`running` / `starting`) throughout both child completions.
+        const completeChild = (task: OrchestrationV2Subagent) =>
+          Effect.gen(function* () {
+            const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"]))
+              .runs[0]!;
+            yield* eventSink.write({
+              commandId: CommandId.make(`command:runtime-reconcile:wave-live:${task.id}`),
+              events: [
+                {
+                  id: EventId.make(`event:wave-live:${task.id}:completed`),
+                  type: "run.updated",
+                  threadId: task.childThreadId!,
+                  runId: childRun.id,
+                  occurredAt: now,
+                  payload: { ...childRun, status: "completed", completedAt: now },
+                },
+              ],
+            });
+            yield* orchestrator.recoverDelegatedTasks;
+          });
+
+        yield* completeChild(first);
+        assert.equal(wakeOffersOf(offers).length, 0, "first success waits at the wave barrier");
+
+        yield* completeChild(second);
+        assert.equal(
+          wakeOffersOf(offers).length,
+          1,
+          "settled wave wakes the parent once even while the parent run is still live",
+        );
+        const deliveryTaskIds =
+          (yield* projections.getThreadRecords(parentThreadId, ["runs"])).runs[0]
+            ?.delegatedCompletion?.delivery?.taskIds ?? [];
+        assert.deepEqual(deliveryTaskIds, [first.id, second.id]);
+      }).pipe(Effect.provide(layerWave));
+    }),
+);
+
+it.effect(
+  "reconciles unacknowledged settled_only completions once their spawning run ends (and skips cancelled runs)",
+  () =>
+    Effect.gen(function* () {
+      const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+      const layerReconcile = ProviderReplayHarness.layerWithRegistry(
+        { name: "unplanned-settled-only-reconcile" },
+        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: false,
+          continuationRequests: Layer.succeed(
+            ProviderContinuationRequests.ProviderContinuationRequests,
+            {
+              offer: (request) =>
+                Effect.sync(() => {
+                  offers.push(request);
+                }),
+              take: Effect.never,
+            },
+          ),
+        },
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+
+        const runScenario = (tag: string, parentEndStatus: "completed" | "cancelled") =>
+          Effect.gen(function* () {
+            const parentThreadId = ThreadId.make(`thread:unplanned-${tag}`);
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`create-unplanned-${tag}`),
+              threadId: parentThreadId,
+              projectId: ProjectId.make(`project:unplanned-${tag}`),
+              title: `Unplanned ${tag}`,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`start-unplanned-${tag}`),
+              threadId: parentThreadId,
+              messageId: MessageId.make(`message:unplanned-${tag}`),
+              text: "Spawn settled_only children",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+            for (const suffix of ["a", "b"] as const) {
+              yield* orchestrator.dispatch({
+                type: "delegated_task.request",
+                commandId: CommandId.make(`delegate-unplanned-${tag}-${suffix}`),
+                parentThreadId,
+                parentRunId: parentRun.id,
+                parentNodeId: parentRun.rootNodeId!,
+                task: `Task ${suffix}`,
+                completionWake: "settled_only",
+                modelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                createdBy: "agent",
+                creationSource: "mcp",
+              });
+            }
+            const tasks = (yield* projections.getThreadRecords(parentThreadId, ["subagents"]))
+              .subagents;
+            // Both settled_only children finish while parentRun is STILL LIVE -> completionDelivery stays undefined.
+            for (const task of tasks) {
+              const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"]))
+                .runs[0]!;
+              yield* eventSink.write({
+                commandId: CommandId.make(`command:reconcile:${tag}:${task.id}`),
+                events: [
+                  {
+                    id: EventId.make(`event:unplanned:${tag}:${task.id}:completed`),
+                    type: "run.updated",
+                    threadId: task.childThreadId!,
+                    runId: childRun.id,
+                    occurredAt: now,
+                    payload: { ...childRun, status: "completed", completedAt: now },
+                  },
+                ],
+              });
+            }
+            yield* orchestrator.recoverDelegatedTasks;
+            const afterChildren = (yield* projections.getThreadRecords(parentThreadId, ["subagents"]))
+              .subagents;
+            assert.isTrue(afterChildren.every((t) => t.completionDelivery === undefined));
+            assert.equal(
+              wakeOffersOf(offers).filter((o) => o.threadId === parentThreadId).length,
+              0,
+            );
+
+            // Now the parent run finishes without either child ever being acknowledged.
+            yield* projections.apply({
+              id: EventId.make(`event:unplanned:${tag}:parent-end`),
+              type: "run.updated",
+              threadId: parentThreadId,
+              runId: parentRun.id,
+              occurredAt: now,
+              payload: { ...parentRun, status: parentEndStatus, completedAt: now },
+            });
+            yield* orchestrator.recoverDelegatedTasks;
+            return { parentThreadId, parentRun, tasks };
+          });
+
+        const completedCase = yield* runScenario("completed", "completed");
+        const completedWakes = wakeOffersOf(offers).filter(
+          (o) => o.threadId === completedCase.parentThreadId,
+        );
+        assert.equal(
+          completedWakes.length,
+          1,
+          "unplanned settled_only completions reconcile into one merged wake once parent run completes",
+        );
+        const deliveryTaskIds =
+          (yield* projections.getThreadRecords(completedCase.parentThreadId, ["runs"])).runs[0]
+            ?.delegatedCompletion?.delivery?.taskIds ?? [];
+        assert.deepEqual(
+          deliveryTaskIds,
+          completedCase.tasks.map((t) => t.id),
+        );
+
+        const cancelledCase = yield* runScenario("cancelled", "cancelled");
+        const cancelledWakes = wakeOffersOf(offers).filter(
+          (o) => o.threadId === cancelledCase.parentThreadId,
+        );
+        assert.equal(
+          cancelledWakes.length,
+          0,
+          "explicitly cancelled parent run is not woken by unplanned completion reconciliation",
+        );
+      }).pipe(Effect.provide(layerReconcile));
+    }),
+);
+
 const wakeOffersOf = (
   offers: ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>,
 ) => [

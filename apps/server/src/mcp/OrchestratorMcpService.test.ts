@@ -2948,7 +2948,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
   };
 
   it.effect.each([
-    { name: "wave maps to settled_only", waveWakeOff: false, expected: "settled_only" },
+    { name: "wave maps to wave_default", waveWakeOff: false, expected: "wave_default" },
     { name: "wave rolls back with T3_WAVE_WAKE_OFF=1", waveWakeOff: true, expected: "always" },
     {
       name: "omitted wakeOn defaults async delegations to the wave barrier",
@@ -3130,7 +3130,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         assert.isTrue(
           requests.every(
             (command) =>
-              command.pipelineWakeOn === "pipeline" && command.completionWake === "settled_only",
+              command.pipelineWakeOn === "pipeline" && command.completionWake === "wave_default",
           ),
         );
       }),
@@ -4077,6 +4077,86 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.equal(error.code, "runtime_mode_escalation_denied");
           assert.equal(yield* Ref.get(upserted), 1);
         }),
+    );
+
+    it.effect("scheduleTask and updateScheduledTask forward and return gateScript", () =>
+      Effect.gen(function* () {
+        const recorded = yield* Ref.make<Array<string | null | undefined>>([]);
+        const saved = yield* Ref.make<ScheduledTask | null>(null);
+        const seedTask = task({});
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              wrapGit: (real) =>
+                GitVcsDriver.GitVcsDriver.of({
+                  ...real,
+                  resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+                  resolveDefaultBranchName: () => Effect.succeed("main"),
+                  resolveCommit: () => Effect.succeed({ commitSha: "abc123" }),
+                }),
+              wrapProjects: (real) =>
+                ProjectService.ProjectService.of({
+                  ...real,
+                  getById: (id) =>
+                    Effect.succeedSome(
+                      makeProject({
+                        id,
+                        workspaceRoot: "/repo/scheduled",
+                        defaultModelSelection: seedTask.modelSelection,
+                      }),
+                    ),
+                }),
+              wrapScheduledTasks: (real) =>
+                ScheduledTaskService.ScheduledTaskService.of({
+                  ...real,
+                  list: () =>
+                    Ref.get(saved).pipe(Effect.map((item) => ({ tasks: item ? [item] : [] }))),
+                  upsert: (input) =>
+                    Effect.gen(function* () {
+                      yield* Ref.update(recorded, (items) => [...items, input.gateScript]);
+                      const prev = yield* Ref.get(saved);
+                      const nextGate =
+                        input.gateScript === undefined
+                          ? prev?.gateScript
+                          : input.gateScript === null
+                            ? undefined
+                            : input.gateScript;
+                      const next: ScheduledTask = {
+                        ...seedTask,
+                        id: input.id ?? ScheduledTaskId.make("scheduled-task:gated"),
+                        title: input.title,
+                        prompt: input.prompt,
+                        enabled: input.enabled,
+                        schedule: input.schedule,
+                        projectId: input.projectId,
+                        threadId: input.threadId ?? null,
+                        sendMode: input.sendMode ?? "queue",
+                        webhook: undefined,
+                        ...(nextGate === undefined ? { gateScript: undefined } : { gateScript: nextGate }),
+                      };
+                      yield* Ref.set(saved, next);
+                      return { task: next };
+                    }),
+                  delete: () => Effect.succeed({ deleted: true }),
+                }),
+            }),
+          ),
+        );
+        const createdTask = yield* mcp.scheduleTask(supervisedClient, {
+          projectId,
+          prompt: "Check stale threads",
+          schedule: { type: "interval", everyMs: 480_000 },
+          gateScript: "bun tools/check-stale.ts",
+        });
+        assert.equal(createdTask.gateScript, "bun tools/check-stale.ts");
+
+        const clearedTask = yield* mcp.updateScheduledTask(supervisedClient, {
+          scheduledTaskId: createdTask.scheduledTaskId,
+          gateScript: null,
+        });
+        assert.equal(clearedTask.gateScript, undefined);
+        assert.deepEqual(yield* Ref.get(recorded), ["bun tools/check-stale.ts", null]);
+      }),
     );
   });
 

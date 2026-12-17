@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { resolveCompletionWake, taskPrompt } from "./delegatedTaskModes.ts";
+import { batchCompletionWake, resolveCompletionWake, taskPrompt } from "./delegatedTaskModes.ts";
 
 describe("resolveCompletionWake", () => {
   it("defaults omitted wakeOn on async delegations to the wave barrier", () => {
@@ -12,9 +12,17 @@ describe("resolveCompletionWake", () => {
     expect(resolveCompletionWake({ mode: "async", wakeOn: "each" })).toBe("always");
   });
 
-  it("maps wakeOn wave to settled_only for async delegations", () => {
-    expect(resolveCompletionWake({ mode: "async", wakeOn: "wave" })).toBe("settled_only");
-    expect(resolveCompletionWake({ wakeOn: "wave" })).toBe("settled_only");
+  it("maps wakeOn wave to wave_default for async delegations so completions wake even while parent run is live", () => {
+    expect(resolveCompletionWake({ mode: "async", wakeOn: "wave" })).toBe("wave_default");
+    expect(resolveCompletionWake({ wakeOn: "wave" })).toBe("wave_default");
+  });
+
+  it("maps batch wakeOn pipeline and wave to wave_default (and each to always)", () => {
+    expect(batchCompletionWake("pipeline")).toBe("wave_default");
+    expect(batchCompletionWake("wave")).toBe("wave_default");
+    expect(batchCompletionWake("each")).toBe("always");
+    expect(batchCompletionWake("wave", true)).toBe("always");
+    expect(batchCompletionWake("pipeline", true)).toBe("wave_default");
   });
 
   it("keeps settled_only for blocking waits whatever wakeOn says", () => {

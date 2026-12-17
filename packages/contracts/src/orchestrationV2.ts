@@ -1754,6 +1754,8 @@ export type OrchestrationV2MessageMediaSizes = typeof OrchestrationV2MessageMedi
 
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
+  /** Provider session that owns this continuation wake, so a fresh-session tick cannot hijack it. */
+  targetProviderThreadId: Schema.optional(ProviderThreadId),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
   /** A message that named no model; it runs on the thread's selection at start. */
@@ -3889,6 +3891,8 @@ export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
     notification: Schema.optional(OrchestrationV2Notification),
+    /** Provider session that owns this continuation wake, so a fresh-session tick cannot hijack it. */
+    targetProviderThreadId: Schema.optional(ProviderThreadId),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
     ...OrchestrationV2CreationFields,

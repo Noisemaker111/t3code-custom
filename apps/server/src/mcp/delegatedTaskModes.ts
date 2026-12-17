@@ -149,8 +149,10 @@ export const providerOptionDescriptors = (
   provider?.models.flatMap((model) => model.capabilities?.optionDescriptors ?? []) ?? [];
 
 /**
- * `wave` settles quietly (`settled_only`); a `wait` always does. Omitted `wakeOn` on
- * async is `wave_default` (wakes like `each` alone, batches with live siblings);
+ * Blocking waits (`mode: "wait"`) stay `settled_only` because `awaitTask` delivers
+ * their result inline while the spawning run is live. Async delegations default (and
+ * explicit `wakeOn: "wave"`) resolve to `wave_default`, so they still plan and wake
+ * even if the spawning run stays live while the wave barrier batches 2+ siblings;
  * `each` is `always`. `T3_WAVE_WAKE_OFF=1` rolls wave batching back to `always`.
  */
 export function resolveCompletionWake(
@@ -160,17 +162,17 @@ export function resolveCompletionWake(
   if (input.mode === "wait") return "settled_only";
   if (input.wakeOn === "each") return "always";
   if (waveWakeOff) return "always";
-  return input.wakeOn === "wave" ? "settled_only" : "wave_default";
+  return "wave_default";
 }
 
-/** Batch wake policy: `each` wakes per completion; `wave`/`pipeline` park successes. */
+/** Batch wake policy: `each` wakes per completion; `wave`/`pipeline` batch via `wave_default` so completions never drop while the spawning run is live. */
 export function batchCompletionWake(
   wakeOn: "pipeline" | "each" | "wave",
   waveWakeOff: boolean = process.env.T3_WAVE_WAKE_OFF === "1",
-): "always" | "settled_only" {
+): "always" | "wave_default" {
   if (wakeOn === "each") return "always";
   if (wakeOn === "wave" && waveWakeOff) return "always";
-  return "settled_only";
+  return "wave_default";
 }
 
 /**

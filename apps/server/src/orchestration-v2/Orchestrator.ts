@@ -1120,10 +1120,11 @@ function waveFlushMs(): number {
 }
 
 /**
- * Tasks the wave barrier may hold: `settled_only` (`wakeOn: "wave"`) and default
- * async delegations (`wave_default`, no `wakeOn` passed). Unlike `settled_only`,
- * `wave_default` plans and wakes like `always` while its run is live; alone it
- * never waits. `always` (`wakeOn: "each"`) is never held and never holds siblings.
+ * Tasks the wave barrier may hold: `wave_default` (default async, explicit `wakeOn: "wave"`,
+ * and `delegate_batch` wave/pipeline tasks) and `settled_only` (blocking `mode: "wait"` if
+ * it ever settles after its spawning run ends). Unlike `settled_only`, `wave_default` plans
+ * and wakes even while its spawning run is live; alone it never waits. `always`
+ * (`wakeOn: "each"`) is never held and never holds siblings.
  */
 function isWaveBarrierWake(task: Pick<OrchestrationV2Subagent, "completionWake">): boolean {
   const wake = task.completionWake ?? "settled_only";
@@ -1785,17 +1786,33 @@ function conversationProviderThread(
       )
       .map((run) => scheduledRunTaskId(run, projection.turnItems)),
   );
-  // A fresh-session schedule that launched the thread sent its first run without freshContext;
-  // once another run continued that session, it is the thread's conversation.
-  const startedByScheduledFreshRun = (providerThread: OrchestrationV2ProviderThread) =>
-    projection.runs.some(
-      (run) =>
-        run.ordinal === providerThread.firstRunOrdinal &&
-        (isScheduledFreshRun(run, projection.turnItems) ||
-          (run.ordinal === 1 &&
-            providerThread.lastRunOrdinal === run.ordinal &&
-            freshScheduleIds.has(scheduledRunTaskId(run, projection.turnItems)))),
+  // A fresh-session schedule run starts a side session; once a non-scheduled, non-notification
+  // conversation run continues that session, it becomes the thread's conversation so later ticks
+  // do not wipe the user's context.
+  const startedByScheduledFreshRun = (providerThread: OrchestrationV2ProviderThread) => {
+    const firstRun = projection.runs.find(
+      (run) => run.ordinal === providerThread.firstRunOrdinal,
     );
+    if (firstRun === undefined) return false;
+    const startedBySchedule =
+      isScheduledFreshRun(firstRun, projection.turnItems) ||
+      (firstRun.ordinal === 1 &&
+        freshScheduleIds.has(scheduledRunTaskId(firstRun, projection.turnItems)));
+    if (!startedBySchedule) return false;
+    const continuedByConversation = projection.runs.some(
+      (run) =>
+        run.providerThreadId === providerThread.id &&
+        run.ordinal > firstRun.ordinal &&
+        run.status !== "queued" &&
+        !cancelledBeforeStart(run) &&
+        scheduledRunTaskId(run, projection.turnItems) === undefined &&
+        run.delegatedCompletion === undefined &&
+        !projection.turnItems.some(
+          (item) => item.runId === run.id && item.type === "notification",
+        ),
+    );
+    return !continuedByConversation;
+  };
   const active = projection.providerThreads.find(
     (candidate) => candidate.id === projection.thread.activeProviderThreadId,
   );
@@ -1829,10 +1846,30 @@ function dispatchProviderThread(
     OrchestrationV2ThreadProjection,
     "thread" | "providerThreads" | "runs" | "turnItems"
   >,
-  message: Pick<OrchestrationV2ConversationMessage, "notification" | "delegatedCompletion">,
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "notification" | "delegatedCompletion" | "targetProviderThreadId"
+  >,
   freshContext: boolean,
 ): OrchestrationV2ProviderThread | undefined {
-  if (freshContext || message.notification !== undefined) {
+  if (freshContext) {
+    return projection.providerThreads.find(
+      (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+    );
+  }
+  if (message.notification !== undefined) {
+    const targeted =
+      message.targetProviderThreadId === undefined
+        ? undefined
+        : projection.providerThreads.find(
+            (candidate) => candidate.id === message.targetProviderThreadId,
+          );
+    if (
+      targeted !== undefined &&
+      !providerThreadPredatesBoundary(targeted, contextBoundaryOrdinal(projection))
+    ) {
+      return targeted;
+    }
     return projection.providerThreads.find(
       (candidate) => candidate.id === projection.thread.activeProviderThreadId,
     );
@@ -2490,7 +2527,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection: task.modelSelection,
       runtimeMode: task.pipeline.runtimeMode ?? "full-access",
       interactionMode: task.pipeline.interactionMode ?? "default",
-      completionWake: task.completionWake ?? "settled_only",
+      completionWake: task.completionWake ?? "wave_default",
       pipelineKey: task.pipeline.key,
       pipelineId: task.pipeline.pipelineId,
       pipelineDependsOn: task.pipeline.dependsOn,
@@ -9700,6 +9737,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updatedAt: now,
         ...(delegatedCompletion === undefined ? {} : { delegatedCompletion }),
         ...(notification === undefined ? {} : { notification }),
+        ...(command.targetProviderThreadId === undefined
+          ? {}
+          : { targetProviderThreadId: command.targetProviderThreadId }),
       };
       const emitEvent = emit(events, command);
       if (targetProviderThread === undefined) {
@@ -10128,6 +10168,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updatedAt: now,
         ...(delegatedCompletion === undefined ? {} : { delegatedCompletion }),
         ...(notification === undefined ? {} : { notification }),
+        ...(command.targetProviderThreadId === undefined
+          ? {}
+          : { targetProviderThreadId: command.targetProviderThreadId }),
       };
       const turnItem: OrchestrationV2TurnItem = {
         createdBy: command.createdBy,
@@ -18479,6 +18522,85 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /**
+   * Safety net for any terminal app-owned subagent left with `completionDelivery === undefined`
+   * after its spawning run stops being live (e.g. a `settled_only` wait whose inline observer
+   * never acknowledged, or a legacy row that settled while its spawning run was still live).
+   * Plans every unacknowledged sibling into the run's cohort and offers one merged wake.
+   */
+  const reconcileUnplannedDelegatedCompletions = Effect.fn(
+    "Orchestrator.reconcileUnplannedDelegatedCompletions",
+  )(function* (threadId: ThreadId, parentRunId: RunId) {
+    const { thread, runs, subagents } = yield* projectionStore.getThreadRecords(
+      threadId,
+      ["runs", "subagents"],
+      { runIds: [parentRunId], subagentRunIds: [parentRunId] },
+    );
+    const parentRun = runs.find((candidate) => candidate.id === parentRunId);
+    if (
+      parentRun === undefined ||
+      (parentRun.status !== "completed" &&
+        parentRun.status !== "failed" &&
+        parentRun.status !== "waiting") ||
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      (parentRun.delegatedCompletion !== undefined &&
+        parentRun.delegatedCompletion.disposition !== "open")
+    ) {
+      return;
+    }
+    const unplanned = subagents.filter(
+      (task) =>
+        task.origin === "app_owned" &&
+        task.runId === parentRunId &&
+        isTerminalDelegatedTaskStatus(task.status) &&
+        task.completionDelivery === undefined,
+    );
+    if (unplanned.length === 0) return;
+
+    let shouldOffer = false;
+    for (const task of unplanned) {
+      const now = yield* DateTime.now;
+      const { parentRun: latestParentRun, ...parentProjection } =
+        yield* readDelegatedCompletionPlanRecords(threadId, task);
+      const completionPlan = yield* planDelegatedCompletionDelivery({
+        parentProjection,
+        parentRun: latestParentRun,
+        task,
+        updatedTask: task,
+        now,
+      });
+      const events: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> = [
+        ...(completionPlan.task === task
+          ? []
+          : [
+              {
+                type: "subagent.updated" as const,
+                threadId,
+                ...(task.runId === null ? {} : { runId: task.runId }),
+                nodeId: task.id,
+                driver: task.driver,
+                occurredAt: now,
+                payload: completionPlan.task,
+              },
+            ]),
+        ...delegatedCompletionPlanEvents(
+          threadId,
+          completionPlan,
+          parentProjection.thread.providerInstanceId,
+          now,
+        ),
+      ];
+      if (events.length > 0) {
+        yield* writeSystemEvents(events, [], { updateDelegatedCompletionOnly: true });
+      }
+      if (completionPlan.offer) shouldOffer = true;
+    }
+    if (shouldOffer) {
+      yield* offerDelegatedCompletionDelivery(threadId, parentRunId);
+    }
+  });
+
   // The acceptance touches one wake, its parent run and that run's unsettled tasks; the
   // bulk of a long dispatcher thread stays unread. The reads are separate statements, not
   // one transaction: writers to the parent's runs and subagents hold the thread dispatch
@@ -19897,6 +20019,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             threadId,
             finalizeDelegatedCompletionDelivery(threadId, run.id).pipe(
               Effect.andThen(reopenUnreadDelegatedSteers(threadId, run.id)),
+              Effect.andThen(reconcileUnplannedDelegatedCompletions(threadId, run.id)),
             ),
           )
           .pipe(
@@ -19940,6 +20063,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Failed to start the next queued V2 run", { threadId, cause }),
+            ),
+          );
+      } else if (run.status === "waiting") {
+        yield* threadDispatch
+          .withLock(threadId, reconcileUnplannedDelegatedCompletions(threadId, run.id))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to reconcile unplanned delegated completions", {
+                threadId,
+                runId: run.id,
+                cause,
+              }),
             ),
           );
       }
@@ -20255,6 +20390,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catchCause((cause) =>
         Effect.logWarning("Failed to inspect delegated pipelines during recovery", { cause }),
+      ),
+    );
+    yield* projectionStore.getRecoveryThreadIds("unplanned-delegated-completions").pipe(
+      Effect.tap((threadIds) =>
+        Effect.annotateCurrentSpan("recovery.unplannedDelegatedCompletionThreads", threadIds.length),
+      ),
+      Effect.flatMap((threadIds) =>
+        Effect.forEach(
+          threadIds,
+          (threadId) =>
+            threadDispatch
+              .withLock(
+                threadId,
+                Effect.gen(function* () {
+                  const { subagents } = yield* projectionStore.getThreadRecords(threadId, [
+                    "subagents",
+                  ]);
+                  const parentRunIds = new Set(
+                    subagents.flatMap((task) =>
+                      task.origin === "app_owned" &&
+                      task.runId !== null &&
+                      isTerminalDelegatedTaskStatus(task.status) &&
+                      task.completionDelivery === undefined
+                        ? [task.runId]
+                        : [],
+                    ),
+                  );
+                  for (const parentRunId of parentRunIds) {
+                    yield* reconcileUnplannedDelegatedCompletions(threadId, parentRunId);
+                  }
+                }),
+              )
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Failed to recover unplanned delegated completions", {
+                    threadId,
+                    cause,
+                  }),
+                ),
+              ),
+          { concurrency: 8, discard: true },
+        ),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to inspect unplanned delegated completions during recovery", {
+          cause,
+        }),
       ),
     );
     yield* projectionStore.getRecoveryThreadIds("delegated-completions").pipe(

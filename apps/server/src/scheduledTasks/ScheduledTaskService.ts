@@ -1018,7 +1018,8 @@ export const layer = Layer.effect(
               runIds: [...awaitingRunIds],
             })).runs.filter((run) => awaitingRunIds.has(run.id));
       if (queued.length === 0 && awaiting.length === 0) return null;
-      const candidateMessageIds = new Set([...queued, ...awaiting].map((run) => run.userMessageId));
+      if (queued.length === 0) return { state: "awaiting" as const };
+      const candidateMessageIds = new Set(queued.map((run) => run.userMessageId));
       const { messages } = yield* threadManagement.getThreadRecords(threadId, ["messages"], {
         messageIds: [...candidateMessageIds],
       });
@@ -1036,7 +1037,7 @@ export const layer = Layer.effect(
         ? { state: "held" as const }
         : firstQueued !== undefined && message !== undefined
           ? { state: "queued" as const, runId: firstQueued.id, message }
-          : awaiting.some((run) => taskMessages.has(run.userMessageId))
+          : awaiting.length > 0
             ? { state: "awaiting" as const }
             : null;
     });

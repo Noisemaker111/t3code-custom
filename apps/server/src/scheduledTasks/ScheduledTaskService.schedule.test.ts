@@ -614,6 +614,137 @@ it.effect(
     }),
 );
 
+it.effect(
+  "a fresh-session schedule waits when a human run in the bound thread still awaits background work",
+  () =>
+    Effect.gen(function* () {
+      const startMs = Date.parse("2026-07-01T09:00:00.000Z");
+      const startAt = DateTime.makeUnsafe(startMs);
+      yield* TestClock.setTime(startMs);
+      const projectId = ProjectId.make("project-awaiting-human-bg");
+      const threadId = ThreadId.make("thread-awaiting-human-bg");
+      const taskId = ScheduledTaskId.make("scheduled-task:awaiting-human-bg");
+      const humanRunId = RunId.make("run:awaiting-human-bg:1");
+      const humanMessageId = MessageId.make("message:awaiting-human-bg:1");
+      const providerThreadId = ProviderThreadId.make("provider-thread:awaiting-human-bg:1");
+      const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+      const claudeModel = { instanceId: claudeInstanceId, model: "claude-haiku-4-5" };
+      const sends = yield* Ref.make(0);
+      const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+
+      const serviceLayer = makeScheduledTaskServiceLayer({
+        scheduler: {
+          register: (name, work) =>
+            name !== "scheduled-tasks"
+              ? Effect.void
+              : Effect.context<Effect.Services<typeof work>>().pipe(
+                  Effect.flatMap((context) =>
+                    Ref.set(runDueWork, work.pipe(Effect.provideContext(context), Effect.ignore)),
+                  ),
+                ),
+        },
+        decorateLaunch: (real) => ({
+          ...real,
+          isNonGitProject: () => Effect.succeed(false),
+        }),
+        decorateThreadManagement: (real) => ({
+          ...real,
+          sendToThread: (input) =>
+            Ref.update(sends, (count) => count + 1).pipe(
+              Effect.andThen(real.sendToThread(input)),
+            ),
+        }),
+      });
+
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("seed:human-bg:thread"),
+              type: "thread.created",
+              threadId,
+              occurredAt: startAt,
+              payload: makeThread(threadId, startAt, {
+                projectId,
+                providerInstanceId: claudeInstanceId,
+                modelSelection: claudeModel,
+                activeProviderThreadId: providerThreadId,
+              }),
+            },
+            {
+              id: EventId.make("seed:human-bg:provider-thread"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: startAt,
+              payload: makeProviderThread(threadId, providerThreadId, startAt, {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                providerInstanceId: claudeInstanceId,
+                status: "idle",
+                pendingBackgroundTasks: [
+                  {
+                    kind: "command",
+                    taskId: "bg-human-1",
+                    runId: humanRunId,
+                    awaited: true,
+                  },
+                ],
+              }),
+            },
+            {
+              id: EventId.make("seed:human-bg:run"),
+              type: "run.created",
+              threadId,
+              occurredAt: startAt,
+              payload: makeRun(threadId, humanRunId, startAt, {
+                status: "completed",
+                providerInstanceId: claudeInstanceId,
+                modelSelection: claudeModel,
+                providerThreadId,
+                userMessageId: humanMessageId,
+              }),
+            },
+            {
+              id: EventId.make("seed:human-bg:message"),
+              type: "message.updated",
+              threadId,
+              occurredAt: startAt,
+              payload: makeMessage(threadId, humanMessageId, startAt, {
+                runId: humanRunId,
+                role: "user",
+                text: "Fix the bug and run tests",
+              }),
+            },
+          ],
+        });
+
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            id: taskId,
+            title: "Run the check",
+            prompt: "Run the check",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60_000 },
+            projectId,
+            threadId,
+            threadMode: "fresh_session",
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "claudeAgent", model: "claude-haiku-4-5" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }),
+        );
+
+        yield* TestClock.adjust("61 seconds");
+        yield* Effect.flatten(Ref.get(runDueWork));
+
+        expect(yield* Ref.get(sends)).toBe(0);
+      }).pipe(Effect.provide(serviceLayer));
+    }),
+);
+
 it.effect("a dispatch that never returns does not stop other due tasks", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
