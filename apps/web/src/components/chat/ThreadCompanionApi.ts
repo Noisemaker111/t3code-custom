@@ -26,22 +26,11 @@ export interface QuickAnswerCard {
   readonly promotedAt: string | null;
 }
 
-const QUICK_ASK_POSITIVE_RE =
-  /^\s*(?:(?:hey\s+)?(?:still working|are (?:you|they|the workers?) (?:still )?(?:working|running|done)|did (?:the |all )?(?:workers?|sub-?agents?|builds?|tests?|it) (?:finish|pass|fail|land)|what'?s (?:running|left|still open|going on|the status|the progress|the eta|the update)|how'?s (?:it|that|the build) going|any updates?|what (?:was|is) that error|why did (?:that|it) fail|how long (?:left|until)|status\??|eta\??|progress\??|update\??|where (?:are we|do things stand))[\s?!.,]*)$/i;
-
-const ACTION_OR_MUTATION_RE =
-  /\b(?:fix|build|change|edit|delete|remove|drop|commit|push|merge|deploy|ship|restart|stop|cancel|kill|approve|go ahead|do it|implement|refactor|write|create|also|and then|keep going|instead)\b/i;
-
-/**
- * Pure client mirror of the server's conservative quick-ask classifier.
- * Only auto-routes unmistakable status checks; never intercepts approvals, stops, or instructions.
- */
-export function isUnambiguousQuickAsk(rawPrompt: string): boolean {
-  const clean = rawPrompt.replace(/[\u2018\u2019]/g, "'").trim();
-  if (!clean || clean.length > 180) return false;
-  if (clean.startsWith("/")) return false;
-  if (ACTION_OR_MUTATION_RE.test(clean)) return false;
-  return QUICK_ASK_POSITIVE_RE.test(clean);
+export interface ThreadPromptRouteResult {
+  readonly route: "side_lane" | "main_chat";
+  readonly reason?: string;
+  readonly card?: QuickAnswerCard;
+  readonly cards?: ReadonlyArray<QuickAnswerCard>;
 }
 
 /** Format a quick-answer card cleanly when promoted into the main builder chat. */
@@ -136,6 +125,33 @@ export async function fetchQuickAnswerCards(
     { searchParams: { threadId }, ...(signal ? { init: { signal } } : {}) },
   );
   return data.cards ?? [];
+}
+
+/**
+ * Ask the server to route a normal prompt with live thread context.
+ * Fails open to main_chat on timeout, HTTP error, or any backend failure.
+ */
+export async function routeThreadPrompt(
+  threadId: string,
+  prompt: string,
+): Promise<ThreadPromptRouteResult> {
+  if (!threadId || !prompt.trim()) return { route: "main_chat" };
+  try {
+    const data = await companionFetch<ThreadPromptRouteResult>(
+      "/api/thread-companion/route-prompt",
+      {
+        init: {
+          method: "POST",
+          body: JSON.stringify({ threadId, prompt }),
+          signal: AbortSignal.timeout(2800),
+        },
+      },
+    );
+    if (data?.route === "side_lane" || data?.route === "main_chat") return data;
+    return { route: "main_chat" };
+  } catch {
+    return { route: "main_chat" };
+  }
 }
 
 export async function askThreadQuickAnswer(

@@ -42,6 +42,15 @@ export interface ThreadLiveSnapshot {
   readonly gitSummary: string | null;
 }
 
+export type PromptRoute = "side_lane" | "main_chat";
+
+export interface PromptRouteResult {
+  readonly route: PromptRoute;
+  readonly reason: string;
+  readonly card?: QuickAnswerCard;
+  readonly cards?: ReadonlyArray<QuickAnswerCard>;
+}
+
 export const DEFAULT_QUICK_ASK_ENDPOINT = "http://127.0.0.1:8319/v1/chat/completions";
 export const DEFAULT_QUICK_ASK_MODEL = "muse-ember-1.1";
 
@@ -53,29 +62,6 @@ class QuickAnswerBackendError extends Schema.TaggedError<QuickAnswerBackendError
   "QuickAnswerBackendError",
   { reason: Schema.String },
 ) {}
-
-const QUICK_ASK_POSITIVE_RE =
-  /^\s*(?:(?:hey\s+)?(?:still working|are (?:you|they|the workers?) (?:still )?(?:working|running|done)|did (?:the |all )?(?:workers?|sub-?agents?|builds?|tests?|it) (?:finish|pass|fail|land)|what'?s (?:running|left|still open|going on|the status|the progress|the eta|the update)|how'?s (?:it|that|the build) going|any updates?|what (?:was|is) that error|why did (?:that|it) fail|how long (?:left|until)|status\??|eta\??|progress\??|update\??|where (?:are we|do things stand))[\s?!.,]*)$/i;
-
-const ACTION_OR_MUTATION_RE =
-  /\b(?:fix|build|change|edit|delete|remove|drop|commit|push|merge|deploy|ship|restart|stop|cancel|kill|approve|go ahead|do it|implement|refactor|write|create|also|and then|keep going|instead)\b/i;
-
-/**
- * Conservative pure classifier for automatic side-lane routing.
- * Only auto-routes unambiguous status checks; never swallows approvals, stops, or instructions.
- */
-export function classifyQuickAsk(rawPrompt: string): {
-  readonly isQuickAsk: boolean;
-  readonly reason: string;
-} {
-  const clean = extractHumanAskText(rawPrompt)
-    .replace(/[\u2018\u2019]/g, "'")
-    .trim();
-  if (!clean || clean.length > 180) return { isQuickAsk: false, reason: "length" };
-  if (ACTION_OR_MUTATION_RE.test(clean)) return { isQuickAsk: false, reason: "action-intent" };
-  if (QUICK_ASK_POSITIVE_RE.test(clean)) return { isQuickAsk: true, reason: "status-or-lookup" };
-  return { isQuickAsk: false, reason: "default-main" };
-}
 
 const CREATE_QUICK_ANSWERS_SQL = `
 CREATE TABLE IF NOT EXISTS thread_quick_answers (
@@ -206,6 +192,66 @@ async function fetchQuickAnswerText(input: {
     return Promise.reject("Quick-answer backend returned an empty reply");
   }
   return content;
+}
+
+async function fetchPromptRouteDecision(input: {
+  readonly fetchImpl: typeof fetch;
+  readonly endpoint: string;
+  readonly model: string;
+  readonly snapshotText: string;
+  readonly prompt: string;
+  readonly timeoutMs: number;
+}): Promise<{ readonly route: string; readonly reason: string; readonly answer: string }> {
+  const res = await input.fetchImpl(input.endpoint, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer ember-router-local",
+    },
+    body: JSON.stringify({
+      model: input.model,
+      temperature: 0,
+      reasoning_effort: "minimal",
+      max_tokens: 350,
+      response_format: { type: "json_object" },
+      messages: [
+        {
+          role: "system",
+          content:
+            "You route a new prompt in a coding chat using the live thread snapshot. " +
+            'Reply with strict JSON only: {"route":"side_lane"|"main_chat","reason":"short","answer":"2-3 plain sentences ONLY when route is side_lane, else empty string"}. ' +
+            "Use side_lane ONLY for a pure status check, progress lookup, or quick explanation answerable strictly from the live snapshot below without doing new work or changing direction. " +
+            "Use main_chat for any instruction, correction, complaint, approval, decision, or task requiring code, tools, or investigation. " +
+            "If the snapshot does not contain enough evidence, use main_chat. Never guess or invent status.",
+        },
+        {
+          role: "user",
+          content: `${input.snapshotText}\n\nNew prompt: ${input.prompt.trim()}`,
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(input.timeoutMs),
+  });
+  if (!res.ok) {
+    return Promise.reject(new Error(`Prompt-route backend returned HTTP ${res.status}`));
+  }
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const content = data?.choices?.[0]?.message?.content?.trim();
+  if (!content) {
+    return Promise.reject(new Error("Prompt-route backend returned an empty reply"));
+  }
+  const parsed = JSON.parse(content) as unknown;
+  if (typeof parsed !== "object" || parsed === null) {
+    return Promise.reject(new Error("Prompt-route backend returned invalid JSON"));
+  }
+  const record = parsed as Record<string, unknown>;
+  return {
+    route: typeof record.route === "string" ? record.route.trim() : "",
+    reason: typeof record.reason === "string" ? record.reason.trim() : "",
+    answer: typeof record.answer === "string" ? record.answer.trim() : "",
+  };
 }
 
 export const buildLiveThreadSnapshot = Effect.fn("QuickAnswerService.buildLiveThreadSnapshot")(
@@ -495,3 +541,95 @@ export const askQuickAnswer = Effect.fn("QuickAnswerService.ask")(function* (
     promotedAt: null,
   } satisfies QuickAnswerCard;
 });
+
+/**
+ * Context-aware prompt router: ONE fast constrained Ember call over the live
+ * thread snapshot decides side_lane vs main_chat. The side lane persists a
+ * QuickAnswerCard completely outside the main chat messages. Everything else
+ * (main_chat, invalid JSON, timeout, backend error) fails open to main_chat.
+ */
+export const routePromptWithContext = Effect.fn("QuickAnswerService.routePromptWithContext")(
+  function* (
+    sql: SqlClient.SqlClient,
+    input: { readonly threadId: string; readonly prompt: string },
+    opts: QuickAnswerRunnerOptions = {},
+  ) {
+    const prompt = input.prompt.trim();
+    if (!prompt) {
+      return { route: "main_chat", reason: "empty-prompt" } satisfies PromptRouteResult;
+    }
+
+    yield* ensureQuickAnswersSchema(sql);
+    const snapshot = yield* buildLiveThreadSnapshot(sql, input.threadId);
+    const snapshotText = formatSnapshotForPrompt(snapshot);
+    const endpoint =
+      opts.endpoint ??
+      (yield* quickAskUrlConfig.pipe(Effect.orElseSucceed(() => DEFAULT_QUICK_ASK_ENDPOINT)));
+    const model = opts.model ?? DEFAULT_QUICK_ASK_MODEL;
+    const fetchImpl = opts.fetchImpl ?? fetch;
+
+    const decision = yield* Effect.tryPromise({
+      try: () =>
+        fetchPromptRouteDecision({
+          fetchImpl,
+          endpoint,
+          model,
+          snapshotText,
+          prompt,
+          timeoutMs: opts.timeoutMs ?? 2500,
+        }),
+      catch: (err) =>
+        new QuickAnswerBackendError({
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+    }).pipe(
+      Effect.catch((err) =>
+        Effect.succeed({
+          route: "main_chat",
+          reason: `route-failed-open:${err.reason}`,
+          answer: "",
+        }),
+      ),
+    );
+
+    if (decision.route !== "side_lane" || !decision.answer) {
+      return {
+        route: "main_chat",
+        reason:
+          decision.route === "side_lane"
+            ? "empty-side-lane-answer"
+            : decision.reason || "main-chat",
+      } satisfies PromptRouteResult;
+    }
+
+    const cardId = `qa_${NodeCrypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const createdAt = DateTime.formatIso(yield* DateTime.now);
+    const snapshotSummary = clip(snapshotText, 600);
+
+    yield* sql.unsafe(
+      `INSERT INTO thread_quick_answers
+        (card_id, thread_id, question, answer, model, snapshot_summary, created_at, promoted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      [cardId, input.threadId, prompt, decision.answer, model, snapshotSummary, createdAt],
+    );
+
+    const card: QuickAnswerCard = {
+      cardId,
+      threadId: input.threadId,
+      question: prompt,
+      answer: decision.answer,
+      model,
+      snapshotSummary,
+      createdAt,
+      promotedAt: null,
+    };
+    const cards = yield* listQuickAnswers(sql, input.threadId);
+
+    return {
+      route: "side_lane",
+      reason: decision.reason || "status-only",
+      card,
+      cards,
+    } satisfies PromptRouteResult;
+  },
+);

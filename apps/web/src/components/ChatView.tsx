@@ -171,7 +171,7 @@ import { BackgroundThreadContext } from "./chat/backgroundThread";
 import { QuickAnswerCards } from "./chat/QuickAnswerCards";
 import {
   buildPromotedQuickAnswerPrompt,
-  isUnambiguousQuickAsk,
+  routeThreadPrompt,
   type QuickAnswerCard,
 } from "./chat/ThreadCompanionApi";
 import { ThreadOpenAsksBar } from "./chat/ThreadOpenAsksBar";
@@ -3616,6 +3616,7 @@ export default function ChatView(props: ChatViewProps) {
     detachedOverride,
   ) => {
     const promptText = detachedOverride ? detachedOverride.prompt : promptRef.current;
+    const trimmedPrompt = promptText.trim();
     const canRouteQuickAsk =
       companionThreadId !== null &&
       !directAnnotation &&
@@ -3626,17 +3627,31 @@ export default function ChatView(props: ChatViewProps) {
       composerFilesRef.current.length === 0 &&
       composerTerminalContextsRef.current.length === 0;
 
-    if (
-      canRouteQuickAsk &&
-      promptText.trim().length > 0 &&
-      (threadCompanion.quickAskArmed || isUnambiguousQuickAsk(promptText))
-    ) {
-      e?.preventDefault();
-      useComposerDraftStore.getState().setPrompt(composerDraftTarget, "");
-      promptRef.current = "";
-      composerRef.current?.resetCursorState();
-      threadCompanion.runQuickAsk(promptText);
-      return;
+    if (canRouteQuickAsk && trimmedPrompt.length > 0) {
+      if (threadCompanion.quickAskArmed) {
+        e?.preventDefault();
+        useComposerDraftStore.getState().setPrompt(composerDraftTarget, "");
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+        threadCompanion.runQuickAsk(promptText);
+        return;
+      }
+
+      if (!trimmedPrompt.startsWith("/")) {
+        const routed = await routeThreadPrompt(companionThreadId, promptText);
+        if (routed.route === "side_lane") {
+          e?.preventDefault();
+          useComposerDraftStore.getState().setPrompt(composerDraftTarget, "");
+          promptRef.current = "";
+          composerRef.current?.resetCursorState();
+          const routedCards = routed.cards ?? (routed.card ? [routed.card] : []);
+          if (routedCards.length > 0) {
+            threadCompanion.setCards(routedCards);
+          }
+          return;
+        }
+        // main_chat (or fail-open on error/404): fall through to the normal send below.
+      }
     }
 
     if (companionThreadId !== null && promptText.trim().length > 0 && !directAnnotation) {

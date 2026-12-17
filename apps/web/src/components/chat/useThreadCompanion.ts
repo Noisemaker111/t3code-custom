@@ -106,6 +106,14 @@ export function useThreadCompanion(threadId: string | null) {
     });
   };
 
+  const setCards = (nextCards: ReadonlyArray<QuickAnswerCard>) => {
+    if (!threadId) return;
+    setBucket((prev) => ({
+      ...(prev.threadId === threadId ? prev : { ...EMPTY_BUCKET, threadId }),
+      cards: nextCards,
+    }));
+  };
+
   const runQuickAsk = (question: string, priorCardId?: string | null) => {
     const clean = question.trim();
     if (!threadId || !clean) return;
@@ -171,6 +179,7 @@ export function useThreadCompanion(threadId: string | null) {
     resolveAsk,
     dismissAsk,
     runQuickAsk,
+    setCards,
     promoteCard,
     dismissCard,
   };

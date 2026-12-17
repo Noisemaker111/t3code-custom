@@ -13,10 +13,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { authenticateRawRouteWithScope } from "../http.ts";
 import {
   askQuickAnswer,
-  classifyQuickAsk,
   dismissQuickAnswer,
   listQuickAnswers,
   markQuickAnswerPromoted,
+  routePromptWithContext,
 } from "./QuickAnswerService.ts";
 import {
   listOpenThreadAsks,
@@ -204,16 +204,20 @@ const deleteQuickAskRoute = HttpRouter.add(
   ),
 );
 
-const postClassifyQuickAskRoute = HttpRouter.add(
+const postRoutePromptRoute = HttpRouter.add(
   "POST",
-  "/api/thread-companion/classify-quick-ask",
+  "/api/thread-companion/route-prompt",
   withAuthAndLimit(
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
       const request = yield* HttpServerRequest.HttpServerRequest;
       const body = yield* readBodyRecord(request);
-      const text = typeof body?.text === "string" ? body.text : "";
-      return jsonOk(classifyQuickAsk(text));
+      const threadId = typeof body?.threadId === "string" ? body.threadId.trim() : "";
+      const prompt = typeof body?.prompt === "string" ? body.prompt : "";
+      if (!threadId || !prompt.trim()) return badRequest("threadId and prompt are required");
+      const sql = yield* SqlClient.SqlClient;
+      const result = yield* routePromptWithContext(sql, { threadId, prompt });
+      return jsonOk(result);
     }),
   ),
 );
@@ -245,6 +249,6 @@ export const layer = Layer.mergeAll(
   postQuickAskRoute,
   postQuickAskPromoteRoute,
   deleteQuickAskRoute,
-  postClassifyQuickAskRoute,
+  postRoutePromptRoute,
   getActiveRunsRoute,
 );

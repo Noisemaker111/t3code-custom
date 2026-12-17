@@ -15,10 +15,10 @@ import {
 import {
   askQuickAnswer,
   buildLiveThreadSnapshot,
-  classifyQuickAsk,
   dismissQuickAnswer,
   listQuickAnswers,
   markQuickAnswerPromoted,
+  routePromptWithContext,
 } from "./QuickAnswerService.ts";
 
 const runWithMemoryDb = <A, E>(fn: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>) =>
@@ -133,20 +133,156 @@ describe("ThreadAsksStore", () => {
 });
 
 describe("QuickAnswerService", () => {
-  it("routes unambiguous status checks to side lane and never swallows action instructions", () => {
-    expect(classifyQuickAsk("still working?").isQuickAsk).toBe(true);
-    expect(classifyQuickAsk("did the workers finish?").isQuickAsk).toBe(true);
-    expect(classifyQuickAsk("what's left?").isQuickAsk).toBe(true);
-    expect(classifyQuickAsk("what was that error?").isQuickAsk).toBe(true);
+  const seedRouteThread = (sql: SqlClient.SqlClient, threadId: string) =>
+    Effect.gen(function* () {
+      const now = "2026-12-16T20:00:00.000Z";
+      yield* sql.unsafe(
+        `INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+         VALUES (?, ?, ?, 'antigravity', 'full-access', 'default', ?, ?, ?)`,
+        [threadId, "proj-1", "Route Test Thread", now, now, JSON.stringify({})],
+      );
+      yield* sql.unsafe(
+        `INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+         VALUES ('run-route', ?, 1, 'antigravity', 'running', ?, '{}')`,
+        [threadId, now],
+      );
+      yield* sql.unsafe(
+        `INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status, updated_at, payload_json)
+         VALUES ('sub-route', ?, 'node-1', 'opencode', 'child-route', 'delegated_task', 'running', ?, ?)`,
+        [threadId, now, JSON.stringify({ summary: "Auditing UI layout" })],
+      );
+      yield* sql.unsafe(
+        `INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+         VALUES ('msg-route', ?, 'user', 0, ?, ?, ?)`,
+        [threadId, now, now, JSON.stringify({ text: "Build the quick answer card." })],
+      );
+    });
 
-    // Must ALWAYS stay in main chat
-    expect(classifyQuickAsk("go ahead and fix that").isQuickAsk).toBe(false);
-    expect(classifyQuickAsk("stop the worker").isQuickAsk).toBe(false);
-    expect(classifyQuickAsk("are we done? if not keep going").isQuickAsk).toBe(false);
-    expect(
-      classifyQuickAsk("what's left? also remove ember router from the picker").isQuickAsk,
-    ).toBe(false);
-  });
+  const routeFetch = (content: string, onBody?: (body: string) => void) => {
+    let calls = 0;
+    const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+      calls += 1;
+      onBody?.(String(init?.body ?? ""));
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    return { fetchImpl, calls: () => calls };
+  };
+
+  it.effect(
+    "routes a snapshot-only status check to side_lane in a single call and persists the card outside main messages",
+    () =>
+      runWithMemoryDb((sql) =>
+        Effect.gen(function* () {
+          yield* seedRouteThread(sql, "thread-route-1");
+          let receivedBody = "";
+          const { fetchImpl, calls } = routeFetch(
+            JSON.stringify({
+              route: "side_lane",
+              reason: "status-only",
+              answer: "Still running — one worker is auditing the UI layout right now.",
+            }),
+            (body) => {
+              receivedBody = body;
+            },
+          );
+
+          const result = yield* routePromptWithContext(
+            sql,
+            { threadId: "thread-route-1", prompt: "still working?" },
+            { fetchImpl, endpoint: "http://127.0.0.1:8319/v1/chat/completions" },
+          );
+
+          expect(result.route).toBe("side_lane");
+          expect(result.reason).toBe("status-only");
+          expect(result.card?.answer).toContain("Still running");
+          expect(result.card?.question).toBe("still working?");
+          expect(result.cards?.length).toBe(1);
+          expect(result.cards?.[0]?.cardId).toBe(result.card?.cardId);
+          expect(calls()).toBe(1);
+
+          const body = JSON.parse(receivedBody) as Record<string, unknown>;
+          expect(body.model).toBe("muse-ember-1.1");
+          expect(body.temperature).toBe(0);
+          expect(body.reasoning_effort).toBe("minimal");
+          expect(body.max_tokens).toBe(350);
+          expect(body.response_format).toEqual({ type: "json_object" });
+          expect(receivedBody).toContain("Auditing UI layout");
+          expect(receivedBody).toContain("still working?");
+
+          // Persisted outside main chat messages, and main messages untouched.
+          const stored = yield* listQuickAnswers(sql, "thread-route-1");
+          expect(stored.length).toBe(1);
+          expect(stored[0]?.answer).toContain("Still running");
+          const mainMsgs = yield* sql.unsafe<Record<string, unknown>>(
+            `SELECT COUNT(*) AS cnt FROM orchestration_v2_projection_messages WHERE thread_id = 'thread-route-1'`,
+          );
+          expect(Number(mainMsgs[0]?.cnt ?? 0)).toBe(1);
+        }),
+      ),
+  );
+
+  it.effect("passes instructions through to main_chat without persisting a card", () =>
+    runWithMemoryDb((sql) =>
+      Effect.gen(function* () {
+        yield* seedRouteThread(sql, "thread-route-2");
+        const { fetchImpl, calls } = routeFetch(
+          JSON.stringify({
+            route: "main_chat",
+            reason: "instruction-requires-work",
+            answer: "",
+          }),
+        );
+
+        const result = yield* routePromptWithContext(
+          sql,
+          { threadId: "thread-route-2", prompt: "go ahead and fix that login bug" },
+          { fetchImpl, endpoint: "http://127.0.0.1:8319/v1/chat/completions" },
+        );
+
+        expect(result.route).toBe("main_chat");
+        expect(result.reason).toBe("instruction-requires-work");
+        expect(result.card).toBeUndefined();
+        expect(calls()).toBe(1);
+        expect((yield* listQuickAnswers(sql, "thread-route-2")).length).toBe(0);
+      }),
+    ),
+  );
+
+  it.effect("fails open to main_chat on backend error, timeout, and invalid JSON", () =>
+    runWithMemoryDb((sql) =>
+      Effect.gen(function* () {
+        yield* seedRouteThread(sql, "thread-route-3");
+
+        const throwingFetch = (async () => {
+          throw new Error("The operation was aborted due to timeout");
+        }) as typeof fetch;
+        const onError = yield* routePromptWithContext(
+          sql,
+          { threadId: "thread-route-3", prompt: "still working?" },
+          { fetchImpl: throwingFetch, endpoint: "http://127.0.0.1:8319/v1/chat/completions" },
+        );
+        expect(onError.route).toBe("main_chat");
+        expect(onError.card).toBeUndefined();
+
+        const { fetchImpl: invalidFetch } = routeFetch("this is not json");
+        const onInvalid = yield* routePromptWithContext(
+          sql,
+          { threadId: "thread-route-3", prompt: "still working?" },
+          { fetchImpl: invalidFetch, endpoint: "http://127.0.0.1:8319/v1/chat/completions" },
+        );
+        expect(onInvalid.route).toBe("main_chat");
+        expect(onInvalid.card).toBeUndefined();
+        expect((yield* listQuickAnswers(sql, "thread-route-3")).length).toBe(0);
+      }),
+    ),
+  );
 
   it.effect(
     "reads live snapshot and stores quick answer completely outside main chat messages",
