@@ -89,6 +89,8 @@ export interface ResolveAutoModelRouteInput {
 }
 
 export const DEFAULT_AUTO_ROUTER_TIMEOUT_MS = 1_500;
+export const DEFAULT_ETTIN_ROUTE_URL = "http://127.0.0.1:47842/route";
+export const DEFAULT_ETTIN_ROUTE_TIMEOUT_MS = 300;
 export const DEFAULT_MODEL_ROUTER_PATH =
   "C:\\Users\\Jk101\\Projects\\tokens-and-context\\tools\\model-router.ts";
 
@@ -372,6 +374,50 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 }
 
 /**
+ * Primary route lookup: POST directly to Ettin's native Rust `POST /route`
+ * (`:47842/route`, <5ms Lane A) with zero Bun subprocess spawn. Falls back to
+ * `runModelRouterCli` only when Ettin is offline or unreachable.
+ */
+export async function runEttinRouteHttp(
+  request: Pick<AutoRouteRequest, "prompt" | "mode" | "timeoutMs">,
+  opts: {
+    readonly url?: string | undefined;
+    readonly fetchFn?: typeof fetch | undefined;
+    readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  } = {},
+): Promise<unknown> {
+  const env = opts.env ?? process.env;
+  if (env.T3_ETTIN_ROUTE_OFF === "1") {
+    throw new Error("ettin http route disabled");
+  }
+  const fetchFn = opts.fetchFn ?? fetch;
+  const url = opts.url ?? env.T3_ETTIN_ROUTE_URL ?? DEFAULT_ETTIN_ROUTE_URL;
+  const timeoutMs = Math.min(request.timeoutMs, DEFAULT_ETTIN_ROUTE_TIMEOUT_MS);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetchFn(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        prompt: request.prompt,
+        mode: request.mode,
+        stream: "delegate_task",
+      }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error(`ettin /route HTTP ${res.status}`);
+    const body = (await res.json()) as Record<string, unknown>;
+    if (body?.router !== "ettin" || !isDecision(body)) {
+      throw new Error("invalid ettin /route response");
+    }
+    return body;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Resolves an auto route for a task, or `null` to inherit. Never rejects.
  */
 export async function resolveAutoModelRoute(
@@ -387,12 +433,21 @@ export async function resolveAutoModelRoute(
       input.cwd,
       input.readBriefText ?? ((filePath) => readFile(filePath, "utf8")),
     );
-    const runRouter = input.runRouter ?? runModelRouterCli;
+    const mode = autoRouteModeFor(input.now ?? new Date());
+    const runRouter =
+      input.runRouter ??
+      (async (req: AutoRouteRequest) => {
+        try {
+          return await runEttinRouteHttp(req, { env });
+        } catch {
+          return await runModelRouterCli(req);
+        }
+      });
     const raw = await withTimeout(
       Promise.resolve(
         runRouter({
           prompt,
-          mode: autoRouteModeFor(input.now ?? new Date()),
+          mode,
           routerPath,
           timeoutMs,
         }),
