@@ -11,6 +11,7 @@ describe("ThreadCompanionApi", () => {
     expect(isUnambiguousQuickAsk("still working?")).toBe(true);
     expect(isUnambiguousQuickAsk("did the workers finish?")).toBe(true);
     expect(isUnambiguousQuickAsk("what's left?")).toBe(true);
+    expect(isUnambiguousQuickAsk("What\u2019s the progress")).toBe(true);
     expect(isUnambiguousQuickAsk("what was that error?")).toBe(true);
 
     expect(isUnambiguousQuickAsk("/compact")).toBe(false);

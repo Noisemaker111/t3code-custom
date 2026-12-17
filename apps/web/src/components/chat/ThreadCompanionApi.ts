@@ -27,7 +27,7 @@ export interface QuickAnswerCard {
 }
 
 const QUICK_ASK_POSITIVE_RE =
-  /^\s*(?:(?:hey\s+)?(?:still working|are (?:you|they|the workers?) (?:still )?(?:working|running|done)|did (?:the |all )?(?:workers?|sub-?agents?|builds?|tests?|it) (?:finish|pass|fail|land)|what'?s (?:running|left|still open|going on|the status|the eta)|what (?:was|is) that error|why did (?:that|it) fail|how long (?:left|until)|status\??|eta\??|progress\??|where (?:are we|do things stand))[\s?!.,]*)$/i;
+  /^\s*(?:(?:hey\s+)?(?:still working|are (?:you|they|the workers?) (?:still )?(?:working|running|done)|did (?:the |all )?(?:workers?|sub-?agents?|builds?|tests?|it) (?:finish|pass|fail|land)|what'?s (?:running|left|still open|going on|the status|the progress|the eta|the update)|how'?s (?:it|that|the build) going|any updates?|what (?:was|is) that error|why did (?:that|it) fail|how long (?:left|until)|status\??|eta\??|progress\??|update\??|where (?:are we|do things stand))[\s?!.,]*)$/i;
 
 const ACTION_OR_MUTATION_RE =
   /\b(?:fix|build|change|edit|delete|remove|drop|commit|push|merge|deploy|ship|restart|stop|cancel|kill|approve|go ahead|do it|implement|refactor|write|create|also|and then|keep going|instead)\b/i;
@@ -37,7 +37,7 @@ const ACTION_OR_MUTATION_RE =
  * Only auto-routes unmistakable status checks; never intercepts approvals, stops, or instructions.
  */
 export function isUnambiguousQuickAsk(rawPrompt: string): boolean {
-  const clean = rawPrompt.trim();
+  const clean = rawPrompt.replace(/[\u2018\u2019]/g, "'").trim();
   if (!clean || clean.length > 180) return false;
   if (clean.startsWith("/")) return false;
   if (ACTION_OR_MUTATION_RE.test(clean)) return false;
