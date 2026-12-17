@@ -17,6 +17,7 @@ import {
   runtimeModeDenial,
 } from "./runtimeModeConfig";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
+import { isElectron } from "../../env";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useRightPanelStore } from "~/rightPanelStore";
 import {
@@ -1323,7 +1324,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
   const isMobileViewport = useMediaQuery("max-sm");
+  const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
+  // On phones/touch PWAs, visualViewport often resizes alongside innerHeight, so detect touch/phone
+  // directly to ensure the mobile keyboard's Return key always inserts a newline rather than sending.
+  const isTouchOrMobileKeyboard =
+    isSoftwareKeyboardOpen || isCoarsePointer || (!isElectron && isMobileViewport);
   const [isComposerFocused, setIsComposerFocused] = useState(false);
   const [composerSubmissionError, setComposerSubmissionError] = useState<string | null>(null);
   const [composerMenuAnchor, setComposerMenuAnchor] = useState<HTMLDivElement | null>(null);
@@ -2694,7 +2700,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
 
   const blurMobileComposerAfterSend = () => {
-    if (!isSoftwareKeyboardOpen) return;
+    if (!isTouchOrMobileKeyboard) return;
     if (composerBlurFrameRef.current !== null) {
       window.cancelAnimationFrame(composerBlurFrameRef.current);
       composerBlurFrameRef.current = null;
@@ -2707,7 +2713,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
 
   const shouldBlurMobileComposerOnSubmit = () => {
-    if (!isSoftwareKeyboardOpen) return false;
+    if (!isTouchOrMobileKeyboard) return false;
     if (isSendBusy || submissionBlocked || environmentUnavailable !== null || phase === "running") {
       return false;
     }
@@ -2900,7 +2906,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         event,
         keybindings,
         context: getShortcutContext(event.target),
-        isSoftwareKeyboardOpen,
+        isSoftwareKeyboardOpen: isTouchOrMobileKeyboard,
         isDraftThread: routeKind === "draft",
         isRunning: phase === "running" || phase === "connecting",
         sendShortcut: settings.sendShortcut,
@@ -3064,7 +3070,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       phase,
       canSteer,
       followUpBehavior,
-      isSoftwareKeyboardOpen,
+      isSoftwareKeyboardOpen: isTouchOrMobileKeyboard,
       isLiteralPendingAnswer,
       readPromptHistory,
       canRecallPromptHistory,

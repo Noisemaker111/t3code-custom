@@ -5,6 +5,7 @@ import { getOwnerDocument, getWindow } from "@dnd-kit/utilities";
 
 type Options = {
   distance: number;
+  allowTouch?: boolean;
   onAttach: (sensor: SidebarPointerSensor) => void;
   onFinish: (started: boolean) => void;
   /** Return true to claim the move and hide this position from sorting. */
@@ -18,8 +19,10 @@ export class SidebarPointerSensor {
   static activators = [
     {
       eventName: "onPointerDown" as const,
-      handler: ({ nativeEvent }: ReactPointerEvent) =>
-        nativeEvent.isPrimary && nativeEvent.button === 0,
+      handler: ({ nativeEvent }: ReactPointerEvent, options?: Options) =>
+        nativeEvent.isPrimary &&
+        nativeEvent.button === 0 &&
+        (options?.allowTouch === true || nativeEvent.pointerType !== "touch"),
     },
   ];
   autoScrollEnabled = true;

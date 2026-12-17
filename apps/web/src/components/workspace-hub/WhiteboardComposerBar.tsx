@@ -739,10 +739,19 @@ export function WhiteboardComposerBar({
                     <textarea
                       ref={textareaRef}
                       rows={1}
+                      enterKeyHint="enter"
                       value={prompt}
                       onChange={(e) => setPrompt(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
+                        const isTouchOrMobile =
+                          typeof window !== "undefined" &&
+                          (window.matchMedia("(pointer: coarse)").matches ||
+                            window.innerWidth < 640);
+                        if (
+                          e.key === "Enter" &&
+                          !e.shiftKey &&
+                          (!isTouchOrMobile || e.metaKey || e.ctrlKey)
+                        ) {
                           e.preventDefault();
                           handleSubmit();
                         }

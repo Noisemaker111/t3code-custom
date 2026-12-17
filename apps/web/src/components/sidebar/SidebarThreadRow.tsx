@@ -1221,7 +1221,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     onSettle(threadRef);
   };
   const handleActionPointerDown = (event: ReactPointerEvent) => {
-    if (!event.isPrimary || event.button !== 0) return;
+    if (!event.isPrimary || event.button !== 0 || event.pointerType === "touch") return;
     event.stopPropagation();
     onActionSweepStart(threadRef, variantAction, event.nativeEvent);
   };
@@ -2464,6 +2464,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
             // the results close, and its recovery scrolls the list away from the opened thread.
             // dnd-kit ignores a prevented press, so the drag listener runs first.
             onPointerDown={(event) => {
+              if (event.pointerType === "touch") return;
               dragListeners?.onPointerDown?.(event);
               event.preventDefault();
             }}

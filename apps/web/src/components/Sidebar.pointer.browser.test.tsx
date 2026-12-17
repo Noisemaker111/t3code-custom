@@ -86,4 +86,20 @@ describe("sidebar pointer lifecycle", () => {
     expect(press.onCancel).not.toHaveBeenCalled();
     expect(onClick).toHaveBeenCalledOnce();
   });
+
+  it("ignores touch pointerdown by default so sidebar swiping scrolls instead of dragging", () => {
+    const activator = SidebarPointerSensor.activators[0]!.handler;
+    const touchDown = {
+      nativeEvent: pointer("pointerdown", { pointerType: "touch", isPrimary: true, button: 0 }),
+    } as unknown as Parameters<typeof activator>[0];
+    const mouseDown = {
+      nativeEvent: pointer("pointerdown", { pointerType: "mouse", isPrimary: true, button: 0 }),
+    } as unknown as Parameters<typeof activator>[0];
+
+    expect(activator(touchDown, { distance: 6, onAttach: vi.fn(), onFinish: vi.fn() })).toBe(false);
+    expect(
+      activator(touchDown, { distance: 6, allowTouch: true, onAttach: vi.fn(), onFinish: vi.fn() }),
+    ).toBe(true);
+    expect(activator(mouseDown, { distance: 6, onAttach: vi.fn(), onFinish: vi.fn() })).toBe(true);
+  });
 });

@@ -197,3 +197,20 @@ describe("composer menu arrows", () => {
     },
   );
 });
+
+describe("mobile keyboard Return inserts newline instead of sending", () => {
+  it("does not submit on plain Return even when event.code is Enter (iOS Safari PWA)", () => {
+    const { input, submitComposer } = setup("hello world", true);
+    const onKey = composerCommandKeyHandler({
+      ...input,
+      isSoftwareKeyboardOpen: true,
+    });
+    const handled = onKey("Enter", {
+      ...keyEvent("Enter", false),
+      code: "Enter",
+    } as KeyboardEvent);
+
+    expect(handled).toBe(false);
+    expect(submitComposer).not.toHaveBeenCalled();
+  });
+});
