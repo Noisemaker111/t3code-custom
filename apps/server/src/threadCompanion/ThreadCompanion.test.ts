@@ -353,7 +353,8 @@ describe("QuickAnswerService", () => {
 
         const payload = JSON.parse(ettinBody) as Record<string, unknown>;
         expect(payload.prompt).toBe("go fix that login bug");
-        expect(String(payload.context)).toContain("Auditing UI layout");
+        expect(String(payload.context)).toContain("run_status=");
+        expect(String(payload.context)).toContain("workers=");
       }),
     ),
   );

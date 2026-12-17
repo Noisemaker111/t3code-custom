@@ -452,6 +452,40 @@ export function formatSnapshotForPrompt(snapshot: ThreadLiveSnapshot): string {
   return lines.join("\n");
 }
 
+/**
+ * Compact pipe-delimited summary matching Ettin's side-lane classifier training
+ * format (`run_status=... | workers=... | open_asks=... | errors=... | git=... | last_assistant=...`).
+ */
+export function formatSnapshotForEttin(snapshot: ThreadLiveSnapshot): string {
+  const parts: string[] = [`run_status=${snapshot.activeRunStatus}`];
+  if (snapshot.childThreads.length) {
+    const running = snapshot.childThreads.filter((c) =>
+      /run|work|active|progress/i.test(c.status),
+    ).length;
+    parts.push(
+      running > 0
+        ? `workers=${running} running`
+        : `workers=${snapshot.childThreads.length} completed`,
+    );
+  }
+  if (snapshot.openAsks.length) {
+    parts.push(`open_asks=${snapshot.openAsks.length}`);
+  }
+  if (snapshot.recentErrors.length) {
+    parts.push(
+      `errors=${clip(snapshot.recentErrors[snapshot.recentErrors.length - 1] ?? "", 140)}`,
+    );
+  }
+  if (snapshot.gitSummary) {
+    parts.push(`git=${clip(snapshot.gitSummary, 100)}`);
+  }
+  const lastAssistant = [...snapshot.recentMessages].reverse().find((m) => m.role === "assistant");
+  if (lastAssistant) {
+    parts.push(`last_assistant=${clip(lastAssistant.excerpt.replace(/\s+/g, " "), 220)}`);
+  }
+  return parts.join(" | ");
+}
+
 export const listQuickAnswers = Effect.fn("QuickAnswerService.list")(function* (
   sql: SqlClient.SqlClient,
   threadId: string,
@@ -605,6 +639,7 @@ export const routePromptWithContext = Effect.fn("QuickAnswerService.routePromptW
     yield* ensureQuickAnswersSchema(sql);
     const snapshot = yield* buildLiveThreadSnapshot(sql, input.threadId);
     const snapshotText = formatSnapshotForPrompt(snapshot);
+    const ettinContext = formatSnapshotForEttin(snapshot);
 
     const ettinRouteUrl =
       opts.ettinRouteUrl ??
@@ -615,7 +650,7 @@ export const routePromptWithContext = Effect.fn("QuickAnswerService.routePromptW
             fetchImpl: opts.ettinFetchImpl ?? opts.fetchImpl ?? fetch,
             endpoint: ettinRouteUrl,
             prompt,
-            snapshotText,
+            snapshotText: ettinContext,
             timeoutMs: ETTIN_ROUTE_TIMEOUT_MS,
           }),
         )
