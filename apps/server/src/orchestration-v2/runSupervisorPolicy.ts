@@ -22,7 +22,8 @@ export type SupervisorAction =
         | "parent_fixed_baseline"
         | "ownership_boundary"
         | "baseline_confirmed"
-        | "unchanged_frontier";
+        | "unchanged_frontier"
+        | "poll_loop";
       readonly dedupeKey: string;
       readonly message: string;
       readonly evidence: string;
@@ -56,6 +57,7 @@ export interface SupervisorRunState {
     }
   >;
   recentFailures: string[];
+  pollCounts: Map<string, { count: number; lastEditEpoch: number; steered: boolean }>;
   emittedDedupeKeys: Set<string>;
   steerCount: number;
   lastSteeredAtEpoch: number | null;
@@ -80,6 +82,13 @@ export type SupervisorEventInput =
       readonly output: string;
       readonly exitCode: number | null;
       readonly outputIndicatesFailure?: boolean;
+      readonly occurredAt: string;
+    }
+  | {
+      readonly type: "dynamic_tool";
+      readonly toolName: string;
+      readonly input?: unknown;
+      readonly inputJson?: string;
       readonly occurredAt: string;
     }
   | {
@@ -307,6 +316,7 @@ export function createSupervisorRunState(input: {
     editedFiles: new Set(),
     failureHits: new Map(),
     recentFailures: [],
+    pollCounts: new Map(),
     emittedDedupeKeys: new Set(),
     steerCount: 0,
     lastSteeredAtEpoch: null,
@@ -430,8 +440,9 @@ export function evaluateSupervisorEvent(
   }
 
   if (event.type === "new_turn") {
-    // New human/run turn resets in-turn unchanged-frontier stagnation counters.
+    // New human/run turn resets in-turn unchanged-frontier stagnation and poll counters.
     state.failureHits.clear();
+    state.pollCounts.clear();
     return null;
   }
 
@@ -439,6 +450,58 @@ export function evaluateSupervisorEvent(
     if (!isTempPath(event.fileName)) {
       state.editedFiles.add(normalizePath(event.fileName));
       state.ownedEditEpoch++;
+      state.pollCounts.clear();
+    }
+    return null;
+  }
+
+  if (event.type === "dynamic_tool") {
+    const bare = event.toolName.replace(/^.*__/, "").toLowerCase();
+    if (/^(?:task_status|taskoutput|manage_task|manage_subagents)$/.test(bare)) {
+      let target = "list";
+      let action = "status";
+      let parsed: Record<string, unknown> | null = null;
+      if (event.input && typeof event.input === "object") {
+        parsed = event.input as Record<string, unknown>;
+      } else if (typeof event.inputJson === "string" && event.inputJson) {
+        try {
+          parsed = JSON.parse(event.inputJson) as Record<string, unknown>;
+        } catch {}
+      }
+      if (parsed) {
+        action = String(parsed.Action ?? parsed.action ?? "status").toLowerCase();
+        target = String(parsed.TaskId ?? parsed.taskId ?? parsed.task_id ?? "list").slice(-24);
+      }
+      if (
+        action === "status" ||
+        action === "list" ||
+        bare === "task_status" ||
+        bare === "taskoutput"
+      ) {
+        const key = `${bare}:${target}`;
+        const prev = state.pollCounts.get(key);
+        const count = prev && prev.lastEditEpoch === state.ownedEditEpoch ? prev.count + 1 : 1;
+        state.pollCounts.set(key, {
+          count,
+          lastEditEpoch: state.ownedEditEpoch,
+          steered: prev?.steered ?? false,
+        });
+        if (count >= 2 && !prev?.steered) {
+          state.pollCounts.get(key)!.steered = true;
+          const dedupeKey = `poll:${key}:${state.ownedEditEpoch}`;
+          if (!state.emittedDedupeKeys.has(dedupeKey)) {
+            state.emittedDedupeKeys.add(dedupeKey);
+            state.steerCount++;
+            return {
+              kind: "steer_thread",
+              reasonCode: "poll_loop",
+              dedupeKey,
+              evidence: `${key} polled ${count}x without intervening edit`,
+              message: `[T3 RunSupervisor] You polled \`${key}\` ${count}x in a row. Stop polling running tasks or subagents: end your turn or work on independent work and let reactive completion wake you automatically.`,
+            };
+          }
+        }
+      }
     }
     return null;
   }

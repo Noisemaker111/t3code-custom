@@ -2785,6 +2785,18 @@ const make = Effect.gen(function* () {
               requestKey: input.clientRequestId,
               operation: "schedule-task",
             });
+      const gateScript = input.gateScript?.trim();
+      if (
+        (input.enabled ?? true) &&
+        input.schedule.type === "interval" &&
+        !gateScript &&
+        !/\bNeeds ungated poll:\s*\S+/i.test(input.prompt)
+      ) {
+        return yield* failure(
+          "invalid_request",
+          "Recurring interval scheduled tasks require a $0 `gateScript` that exits 0 only when action is needed (so idle ticks cost 0 tokens), or an explicit `Needs ungated poll: <reason>` line in the prompt.",
+        );
+      }
       const upsertInput: ScheduledTaskUpsertInput = {
         title,
         prompt: input.prompt,
@@ -2896,6 +2908,22 @@ const make = Effect.gen(function* () {
           (threadId === null) === (existing.threadId === null)
             ? existing.workspaceStrategy
             : yield* scheduledTaskWorkspaceStrategy(threadId !== null, existing.projectId);
+        const nextEnabled = input.enabled ?? existing.enabled;
+        const nextSchedule = input.schedule ?? existing.schedule;
+        const nextPrompt = input.prompt ?? existing.prompt;
+        const nextGateScript =
+          input.gateScript === undefined ? existing.gateScript : input.gateScript;
+        if (
+          nextEnabled &&
+          nextSchedule.type === "interval" &&
+          (!nextGateScript || !nextGateScript.trim()) &&
+          !/\bNeeds ungated poll:\s*\S+/i.test(nextPrompt)
+        ) {
+          return yield* failure(
+            "invalid_request",
+            "Recurring interval scheduled tasks require a $0 `gateScript` that exits 0 only when action is needed (so idle ticks cost 0 tokens), or an explicit `Needs ungated poll: <reason>` line in the prompt.",
+          );
+        }
         const upsertInput: ScheduledTaskUpsertInput = {
           id: existing.id,
           requireExisting: true,

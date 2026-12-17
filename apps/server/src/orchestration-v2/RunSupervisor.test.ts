@@ -215,6 +215,25 @@ describe("runSupervisorPolicy (provider-agnostic 1st/2nd-occurrence supervision)
       }),
     ).toBeNull();
   });
+
+  it("catches repeated task_status / manage_task polling on repeat #2 globally across all providers", () => {
+    const state = createSupervisorRunState({
+      threadId: "thread:project:main-1",
+      runId: "run-1",
+      isDelegate: false,
+      parentThreadId: null,
+    });
+    const ev = {
+      type: "dynamic_tool" as const,
+      toolName: "mcp__t3-code__task_status",
+      inputJson: JSON.stringify({ taskId: "node:delegated-task:abc123" }),
+      occurredAt: "2026-12-17T19:00:00.000Z",
+    };
+    expect(evaluateSupervisorEvent(state, ev)).toBeNull();
+    const steer = evaluateSupervisorEvent(state, ev);
+    expect(steer?.kind).toBe("steer_thread");
+    expect(steer?.reasonCode).toBe("poll_loop");
+  });
 });
 
 describe("RunSupervisor Effect reactor", () => {

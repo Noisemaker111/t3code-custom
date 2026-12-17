@@ -283,6 +283,19 @@ const make = Effect.gen(function* () {
       return;
     }
 
+    if (item.type === "dynamic_tool") {
+      const action = evaluateSupervisorEvent(state, {
+        type: "dynamic_tool",
+        toolName: item.toolName ?? "",
+        input: item.input,
+        occurredAt: occurredAtIso,
+      });
+      if (action !== null) {
+        yield* dispatchAction(state, action, item.runId);
+      }
+      return;
+    }
+
     if (item.type === "assistant_message" || item.type === "reasoning") {
       const action = evaluateSupervisorEvent(state, {
         type: "agent_text",
