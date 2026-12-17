@@ -218,6 +218,25 @@ const postClassifyQuickAskRoute = HttpRouter.add(
   ),
 );
 
+const getActiveRunsRoute = HttpRouter.add(
+  "GET",
+  "/api/thread-companion/active-runs",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql
+        .unsafe<Record<string, unknown>>(
+          `SELECT COUNT(*) AS cnt FROM orchestration_v2_projection_runs
+           WHERE status IN ('preparing', 'queued', 'starting', 'running', 'waiting')`,
+        )
+        .pipe(Effect.orElseSucceed(() => [] as Array<Record<string, unknown>>));
+      const activeRuns = Number(rows[0]?.cnt ?? 0);
+      return jsonOk({ activeRuns });
+    }),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   getAsksRoute,
   postAsksRoute,
@@ -227,4 +246,5 @@ export const layer = Layer.mergeAll(
   postQuickAskPromoteRoute,
   deleteQuickAskRoute,
   postClassifyQuickAskRoute,
+  getActiveRunsRoute,
 );

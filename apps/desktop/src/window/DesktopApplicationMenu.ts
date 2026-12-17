@@ -14,6 +14,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import * as DesktopCustomFrontend from "../app/DesktopCustomFrontend.ts";
+import * as DesktopCustomServer from "../app/DesktopCustomServer.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -199,6 +200,7 @@ const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
 export const make = Effect.gen(function* () {
   const electronMenu = yield* ElectronMenu.ElectronMenu;
   const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
+  const customServer = yield* DesktopCustomServer.DesktopCustomServer;
   const settings = yield* DesktopAppSettings.DesktopAppSettings;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronApp = yield* ElectronApp.ElectronApp;
@@ -225,13 +227,35 @@ export const make = Effect.gen(function* () {
   };
 
   const configure = Effect.gen(function* () {
-    const saved = (yield* settings.get).customFrontend;
+    const persistedSettings = yield* settings.get;
+    const saved = persistedSettings.customFrontend;
+    const savedServer = persistedSettings.customServer;
     const active = frontend.current() !== undefined;
+    const serverActive = customServer.current() !== undefined;
+    const serverPending = customServer.reloadPending();
     const source = saved && ("server" in saved ? saved.server : saved.directory);
     const chooseFrontend = pickCustomFrontend(
       settings.get.pipe(Effect.map((current) => current.customFrontend)),
       frontend.choose,
     );
+    const chooseServer = Effect.gen(function* () {
+      const dialog = yield* ElectronDialog.ElectronDialog;
+      const directory = yield* dialog.pickFolder({
+        owner: Option.none(),
+        defaultPath: Option.fromNullishOr(savedServer?.directory),
+      });
+      if (Option.isNone(directory)) return;
+      const error = yield* customServer.choose(directory.value);
+      if (error !== undefined) {
+        yield* dialog
+          .showMessageBox({
+            type: "warning",
+            message: error,
+            buttons: [m(msg("OK"))],
+          })
+          .pipe(Effect.ignore);
+      }
+    });
 
     const checkForUpdatesClick = () => {
       runMenuEffect("check-for-updates", handleCheckForUpdatesMenuClick);
@@ -397,6 +421,28 @@ export const make = Effect.gen(function* () {
                 },
               ]
             : []),
+          {
+            label: m(msg("Use Custom Backend…")),
+            click: () => runMenuEffect("use-custom-backend", chooseServer),
+          },
+          ...(savedServer
+            ? [
+                { label: savedServer.directory.replaceAll("&", "&&"), enabled: false },
+                ...(!serverActive
+                  ? [{ label: m(msg("Saved backend unavailable")), enabled: false }]
+                  : []),
+                {
+                  label: serverPending
+                    ? m(msg("Reload Custom Backend (Update Ready)"))
+                    : m(msg("Reload Custom Backend")),
+                  click: () => runMenuEffect("reload-custom-backend", customServer.reloadNow),
+                },
+                {
+                  label: m(msg("Restore Built-In Backend")),
+                  click: () => runMenuEffect("restore-backend", customServer.restore),
+                },
+              ]
+            : []),
           { type: "separator" },
           { label: m(msg("Actual Size")), accelerator: "CmdOrCtrl+0", click: zoomClick("reset") },
           { label: m(msg("Zoom In")), accelerator: "CmdOrCtrl+=", click: zoomClick("in") },
@@ -485,6 +531,7 @@ export const make = Effect.gen(function* () {
   });
 
   yield* frontend.onChange(() => runFork(configure));
+  yield* customServer.onChange(() => runFork(configure));
   let rebuildsOnLocaleChange = false;
   return DesktopApplicationMenu.of({
     configure: applySavedLanguage.pipe(

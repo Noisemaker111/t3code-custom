@@ -12,6 +12,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopAppSettings from "./DesktopAppSettings.ts";
 
 const DesktopSettingsPatch = Schema.Struct({
+  customServer: Schema.optionalKey(Schema.NullOr(Schema.Struct({ directory: Schema.String }))),
   linuxPasswordStore: Schema.optionalKey(
     Schema.Literals(["auto", "gnome-libsecret", "kwallet", "kwallet5", "kwallet6"]),
   ),
@@ -128,6 +129,20 @@ describe("DesktopSettings", () => {
         assert.deepEqual((yield* settings.load).customFrontend, folder);
         yield* settings.setCustomFrontend(null);
         assert.isNull((yield* settings.load).customFrontend);
+      }),
+    ),
+  );
+
+  it.effect("persists the custom server directory beside the custom frontend", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        const folder = { directory: "/path/to/server dist" };
+        assert.isTrue((yield* settings.setCustomServer(folder)).changed);
+        assert.deepEqual((yield* settings.load).customServer, folder);
+        assert.isFalse((yield* settings.setCustomServer(folder)).changed);
+        assert.isTrue((yield* settings.setCustomServer(null)).changed);
+        assert.isNull((yield* settings.load).customServer);
       }),
     ),
   );
@@ -251,6 +266,7 @@ describe("DesktopSettings", () => {
 
         assert.deepEqual(yield* settings.load, {
           customFrontend: null,
+          customServer: null,
           linuxPasswordStore: "auto",
           localEnvironmentEnabled: true,
           mainWindowBounds: null,
@@ -281,6 +297,7 @@ describe("DesktopSettings", () => {
 
         assert.deepEqual(yield* settings.load, {
           customFrontend: null,
+          customServer: null,
           linuxPasswordStore: "auto",
           localEnvironmentEnabled: true,
           mainWindowBounds: null,

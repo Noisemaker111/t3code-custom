@@ -279,6 +279,57 @@ describe("DesktopBackendConfiguration", () => {
     ),
   );
 
+  it.effect("resolvePrimary uses an existing custom server bin.mjs without the compile cache", () =>
+    withHarness(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-custom-server-",
+        });
+        yield* fileSystem.writeFileString(path.join(directory, "bin.mjs"), "export {}");
+        yield* settings.setCustomServer({ directory });
+
+        const config = yield* configuration.resolvePrimary;
+
+        assert.equal(config.entryPath, path.join(directory, "bin.mjs"));
+        assert.equal(config.args[0], path.join(directory, "bin.mjs"));
+        assert.notInclude(config.args, "--require");
+        assert.notInclude(config.args, environment.compileCachePath);
+        assert.notEqual(config.entryPath, environment.backendEntryPath);
+      }),
+    ),
+  );
+
+  it.effect(
+    "resolvePrimary falls back to the packaged entry when the custom server is missing",
+    () =>
+      withHarness(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const environment = yield* DesktopEnvironment.DesktopEnvironment;
+          const settings = yield* DesktopAppSettings.DesktopAppSettings;
+          const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+          const directory = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "t3-custom-server-missing-",
+          });
+          yield* settings.setCustomServer({ directory });
+
+          const config = yield* configuration.resolvePrimary;
+
+          assert.equal(config.entryPath, environment.backendEntryPath);
+          assert.deepEqual(config.args.slice(0, 3), [
+            "--require",
+            environment.compileCachePath,
+            environment.backendEntryPath,
+          ]);
+        }),
+      ),
+  );
+
   it.effect("resolveWsl pins a default-tracking run to the concrete default distro", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

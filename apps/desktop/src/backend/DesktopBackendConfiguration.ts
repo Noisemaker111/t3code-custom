@@ -535,11 +535,26 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
   ): Effect.fn.Return<
     DesktopBackendManager.DesktopBackendStartConfig,
     never,
-    DesktopEnvironment.DesktopEnvironment | DesktopServerExposure.DesktopServerExposure
+    | DesktopEnvironment.DesktopEnvironment
+    | DesktopServerExposure.DesktopServerExposure
+    | DesktopAppSettings.DesktopAppSettings
+    | FileSystem.FileSystem
   > {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
     const backendExposure = yield* serverExposure.backendConfig;
+
+    const customServerDirectory = (yield* appSettings.get).customServer?.directory;
+    const customEntryPath =
+      customServerDirectory === undefined
+        ? undefined
+        : environment.path.join(customServerDirectory, "bin.mjs");
+    const useCustomServer =
+      customEntryPath !== undefined &&
+      (yield* fileSystem.exists(customEntryPath).pipe(Effect.orElseSucceed(() => false)));
+    const entryPath = useCustomServer ? customEntryPath : environment.backendEntryPath;
 
     const bootstrap = {
       mode: "desktop" as const,
@@ -568,12 +583,15 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       executablePath: process.execPath,
       // Packaged builds have a separate cache; --require prevents cache settings leaking to provider subprocesses.
       args: [
-        ...(environment.isPackaged ? ["--require", environment.compileCachePath] : []),
-        environment.backendEntryPath,
+        // An external bundle must not run under the packaged compile cache.
+        ...(environment.isPackaged && !useCustomServer
+          ? ["--require", environment.compileCachePath]
+          : []),
+        entryPath,
         "--bootstrap-fd",
         "3",
       ],
-      entryPath: environment.backendEntryPath,
+      entryPath,
       cwd: environment.backendCwd,
       env: {
         ...backendChildEnvPatch(),
@@ -891,6 +909,8 @@ export const make = Effect.gen(function* () {
     }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
       Effect.provideService(DesktopServerExposure.DesktopServerExposure, serverExposure),
+      Effect.provideService(DesktopAppSettings.DesktopAppSettings, settings),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
     );
   });
 

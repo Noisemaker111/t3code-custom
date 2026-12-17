@@ -19,6 +19,7 @@ import * as DesktopAppActivation from "./DesktopAppActivation.ts";
 import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopClerk from "./DesktopClerk.ts";
 import * as DesktopCustomFrontend from "./DesktopCustomFrontend.ts";
+import * as DesktopCustomServer from "./DesktopCustomServer.ts";
 import * as DesktopCliShim from "./DesktopCliShim.ts";
 import * as DesktopCliCommand from "./DesktopCliCommand.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
@@ -456,11 +457,16 @@ const startup = Effect.gen(function* () {
     (yield* DesktopCustomFrontend.DesktopCustomFrontend).start,
     { startImmediately: true },
   );
+  const customServerStarted = yield* Effect.forkScoped(
+    (yield* DesktopCustomServer.DesktopCustomServer).start,
+    { startImmediately: true },
+  );
   const backendStarted = yield* startLocalBackend.pipe(
     Effect.catchCause((cause) => fatalStartupCause("bootstrap", cause)),
   );
   yield* previewPasskeys.configure;
   yield* Fiber.join(frontendStarted);
+  yield* Fiber.join(customServerStarted);
   yield* applicationMenu.configure.pipe(
     Effect.ensuring(Deferred.succeed(languageReady, undefined)),
   );

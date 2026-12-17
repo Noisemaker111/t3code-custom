@@ -33,8 +33,12 @@ const CustomFrontend = Schema.Union([
 ]);
 export type CustomFrontend = typeof CustomFrontend.Type;
 
+const CustomServer = Schema.Struct({ directory: Schema.NonEmptyString });
+export type CustomServer = typeof CustomServer.Type;
+
 export interface DesktopSettings {
   readonly customFrontend: CustomFrontend | null;
+  readonly customServer: CustomServer | null;
   readonly localEnvironmentEnabled: boolean;
   readonly linuxPasswordStore: LinuxPasswordStorePreference;
   readonly mainWindowBounds: DesktopWindowBounds | null;
@@ -77,6 +81,7 @@ export const DEFAULT_MAIN_WINDOW_SIZE = {
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   customFrontend: null,
+  customServer: null,
   localEnvironmentEnabled: true,
   linuxPasswordStore: DEFAULT_LINUX_PASSWORD_STORE,
   mainWindowBounds: null,
@@ -105,6 +110,7 @@ const optionalReadableKey = <S extends Schema.Top>(schema: S) =>
 
 const DesktopSettingsDocument = Schema.Struct({
   customFrontend: optionalReadableKey(CustomFrontend),
+  customServer: optionalReadableKey(CustomServer),
   localEnvironmentEnabled: optionalReadableKey(Schema.Boolean),
   linuxPasswordStore: optionalReadableKey(Schema.Unknown),
   mainWindowBounds: optionalReadableKey(Schema.NullOr(DesktopWindowBoundsDocument)),
@@ -164,6 +170,9 @@ export class DesktopAppSettings extends Context.Service<
     readonly get: Effect.Effect<DesktopSettings>;
     readonly setCustomFrontend: (
       frontend: CustomFrontend | null,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setCustomServer: (
+      server: CustomServer | null,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setLocalEnvironmentEnabled: (
       enabled: boolean,
@@ -238,6 +247,7 @@ function normalizeDesktopSettingsDocument(
 
   return {
     customFrontend: parsed.customFrontend ?? null,
+    customServer: parsed.customServer ?? null,
     localEnvironmentEnabled: parsed.localEnvironmentEnabled !== false,
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
     mainWindowBounds,
@@ -263,6 +273,7 @@ function toDesktopSettingsDocument(
   const document: Mutable<DesktopSettingsDocument> = {};
 
   if (settings.customFrontend) document.customFrontend = settings.customFrontend;
+  if (settings.customServer) document.customServer = settings.customServer;
   if (settings.localEnvironmentEnabled !== defaults.localEnvironmentEnabled) {
     document.localEnvironmentEnabled = settings.localEnvironmentEnabled;
   }
@@ -390,6 +401,12 @@ function setWslOnly(settings: DesktopSettings, enabled: boolean): DesktopSetting
         ...settings,
         wslOnly: enabled,
       };
+}
+
+function setCustomServer(settings: DesktopSettings, server: CustomServer | null): DesktopSettings {
+  return settings.customServer?.directory === server?.directory
+    ? settings
+    : { ...settings, customServer: server };
 }
 
 function setLocalEnvironmentEnabled(settings: DesktopSettings, enabled: boolean): DesktopSettings {
@@ -611,6 +628,9 @@ export const make = Effect.gen(function* () {
     setCustomFrontend: Effect.fn("desktop.settings.setCustomFrontend")((customFrontend) =>
       persist((settings) => ({ ...settings, customFrontend })),
     ),
+    setCustomServer: Effect.fn("desktop.settings.setCustomServer")((customServer) =>
+      persist((settings) => setCustomServer(settings, customServer)),
+    ),
     setLocalEnvironmentEnabled: Effect.fn("desktop.settings.setLocalEnvironmentEnabled")(
       function* (enabled) {
         yield* Effect.annotateCurrentSpan({ enabled });
@@ -678,6 +698,9 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
         }),
         setCustomFrontend: Effect.fn("DesktopAppSettings.setCustomFrontend")((customFrontend) =>
           update((settings) => ({ ...settings, customFrontend })),
+        ),
+        setCustomServer: Effect.fn("DesktopAppSettings.setCustomServer")((customServer) =>
+          update((settings) => setCustomServer(settings, customServer)),
         ),
         setLocalEnvironmentEnabled: Effect.fn("DesktopAppSettings.setLocalEnvironmentEnabled")(
           function (enabled) {

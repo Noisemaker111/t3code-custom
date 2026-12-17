@@ -18,6 +18,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import * as DesktopCustomFrontend from "../app/DesktopCustomFrontend.ts";
+import * as DesktopCustomServer from "../app/DesktopCustomServer.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -67,7 +68,21 @@ const layerElectronApp = Layer.succeed(ElectronApp.ElectronApp, {
 interface MenuServices {
   readonly checkResult?: DesktopUpdateCheckResult;
   readonly shownMessageBox?: Deferred.Deferred<Electron.MessageBoxOptions>;
+  readonly customServer?: DesktopAppSettings.CustomServer;
+  readonly customServerActive?: boolean;
+  readonly customServerPending?: boolean;
 }
+
+const layerDesktopCustomServer = (services: MenuServices) =>
+  Layer.succeed(DesktopCustomServer.DesktopCustomServer, {
+    current: () => (services.customServerActive ? { directory: "/custom/server" } : undefined),
+    reloadPending: () => services.customServerPending ?? false,
+    start: Effect.void,
+    choose: () => Effect.undefined,
+    reloadNow: Effect.void,
+    restore: Effect.void,
+    onChange: () => Effect.void,
+  } satisfies DesktopCustomServer.DesktopCustomServer["Service"]);
 
 const layerElectronDialog = ({ shownMessageBox }: MenuServices) =>
   Layer.succeed(ElectronDialog.ElectronDialog, {
@@ -155,8 +170,14 @@ const configureMenu = (
           ),
         ),
         Layer.provideMerge(DesktopCustomFrontend.layer),
+        Layer.provideMerge(layerDesktopCustomServer(services)),
         Layer.provideMerge(layerDesktopWindow(selectedAction)),
-        Layer.provideMerge(DesktopAppSettings.layerTest()),
+        Layer.provideMerge(
+          DesktopAppSettings.layerTest({
+            ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+            customServer: services.customServer ?? null,
+          }),
+        ),
         Layer.provideMerge(ElectronShell.layer),
         Layer.provideMerge(NodeServices.layer),
         Layer.provideMerge(
@@ -393,6 +414,36 @@ describe("DesktopApplicationMenu", () => {
       }
     }),
   );
+  it.effect("shows custom backend items and the pending reload label", () =>
+    Effect.gen(function* () {
+      const applicationMenuTemplate =
+        yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
+      yield* configureMenu(
+        yield* Deferred.make<string>(),
+        applicationMenuTemplate,
+        { platform: "linux" },
+        {
+          customServer: { directory: "/custom/server" },
+          customServerActive: true,
+          customServerPending: true,
+        },
+      );
+      const template = yield* Deferred.await(applicationMenuTemplate);
+      const labels: string[] = [];
+      const collect = (items: readonly Electron.MenuItemConstructorOptions[]) => {
+        for (const item of items) {
+          if (item.label) labels.push(item.label);
+          if (Array.isArray(item.submenu)) collect(item.submenu);
+        }
+      };
+      collect(template);
+      assert.include(labels, "Use Custom Backend…");
+      assert.include(labels, "/custom/server");
+      assert.include(labels, "Reload Custom Backend (Update Ready)");
+      assert.include(labels, "Restore Built-In Backend");
+    }),
+  );
+
   it.effect("tells the user which update the menu check found", () =>
     Effect.gen(function* () {
       const dialog = yield* checkForUpdatesFromMacMenu({
