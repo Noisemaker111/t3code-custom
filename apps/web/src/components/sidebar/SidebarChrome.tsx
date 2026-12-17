@@ -1,8 +1,20 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChartNoAxesColumnIcon,
+  ChevronDownIcon,
+  CpuIcon,
+  FolderOpenIcon,
+  HammerIcon,
+  HomeIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
-import { memo } from "react";
-import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { memo, useState } from "react";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
@@ -26,6 +38,16 @@ import {
 } from "../SidebarStageBackdrop";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
+import { hubPost } from "../workspace-hub/hubApi";
 import {
   SidebarFooter,
   SidebarMenu,
@@ -173,17 +195,97 @@ function HistoryNavigationButton({
 
 function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
   const gt = useGT();
+  const navigate = useNavigate();
+  const [rebuilding, setRebuilding] = useState(false);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const desktopBridge = typeof window !== "undefined" ? window.desktopBridge : undefined;
+  const isCustom = desktopBridge?.isCustomFrontend?.() === true;
+
+  const handleRebuild = async () => {
+    if (rebuilding) return;
+    setRebuilding(true);
+    setStatusNote("Building safely in staging…");
+    try {
+      const res = await hubPost<{ ok?: boolean; error?: string }>("/api/t3/rebuild-frontend", {});
+      if (res?.ok) {
+        setStatusNote("Swapped — reloading…");
+        window.setTimeout(() => window.location.reload(), 350);
+      } else {
+        setStatusNote(res?.error ? `Failed: ${res.error.slice(0, 60)}` : "Build failed");
+      }
+    } catch (err) {
+      setStatusNote(err instanceof Error ? err.message.slice(0, 60) : "Hub unreachable");
+    } finally {
+      setRebuilding(false);
+    }
+  };
+
   return (
-    <Link
-      aria-label={gt`T3 Code home`}
-      className={cn(
-        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
-        onBackdrop ? "text-white" : "text-foreground",
-      )}
-      to="/"
-    >
-      <SidebarBrandMark onBackdrop={onBackdrop} />
-    </Link>
+    <Menu>
+      <MenuTrigger
+        aria-label={gt`T3 Code menu`}
+        className={cn(
+          "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 cursor-pointer items-center gap-1 overflow-hidden rounded-md px-1.5 outline-hidden ring-ring transition-colors [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset md:inline-flex",
+          onBackdrop
+            ? "text-white hover:bg-white/10"
+            : "text-foreground hover:bg-accent/60",
+        )}
+      >
+        <SidebarBrandMark onBackdrop={onBackdrop} />
+        <ChevronDownIcon
+          className={cn(
+            "size-3 shrink-0 opacity-65",
+            onBackdrop ? "text-white/80" : "text-muted-foreground",
+          )}
+        />
+      </MenuTrigger>
+      <MenuPopup align="start" side="bottom" sideOffset={6} className="min-w-56">
+        <MenuGroup>
+          <MenuItem onClick={() => void navigate({ to: "/" })}>
+            <HomeIcon className="size-3.5" />
+            <span>Dashboard</span>
+          </MenuItem>
+          <MenuItem onClick={() => void navigate({ to: "/compute" })}>
+            <CpuIcon className="size-3.5" />
+            <span>Compute</span>
+          </MenuItem>
+        </MenuGroup>
+        <MenuSeparator />
+        <MenuGroup>
+          <MenuGroupLabel>
+            {isCustom ? "Frontend · Custom" : "Frontend · Bundled"}
+          </MenuGroupLabel>
+          <MenuItem disabled={rebuilding} onClick={() => void handleRebuild()}>
+            <HammerIcon className="size-3.5" />
+            <span>{rebuilding ? "Rebuilding frontend…" : "Update & rebuild frontend"}</span>
+          </MenuItem>
+          <MenuItem onClick={() => window.location.reload()}>
+            <RefreshCwIcon className="size-3.5" />
+            <span>Reload window</span>
+          </MenuItem>
+          {desktopBridge?.chooseCustomFrontend ? (
+            <MenuItem onClick={() => void desktopBridge.chooseCustomFrontend?.()}>
+              <FolderOpenIcon className="size-3.5" />
+              <span>Choose custom frontend…</span>
+            </MenuItem>
+          ) : null}
+          {isCustom && desktopBridge?.restoreBundledFrontend ? (
+            <MenuItem onClick={() => void desktopBridge.restoreBundledFrontend?.()}>
+              <RotateCcwIcon className="size-3.5" />
+              <span>Restore bundled frontend</span>
+            </MenuItem>
+          ) : null}
+        </MenuGroup>
+        {statusNote ? (
+          <>
+            <MenuSeparator />
+            <div className="px-2 py-1 font-mono text-[11px] text-muted-foreground">
+              {statusNote}
+            </div>
+          </>
+        ) : null}
+      </MenuPopup>
+    </Menu>
   );
 }
 
