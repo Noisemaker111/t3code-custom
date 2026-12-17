@@ -1371,21 +1371,45 @@ function offloadOversizedToolText(text: string): string | undefined {
   }
 }
 
+const isStructuredJsonText = (text: string): boolean => {
+  const trimmed = text.trim();
+  if (
+    !(trimmed.startsWith("{") && trimmed.endsWith("}")) &&
+    !(trimmed.startsWith("[") && trimmed.endsWith("]"))
+  ) {
+    return false;
+  }
+  try {
+    JSON.parse(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Lever 2b: oversized MCP text keeps head+tail on the wire, full text offloaded to a temp file.
- * Screenshot tools are already bounded; html_render never reaches this wrapper.
+ * Skips linked-peer callers and valid JSON payloads so schema-decoded RPCs are never corrupted.
  * Fail-open: any error returns the original result; `TOOL_OUTPUT_MASK_OFF=1` bypasses.
  */
-const maskOversizedMcpToolResult = <A>(toolName: string, result: A): Effect.Effect<A> =>
+const maskOversizedMcpToolResult = <A>(
+  toolName: string,
+  result: A,
+  linkedPeer: boolean,
+): Effect.Effect<A> =>
   Effect.suspend(() => {
     if (process.env.TOOL_OUTPUT_MASK_OFF === "1") return Effect.succeed(result);
+    if (linkedPeer) return Effect.succeed(result);
     if (!isCallToolResult(result)) return Effect.succeed(result);
+    if (result.structuredContent !== undefined) return Effect.succeed(result);
     if (SCREENSHOT_TOOLS.has(resolveT3McpToolId(toolName) ?? toolName)) {
       return Effect.succeed(result);
     }
     try {
       const oversized = result.content.flatMap((block) =>
-        block.type === "text" && Buffer.byteLength(block.text, "utf8") > TOOL_OUTPUT_MASK_MAX_BYTES
+        block.type === "text" &&
+        Buffer.byteLength(block.text, "utf8") > TOOL_OUTPUT_MASK_MAX_BYTES &&
+        !isStructuredJsonText(block.text)
           ? [block.text]
           : [],
       );
@@ -1427,10 +1451,12 @@ const withToolOutputMasking = Effect.fn("McpHttpServer.withToolOutputMasking")(f
       }
       return server.addTool({
         ...options,
-        handle: (payload) =>
-          options
-            .handle(payload)
-            .pipe(Effect.flatMap((result) => maskOversizedMcpToolResult(toolName, result))),
+        handle: Effect.fnUntraced(function* (payload) {
+          const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+          const linkedPeer = Option.isSome(scope) && scope.value.client?.linked === true;
+          const result = yield* options.handle(payload);
+          return yield* maskOversizedMcpToolResult(toolName, result, linkedPeer);
+        }),
       });
     }),
   });

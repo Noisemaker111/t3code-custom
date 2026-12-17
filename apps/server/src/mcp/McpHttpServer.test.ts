@@ -568,6 +568,54 @@ it.effect("TOOL_OUTPUT_MASK_OFF=1 bypasses MCP text masking cleanly", () =>
   ),
 );
 
+it.effect("leaves oversized valid JSON tool payloads unmasked so schema decoders stay intact", () =>
+  Effect.gen(function* () {
+    const jsonPayload = JSON.stringify({
+      thread: { threadId: "t-1", title: "Track B" },
+      items: [{ text: "X".repeat(22_000) }],
+    });
+    const result = yield* callTool("big_output_probe", { size: 26_000 });
+    expect(textOf(result)).toBe(jsonPayload);
+    expect(() => JSON.parse(textOf(result))).not.toThrow();
+  }).pipe(
+    Effect.provide(
+      layerMaskingProbe(
+        JSON.stringify({
+          thread: { threadId: "t-1", title: "Track B" },
+          items: [{ text: "X".repeat(22_000) }],
+        }),
+      ),
+    ),
+  ),
+);
+
+it.effect("leaves oversized linked-peer MCP outputs unmasked", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const full = "A".repeat(8_000) + "B".repeat(10_000) + "C".repeat(8_000);
+    const linkedScope = {
+      ...invocation,
+      thread: undefined,
+      requestNamespace: "client:peer-1",
+      client: {
+        sessionId: "peer-1",
+        label: "dev-box",
+        access: "full-access" as const,
+        linked: true,
+      },
+    };
+    const result = yield* server
+      .callTool({ name: "big_output_probe", arguments: { size: 26_000 } })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, linkedScope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(textOf(result)).toBe(full);
+  }).pipe(
+    Effect.provide(layerMaskingProbe("A".repeat(8_000) + "B".repeat(10_000) + "C".repeat(8_000))),
+  ),
+);
+
 it.effect("refuses preview tools to a client outside a thread before they run", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;

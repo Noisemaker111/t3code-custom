@@ -74,6 +74,9 @@ const decodeFailure = Schema.decodeUnknownOption(
   ),
 );
 
+export const PEER_ANSWER_MISMATCH_MESSAGE =
+  "The linked environment's answer did not match this version. Update both environments.";
+
 const NOTHING_SENT =
   "The call did not run there. Retry once in a moment; if it fails again, tell the user instead of retrying.";
 const OUTCOME_UNKNOWN =
@@ -370,8 +373,7 @@ const make = Effect.gen(function* () {
             // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the peer's malformed answer is not relayed to the agent
             new OrchestratorMcpFailure({
               code: "orchestration_error",
-              message:
-                "The linked environment's answer did not match this version. Update both environments.",
+              message: PEER_ANSWER_MISMATCH_MESSAGE,
             }),
         ),
       );

@@ -53,6 +53,7 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import { PEER_ANSWER_MISMATCH_MESSAGE } from "./PeerMcpClient.ts";
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
 const FOLLOW_WAIT_MS = 10 * 60 * 1_000;
@@ -799,8 +800,10 @@ const make = Effect.gen(function* () {
   const follow = (parentThreadId: ThreadId, taskId: NodeId): Effect.Effect<void> =>
     Effect.suspend(() => {
       let defects = 0;
+      let lastMismatch: string | undefined;
       const noDefect = Effect.sync(() => {
         defects = 0;
+        lastMismatch = undefined;
       });
       return followOnce(parentThreadId, taskId).pipe(
         Effect.tap(noDefect),
@@ -816,7 +819,19 @@ const make = Effect.gen(function* () {
             yield* complete(parentThreadId, taskId, "failed", reason, "stopped", stopCount);
           }),
         }),
-        Effect.tapError(() => noDefect),
+        Effect.tapError((error) =>
+          error !== null &&
+          typeof error === "object" &&
+          "_tag" in error &&
+          error._tag === "OrchestratorMcpFailure" &&
+          "message" in error &&
+          error.message === PEER_ANSWER_MISMATCH_MESSAGE
+            ? Effect.sync(() => {
+                defects += 1;
+                lastMismatch = PEER_ANSWER_MISMATCH_MESSAGE;
+              })
+            : noDefect,
+        ),
         Effect.tapDefect(() =>
           Effect.sync(() => {
             defects += 1;
@@ -831,7 +846,9 @@ const make = Effect.gen(function* () {
               const remote = task?.remoteChild;
               // A task with its result keeps it; completing it again would owe another stop there.
               if (remote === undefined || task?.result !== null) return;
-              const result = `Following the thread ${remote.threadId} in ${remote.label} failed repeatedly, so it may still run there (task_cancel stops it).`;
+              const result =
+                lastMismatch ??
+                `Following the thread ${remote.threadId} in ${remote.label} failed repeatedly, so it may still run there (task_cancel stops it).`;
               yield* complete(parentThreadId, taskId, "failed", result, undefined);
             },
             failOnDefect,
