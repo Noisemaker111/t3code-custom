@@ -8,14 +8,21 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  withMessageSenderNote,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
+import {
+  formatOpenAsksForHandoff,
+  listOpenThreadAsks,
+} from "../threadCompanion/ThreadAsksStore.ts";
 
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
@@ -237,8 +244,16 @@ export const readForkHistoryItems = Effect.fn(
 
 function summarizeDeltaItem(item: OrchestrationV2TurnItem): string | null {
   switch (item.type) {
-    case "user_message":
-      return `- User: ${compactText(item.text)}`;
+    case "user_message": {
+      const attributed = withMessageSenderNote(item, item.text);
+      const label =
+        item.createdBy === "agent"
+          ? "Agent"
+          : item.scheduledTaskId !== undefined
+            ? "Scheduled task"
+            : "User";
+      return `- ${label}: ${compactText(attributed)}`;
+    }
     case "assistant_message":
       return `- Assistant: ${compactText(item.text)}`;
     case "command_execution":
@@ -318,8 +333,16 @@ export const isSideChatContextHandoff = (handoff: OrchestrationV2ContextHandoff)
 function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>): string {
   const sections = items.flatMap((item) => {
     switch (item.type) {
-      case "user_message":
-        return [{ label: "User", body: item.text }];
+      case "user_message": {
+        const attributed = withMessageSenderNote(item, item.text);
+        const label =
+          item.createdBy === "agent"
+            ? "Agent"
+            : item.scheduledTaskId !== undefined
+              ? "Scheduled task"
+              : "User";
+        return [{ label, body: attributed }];
+      }
       case "assistant_message":
         return [{ label: "Assistant", body: item.text }];
       default:
@@ -403,6 +426,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
   function* () {
     const observe = yield* HistoryReads.HistoryReads;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
     const historyBudget = handoffByteCap(
       yield* handoffTokenCapConfig.pipe(Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP)),
     );
@@ -579,10 +603,17 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           ),
         );
       const runStatuses = new Map(input.runs?.map((run) => [run.id, run.status]));
-      const coverage = handoffCoverage({
+      const baseCoverage = handoffCoverage({
         ...input,
         threadId: input.sourceThreadId ?? input.threadId,
       });
+      const openAsksBlock = Option.isSome(sqlOption)
+        ? yield* listOpenThreadAsks(sqlOption.value, input.sourceThreadId ?? input.threadId).pipe(
+            Effect.map(formatOpenAsksForHandoff),
+            Effect.orElseSucceed(() => ""),
+          )
+        : "";
+      const coverage = openAsksBlock ? `${baseCoverage}\n\n${openAsksBlock}` : baseCoverage;
       const selected = selectHistory({
         messages: input.items.flatMap((item) => {
           if ("skipped" in item) return [];

@@ -1,0 +1,237 @@
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import {
+  extractHumanAskText,
+  formatOpenAsksForHandoff,
+  isGenuineHumanAskMessage,
+  listOpenThreadAsks,
+  recordHumanAsks,
+  splitHumanAsks,
+  updateThreadAskStatus,
+} from "./ThreadAsksStore.ts";
+import {
+  askQuickAnswer,
+  buildLiveThreadSnapshot,
+  classifyQuickAsk,
+  dismissQuickAnswer,
+  listQuickAnswers,
+  markQuickAnswerPromoted,
+} from "./QuickAnswerService.ts";
+
+const runWithMemoryDb = <A, E>(fn: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* fn(sql);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+describe("ThreadAsksStore", () => {
+  it("strips T3 wrappers and preserves user comments from assistant_citations", () => {
+    const raw = [
+      "<t3_code_instructions>ignore me</t3_code_instructions>",
+      "<user_request>",
+      "[assistant-quote-1] Fix the quick answer card and keep open asks visible.",
+      "<assistant_citations>",
+      JSON.stringify([
+        {
+          id: "assistant-quote-1",
+          citation: {
+            text: "assistant prose that must not become a user ask",
+            comment: "also drop ember router from the picker",
+          },
+        },
+      ]),
+      "</assistant_citations>",
+      "</user_request>",
+    ].join("\n");
+
+    const extracted = extractHumanAskText(raw);
+    expect(extracted).toContain("Fix the quick answer card and keep open asks visible.");
+    expect(extracted).toContain("also drop ember router from the picker");
+    expect(extracted).not.toContain("assistant prose that must not become a user ask");
+    expect(extracted).not.toContain("ignore me");
+  });
+
+  it("rejects peer agent messages, delegate completions, and pure acknowledgements", () => {
+    expect(
+      isGenuineHumanAskMessage(
+        '[T3 Code: the agent in T3 thread "t1" sent this message, not the user.]\n\nPlease enforce a mandatory YES/NO banner.',
+        "user",
+      ),
+    ).toBe(false);
+    expect(
+      isGenuineHumanAskMessage(
+        "Delegated task node:123 [completed]: Please update all docs.",
+        "user",
+      ),
+    ).toBe(false);
+    expect(isGenuineHumanAskMessage("Fix the login bug right away.", "agent")).toBe(false);
+    expect(isGenuineHumanAskMessage("looks good", "user")).toBe(false);
+    expect(isGenuineHumanAskMessage("Fix the login bug right away.", "user")).toBe(true);
+  });
+
+  it("splits multi-item lists and preserves multi-sentence prose whole", () => {
+    const listAsks = splitHumanAsks(
+      "1. Fix the speaker bug in handoffs\n2. Add the quick answer card\n3. Keep the open asks list visible",
+    );
+    expect(listAsks.length).toBe(3);
+    expect(listAsks[2]?.quote).toBe("Keep the open asks list visible");
+
+    const prose =
+      "Let's fix the quick answer card and also make sure we never drop the third feature when the chat gets long.";
+    const proseAsks = splitHumanAsks(prose);
+    expect(proseAsks.length).toBe(1);
+    expect(proseAsks[0]?.quote).toBe(prose);
+  });
+
+  it.effect("records, deduplicates, formats for handoff, and resolves asks cleanly in SQLite", () =>
+    runWithMemoryDb((sql) =>
+      Effect.gen(function* () {
+        const added = yield* recordHumanAsks(sql, {
+          threadId: "thread-asks-1",
+          text: "- Fix handoff speaker labels\n- Add quick answer side lane\n- Remove ember router from model picker",
+          createdBy: "user",
+        });
+        expect(added.length).toBe(3);
+
+        // Agent-authored messages are rejected even with imperative wording
+        const ignored = yield* recordHumanAsks(sql, {
+          threadId: "thread-asks-1",
+          text: "Always print a Ship Readiness banner at the top.",
+          createdBy: "agent",
+        });
+        expect(ignored.length).toBe(0);
+
+        // Duplicate human ask is not inserted twice
+        const dup = yield* recordHumanAsks(sql, {
+          threadId: "thread-asks-1",
+          text: "Fix handoff speaker labels",
+          createdBy: "user",
+        });
+        expect(dup.length).toBe(0);
+
+        const openBefore = yield* listOpenThreadAsks(sql, "thread-asks-1");
+        expect(openBefore.length).toBe(3);
+
+        const handoffText = formatOpenAsksForHandoff(openBefore);
+        expect(handoffText).toContain("Fix handoff speaker labels");
+        expect(handoffText).toContain("Remove ember router from model picker");
+
+        const openAfter = yield* updateThreadAskStatus(sql, {
+          threadId: "thread-asks-1",
+          askId: openBefore[0]!.askId,
+          status: "resolved",
+          resolvedNote: "done",
+        });
+        expect(openAfter.length).toBe(2);
+        expect(openAfter.some((a) => a.askId === openBefore[0]!.askId)).toBe(false);
+      }),
+    ),
+  );
+});
+
+describe("QuickAnswerService", () => {
+  it("routes unambiguous status checks to side lane and never swallows action instructions", () => {
+    expect(classifyQuickAsk("still working?").isQuickAsk).toBe(true);
+    expect(classifyQuickAsk("did the workers finish?").isQuickAsk).toBe(true);
+    expect(classifyQuickAsk("what's left?").isQuickAsk).toBe(true);
+    expect(classifyQuickAsk("what was that error?").isQuickAsk).toBe(true);
+
+    // Must ALWAYS stay in main chat
+    expect(classifyQuickAsk("go ahead and fix that").isQuickAsk).toBe(false);
+    expect(classifyQuickAsk("stop the worker").isQuickAsk).toBe(false);
+    expect(classifyQuickAsk("are we done? if not keep going").isQuickAsk).toBe(false);
+    expect(
+      classifyQuickAsk("what's left? also remove ember router from the picker").isQuickAsk,
+    ).toBe(false);
+  });
+
+  it.effect(
+    "reads live snapshot and stores quick answer completely outside main chat messages",
+    () =>
+      runWithMemoryDb((sql) =>
+        Effect.gen(function* () {
+          const now = "2026-12-16T20:00:00.000Z";
+          yield* sql.unsafe(
+            `INSERT INTO orchestration_v2_projection_threads
+            (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+           VALUES (?, ?, ?, 'antigravity', 'full-access', 'default', ?, ?, ?)`,
+            ["thread-qa-1", "proj-1", "Quick Ask Test Thread", now, now, JSON.stringify({})],
+          );
+          yield* sql.unsafe(
+            `INSERT INTO orchestration_v2_projection_runs
+            (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+           VALUES ('run-1', 'thread-qa-1', 1, 'antigravity', 'running', ?, '{}')`,
+            [now],
+          );
+          yield* sql.unsafe(
+            `INSERT INTO orchestration_v2_projection_subagents
+            (subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status, updated_at, payload_json)
+           VALUES ('sub-1', 'thread-qa-1', 'node-1', 'opencode', 'child-1', 'delegated_task', 'running', ?, ?)`,
+            [now, JSON.stringify({ summary: "Auditing UI layout" })],
+          );
+          yield* sql.unsafe(
+            `INSERT INTO orchestration_v2_projection_messages
+            (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+           VALUES ('msg-1', 'thread-qa-1', 'user', 0, ?, ?, ?)`,
+            [now, now, JSON.stringify({ text: "Build the quick answer card." })],
+          );
+          yield* recordHumanAsks(sql, {
+            threadId: "thread-qa-1",
+            text: "Build the quick answer card.",
+            createdBy: "user",
+          });
+
+          const snap = yield* buildLiveThreadSnapshot(sql, "thread-qa-1");
+          expect(snap.threadTitle).toBe("Quick Ask Test Thread");
+          expect(snap.activeRunStatus).toBe("running");
+          expect(snap.childThreads.length).toBe(1);
+          expect(snap.recentMessages.length).toBe(1);
+          expect(snap.openAsks.length).toBe(1);
+
+          let receivedBody = "";
+          const mockFetch: typeof fetch = (async (_url, init) => {
+            receivedBody = String(init?.body ?? "");
+            return new Response(
+              JSON.stringify({
+                choices: [
+                  {
+                    message: {
+                      content: "Still running — one worker is auditing the UI layout right now.",
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }) as typeof fetch;
+
+          const card = yield* askQuickAnswer(
+            sql,
+            { threadId: "thread-qa-1", question: "still working?" },
+            { fetchImpl: mockFetch, endpoint: "http://127.0.0.1:8319/v1/chat/completions" },
+          );
+
+          expect(card.answer).toContain("Still running");
+          expect(receivedBody).toContain("Auditing UI layout");
+          expect(receivedBody).toContain("Build the quick answer card.");
+
+          // Main chat message table MUST remain untouched (still 1 row)
+          const mainMsgs = yield* sql.unsafe<Record<string, unknown>>(
+            `SELECT COUNT(*) AS cnt FROM orchestration_v2_projection_messages WHERE thread_id = 'thread-qa-1'`,
+          );
+          expect(Number(mainMsgs[0]?.cnt ?? 0)).toBe(1);
+
+          // Promote + dismiss lifecycle
+          const promoted = yield* markQuickAnswerPromoted(sql, "thread-qa-1", card.cardId);
+          expect(promoted[0]?.promotedAt).not.toBeNull();
+
+          const afterDismiss = yield* dismissQuickAnswer(sql, "thread-qa-1", card.cardId);
+          expect(afterDismiss.length).toBe(0);
+          expect((yield* listQuickAnswers(sql, "thread-qa-1")).length).toBe(0);
+        }),
+      ),
+  );
+});

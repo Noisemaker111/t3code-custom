@@ -103,7 +103,8 @@ export const DEFAULT_MODEL_ROUTER_PATH =
  * disabled `muse` instance.
  */
 const ROUTER_PROVIDER_DRIVER_ALIASES: Readonly<Record<string, ReadonlyArray<string>>> = {
-  "ember-router": ["opencode", "ember-router"],
+  muse: ["opencode", "muse"],
+  "ember-router": ["opencode", "muse", "ember-router"],
   "hydrogen-command": ["opencode"],
 };
 
@@ -564,9 +565,7 @@ function autoRouteLogPayloadFromRecord(
     promptPreview: record.promptPreview.slice(0, 240),
     ...(record.threadId === undefined ? {} : { threadId: record.threadId }),
     ...(record.project === undefined ? {} : { project: record.project }),
-    ...(record.taskComplexity === undefined
-      ? {}
-      : { task_complexity: record.taskComplexity }),
+    ...(record.taskComplexity === undefined ? {} : { task_complexity: record.taskComplexity }),
     ...(outcomeFields === undefined
       ? {}
       : {
@@ -596,8 +595,7 @@ export async function logAutoRouteDecision(
     const env = routeLogEnv(opts);
     if (routeLogDisabled(env)) return null;
     const now = input.now ?? Date.now();
-    const decisionId =
-      input.decisionId ?? `rt-${now}-${Math.random().toString(36).slice(2, 10)}`;
+    const decisionId = input.decisionId ?? `rt-${now}-${Math.random().toString(36).slice(2, 10)}`;
     const record: AutoRouteRecord = {
       decisionId,
       startedAt: now,
@@ -647,8 +645,7 @@ export async function recordAutoRouteSettlement(
     trackedAutoRoutes.delete(input.taskId);
     const env = routeLogEnv(opts);
     if (routeLogDisabled(env)) return false;
-    const wallMs =
-      input.wallMs ?? Math.max(0, (input.now ?? Date.now()) - record.startedAt);
+    const wallMs = input.wallMs ?? Math.max(0, (input.now ?? Date.now()) - record.startedAt);
     return await postAutoRouteLog(
       autoRouteLogPayloadFromRecord(record, {
         outcome: input.outcome,

@@ -103,12 +103,10 @@ const EXCALIDRAW_UI_OPTIONS = {
 
 const FALLBACK_MODELS: WhiteboardModelOption[] = [
   { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite (1.1s · Fast)", speed: "fast" },
-  { id: "hydrogen-command", label: "Hydrogen Low (2.1s · Sharp)", speed: "fast" },
   { id: "muse-ember-1.1", label: "Muse Ember 1.1 (Free · 1.9s)", speed: "fast" },
   { id: "gemini-3-flash-preview", label: "Gemini 3 Flash (2.8s)", speed: "fast" },
   { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 (No Think)", speed: "fast" },
   { id: "gpt-5.6-luna", label: "GPT 5.6 Luna (Low)", speed: "fast" },
-  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", speed: "balanced" },
   { id: "gpt-6.3-astra", label: "GPT 6.3 Astra" },
 ];
 
@@ -362,7 +360,9 @@ function createStarterElements(): readonly OrderedExcalidrawElement[] {
   ]);
 }
 
-function unwrapBoard(res: WhiteboardDoc | { board?: WhiteboardDoc } | null | undefined): WhiteboardDoc | null {
+function unwrapBoard(
+  res: WhiteboardDoc | { board?: WhiteboardDoc } | null | undefined,
+): WhiteboardDoc | null {
   if (!res || typeof res !== "object") return null;
   if ("board" in res && res.board && typeof res.board === "object") return res.board;
   return res as WhiteboardDoc;
@@ -372,7 +372,9 @@ function getInitialEnvelope(boardId: string): ExcalidrawEnvelope {
   const local = readLocalBoard(boardId);
   if (local) return local.envelope;
   const cachedDoc = unwrapBoard(
-    hubPeek<WhiteboardDoc | { board?: WhiteboardDoc }>(`/api/whiteboards/${encodeURIComponent(boardId)}`),
+    hubPeek<WhiteboardDoc | { board?: WhiteboardDoc }>(
+      `/api/whiteboards/${encodeURIComponent(boardId)}`,
+    ),
   );
   if (cachedDoc && isExcalidrawEnvelope(cachedDoc.tldrawSnapshot)) {
     return cachedDoc.tldrawSnapshot;
@@ -612,7 +614,8 @@ export function WhiteboardPage() {
       setBoards((prev) => {
         const idx = prev.findIndex((b) => b.id === boardId);
         const nextItem: BoardListItem = { id: boardId, title, updatedAt, nodeCount: shapeCount };
-        const next = idx >= 0 ? prev.map((b, i) => (i === idx ? nextItem : b)) : [nextItem, ...prev];
+        const next =
+          idx >= 0 ? prev.map((b, i) => (i === idx ? nextItem : b)) : [nextItem, ...prev];
         writeCachedBoardList(next);
         return next;
       });
@@ -661,7 +664,8 @@ export function WhiteboardPage() {
       setBoards((prev) => {
         const idx = prev.findIndex((b) => b.id === boardId);
         const nextItem: BoardListItem = { id: boardId, title, updatedAt, nodeCount: shapeCount };
-        const next = idx >= 0 ? prev.map((b, i) => (i === idx ? nextItem : b)) : [nextItem, ...prev];
+        const next =
+          idx >= 0 ? prev.map((b, i) => (i === idx ? nextItem : b)) : [nextItem, ...prev];
         writeCachedBoardList(next);
         return next;
       });
@@ -764,7 +768,9 @@ export function WhiteboardPage() {
       })
       .catch(() => {});
 
-    void hubGet<WhiteboardDoc | { board?: WhiteboardDoc }>(`/api/whiteboards/${encodeURIComponent(boardId)}`)
+    void hubGet<WhiteboardDoc | { board?: WhiteboardDoc }>(
+      `/api/whiteboards/${encodeURIComponent(boardId)}`,
+    )
       .then((raw) => {
         const doc = unwrapBoard(raw);
         if (!doc || cancelled || dirtyRef.current || activeBoardIdRef.current !== boardId) return;
@@ -777,7 +783,10 @@ export function WhiteboardPage() {
           return;
         }
 
-        const restored = restoreElements(doc.tldrawSnapshot.elements, null) as readonly OrderedExcalidrawElement[];
+        const restored = restoreElements(
+          doc.tldrawSnapshot.elements,
+          null,
+        ) as readonly OrderedExcalidrawElement[];
         const api = apiRef.current;
         if (api) {
           const prevCount = getNonDeletedElements(api.getSceneElements()).length;
@@ -908,7 +917,12 @@ export function WhiteboardPage() {
     api.updateScene({ elements: nextElements });
     lastSavedVersionRef.current = getSceneVersion(nextElements);
     dirtyRef.current = true;
-    void persistCurrent(activeBoardIdRef.current, activeTitleRef.current, nextElements, appState.gridSize);
+    void persistCurrent(
+      activeBoardIdRef.current,
+      activeTitleRef.current,
+      nextElements,
+      appState.gridSize,
+    );
   };
 
   const handleModelChange = (nextModel: string) => {
@@ -1101,7 +1115,10 @@ export function WhiteboardPage() {
 
   return (
     <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background text-foreground">
-      <WorkspacePageHeader electron={isElectron} className="z-20 shrink-0 border-b border-border bg-background">
+      <WorkspacePageHeader
+        electron={isElectron}
+        className="z-20 shrink-0 border-b border-border bg-background"
+      >
         <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2 [-webkit-app-region:no-drag]">
             <span className="shrink-0 text-sm font-semibold tracking-tight text-foreground">

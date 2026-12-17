@@ -1,0 +1,495 @@
+// oxlint-disable effecttsgo/node-builtin-import -- uses node:child_process for read-only git status and node:crypto for compact SQLite row IDs
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as Config from "effect/Config";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import {
+  extractHumanAskText,
+  listOpenThreadAsks,
+  type ThreadUnresolvedAsk,
+} from "./ThreadAsksStore.ts";
+
+export interface QuickAnswerCard {
+  readonly cardId: string;
+  readonly threadId: string;
+  readonly question: string;
+  readonly answer: string;
+  readonly model: string;
+  readonly snapshotSummary: string;
+  readonly createdAt: string;
+  readonly promotedAt: string | null;
+}
+
+export interface ThreadLiveSnapshot {
+  readonly capturedAt: string;
+  readonly threadId: string;
+  readonly threadTitle: string;
+  readonly workspaceRoot: string | null;
+  readonly branch: string | null;
+  readonly activeRunStatus: string;
+  readonly childThreads: ReadonlyArray<{
+    readonly title: string;
+    readonly status: string;
+    readonly summary: string;
+  }>;
+  readonly recentErrors: ReadonlyArray<string>;
+  readonly openAsks: ReadonlyArray<ThreadUnresolvedAsk>;
+  readonly recentMessages: ReadonlyArray<{ readonly role: string; readonly excerpt: string }>;
+  readonly gitSummary: string | null;
+}
+
+export const DEFAULT_QUICK_ASK_ENDPOINT = "http://127.0.0.1:8319/v1/chat/completions";
+export const DEFAULT_QUICK_ASK_MODEL = "muse-ember-1.1";
+
+const quickAskUrlConfig = Config.String("T3_QUICK_ASK_URL").pipe(
+  Config.withDefault(DEFAULT_QUICK_ASK_ENDPOINT),
+);
+
+class QuickAnswerBackendError extends Schema.TaggedError<QuickAnswerBackendError>()(
+  "QuickAnswerBackendError",
+  { reason: Schema.String },
+) {}
+
+const QUICK_ASK_POSITIVE_RE =
+  /^\s*(?:(?:hey\s+)?(?:still working|are (?:you|they|the workers?) (?:still )?(?:working|running|done)|did (?:the |all )?(?:workers?|sub-?agents?|builds?|tests?|it) (?:finish|pass|fail|land)|what'?s (?:running|left|still open|going on|the status|the eta)|what (?:was|is) that error|why did (?:that|it) fail|how long (?:left|until)|status\??|eta\??|progress\??|where (?:are we|do things stand))[\s?!.,]*)$/i;
+
+const ACTION_OR_MUTATION_RE =
+  /\b(?:fix|build|change|edit|delete|remove|drop|commit|push|merge|deploy|ship|restart|stop|cancel|kill|approve|go ahead|do it|implement|refactor|write|create|also|and then|keep going|instead)\b/i;
+
+/**
+ * Conservative pure classifier for automatic side-lane routing.
+ * Only auto-routes unambiguous status checks; never swallows approvals, stops, or instructions.
+ */
+export function classifyQuickAsk(rawPrompt: string): {
+  readonly isQuickAsk: boolean;
+  readonly reason: string;
+} {
+  const clean = extractHumanAskText(rawPrompt).trim();
+  if (!clean || clean.length > 180) return { isQuickAsk: false, reason: "length" };
+  if (ACTION_OR_MUTATION_RE.test(clean)) return { isQuickAsk: false, reason: "action-intent" };
+  if (QUICK_ASK_POSITIVE_RE.test(clean)) return { isQuickAsk: true, reason: "status-or-lookup" };
+  return { isQuickAsk: false, reason: "default-main" };
+}
+
+const CREATE_QUICK_ANSWERS_SQL = `
+CREATE TABLE IF NOT EXISTS thread_quick_answers (
+  card_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  question TEXT NOT NULL,
+  answer TEXT NOT NULL,
+  model TEXT NOT NULL,
+  snapshot_summary TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  promoted_at TEXT
+)`;
+
+const CREATE_QUICK_ANSWERS_IDX_SQL = `
+CREATE INDEX IF NOT EXISTS idx_thread_quick_answers_thread
+ON thread_quick_answers (thread_id, created_at)
+`;
+
+export const ensureQuickAnswersSchema = Effect.fn("QuickAnswerService.ensureSchema")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql.unsafe(CREATE_QUICK_ANSWERS_SQL);
+  yield* sql.unsafe(CREATE_QUICK_ANSWERS_IDX_SQL);
+});
+
+function mapCard(row: Record<string, unknown>): QuickAnswerCard {
+  return {
+    cardId: String(row.card_id ?? ""),
+    threadId: String(row.thread_id ?? ""),
+    question: String(row.question ?? ""),
+    answer: String(row.answer ?? ""),
+    model: String(row.model ?? DEFAULT_QUICK_ASK_MODEL),
+    snapshotSummary: String(row.snapshot_summary ?? ""),
+    createdAt: String(row.created_at ?? ""),
+    promotedAt: row.promoted_at == null ? null : String(row.promoted_at),
+  };
+}
+
+function clip(text: string, max: number): string {
+  const s = text.replace(/\s+/g, " ").trim();
+  return s.length <= max ? s : `${s.slice(0, Math.max(0, max - 1))}…`;
+}
+
+function safeParseRecord(raw: unknown): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(String(raw ?? "{}")) as unknown;
+    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readGitSummary(cwd: string | null): string | null {
+  if (!cwd) return null;
+  try {
+    const branch = NodeChildProcess.spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+      cwd,
+      encoding: "utf8",
+      timeout: 1500,
+      windowsHide: true,
+    });
+    const status = NodeChildProcess.spawnSync("git", ["status", "--short"], {
+      cwd,
+      encoding: "utf8",
+      timeout: 1500,
+      windowsHide: true,
+    });
+    const log = NodeChildProcess.spawnSync("git", ["log", "-n", "4", "--oneline"], {
+      cwd,
+      encoding: "utf8",
+      timeout: 1500,
+      windowsHide: true,
+    });
+    if (branch.status !== 0) return null;
+    const dirtyCount = (status.stdout ?? "").split(/\r?\n/).filter(Boolean).length;
+    const commits = (log.stdout ?? "").split(/\r?\n/).filter(Boolean).join(" | ");
+    return `branch=${(branch.stdout ?? "").trim()} dirty=${dirtyCount} recent=[${commits}]`;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchQuickAnswerText(input: {
+  readonly fetchImpl: typeof fetch;
+  readonly endpoint: string;
+  readonly model: string;
+  readonly snapshotText: string;
+  readonly priorContext: string;
+  readonly question: string;
+  readonly timeoutMs: number;
+}): Promise<string> {
+  const res = await input.fetchImpl(input.endpoint, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer ember-router-local",
+    },
+    body: JSON.stringify({
+      model: input.model,
+      temperature: 0.2,
+      reasoning_effort: "low",
+      max_tokens: 900,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You are answering a quick side-lane question inside a coding chat without interrupting the main builder. " +
+            "Answer in 2 to 4 plain, natural sentences strictly from the live snapshot below. " +
+            "Skip file paths, commit hashes, and corporate jargon unless asked. " +
+            "If the snapshot does not contain enough evidence to answer, say plainly what is missing; never guess or invent status.",
+        },
+        {
+          role: "user",
+          content: `${input.snapshotText}${input.priorContext}\nQuestion: ${input.question.trim()}`,
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(input.timeoutMs),
+  });
+  if (!res.ok) {
+    return Promise.reject(`Quick-answer backend returned HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const content = data?.choices?.[0]?.message?.content?.trim();
+  if (!content) {
+    return Promise.reject("Quick-answer backend returned an empty reply");
+  }
+  return content;
+}
+
+export const buildLiveThreadSnapshot = Effect.fn("QuickAnswerService.buildLiveThreadSnapshot")(
+  function* (sql: SqlClient.SqlClient, threadId: string) {
+    const capturedAt = DateTime.formatIso(yield* DateTime.now);
+    let threadTitle = "Thread";
+    let workspaceRoot: string | null = null;
+    let branch: string | null = null;
+    let activeRunStatus = "idle";
+    const childThreads: Array<{ title: string; status: string; summary: string }> = [];
+    const recentErrors: string[] = [];
+    const recentMessages: Array<{ role: string; excerpt: string }> = [];
+
+    const threadRows = yield* sql
+      .unsafe<Record<string, unknown>>(
+        `SELECT t.title, t.payload_json,
+                (SELECT p.workspace_root FROM projection_projects p WHERE p.project_id = t.project_id LIMIT 1) AS workspace_root
+         FROM orchestration_v2_projection_threads t
+         WHERE t.thread_id = ? LIMIT 1`,
+        [threadId],
+      )
+      .pipe(Effect.orElseSucceed(() => [] as Array<Record<string, unknown>>));
+
+    if (threadRows[0]) {
+      threadTitle = String(threadRows[0].title ?? "Thread");
+      workspaceRoot =
+        threadRows[0].workspace_root == null ? null : String(threadRows[0].workspace_root);
+      const p = safeParseRecord(threadRows[0].payload_json);
+      const workspace =
+        typeof p.workspace === "object" && p.workspace !== null
+          ? (p.workspace as Record<string, unknown>)
+          : null;
+      branch =
+        typeof p.branch === "string"
+          ? p.branch
+          : typeof workspace?.branch === "string"
+            ? workspace.branch
+            : null;
+      if (typeof p.worktreePath === "string") workspaceRoot = p.worktreePath;
+    }
+
+    const runRows = yield* sql
+      .unsafe<Record<string, unknown>>(
+        `SELECT status, completed_at FROM orchestration_v2_projection_runs
+         WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1`,
+        [threadId],
+      )
+      .pipe(Effect.orElseSucceed(() => [] as Array<Record<string, unknown>>));
+    if (runRows[0]) {
+      activeRunStatus = String(runRows[0].status ?? "idle");
+    }
+
+    const subRows = yield* sql
+      .unsafe<Record<string, unknown>>(
+        `SELECT s.child_thread_id, s.status, s.payload_json, t.title
+         FROM orchestration_v2_projection_subagents s
+         LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = s.child_thread_id
+         WHERE s.thread_id = ?
+         ORDER BY s.updated_at DESC LIMIT 8`,
+        [threadId],
+      )
+      .pipe(Effect.orElseSucceed(() => [] as Array<Record<string, unknown>>));
+
+    for (const r of subRows) {
+      const sp = safeParseRecord(r.payload_json);
+      const summary = clip(String(sp.summary ?? sp.latestTerminalSummary ?? ""), 240);
+      childThreads.push({
+        title: String(r.title ?? r.child_thread_id ?? "Worker"),
+        status: String(r.status ?? "unknown"),
+        summary,
+      });
+    }
+
+    const itemRows = yield* sql
+      .unsafe<Record<string, unknown>>(
+        `SELECT type, status, payload_json FROM orchestration_v2_projection_turn_items
+         WHERE thread_id = ? AND status = 'failed'
+         ORDER BY updated_at DESC LIMIT 5`,
+        [threadId],
+      )
+      .pipe(Effect.orElseSucceed(() => [] as Array<Record<string, unknown>>));
+
+    for (const r of itemRows) {
+      const p = safeParseRecord(r.payload_json);
+      const desc = clip(String(p.error ?? p.output ?? p.input ?? r.type ?? ""), 220);
+      if (desc) recentErrors.push(desc);
+    }
+
+    const msgRows = yield* sql
+      .unsafe<Record<string, unknown>>(
+        `SELECT role, payload_json FROM orchestration_v2_projection_messages
+         WHERE thread_id = ?
+         ORDER BY created_at DESC LIMIT 6`,
+        [threadId],
+      )
+      .pipe(Effect.orElseSucceed(() => [] as Array<Record<string, unknown>>));
+
+    for (const m of [...msgRows].reverse()) {
+      const p = safeParseRecord(m.payload_json);
+      const text = String(p.text ?? "").trim();
+      if (text) {
+        recentMessages.push({
+          role: String(m.role ?? "user"),
+          excerpt: clip(extractHumanAskText(text), 320),
+        });
+      }
+    }
+
+    const openAsks = yield* listOpenThreadAsks(sql, threadId).pipe(
+      Effect.orElseSucceed(() => [] as ReadonlyArray<ThreadUnresolvedAsk>),
+    );
+    const gitSummary = readGitSummary(workspaceRoot);
+
+    return {
+      capturedAt,
+      threadId,
+      threadTitle,
+      workspaceRoot,
+      branch,
+      activeRunStatus,
+      childThreads,
+      recentErrors,
+      openAsks,
+      recentMessages,
+      gitSummary,
+    } satisfies ThreadLiveSnapshot;
+  },
+);
+
+export function formatSnapshotForPrompt(snapshot: ThreadLiveSnapshot): string {
+  const lines: string[] = [
+    `Snapshot captured: ${snapshot.capturedAt}`,
+    `Thread: ${snapshot.threadTitle} | Main run status: ${snapshot.activeRunStatus}`,
+  ];
+  if (snapshot.gitSummary) lines.push(`Git: ${snapshot.gitSummary}`);
+  if (snapshot.openAsks.length) {
+    lines.push("Open asks from user:");
+    for (const a of snapshot.openAsks.slice(-8)) {
+      lines.push(`- ${clip(a.sourceQuote, 220)}`);
+    }
+  }
+  if (snapshot.childThreads.length) {
+    lines.push("Subagent workers:");
+    for (const c of snapshot.childThreads) {
+      lines.push(`- ${c.title} [${c.status}]${c.summary ? `: ${c.summary}` : ""}`);
+    }
+  }
+  if (snapshot.recentErrors.length) {
+    lines.push("Recent failed commands/errors:");
+    for (const e of snapshot.recentErrors) lines.push(`- ${e}`);
+  }
+  if (snapshot.recentMessages.length) {
+    lines.push("Recent thread messages:");
+    for (const m of snapshot.recentMessages) lines.push(`- [${m.role}] ${m.excerpt}`);
+  }
+  return lines.join("\n");
+}
+
+export const listQuickAnswers = Effect.fn("QuickAnswerService.list")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: string,
+) {
+  yield* ensureQuickAnswersSchema(sql);
+  const rows = yield* sql.unsafe<Record<string, unknown>>(
+    `SELECT card_id, thread_id, question, answer, model, snapshot_summary, created_at, promoted_at
+     FROM thread_quick_answers
+     WHERE thread_id = ?
+     ORDER BY created_at ASC`,
+    [threadId],
+  );
+  return rows.map(mapCard);
+});
+
+export const dismissQuickAnswer = Effect.fn("QuickAnswerService.dismiss")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: string,
+  cardId: string,
+) {
+  yield* ensureQuickAnswersSchema(sql);
+  yield* sql.unsafe(`DELETE FROM thread_quick_answers WHERE thread_id = ? AND card_id = ?`, [
+    threadId,
+    cardId,
+  ]);
+  return yield* listQuickAnswers(sql, threadId);
+});
+
+export const markQuickAnswerPromoted = Effect.fn("QuickAnswerService.markPromoted")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: string,
+  cardId: string,
+) {
+  yield* ensureQuickAnswersSchema(sql);
+  const promotedAt = DateTime.formatIso(yield* DateTime.now);
+  yield* sql.unsafe(
+    `UPDATE thread_quick_answers SET promoted_at = ? WHERE thread_id = ? AND card_id = ?`,
+    [promotedAt, threadId, cardId],
+  );
+  return yield* listQuickAnswers(sql, threadId);
+});
+
+export interface QuickAnswerRunnerOptions {
+  readonly endpoint?: string;
+  readonly model?: string;
+  readonly fetchImpl?: typeof fetch;
+  readonly timeoutMs?: number;
+}
+
+/**
+ * Constrained one-shot Ember answer strictly over the read-only live snapshot.
+ * Zero tools, zero shell, zero memory injection, zero mutation of main thread messages.
+ */
+export const askQuickAnswer = Effect.fn("QuickAnswerService.ask")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: string;
+    readonly question: string;
+    readonly priorCardId?: string | null;
+  },
+  opts: QuickAnswerRunnerOptions = {},
+) {
+  yield* ensureQuickAnswersSchema(sql);
+  const snapshot = yield* buildLiveThreadSnapshot(sql, input.threadId);
+  const snapshotText = formatSnapshotForPrompt(snapshot);
+  const endpoint =
+    opts.endpoint ??
+    (yield* quickAskUrlConfig.pipe(Effect.orElseSucceed(() => DEFAULT_QUICK_ASK_ENDPOINT)));
+  const model = opts.model ?? DEFAULT_QUICK_ASK_MODEL;
+  const fetchImpl = opts.fetchImpl ?? fetch;
+
+  let priorContext = "";
+  if (input.priorCardId) {
+    const priorRows = yield* sql.unsafe<Record<string, unknown>>(
+      `SELECT question, answer FROM thread_quick_answers WHERE thread_id = ? AND card_id = ? LIMIT 1`,
+      [input.threadId, input.priorCardId],
+    );
+    if (priorRows[0]) {
+      priorContext = `\nPrevious quick-answer exchange:\nUser: ${String(priorRows[0].question ?? "")}\nAnswer: ${String(priorRows[0].answer ?? "")}\n`;
+    }
+  }
+
+  const answer = yield* Effect.tryPromise({
+    try: () =>
+      fetchQuickAnswerText({
+        fetchImpl,
+        endpoint,
+        model,
+        snapshotText,
+        priorContext,
+        question: input.question,
+        timeoutMs: opts.timeoutMs ?? 12_000,
+      }),
+    catch: (err) =>
+      new QuickAnswerBackendError({
+        reason: err instanceof Error ? err.message : String(err),
+      }),
+  }).pipe(
+    Effect.catch((err) =>
+      Effect.succeed(
+        `Couldn't reach the quick-answer model right now (${err.reason}). Current thread state: ${snapshot.activeRunStatus}` +
+          (snapshot.childThreads.length
+            ? ` (${snapshot.childThreads.map((c) => `${c.title}: ${c.status}`).join(", ")})`
+            : "") +
+          ".",
+      ),
+    ),
+  );
+
+  const cardId = `qa_${NodeCrypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const createdAt = DateTime.formatIso(yield* DateTime.now);
+  const snapshotSummary = clip(snapshotText, 600);
+
+  yield* sql.unsafe(
+    `INSERT INTO thread_quick_answers
+      (card_id, thread_id, question, answer, model, snapshot_summary, created_at, promoted_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+    [cardId, input.threadId, input.question.trim(), answer, model, snapshotSummary, createdAt],
+  );
+
+  return {
+    cardId,
+    threadId: input.threadId,
+    question: input.question.trim(),
+    answer,
+    model,
+    snapshotSummary,
+    createdAt,
+    promotedAt: null,
+  } satisfies QuickAnswerCard;
+});

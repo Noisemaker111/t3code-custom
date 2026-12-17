@@ -481,3 +481,47 @@ it.effect("portable fork history stops at /clear (freshContext) and drops ancest
     assert.deepEqual(texts, ["after clear"]);
   }),
 );
+
+it("preserves peer agent speaker attribution in side-chat digests instead of labeling it User", () => {
+  const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+  const peerAgentMsg: OrchestrationV2TurnItem = {
+    id: TurnItemId.make("turn-item:peer-1"),
+    threadId: ThreadId.make("thread:parent"),
+    runId: RunId.make("run:1"),
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+    messageId: MessageId.make("message:peer-1"),
+    type: "user_message",
+    text: "Let's enforce a mandatory YES/NO banner.",
+    createdBy: "agent",
+    creationSource: "mcp",
+    senderThreadId: ThreadId.make("thread:peer"),
+    inputIntent: "turn_start",
+    attachments: [],
+  };
+  const humanMsg = importedItem({
+    role: "user",
+    id: "human-1",
+    text: "Keep the voice natural.",
+    ordinal: 2,
+  });
+
+  const digest = ContextHandoffService.makeSideChatContext({
+    parentThreadId: ThreadId.make("thread:parent"),
+    digest: [peerAgentMsg, humanMsg],
+  });
+
+  assert.isTrue(digest.includes("- Agent:"));
+  assert.isTrue(digest.includes("not the user."));
+  assert.isFalse(digest.includes("- User: Let's enforce a mandatory YES/NO banner."));
+  assert.isTrue(digest.includes("- User: Keep the voice natural."));
+});

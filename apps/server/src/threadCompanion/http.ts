@@ -1,0 +1,230 @@
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import {
+  HttpMiddleware,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerRespondable,
+  HttpServerResponse,
+} from "effect/http";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import { authenticateRawRouteWithScope } from "../http.ts";
+import {
+  askQuickAnswer,
+  classifyQuickAsk,
+  dismissQuickAnswer,
+  listQuickAnswers,
+  markQuickAnswerPromoted,
+} from "./QuickAnswerService.ts";
+import {
+  listOpenThreadAsks,
+  recordHumanAsks,
+  updateThreadAskStatus,
+  type ThreadAskStatus,
+} from "./ThreadAsksStore.ts";
+
+const NO_STORE = { "cache-control": "no-store" };
+const MAX_BODY_BYTES = 256 * 1024;
+
+const jsonOk = (body: unknown, status = 200) =>
+  HttpServerResponse.jsonUnsafe(body, { status, headers: NO_STORE });
+
+const badRequest = (error: string) => jsonOk({ error }, 400);
+
+function getQueryParam(url: string, key: string): string | null {
+  const query = url.split("?", 2)[1] ?? "";
+  const val = new URLSearchParams(query).get(key)?.trim() ?? "";
+  return val.length > 0 ? val : null;
+}
+
+const readBodyRecord = (request: HttpServerRequest.HttpServerRequest) =>
+  request.json.pipe(
+    Effect.map((v) =>
+      typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null,
+    ),
+    Effect.orElseSucceed(() => null),
+  );
+
+const withAuthAndLimit = <E, R>(
+  effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+) =>
+  effect.pipe(
+    Effect.catchTags({
+      EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+      EnvironmentInternalError: HttpServerRespondable.toResponse,
+      EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+    } as never),
+    HttpMiddleware.decompression({ maxDecompressedSize: MAX_BODY_BYTES }),
+  );
+
+const getAsksRoute = HttpRouter.add(
+  "GET",
+  "/api/thread-companion/asks",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const threadId = getQueryParam(request.url, "threadId");
+      if (!threadId) return badRequest("threadId is required");
+      const sql = yield* SqlClient.SqlClient;
+      const asks = yield* listOpenThreadAsks(sql, threadId);
+      return jsonOk({ asks });
+    }),
+  ),
+);
+
+const postAsksRoute = HttpRouter.add(
+  "POST",
+  "/api/thread-companion/asks",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* readBodyRecord(request);
+      const threadId = typeof body?.threadId === "string" ? body.threadId.trim() : "";
+      const text = typeof body?.text === "string" ? body.text : "";
+      if (!threadId || !text.trim()) return badRequest("threadId and text are required");
+      const sourceMessageId =
+        typeof body?.sourceMessageId === "string" ? body.sourceMessageId : null;
+      const createdBy = typeof body?.createdBy === "string" ? body.createdBy : "user";
+      const sql = yield* SqlClient.SqlClient;
+      const added = yield* recordHumanAsks(sql, {
+        threadId,
+        text,
+        sourceMessageId,
+        createdBy,
+      });
+      const asks = yield* listOpenThreadAsks(sql, threadId);
+      return jsonOk({ added, asks });
+    }),
+  ),
+);
+
+const patchAskRoute = HttpRouter.add(
+  "PATCH",
+  "/api/thread-companion/asks",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* readBodyRecord(request);
+      const threadId = typeof body?.threadId === "string" ? body.threadId.trim() : "";
+      const askId = typeof body?.askId === "string" ? body.askId.trim() : "";
+      const status = body?.status;
+      if (
+        !threadId ||
+        !askId ||
+        (status !== "open" && status !== "resolved" && status !== "dismissed")
+      ) {
+        return badRequest("threadId, askId, and valid status are required");
+      }
+      const resolvedNote = typeof body?.resolvedNote === "string" ? body.resolvedNote : null;
+      const sql = yield* SqlClient.SqlClient;
+      const asks = yield* updateThreadAskStatus(sql, {
+        threadId,
+        askId,
+        status: status as ThreadAskStatus,
+        resolvedNote,
+      });
+      return jsonOk({ asks });
+    }),
+  ),
+);
+
+const getQuickAskRoute = HttpRouter.add(
+  "GET",
+  "/api/thread-companion/quick-ask",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const threadId = getQueryParam(request.url, "threadId");
+      if (!threadId) return badRequest("threadId is required");
+      const sql = yield* SqlClient.SqlClient;
+      const cards = yield* listQuickAnswers(sql, threadId);
+      return jsonOk({ cards });
+    }),
+  ),
+);
+
+const postQuickAskRoute = HttpRouter.add(
+  "POST",
+  "/api/thread-companion/quick-ask",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* readBodyRecord(request);
+      const threadId = typeof body?.threadId === "string" ? body.threadId.trim() : "";
+      const question = typeof body?.question === "string" ? body.question.trim() : "";
+      const priorCardId = typeof body?.priorCardId === "string" ? body.priorCardId.trim() : null;
+      if (!threadId || !question) return badRequest("threadId and question are required");
+      const sql = yield* SqlClient.SqlClient;
+      const card = yield* askQuickAnswer(sql, { threadId, question, priorCardId });
+      const cards = yield* listQuickAnswers(sql, threadId);
+      return jsonOk({ card, cards });
+    }),
+  ),
+);
+
+const postQuickAskPromoteRoute = HttpRouter.add(
+  "POST",
+  "/api/thread-companion/quick-ask/promote",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* readBodyRecord(request);
+      const threadId = typeof body?.threadId === "string" ? body.threadId.trim() : "";
+      const cardId = typeof body?.cardId === "string" ? body.cardId.trim() : "";
+      if (!threadId || !cardId) return badRequest("threadId and cardId are required");
+      const sql = yield* SqlClient.SqlClient;
+      const cards = yield* markQuickAnswerPromoted(sql, threadId, cardId);
+      return jsonOk({ cards });
+    }),
+  ),
+);
+
+const deleteQuickAskRoute = HttpRouter.add(
+  "DELETE",
+  "/api/thread-companion/quick-ask",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const threadId = getQueryParam(request.url, "threadId");
+      const cardId = getQueryParam(request.url, "cardId");
+      if (!threadId || !cardId) return badRequest("threadId and cardId are required");
+      const sql = yield* SqlClient.SqlClient;
+      const cards = yield* dismissQuickAnswer(sql, threadId, cardId);
+      return jsonOk({ cards });
+    }),
+  ),
+);
+
+const postClassifyQuickAskRoute = HttpRouter.add(
+  "POST",
+  "/api/thread-companion/classify-quick-ask",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* readBodyRecord(request);
+      const text = typeof body?.text === "string" ? body.text : "";
+      return jsonOk(classifyQuickAsk(text));
+    }),
+  ),
+);
+
+export const layer = Layer.mergeAll(
+  getAsksRoute,
+  postAsksRoute,
+  patchAskRoute,
+  getQuickAskRoute,
+  postQuickAskRoute,
+  postQuickAskPromoteRoute,
+  deleteQuickAskRoute,
+  postClassifyQuickAskRoute,
+);

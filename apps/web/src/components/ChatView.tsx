@@ -168,6 +168,14 @@ import {
   useState,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
+import { QuickAnswerCards } from "./chat/QuickAnswerCards";
+import {
+  buildPromotedQuickAnswerPrompt,
+  isUnambiguousQuickAsk,
+  type QuickAnswerCard,
+} from "./chat/ThreadCompanionApi";
+import { ThreadOpenAsksBar } from "./chat/ThreadOpenAsksBar";
+import { useThreadCompanion } from "./chat/useThreadCompanion";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
@@ -3597,8 +3605,57 @@ export default function ChatView(props: ChatViewProps) {
       if (cancelled) setWorkLocallyResendDraftId(draftId);
     });
   };
+  const companionThreadId = isServerThread ? activeThreadId : null;
+  const threadCompanion = useThreadCompanion(companionThreadId);
+
+  const onComposerSendWithCompanion: typeof onSend = async (
+    e,
+    dispatchMode,
+    submissionIntent,
+    directAnnotation,
+    detachedOverride,
+  ) => {
+    const promptText = detachedOverride ? detachedOverride.prompt : promptRef.current;
+    const canRouteQuickAsk =
+      companionThreadId !== null &&
+      !directAnnotation &&
+      !detachedOverride &&
+      pendingApprovals.length === 0 &&
+      !activePendingUserInput &&
+      composerImagesRef.current.length === 0 &&
+      composerFilesRef.current.length === 0 &&
+      composerTerminalContextsRef.current.length === 0;
+
+    if (
+      canRouteQuickAsk &&
+      promptText.trim().length > 0 &&
+      (threadCompanion.quickAskArmed || isUnambiguousQuickAsk(promptText))
+    ) {
+      e?.preventDefault();
+      useComposerDraftStore.getState().setPrompt(composerDraftTarget, "");
+      promptRef.current = "";
+      composerRef.current?.resetCursorState();
+      threadCompanion.runQuickAsk(promptText);
+      return;
+    }
+
+    if (companionThreadId !== null && promptText.trim().length > 0 && !directAnnotation) {
+      threadCompanion.recordHumanPrompt(promptText);
+    }
+
+    return onSend(e, dispatchMode, submissionIntent, directAnnotation, detachedOverride);
+  };
+
+  const onPromoteQuickAnswerStable = useStableCallback((card: QuickAnswerCard) => {
+    threadCompanion.promoteCard(card);
+    const promoted = buildPromotedQuickAnswerPrompt(card);
+    useComposerDraftStore.getState().setPrompt(composerDraftTarget, promoted);
+    promptRef.current = promoted;
+    focusComposerStable();
+  });
+
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
-  const onComposerSendStable = useStableCallback(onSend);
+  const onComposerSendStable = useStableCallback(onComposerSendWithCompanion);
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -4316,6 +4373,27 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {companionThreadId !== null && !isDraftHeroState ? (
+                      <>
+                        <ThreadOpenAsksBar
+                          asks={threadCompanion.asks}
+                          busyAskId={threadCompanion.busyAskId}
+                          onResolve={threadCompanion.resolveAsk}
+                          onDismiss={threadCompanion.dismissAsk}
+                        />
+                        <QuickAnswerCards
+                          cards={threadCompanion.cards}
+                          pendingQuestion={threadCompanion.pendingQuickQuestion}
+                          quickAskArmed={threadCompanion.quickAskArmed}
+                          onToggleQuickAskArmed={threadCompanion.toggleQuickAskArmed}
+                          onFollowUp={(question, priorCardId) =>
+                            threadCompanion.runQuickAsk(question, priorCardId)
+                          }
+                          onPromote={onPromoteQuickAnswerStable}
+                          onDismiss={threadCompanion.dismissCard}
+                        />
+                      </>
+                    ) : null}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
