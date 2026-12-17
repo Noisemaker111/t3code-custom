@@ -4,10 +4,6 @@ import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
-import {
-  maskOversizedToolOutput,
-  TOOL_OUTPUT_MASK_MAX_BYTES,
-} from "@t3tools/shared/toolOutput";
 
 const CLIENT_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -116,17 +112,6 @@ export const readAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.r
     const line = input.request.line ?? undefined;
     const limit = input.request.limit ?? undefined;
     if (line === undefined && limit === undefined) {
-      // A blind whole-file read reaches the agent's LLM verbatim; mask oversized
-      // reads before that point. Deliberate sliced reads (below) pass untouched.
-      if (
-        process.env.TOOL_OUTPUT_MASK_OFF !== "1" &&
-        bytes.byteLength > TOOL_OUTPUT_MASK_MAX_BYTES
-      ) {
-        const masked = maskOversizedToolOutput(text, { offloadPath: filePath });
-        return {
-          content: `${masked}\n[pass \`line\`/\`limit\` to read a specific slice of ${filePath}]`,
-        };
-      }
       return { content: text };
     }
     // ACP lines are 1-indexed. `limit` is a line count.
