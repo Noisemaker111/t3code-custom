@@ -53,9 +53,15 @@ export interface PromptRouteResult {
 
 export const DEFAULT_QUICK_ASK_ENDPOINT = "http://127.0.0.1:8319/v1/chat/completions";
 export const DEFAULT_QUICK_ASK_MODEL = "muse-ember-1.1";
+export const DEFAULT_ETTIN_ROUTE_URL = "http://127.0.0.1:47842/route-prompt";
+const ETTIN_ROUTE_TIMEOUT_MS = 250;
 
 const quickAskUrlConfig = Config.String("T3_QUICK_ASK_URL").pipe(
   Config.withDefault(DEFAULT_QUICK_ASK_ENDPOINT),
+);
+
+const ettinRouteUrlConfig = Config.String("T3_ETTIN_ROUTE_URL").pipe(
+  Config.withDefault(DEFAULT_ETTIN_ROUTE_URL),
 );
 
 class QuickAnswerBackendError extends Schema.TaggedError<QuickAnswerBackendError>()(
@@ -252,6 +258,42 @@ async function fetchPromptRouteDecision(input: {
     reason: typeof record.reason === "string" ? record.reason.trim() : "",
     answer: typeof record.answer === "string" ? record.answer.trim() : "",
   };
+}
+
+/**
+ * Local Ettin classifier check. Fail-open by contract: any error, non-2xx,
+ * timeout, or malformed payload returns null so routing falls through to the
+ * Ember context router below.
+ */
+async function fetchEttinRouteDecision(input: {
+  readonly fetchImpl: typeof fetch;
+  readonly endpoint: string;
+  readonly prompt: string;
+  readonly snapshotText: string;
+  readonly timeoutMs: number;
+}): Promise<{ readonly loaded: boolean; readonly route: string } | null> {
+  try {
+    const res = await input.fetchImpl(input.endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prompt: input.prompt, context: input.snapshotText }),
+      signal: AbortSignal.timeout(input.timeoutMs),
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data = (await res.json()) as unknown;
+    if (typeof data !== "object" || data === null) {
+      return null;
+    }
+    const record = data as Record<string, unknown>;
+    return {
+      loaded: record.loaded === true,
+      route: typeof record.route === "string" ? record.route.trim() : "",
+    };
+  } catch {
+    return null;
+  }
 }
 
 export const buildLiveThreadSnapshot = Effect.fn("QuickAnswerService.buildLiveThreadSnapshot")(
@@ -457,6 +499,8 @@ export interface QuickAnswerRunnerOptions {
   readonly model?: string;
   readonly fetchImpl?: typeof fetch;
   readonly timeoutMs?: number;
+  readonly ettinRouteUrl?: string;
+  readonly ettinFetchImpl?: typeof fetch;
 }
 
 /**
@@ -543,10 +587,9 @@ export const askQuickAnswer = Effect.fn("QuickAnswerService.ask")(function* (
 });
 
 /**
- * Context-aware prompt router: ONE fast constrained Ember call over the live
- * thread snapshot decides side_lane vs main_chat. The side lane persists a
- * QuickAnswerCard completely outside the main chat messages. Everything else
- * (main_chat, invalid JSON, timeout, backend error) fails open to main_chat.
+ * Ettin (`POST /route-prompt`, 250ms) is checked FIRST over the live snapshot:
+ * confident main_chat returns with zero Ember calls, confident side_lane goes
+ * through askQuickAnswer. Anything else falls back to ONE Ember router call.
  */
 export const routePromptWithContext = Effect.fn("QuickAnswerService.routePromptWithContext")(
   function* (
@@ -562,6 +605,41 @@ export const routePromptWithContext = Effect.fn("QuickAnswerService.routePromptW
     yield* ensureQuickAnswersSchema(sql);
     const snapshot = yield* buildLiveThreadSnapshot(sql, input.threadId);
     const snapshotText = formatSnapshotForPrompt(snapshot);
+
+    const ettinRouteUrl =
+      opts.ettinRouteUrl ??
+      (yield* ettinRouteUrlConfig.pipe(Effect.orElseSucceed(() => DEFAULT_ETTIN_ROUTE_URL)));
+    const ettinDecision = ettinRouteUrl.trim()
+      ? yield* Effect.promise(() =>
+          fetchEttinRouteDecision({
+            fetchImpl: opts.ettinFetchImpl ?? opts.fetchImpl ?? fetch,
+            endpoint: ettinRouteUrl,
+            prompt,
+            snapshotText,
+            timeoutMs: ETTIN_ROUTE_TIMEOUT_MS,
+          }),
+        )
+      : null;
+
+    if (ettinDecision?.loaded === true && ettinDecision.route === "main_chat") {
+      return { route: "main_chat", reason: "ettin-local" } satisfies PromptRouteResult;
+    }
+
+    if (ettinDecision?.loaded === true && ettinDecision.route === "side_lane") {
+      const card = yield* askQuickAnswer(
+        sql,
+        { threadId: input.threadId, question: input.prompt },
+        opts,
+      );
+      const cards = yield* listQuickAnswers(sql, input.threadId);
+      return {
+        route: "side_lane",
+        reason: "ettin-local",
+        card,
+        cards,
+      } satisfies PromptRouteResult;
+    }
+
     const endpoint =
       opts.endpoint ??
       (yield* quickAskUrlConfig.pipe(Effect.orElseSucceed(() => DEFAULT_QUICK_ASK_ENDPOINT)));
