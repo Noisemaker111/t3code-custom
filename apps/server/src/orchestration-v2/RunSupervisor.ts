@@ -9,8 +9,10 @@ import {
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -21,6 +23,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import {
   createSupervisorRunState,
+  evaluateSilentCommandHang,
   evaluateSupervisorEvent,
   extractParentFixReceipts,
   type ParentFixReceipt,
@@ -39,6 +42,7 @@ export class RunSupervisor extends Context.Service<
 const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "interrupted", "cancelled"]);
 const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
 const PARENT_RECEIPT_TTL_MS = 15_000;
+const SILENT_COMMAND_SWEEP_INTERVAL = Duration.seconds(60);
 const MAX_TRACKED_THREADS = 256;
 
 const envFlag = (name: string): boolean => process.env[name] === "1";
@@ -52,6 +56,18 @@ const make = Effect.gen(function* () {
 
   const statesByThread = new Map<ThreadId, SupervisorRunState>();
   const seenItemTerminal = new Map<ThreadId, Set<string>>();
+  const activeCommandsByThread = new Map<
+    ThreadId,
+    Map<
+      string,
+      {
+        readonly itemId: string;
+        readonly runId: RunId | null;
+        readonly input: string;
+        readonly lastUpdatedMs: number;
+      }
+    >
+  >();
   const parentReceiptCache = new Map<
     ThreadId,
     { readonly fetchedAtMs: number; readonly receipts: ReadonlyArray<ParentFixReceipt> }
@@ -66,6 +82,7 @@ const make = Effect.gen(function* () {
       if (oldest === undefined) break;
       statesByThread.delete(oldest);
       seenItemTerminal.delete(oldest);
+      activeCommandsByThread.delete(oldest);
     }
   };
 
@@ -243,12 +260,24 @@ const make = Effect.gen(function* () {
     if ((item.type === "assistant_message" || item.type === "reasoning") && item.streaming) {
       return;
     }
-    if (
-      item.type === "command_execution" &&
-      item.status !== "completed" &&
-      item.status !== "failed"
-    ) {
-      return;
+    if (item.type === "command_execution") {
+      const nowMs = yield* Clock.currentTimeMillis;
+      if (item.status !== "completed" && item.status !== "failed") {
+        let active = activeCommandsByThread.get(threadId);
+        if (active === undefined) {
+          active = new Map();
+          activeCommandsByThread.set(threadId, active);
+        }
+        active.set(item.id, {
+          itemId: item.id,
+          runId: item.runId,
+          input: item.input,
+          lastUpdatedMs: nowMs,
+        });
+        yield* ensureState(threadId, item.runId);
+        return;
+      }
+      activeCommandsByThread.get(threadId)?.delete(item.id);
     }
 
     let seen = seenItemTerminal.get(threadId);
@@ -346,6 +375,7 @@ const make = Effect.gen(function* () {
 
     if (event.type === "run.updated") {
       if (TERMINAL_RUN_STATUSES.has(event.payload.status)) {
+        activeCommandsByThread.delete(event.threadId);
         // Evict state for finished delegated threads; keep main threads lightweight across turns.
         const existing = statesByThread.get(event.threadId);
         if (existing?.isDelegate) {
@@ -384,6 +414,31 @@ const make = Effect.gen(function* () {
           Effect.logWarning("RunSupervisor domain event stream failed", { cause }),
         ),
       ),
+    );
+    const sweepSilentCommands = Effect.gen(function* () {
+      if (isDisabled() || activeCommandsByThread.size === 0) return;
+      const nowMs = yield* Clock.currentTimeMillis;
+      for (const [threadId, cmds] of activeCommandsByThread) {
+        const state = statesByThread.get(threadId);
+        if (state === undefined) continue;
+        for (const cmd of cmds.values()) {
+          const action = evaluateSilentCommandHang(state, {
+            itemId: cmd.itemId,
+            input: cmd.input,
+            silentMs: nowMs - cmd.lastUpdatedMs,
+          });
+          if (action !== null) {
+            yield* perThread.run(threadId, dispatchAction(state, action, cmd.runId));
+          }
+        }
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("RunSupervisor silent-command sweep failed", { cause }),
+      ),
+    );
+    yield* forkParked(
+      sweepSilentCommands.pipe(Effect.repeat(Schedule.spaced(SILENT_COMMAND_SWEEP_INTERVAL))),
     );
   });
 

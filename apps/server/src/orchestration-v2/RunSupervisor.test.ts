@@ -17,9 +17,11 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as RunSupervisor from "./RunSupervisor.ts";
 import {
   createSupervisorRunState,
+  evaluateSilentCommandHang,
   evaluateSupervisorEvent,
   extractParentFixReceipts,
   parseSupervisorScope,
+  SILENT_COMMAND_HANG_MS,
 } from "./runSupervisorPolicy.ts";
 
 describe("runSupervisorPolicy (provider-agnostic 1st/2nd-occurrence supervision)", () => {
@@ -233,6 +235,52 @@ describe("runSupervisorPolicy (provider-agnostic 1st/2nd-occurrence supervision)
     const steer = evaluateSupervisorEvent(state, ev);
     expect(steer?.kind).toBe("steer_thread");
     expect(steer?.reasonCode).toBe("poll_loop");
+  });
+
+  it("catches silent hung probe commands after 6 minutes while exempting long builds and GPU jobs", () => {
+    const state = createSupervisorRunState({
+      threadId: "thread:project:mchyper",
+      runId: "run-36",
+      isDelegate: false,
+      parentThreadId: null,
+    });
+    const probeCmd =
+      "target\\release\\mchyper-server.exe --serve --vanilla --bind 127.0.0.1:0 --max-ticks 1";
+    expect(
+      evaluateSilentCommandHang(state, {
+        itemId: "cmd-1",
+        input: probeCmd,
+        silentMs: SILENT_COMMAND_HANG_MS - 1_000,
+      }),
+    ).toBeNull();
+    const steer = evaluateSilentCommandHang(state, {
+      itemId: "cmd-1",
+      input: probeCmd,
+      silentMs: SILENT_COMMAND_HANG_MS + 60_000,
+    });
+    expect(steer?.kind).toBe("steer_thread");
+    expect(steer?.reasonCode).toBe("silent_command_hang");
+    expect(
+      evaluateSilentCommandHang(state, {
+        itemId: "cmd-1",
+        input: probeCmd,
+        silentMs: SILENT_COMMAND_HANG_MS * 2,
+      }),
+    ).toBeNull();
+    expect(
+      evaluateSilentCommandHang(state, {
+        itemId: "cmd-2",
+        input: "compute --gpu -- bash train/run_gpu_v2_5_tos_clean.sh",
+        silentMs: SILENT_COMMAND_HANG_MS * 4,
+      }),
+    ).toBeNull();
+    expect(
+      evaluateSilentCommandHang(state, {
+        itemId: "cmd-3",
+        input: "cargo build --release -p mchyper-server",
+        silentMs: SILENT_COMMAND_HANG_MS * 2,
+      }),
+    ).toBeNull();
   });
 });
 

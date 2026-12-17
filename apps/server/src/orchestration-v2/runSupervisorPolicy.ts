@@ -23,7 +23,8 @@ export type SupervisorAction =
         | "ownership_boundary"
         | "baseline_confirmed"
         | "unchanged_frontier"
-        | "poll_loop";
+        | "poll_loop"
+        | "silent_command_hang";
       readonly dedupeKey: string;
       readonly message: string;
       readonly evidence: string;
@@ -716,4 +717,34 @@ export function evaluateSupervisorEvent(
   }
 
   return null;
+}
+
+export const SILENT_COMMAND_HANG_MS = 6 * 60 * 1000;
+
+const LONG_QUIET_COMMAND_RE =
+  /\b(?:compute\b.*--gpu|run_gpu|train[_-]|cargo\s+(?:build|check|clippy|doc)|pnpm\s+install|npm\s+(?:ci|install)|bun\s+install|vp\s+build|docker\s+build|gradlew|curl\s|wget\s|scp\s|rsync\s|tar\s)\b/i;
+
+export function evaluateSilentCommandHang(
+  state: SupervisorRunState,
+  cmd: {
+    readonly itemId: string;
+    readonly input: string;
+    readonly silentMs: number;
+  },
+): SupervisorAction | null {
+  if (cmd.silentMs < SILENT_COMMAND_HANG_MS) return null;
+  if (LONG_QUIET_COMMAND_RE.test(cmd.input)) return null;
+  const key = `silent_cmd:${cmd.itemId}`;
+  if (state.emittedDedupeKeys.has(key)) return null;
+  state.emittedDedupeKeys.add(key);
+  state.steerCount++;
+  const mins = Math.floor(cmd.silentMs / 60_000);
+  const preview = cmd.input.replace(/\s+/g, " ").trim().slice(0, 140);
+  return {
+    kind: "steer_thread",
+    reasonCode: "silent_command_hang",
+    dedupeKey: key,
+    evidence: `command ${cmd.itemId} silent for ${mins}m: ${preview}`,
+    message: `[T3 RunSupervisor] Your running command has produced zero output for ${mins} minutes (\`${preview}\`). Check if it is hung or stuck in an infinite loop, kill it if wedged, and wrap server or probe binaries in a hard timeout before retrying.`,
+  };
 }
