@@ -4666,6 +4666,44 @@ const make = Effect.gen(function* () {
       yield* assertSendableThread(target.thread, parent?.thread.id);
 
       const mode = input.mode ?? "auto";
+      if (
+        !input.freshContext &&
+        mode !== "steer" &&
+        !/\bNeeds cold wake:\s*\S+/i.test(input.message)
+      ) {
+        const targetState = yield* threadManagement
+          .getThreadRecords(input.threadId, ["runs", "providerThreads"])
+          .pipe(Effect.orElseSucceed(() => null));
+        if (
+          targetState !== null &&
+          ThreadManagementService.latestActiveRun(targetState) === undefined
+        ) {
+          const activeProviderThread =
+            targetState.providerThreads.find(
+              (pt) => pt.id === targetState.thread.activeProviderThreadId,
+            ) ?? targetState.providerThreads.at(-1);
+          const usedTokens = activeProviderThread?.contextUsage?.usedTokens ?? 0;
+          if (usedTokens >= 60_000) {
+            const latestRun = targetState.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
+            const lastAt = latestRun?.completedAt ?? targetState.thread.updatedAt;
+            const nowMs = yield* Clock.currentTimeMillis;
+            const idleMinutes = Math.max(0, (nowMs - DateTime.toEpochMillis(lastAt)) / 60_000);
+            const providerRaw =
+              `${targetState.thread.modelSelection.instanceId} ${targetState.thread.modelSelection.model}`.toLowerCase();
+            const ttlMinutes = /claude|anthropic/.test(providerRaw)
+              ? 60
+              : /antigravity|gemini/.test(providerRaw)
+                ? 15
+                : 10;
+            if (idleMinutes >= ttlMinutes) {
+              return yield* failure(
+                "invalid_request",
+                `Target thread has ${Math.round(usedTokens / 1000)}k context tokens and has been idle ${Math.round(idleMinutes)}m (past ~${ttlMinutes}m cache TTL). Pass freshContext: true to avoid paying a cold-cache rewrite, or include \`Needs cold wake: <reason>\` in the message.`,
+              );
+            }
+          }
+        }
+      }
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
         scope,
