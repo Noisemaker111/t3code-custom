@@ -2634,7 +2634,7 @@ describe("linked timeline resources", () => {
               origin: "app_owned",
               subagentId: id,
               prompt:
-                role === "general" ? id : `Act as the ${role} sub-agent for this task.\n\n${id}`,
+                role === "general" ? id : `You're jumping in on the ${role} side for this one:\n\n${id}`,
               childThreadId: null,
             },
           } as OrchestrationV2ProjectedTurnItem,

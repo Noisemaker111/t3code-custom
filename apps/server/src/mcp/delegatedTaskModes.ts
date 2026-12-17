@@ -173,9 +173,18 @@ export function batchCompletionWake(
   return "settled_only";
 }
 
-/** The task as its child receives it, with the role the caller asked for. */
+/**
+ * The task as its child receives it, with the role the caller asked for.
+ * Warm teammate framing, not a drill-sergeant order: a task that already
+ * opens conversationally (or is a short pointer to a brief file) is left
+ * exactly as the caller wrote it; anything else gets a one-line warm opener
+ * that still names the role side the child is jumping in on.
+ */
 export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
-  return input.role === undefined || input.role === "general"
-    ? input.task
-    : `Act as the ${input.role} sub-agent for this task.\n\n${input.task}`;
+  if (input.role === undefined || input.role === "general") return input.task;
+  const task = input.task;
+  const conversational = /^\s*(?:hey\b|hi\b|hello\b|you're jumping in\b|please\b|can you\b|take a look\b)/i.test(task);
+  const briefPointer = task.length <= 300 && /\.md\b/i.test(task);
+  if (conversational || briefPointer) return task;
+  return `You're jumping in on the ${input.role} side for this one:\n\n${task}`;
 }
