@@ -157,54 +157,26 @@ export function captureReloadSnapshot(): void {
   }
 }
 
-export interface SafeReloadGuards {
-  readonly isVoiceActive: () => boolean;
-  readonly finishVoice: (timeoutMs: number) => Promise<void>;
-  readonly flushAsync?: () => Promise<void>;
-}
-
-let activeGuards: SafeReloadGuards | null = null;
-
-export function configureSafeReloadGuards(guards: SafeReloadGuards): void {
-  activeGuards = guards;
+export function configureSafeReloadGuards(): void {
   if (typeof window !== "undefined") {
     const win = window as unknown as Record<string, unknown>;
-    win.__t3VoiceInputActive = () => guards.isVoiceActive();
-    win.__t3PrepareForReload = async (timeoutMs = 15_000) => {
-      if (guards.isVoiceActive()) {
-        await guards.finishVoice(timeoutMs);
-      }
-      if (guards.flushAsync) {
-        await guards.flushAsync().catch(() => undefined);
-      }
+    win.__t3PrepareForReload = () => {
       captureReloadSnapshot();
       return true;
     };
   }
 }
 
-/**
- * Waits for any active voice dictation to finish & commit, flushes pending saves, captures a
- * one-shot reload snapshot, and reloads the window.
- */
-export async function safeReloadWindow(options?: {
-  readonly voiceTimeoutMs?: number;
-}): Promise<void> {
+/** Captures a one-shot reload snapshot (including active dictation handoff) and reloads. */
+export function safeReloadWindow(): void {
   if (typeof window === "undefined") return;
-  if (activeGuards) {
-    if (activeGuards.isVoiceActive()) {
-      await activeGuards.finishVoice(options?.voiceTimeoutMs ?? 12_000);
-    }
-    if (activeGuards.flushAsync) {
-      await activeGuards.flushAsync().catch(() => undefined);
-    }
-  }
   captureReloadSnapshot();
   window.location.reload();
 }
 
 export function installReloadSnapshot(): () => void {
   hydratePendingFromStorage();
+  configureSafeReloadGuards();
   if (installed || typeof window === "undefined") {
     return () => undefined;
   }

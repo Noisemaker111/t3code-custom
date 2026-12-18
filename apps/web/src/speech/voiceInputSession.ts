@@ -27,7 +27,10 @@ import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
-import { configureSafeReloadGuards, registerBeforeReloadSnapshot } from "../lib/reloadSnapshot";
+import {
+  registerBeforeReloadSnapshot,
+  registerReloadSnapshotParticipant,
+} from "../lib/reloadSnapshot";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
 import {
   createAppleSpeechVoiceInputPlatform,
@@ -481,57 +484,36 @@ export function hasActiveVoiceInputMatching(predicate: (ownerKey: string) => boo
   return false;
 }
 
-export function hasAnyActiveVoiceInput(): boolean {
-  for (const session of sessions.keys()) {
-    if (voiceInputBlocksSubmission(session.state)) return true;
-  }
-  return false;
-}
-
 export function commitActiveVoicePreviewsForReload(): void {
   for (const session of sessions.keys()) {
     session.commitPreviewForReload();
   }
 }
 
-/**
- * Stops any actively recording voice input sessions and waits until transcription/post-processing
- * commits into the draft (or `timeoutMs` elapses) so reloads never cut off live dictation.
- */
-export async function waitForActiveVoiceInputsToFinish(timeoutMs = 12_000): Promise<void> {
-  const active = [...sessions.keys()].filter((session) =>
-    voiceInputBlocksSubmission(session.state),
-  );
-  if (active.length === 0) return;
-  for (const session of active) {
-    if (session.state.phase === "recording") {
-      void session.stop();
-    }
-  }
-  await new Promise<void>((resolve) => {
-    const cleanups: Array<() => void> = [];
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      for (const off of cleanups) off();
-      resolve();
-    };
-    const check = () => {
-      if (!hasAnyActiveVoiceInput()) finish();
-    };
-    const timer = window.setTimeout(finish, timeoutMs);
-    for (const session of active) cleanups.push(session.subscribe(check));
-    cleanups.push(subscribeRegistry(check));
-    check();
-  });
+let pendingVoiceResumeOwnerKey: string | null = null;
+
+/** Consumes the one-shot dictation handoff key so the remounted editor immediately resumes recording. */
+export function consumePendingVoiceResumeOwnerKey(ownerKey: string): boolean {
+  if (pendingVoiceResumeOwnerKey !== ownerKey) return false;
+  pendingVoiceResumeOwnerKey = null;
+  return true;
 }
 
 registerBeforeReloadSnapshot(commitActiveVoicePreviewsForReload);
-configureSafeReloadGuards({
-  isVoiceActive: hasAnyActiveVoiceInput,
-  finishVoice: waitForActiveVoiceInputsToFinish,
+registerReloadSnapshotParticipant<string>("active-voice-owner", {
+  capture: () => {
+    for (const session of sessions.keys()) {
+      if (session.ownerKey !== null && session.state.phase === "recording") {
+        return session.ownerKey;
+      }
+    }
+    return undefined;
+  },
+  restore: (ownerKey) => {
+    if (typeof ownerKey === "string" && ownerKey.length > 0) {
+      pendingVoiceResumeOwnerKey = ownerKey;
+    }
+  },
 });
 
 function sameKey(session: VoiceInputSession, key: SessionKey): boolean {

@@ -47,6 +47,7 @@ import {
   useRawAudioChoice,
 } from "./voiceConsent";
 import {
+  consumePendingVoiceResumeOwnerKey,
   IDLE_VOICE_STATE,
   presentVoiceOwner,
   useRetainedVoiceInputSession,
@@ -439,11 +440,15 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     };
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a remounted editor takes over its draft's running recording so a queued Send still sees the transcript
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a remounted editor takes over its draft's running recording or seamlessly resumes dictation transferred across a reload
   useEffect(() => {
-    if (session?.ownerKey === input.ownerKey && voiceInputBlocksSubmission(session.state))
+    if (!session) return;
+    if (session.ownerKey === input.ownerKey && voiceInputBlocksSubmission(session.state)) {
       session.adopt(createTarget());
-  }, [session, input.ownerKey, createTarget]);
+    } else if (!input.disabled && consumePendingVoiceResumeOwnerKey(input.ownerKey)) {
+      void session.start(createTarget());
+    }
+  }, [session, input.ownerKey, input.disabled, createTarget]);
   // `modelId` is passed when setup has only just chosen the model and state has not caught up.
   const downloadSetupModel = useStableCallback(async (chosenModelId?: string) => {
     const modelId = chosenModelId ?? setupModelId;

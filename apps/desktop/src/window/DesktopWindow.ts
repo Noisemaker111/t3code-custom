@@ -1458,12 +1458,10 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(window) || window.value.isDestroyed()) return;
       const webContents = window.value.webContents;
       if (command === "reload" || command === "forceReload") {
-        // Let the renderer finish active voice dictation and capture its one-shot reload snapshot.
+        // Snapshot in-progress drafts, answers, and active dictation right before reloading.
         yield* Effect.promise(() =>
-          webContents
-            .executeJavaScript("window.__t3PrepareForReload?.(15000)")
-            .catch(() => undefined),
-        ).pipe(Effect.timeoutOption("16 seconds"));
+          webContents.executeJavaScript("window.__t3PrepareForReload?.()").catch(() => undefined),
+        ).pipe(Effect.timeoutOption("2 seconds"));
         if (window.value.isDestroyed()) return;
         if (command === "reload") webContents.reload();
         else webContents.reloadIgnoringCache();
