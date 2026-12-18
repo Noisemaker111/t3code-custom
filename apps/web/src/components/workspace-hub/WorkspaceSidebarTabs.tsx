@@ -14,6 +14,7 @@ import { prefetchHubBootstrap } from "./hubApi";
 
 export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: () => void }) {
   const navigate = useNavigate();
+  const sidebarTabsEnabled = useJonLabEnabled("sidebar-tabs");
   const computeEnabled = useJonLabEnabled("compute-page");
   const tokenControlEnabled = useJonLabEnabled("token-control-page");
   const whiteboardEnabled = useJonLabEnabled("whiteboard-page");
@@ -21,12 +22,14 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
   const { isMobile, setOpenMobile } = useSidebarMobile();
 
   useEffect(() => {
-    void prefetchHubBootstrap();
-  }, []);
+    if (sidebarTabsEnabled) void prefetchHubBootstrap();
+  }, [sidebarTabsEnabled]);
 
   const closeIfMobile = () => {
     if (isMobile) setOpenMobile(false);
   };
+
+  if (!sidebarTabsEnabled) return null;
 
   const isDashboard = pathname === "/" || pathname.startsWith("/draft/");
 

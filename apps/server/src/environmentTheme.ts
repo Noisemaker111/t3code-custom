@@ -10,6 +10,7 @@ import {
   EnvironmentThemeFile,
   EnvironmentThemeId,
   environmentThemeFileHasColors,
+  isJonLabEnabled,
   THEME_CSS_MAX_LENGTH,
 } from "@t3tools/contracts";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
@@ -493,6 +494,12 @@ const make = Effect.gen(function* () {
     return yield* new EnvironmentThemeRefusedError({ themeId, problem: NOT_PUBLISHED });
   });
 
+  /** Jon's Labs "festive-themes": off hides published themes and refuses applying them. */
+  const festiveThemesEnabled = Effect.fnUntraced(function* () {
+    const current = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    return current === null ? true : isJonLabEnabled(current.jonLabsEnabled, "festive-themes");
+  });
+
   const apply: EnvironmentThemeService["Service"]["apply"] = Effect.fn(
     "EnvironmentThemeService.apply",
   )(function* (input) {
@@ -500,6 +507,16 @@ const make = Effect.gen(function* () {
     const theme = "theme" in input ? input.theme : undefined;
     if (themeId !== undefined && !isEnvironmentThemeId(themeId)) {
       return yield* new EnvironmentThemeRefusedError({ themeId, problem: INVALID_ID });
+    }
+    if (
+      themeId !== undefined &&
+      !(MOBILE_THEME_IDS as ReadonlyArray<string>).includes(themeId) &&
+      !(yield* festiveThemesEnabled())
+    ) {
+      return yield* new EnvironmentThemeRefusedError({
+        themeId,
+        problem: "is a published theme, but festive themes are turned off in Jon's Labs.",
+      });
     }
     // Timestamps make clients apply a set again when its value did not change. Theme and
     // appearance have one each, so setting one does not undo a later local choice of the other.
@@ -547,12 +564,20 @@ const make = Effect.gen(function* () {
   const read: EnvironmentThemeService["Service"]["read"] = Effect.fn(
     "EnvironmentThemeService.read",
   )(function* (themeId) {
-    const { themes } = yield* refresh;
+    const { themes: published } = yield* refresh;
+    const festive = yield* festiveThemesEnabled();
+    const themes = festive ? published : [];
     const { defaultTheme, defaultSidebarRowLayout } = yield* settings.getSettings;
     const themesDir = environmentThemesDir;
     const current = { current: defaultTheme, sidebarRowLayout: defaultSidebarRowLayout };
     if (themeId === undefined) return { ...current, themesDir, themes };
-    const theme = themes.find((candidate) => candidate.id === themeId);
+    const theme = published.find((candidate) => candidate.id === themeId);
+    if (theme !== undefined && !festive) {
+      return yield* new EnvironmentThemeRefusedError({
+        themeId,
+        problem: "is a published theme, but festive themes are turned off in Jon's Labs.",
+      });
+    }
     if (theme === undefined) {
       return yield* new EnvironmentThemeRefusedError({
         themeId,

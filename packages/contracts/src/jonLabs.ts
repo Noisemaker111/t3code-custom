@@ -6,10 +6,13 @@ import * as Schema from "effect/Schema";
  */
 export const JonLabFeatureId = Schema.Literals([
   "wordmark-menu",
+  "sidebar-tabs",
   "compute-page",
   "token-control-page",
   "whiteboard-page",
+  "festive-themes",
   "thread-companion",
+  "open-asks-bar",
   "subagent-robot-dock",
   "run-supervisor",
 ]);
@@ -31,6 +34,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "The T3 Code wordmark at the top-left of the sidebar is a dropdown: Dashboard and Compute shortcuts, rebuild/choose/restore the custom frontend, reload the window, and restart a custom backend.",
     offDescription:
       "The wordmark becomes a plain label again. None of those actions are reachable from it; the app itself works as stock.",
+    defaultEnabled: true,
+  },
+  {
+    id: "sidebar-tabs",
+    title: "Sidebar tabs",
+    description:
+      "The tab row under the wordmark: Dashboard, Compute, Telemetry, Analytics, Token Control, and Whiteboard. Individual tabs can still be switched off on their own below.",
+    offDescription:
+      "The whole tab row disappears from the sidebar. The stock sidebar navigation (New thread, projects, threads) is unaffected.",
     defaultEnabled: true,
   },
   {
@@ -60,12 +72,30 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     defaultEnabled: true,
   },
   {
-    id: "thread-companion",
-    title: "Thread companion (quick-ask and open asks)",
+    id: "festive-themes",
+    title: "Festive (custom published) themes",
     description:
-      "Above the composer: quick questions can be answered in a side lane instead of becoming a main-model turn, their answer cards show here, and asks extracted from the conversation stack up as open-ask strips you can paste, send, or remove.",
+      "Custom themes published into this machine's T3 themes folder (for example from the customize repo): offered in Appearance and the command palette, and applicable by agents with the theme tools. Built-in themes are not part of this lab.",
     offDescription:
-      "Every prompt goes to the main chat model as a normal turn. No side-lane routing, no quick-answer cards, and no open-ask strips are recorded from composer sends or shown.",
+      "Published themes disappear from Appearance and the command palette and can no longer be applied or published to; built-in themes keep working. A festive theme already active stays until you pick another.",
+    defaultEnabled: true,
+  },
+  {
+    id: "thread-companion",
+    title: "Thread companion (quick-ask)",
+    description:
+      "Above the composer: quick questions can be answered in a side lane instead of becoming a main-model turn, and their answer cards show here with follow-up and promote-to-chat actions.",
+    offDescription:
+      "Every prompt goes to the main chat model as a normal turn. No side-lane routing and no quick-answer cards.",
+    defaultEnabled: true,
+  },
+  {
+    id: "open-asks-bar",
+    title: "Open-ask strips",
+    description:
+      "Asks recorded from the conversation stack up as strips above the composer, each showing when it was asked, ready to paste into the composer, send, or remove.",
+    offDescription:
+      "No open-ask strips are shown above the composer, and your sends are no longer recorded as asks. Quick-ask is unaffected.",
     defaultEnabled: true,
   },
   {

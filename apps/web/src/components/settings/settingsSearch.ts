@@ -705,7 +705,7 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "jon-lab-thread-companion",
-    title: msg("Thread companion (quick-ask and open asks)"),
+    title: msg("Thread companion (quick-ask)"),
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [msg("jon labs custom fork quick ask side lane open asks composer cards")],
@@ -723,6 +723,31 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [msg("jon labs custom fork run supervisor steer hung polling identical failure")],
+  },
+  {
+    id: "jon-lab-sidebar-tabs",
+    title: msg("Sidebar tabs"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "jon labs custom fork sidebar tabs dashboard compute telemetry analytics token whiteboard",
+      ),
+    ],
+  },
+  {
+    id: "jon-lab-festive-themes",
+    title: msg("Festive (custom published) themes"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("jon labs custom fork festive themes custom published appearance seasonal")],
+  },
+  {
+    id: "jon-lab-open-asks-bar",
+    title: msg("Open-ask strips"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("jon labs custom fork open asks strips composer recorded paste send remove")],
   },
   {
     id: "worktree-fast-checkout",

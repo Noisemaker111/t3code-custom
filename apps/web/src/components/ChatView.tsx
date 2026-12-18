@@ -3609,8 +3609,10 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const threadCompanionEnabled = useJonLabEnabled("thread-companion");
+  const openAsksEnabled = useJonLabEnabled("open-asks-bar");
   const subagentRobotDockEnabled = useJonLabEnabled("subagent-robot-dock");
-  const companionThreadId = isServerThread && threadCompanionEnabled ? activeThreadId : null;
+  const companionThreadId =
+    isServerThread && (threadCompanionEnabled || openAsksEnabled) ? activeThreadId : null;
   const threadCompanion = useThreadCompanion(companionThreadId);
 
   const onComposerSendWithCompanion: typeof onSend = async (
@@ -3623,6 +3625,7 @@ export default function ChatView(props: ChatViewProps) {
     const promptText = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const trimmedPrompt = promptText.trim();
     const canRouteQuickAsk =
+      threadCompanionEnabled &&
       companionThreadId !== null &&
       !directAnnotation &&
       !detachedOverride &&
@@ -3663,7 +3666,12 @@ export default function ChatView(props: ChatViewProps) {
       }
     }
 
-    if (companionThreadId !== null && promptText.trim().length > 0 && !directAnnotation) {
+    if (
+      openAsksEnabled &&
+      companionThreadId !== null &&
+      promptText.trim().length > 0 &&
+      !directAnnotation
+    ) {
       threadCompanion.recordHumanPrompt(promptText);
     }
 
@@ -4406,47 +4414,53 @@ export default function ChatView(props: ChatViewProps) {
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     {companionThreadId !== null && !isDraftHeroState ? (
                       <>
-                        <ThreadOpenAsksBar
-                          asks={threadCompanion.asks}
-                          busyAskId={threadCompanion.busyAskId}
-                          onResolve={threadCompanion.resolveAsk}
-                          onDismiss={threadCompanion.dismissAsk}
-                          onPaste={onPasteAskStable}
-                        />
-                        <QuickAnswerCards
-                          cards={threadCompanion.cards}
-                          pendingQuestion={threadCompanion.pendingQuickQuestion}
-                          quickAskArmed={threadCompanion.quickAskArmed}
-                          onToggleQuickAskArmed={threadCompanion.toggleQuickAskArmed}
-                          onFollowUp={(question, priorCardId) =>
-                            threadCompanion.runQuickAsk(question, priorCardId)
-                          }
-                          onPromote={onPromoteQuickAnswerStable}
-                          onDismiss={threadCompanion.dismissCard}
-                          trailing={
-                            subagentRobotDockEnabled &&
-                            subagentsSurfaceAvailable &&
-                            activeThreadRef !== null &&
-                            !isProviderSubagent &&
-                            !embedded ? (
-                              <SubagentRobotDock
-                                threadRef={activeThreadRef}
-                                projection={serverProjection ?? null}
-                                parentThread={serverProjection?.thread ?? activeThreadShell ?? null}
-                                parentDriver={lockedProvider ?? null}
-                                childSubagentShells={childSubagentShells}
-                                pendingSubagentTasks={pendingSubagentTasks}
-                                turnItems={serverProjection?.turnItems ?? EMPTY_TURN_ITEMS}
-                                reopenedRemoteTasks={reopenedRemoteTasks}
-                                subagentRequests={subagentRequests}
-                              />
-                            ) : null
-                          }
-                        />
+                        {openAsksEnabled ? (
+                          <ThreadOpenAsksBar
+                            asks={threadCompanion.asks}
+                            busyAskId={threadCompanion.busyAskId}
+                            onResolve={threadCompanion.resolveAsk}
+                            onDismiss={threadCompanion.dismissAsk}
+                            onPaste={onPasteAskStable}
+                          />
+                        ) : null}
+                        {threadCompanionEnabled ? (
+                          <QuickAnswerCards
+                            cards={threadCompanion.cards}
+                            pendingQuestion={threadCompanion.pendingQuickQuestion}
+                            quickAskArmed={threadCompanion.quickAskArmed}
+                            onToggleQuickAskArmed={threadCompanion.toggleQuickAskArmed}
+                            onFollowUp={(question, priorCardId) =>
+                              threadCompanion.runQuickAsk(question, priorCardId)
+                            }
+                            onPromote={onPromoteQuickAnswerStable}
+                            onDismiss={threadCompanion.dismissCard}
+                            trailing={
+                              subagentRobotDockEnabled &&
+                              subagentsSurfaceAvailable &&
+                              activeThreadRef !== null &&
+                              !isProviderSubagent &&
+                              !embedded ? (
+                                <SubagentRobotDock
+                                  threadRef={activeThreadRef}
+                                  projection={serverProjection ?? null}
+                                  parentThread={
+                                    serverProjection?.thread ?? activeThreadShell ?? null
+                                  }
+                                  parentDriver={lockedProvider ?? null}
+                                  childSubagentShells={childSubagentShells}
+                                  pendingSubagentTasks={pendingSubagentTasks}
+                                  turnItems={serverProjection?.turnItems ?? EMPTY_TURN_ITEMS}
+                                  reopenedRemoteTasks={reopenedRemoteTasks}
+                                  subagentRequests={subagentRequests}
+                                />
+                              ) : null
+                            }
+                          />
+                        ) : null}
                       </>
                     ) : null}
                     <div className="relative">
-                      {companionThreadId === null &&
+                      {(companionThreadId === null || !threadCompanionEnabled) &&
                       subagentRobotDockEnabled &&
                       subagentsSurfaceAvailable &&
                       activeThreadRef !== null &&

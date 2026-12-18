@@ -7,9 +7,12 @@ import {
   type ThemeDefinition,
 } from "../themePalette";
 import { refreshTheme } from "./useTheme";
+import { useJonLabEnabled } from "./useJonLabs";
 
 export function useEnvironmentThemeDefinitions(): ReadonlyArray<ThemeDefinition> {
-  return useAtomValue(environmentThemeDefinitionsAtom);
+  const definitions = useAtomValue(environmentThemeDefinitionsAtom);
+  const festiveThemesEnabled = useJonLabEnabled("festive-themes");
+  return festiveThemesEnabled ? definitions : [];
 }
 
 /**
