@@ -3424,6 +3424,7 @@ const make = Effect.gen(function* () {
               resolveAutoModelRoute({
                 task: input.task,
                 cwd,
+                environmentId: input.target?.environmentId,
                 availableProviders: scoped,
                 env: process.env,
               }),
@@ -3771,6 +3772,7 @@ const make = Effect.gen(function* () {
                   resolveAutoModelRoute({
                     task: taskInput.task,
                     cwd,
+                    environmentId: taskInput.target?.environmentId,
                     availableProviders: scoped,
                     env: process.env,
                   }),

@@ -61,6 +61,8 @@ export interface AutoRouteRequest {
   readonly mode: AutoRouteMode;
   readonly routerPath: string;
   readonly timeoutMs: number;
+  readonly environmentId?: string | undefined;
+  readonly availableProviders?: ReadonlyArray<AutoRouteAvailableProvider> | undefined;
 }
 
 export type RunAutoRouter = (request: AutoRouteRequest) => Promise<unknown>;
@@ -79,6 +81,7 @@ export interface AutoRouteResult {
 export interface ResolveAutoModelRouteInput {
   readonly task: string;
   readonly cwd?: string | undefined;
+  readonly environmentId?: string | undefined;
   readonly availableProviders: ReadonlyArray<AutoRouteAvailableProvider>;
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Injectable clock for the overnight window; defaults to `new Date()`. */
@@ -379,7 +382,10 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
  * `runModelRouterCli` only when Ettin is offline or unreachable.
  */
 export async function runEttinRouteHttp(
-  request: Pick<AutoRouteRequest, "prompt" | "mode" | "timeoutMs">,
+  request: Pick<
+    AutoRouteRequest,
+    "prompt" | "mode" | "timeoutMs" | "environmentId" | "availableProviders"
+  >,
   opts: {
     readonly url?: string | undefined;
     readonly fetchFn?: typeof fetch | undefined;
@@ -396,14 +402,26 @@ export async function runEttinRouteHttp(
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
+    const payload: Record<string, unknown> = {
+      prompt: request.prompt,
+      mode: request.mode,
+      stream: "delegate_task",
+    };
+    if (request.environmentId !== undefined && request.environmentId.length > 0) {
+      payload.environmentId = request.environmentId;
+    }
+    if (request.availableProviders !== undefined) {
+      payload.availableProviders = request.availableProviders.map((provider) => ({
+        instanceId: provider.instanceId,
+        driver: provider.driver,
+        enabled: provider.enabled ?? true,
+        models: provider.models.map(modelSlug),
+      }));
+    }
     const res = await fetchFn(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        prompt: request.prompt,
-        mode: request.mode,
-        stream: "delegate_task",
-      }),
+      body: JSON.stringify(payload),
       signal: ctrl.signal,
     });
     if (!res.ok) throw new Error(`ettin /route HTTP ${res.status}`);
@@ -450,6 +468,8 @@ export async function resolveAutoModelRoute(
           mode,
           routerPath,
           timeoutMs,
+          environmentId: input.environmentId,
+          availableProviders: input.availableProviders,
         }),
       ),
       timeoutMs,
