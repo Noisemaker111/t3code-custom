@@ -1,4 +1,61 @@
 {
+  "02bb5943e0efda13": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed Jon's Labs features ", ["count"], " time"],
+        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "cf15e27bffe87b3f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a70569c63ab29c64": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Changed Jon's Labs features ", ["count"], " time"],
+        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "f19d75a723bc946d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0f761580e5855361": "Jon's Labs",
+  "5383b06f613283d3": "Wordmark menu",
+  "0ec9602548f5ffca": "jon labs custom fork wordmark dropdown rebuild frontend restart backend",
+  "d6d43a60a0615647": "Compute page",
+  "c6f45e669287977e": "jon labs custom fork compute cpu gpu ram pool tab",
+  "5e6d7ccb4e578424": "Token Control page",
+  "1331d8f94e443680": "jon labs custom fork token control ettin telemetry tab",
+  "d96edc6e2f98ea21": "Whiteboard page",
+  "53a6790bc7279058": "jon labs custom fork whiteboard canvas draw tab",
+  "14007c40be7b9535": "Thread companion (quick-ask and open asks)",
+  "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
+  "3b6c1df1569373b6": "Subagent robot dock",
+  "48aa2199ae8f4d35": "jon labs custom fork robot dock subagents composer animation",
+  "dc1a7cdc045b1f5c": "Run supervisor",
+  "2a652d5fdbb5bece": "jon labs custom fork run supervisor steer hung polling identical failure",
+  "48a40806623cf47c": [["_gt_1"], " is turned off"],
+  "765db094ded65957": "Settings → Labs → Jon's Labs",
   "a412efdadf33bfca": "This model accepts audio. You can turn on raw audio in Voice settings.",
   "86e2b95d33827ca8": "Voice settings",
   "fb3692e31c480e22": "Record audio",

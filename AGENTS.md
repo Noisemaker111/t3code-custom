@@ -65,6 +65,14 @@ The most common defect in this repo is a change that works on the path you teste
 - **Languages.** Translate user-facing copy in `apps/{web,mobile}/src/i18n/translations` (`vp run i18n:generate` / `vp run i18n:check`) and `apps/marketing/src/i18n`. See [14_i18n.md](docs/internals/14_i18n.md).
 - **Docs.** Check whether the change makes existing guidance inaccurate. Follow [Documentation](#documentation).
 
+## Jon's Labs (Jon-custom features)
+
+Every feature Jon adds to this fork must be switchable in **Settings → Labs → Jon's Labs** before it ships:
+
+1. Register it in `JON_LAB_FEATURES` (`packages/contracts/src/jonLabs.ts`) with an honest `description` (what it does) and `offDescription` (what turning it off actually stops). Pick `defaultEnabled` deliberately.
+2. Gate its surface with `isJonLabEnabled(settings.jonLabsEnabled, "<id>")` — web via `useJonLabEnabled("<id>")` (`apps/web/src/hooks/useJonLabs.ts`), server via the same helper on server settings. The Labs rows and the `t3_jon_lab_list` / `t3_jon_lab_set` MCP tools are generated from the catalog, so they pick the feature up automatically; add its settings-search entry in `settingsSearch.ts` beside the other Labs rows.
+3. Never list a feature whose gate is not wired, and never fake a toggle: if turning it off cannot stop the behavior yet, the entry waits. Agents change labs only through `t3_jon_lab_set`, only when Jon asks — the tools already restrict this to a live full-access/default caller thread.
+
 ## Dev servers and test data
 
 See [00_development.md](docs/operations/00_development.md) for setup, ports, seeding (`vp run migrate-dev-db`), and [reusable dev auth](docs/operations/00_development.md#reusable-dev-credential). Agent-specific rules:

@@ -9,14 +9,14 @@ import {
 import { useEffect } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebarMobile } from "../ui/sidebar";
+import { useJonLabEnabled } from "../../hooks/useJonLabs";
 import { prefetchHubBootstrap } from "./hubApi";
 
-export function WorkspaceSidebarTabs({
-  onDashboardClick,
-}: {
-  onDashboardClick: () => void;
-}) {
+export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: () => void }) {
   const navigate = useNavigate();
+  const computeEnabled = useJonLabEnabled("compute-page");
+  const tokenControlEnabled = useJonLabEnabled("token-control-page");
+  const whiteboardEnabled = useJonLabEnabled("whiteboard-page");
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const { isMobile, setOpenMobile } = useSidebarMobile();
 
@@ -41,16 +41,20 @@ export function WorkspaceSidebarTabs({
         onDashboardClick();
       },
     },
-    {
-      id: "compute",
-      label: "Compute",
-      icon: CpuIcon,
-      active: pathname === "/compute",
-      onClick: () => {
-        closeIfMobile();
-        void navigate({ to: "/compute" });
-      },
-    },
+    ...(computeEnabled
+      ? [
+          {
+            id: "compute",
+            label: "Compute",
+            icon: CpuIcon,
+            active: pathname === "/compute",
+            onClick: () => {
+              closeIfMobile();
+              void navigate({ to: "/compute" });
+            },
+          },
+        ]
+      : []),
     {
       id: "telemetry",
       label: "Telemetry",
@@ -71,26 +75,34 @@ export function WorkspaceSidebarTabs({
         void navigate({ to: "/analytics" });
       },
     },
-    {
-      id: "token-control",
-      label: "Token Control",
-      icon: DatabaseIcon,
-      active: pathname === "/token-control",
-      onClick: () => {
-        closeIfMobile();
-        void navigate({ to: "/token-control" });
-      },
-    },
-    {
-      id: "whiteboard",
-      label: "Whiteboard",
-      icon: PresentationIcon,
-      active: pathname === "/whiteboard",
-      onClick: () => {
-        closeIfMobile();
-        void navigate({ to: "/whiteboard" });
-      },
-    },
+    ...(tokenControlEnabled
+      ? [
+          {
+            id: "token-control",
+            label: "Token Control",
+            icon: DatabaseIcon,
+            active: pathname === "/token-control",
+            onClick: () => {
+              closeIfMobile();
+              void navigate({ to: "/token-control" });
+            },
+          },
+        ]
+      : []),
+    ...(whiteboardEnabled
+      ? [
+          {
+            id: "whiteboard",
+            label: "Whiteboard",
+            icon: PresentationIcon,
+            active: pathname === "/whiteboard",
+            onClick: () => {
+              closeIfMobile();
+              void navigate({ to: "/whiteboard" });
+            },
+          },
+        ]
+      : []),
   ] as const;
 
   return (

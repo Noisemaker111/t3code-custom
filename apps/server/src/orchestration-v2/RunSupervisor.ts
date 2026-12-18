@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isJonLabEnabled,
   MessageId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
@@ -19,6 +20,7 @@ import * as Stream from "effect/Stream";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import {
@@ -53,6 +55,14 @@ const markSupervisorActive = (): void => {
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  // Optional so test layers without settings keep the default (enabled) behavior.
+  const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+
+  const labEnabled = Effect.fnUntraced(function* () {
+    if (settingsOption._tag === "None") return true;
+    const settings = yield* settingsOption.value.getSettings.pipe(Effect.orElseSucceed(() => null));
+    return settings === null ? true : isJonLabEnabled(settings.jonLabsEnabled, "run-supervisor");
+  });
 
   const statesByThread = new Map<ThreadId, SupervisorRunState>();
   const seenItemTerminal = new Map<ThreadId, Set<string>>();
@@ -371,7 +381,7 @@ const make = Effect.gen(function* () {
   });
 
   const handle: RunSupervisor["Service"]["handle"] = Effect.fnUntraced(function* (event) {
-    if (isDisabled()) return;
+    if (isDisabled() || !(yield* labEnabled())) return;
 
     if (event.type === "run.updated") {
       if (TERMINAL_RUN_STATUSES.has(event.payload.status)) {
@@ -416,7 +426,7 @@ const make = Effect.gen(function* () {
       ),
     );
     const sweepSilentCommands = Effect.gen(function* () {
-      if (isDisabled() || activeCommandsByThread.size === 0) return;
+      if (isDisabled() || !(yield* labEnabled()) || activeCommandsByThread.size === 0) return;
       const nowMs = yield* Clock.currentTimeMillis;
       for (const [threadId, cmds] of activeCommandsByThread) {
         const state = statesByThread.get(threadId);

@@ -10,7 +10,11 @@ import { useState } from "react";
 import {
   AgentFeedbackMode,
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+  isJonLabEnabled,
+  JON_LAB_FEATURES,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
+  withJonLabEnabled,
+  type JonLabFeature,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 
@@ -133,7 +137,44 @@ function LabsSettings() {
         <FastWorktreeCheckoutRow />
         <AgentFeedbackRow />
       </SettingsSection>
+      <SettingsSection id="jon-labs" title={gt`Jon's Labs`}>
+        {JON_LAB_FEATURES.map((feature) => (
+          <JonLabRow key={feature.id} feature={feature} />
+        ))}
+      </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+/** One catalog entry from jonLabs.ts: title/description come from the catalog, so the UI, the `t3_jon_lab_*` tools, and the feature gates never drift apart. */
+function JonLabRow({ feature }: { readonly feature: JonLabFeature }) {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const enabled = isJonLabEnabled(settings.jonLabsEnabled, feature.id);
+  return (
+    <SettingsRow
+      serverScoped
+      id={`jon-lab-${feature.id}`}
+      title={feature.title}
+      settingKeys={["jonLabsEnabled"]}
+      description={enabled ? feature.description : feature.offDescription}
+      control={
+        <ScopedSwitch
+          settingKeys={["jonLabsEnabled"]}
+          checked={enabled}
+          onCheckedChange={(checked) =>
+            updateSettings({
+              jonLabsEnabled: withJonLabEnabled(
+                settings.jonLabsEnabled,
+                feature.id,
+                Boolean(checked),
+              ),
+            })
+          }
+          aria-label={feature.title}
+        />
+      }
+    />
   );
 }
 

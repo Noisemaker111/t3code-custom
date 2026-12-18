@@ -86,6 +86,8 @@ import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
+import { JonLabsToolkit } from "./toolkits/jonLabs/tools.ts";
+import * as JonLabsHandlers from "./toolkits/jonLabs/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
@@ -1534,10 +1536,7 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
       withToolResultCapture(
         withToolSpans(
           withClientInput(
-            withAdvertisedSchemas(
-              toolkit,
-              McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
-            ),
+            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
           ),
         ),
       ),
@@ -1567,9 +1566,9 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
   register: Effect.Effect<A, E, R>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX> & RequirePresentation<Tools>,
 ) =>
-  Layer.effectDiscard(
-    withToolAnalytics(withToolResultCapture(withToolSpans(register))),
-  ).pipe(Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)));
+  Layer.effectDiscard(withToolAnalytics(withToolResultCapture(withToolSpans(register)))).pipe(
+    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
+  );
 
 export const layerHtmlToolkit = Layer.mergeAll(
   servedToolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
@@ -1617,6 +1616,10 @@ const layerEnvironmentToolkit = servedToolkitRegistration(
 ).pipe(Layer.provide(ThreadCommandExecutor.layer));
 
 const layerThemeToolkit = servedToolkitRegistration(ThemeToolkit, ThemeHandlers.layer).pipe(
+  Layer.provide(ThreadCommandExecutor.layer),
+);
+
+const layerJonLabsToolkit = servedToolkitRegistration(JonLabsToolkit, JonLabsHandlers.layer).pipe(
   Layer.provide(ThreadCommandExecutor.layer),
 );
 
@@ -1706,6 +1709,7 @@ export const layerTools = Layer.mergeAll(
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,
+  layerJonLabsToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,

@@ -19,6 +19,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { useJonLabEnabled } from "../../hooks/useJonLabs";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
@@ -198,6 +199,8 @@ function HistoryNavigationButton({
 function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const wordmarkMenuEnabled = useJonLabEnabled("wordmark-menu");
+  const computeEnabled = useJonLabEnabled("compute-page");
   const [rebuilding, setRebuilding] = useState(false);
   const [restartingBackend, setRestartingBackend] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
@@ -240,6 +243,14 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
     }
   };
 
+  if (!wordmarkMenuEnabled) {
+    return (
+      <span className="relative z-10 ml-[var(--workspace-titlebar-content-left)] inline-flex h-7 items-center px-1.5">
+        <SidebarBrandMark onBackdrop={onBackdrop} />
+      </span>
+    );
+  }
+
   return (
     <Menu>
       <MenuTrigger
@@ -263,10 +274,12 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
             <HomeIcon className="size-3.5" />
             <span>Dashboard</span>
           </MenuItem>
-          <MenuItem onClick={() => void navigate({ to: "/compute" })}>
-            <CpuIcon className="size-3.5" />
-            <span>Compute</span>
-          </MenuItem>
+          {computeEnabled ? (
+            <MenuItem onClick={() => void navigate({ to: "/compute" })}>
+              <CpuIcon className="size-3.5" />
+              <span>Compute</span>
+            </MenuItem>
+          ) : null}
         </MenuGroup>
         <MenuSeparator />
         <MenuGroup>

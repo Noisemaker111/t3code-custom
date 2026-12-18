@@ -827,7 +827,11 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       const service = yield* RunSupervisor.RunSupervisor;
       yield* service.start();
     }),
-  ).pipe(Layer.provide(RunSupervisor.layer), Layer.provide(ProjectionStoreV2.layer)),
+  ).pipe(
+    Layer.provide(RunSupervisor.layer),
+    Layer.provide(ProjectionStoreV2.layer),
+    Layer.provide(layerServerSettings),
+  ),
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();

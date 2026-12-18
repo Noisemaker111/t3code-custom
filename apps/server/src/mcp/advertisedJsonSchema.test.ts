@@ -48,6 +48,11 @@ it("drops JSON noise, merges tagged unions, and keeps null where it is required"
   });
 });
 
+it("advertises type object for a tool with no parameters", () => {
+  const tool = Tool.make("example_no_params", { parameters: Schema.Struct({}) });
+  expect(advertisedJsonSchema(tool)).toMatchObject({ type: "object" });
+});
+
 it("advertises only string enum values, which Gemini requires", () => {
   const enumValues: Array<unknown> = [];
   const collect = (node: unknown): void => {

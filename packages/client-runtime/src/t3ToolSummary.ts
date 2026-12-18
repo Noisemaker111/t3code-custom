@@ -1620,6 +1620,52 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "jon-lab-list": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Listed Jon's Labs features ${{ count }} time`,
+                other: part`Listed Jon's Labs features ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to list Jon's Labs features ${{ count }} time`,
+                other: part`Tried to list Jon's Labs features ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "jon-lab-set": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Changed Jon's Labs features ${{ count }} time`,
+                other: part`Changed Jon's Labs features ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to change Jon's Labs features ${{ count }} time`,
+                other: part`Tried to change Jon's Labs features ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "mcp-server-list": {
       const count = selected.length;
       label = done

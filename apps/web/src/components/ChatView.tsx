@@ -177,6 +177,7 @@ import {
 } from "./chat/ThreadCompanionApi";
 import { ThreadOpenAsksBar } from "./chat/ThreadOpenAsksBar";
 import { useThreadCompanion } from "./chat/useThreadCompanion";
+import { useJonLabEnabled } from "../hooks/useJonLabs";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
@@ -3607,7 +3608,9 @@ export default function ChatView(props: ChatViewProps) {
       if (cancelled) setWorkLocallyResendDraftId(draftId);
     });
   };
-  const companionThreadId = isServerThread ? activeThreadId : null;
+  const threadCompanionEnabled = useJonLabEnabled("thread-companion");
+  const subagentRobotDockEnabled = useJonLabEnabled("subagent-robot-dock");
+  const companionThreadId = isServerThread && threadCompanionEnabled ? activeThreadId : null;
   const threadCompanion = useThreadCompanion(companionThreadId);
 
   const onComposerSendWithCompanion: typeof onSend = async (
@@ -4421,6 +4424,7 @@ export default function ChatView(props: ChatViewProps) {
                           onPromote={onPromoteQuickAnswerStable}
                           onDismiss={threadCompanion.dismissCard}
                           trailing={
+                            subagentRobotDockEnabled &&
                             subagentsSurfaceAvailable &&
                             activeThreadRef !== null &&
                             !isProviderSubagent &&
@@ -4443,6 +4447,7 @@ export default function ChatView(props: ChatViewProps) {
                     ) : null}
                     <div className="relative">
                       {companionThreadId === null &&
+                      subagentRobotDockEnabled &&
                       subagentsSurfaceAvailable &&
                       activeThreadRef !== null &&
                       !isDraftHeroState &&

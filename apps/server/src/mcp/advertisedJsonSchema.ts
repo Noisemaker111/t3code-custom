@@ -156,7 +156,10 @@ export const advertisedJsonSchema = (tool: Tool.Any) => {
           .map((property) => String(property.name))
       : [],
   );
-  return compact(Tool.getJsonSchema(tool), false, keepsNull) as ReturnType<
-    typeof Tool.getJsonSchema
-  >;
+  const schema = compact(Tool.getJsonSchema(tool), false, keepsNull) as JsonObject;
+  // An empty Struct advertises no `type`; MCP requires inputSchema.type "object".
+  if (SchemaAST.isObjects(parameters) && schema.type === undefined) {
+    return { ...schema, type: "object" } as ReturnType<typeof Tool.getJsonSchema>;
+  }
+  return schema as ReturnType<typeof Tool.getJsonSchema>;
 };
