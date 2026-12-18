@@ -319,7 +319,9 @@ function ModelPickerList({
           onScroll={updateScrollFades}
           onReady={updateScrollFades}
           className={cn(
-            "scrollbar-gutter-stable h-full overflow-x-hidden overscroll-y-contain py-1.5 [&::-webkit-scrollbar-track]:my-2",
+            // pan-y keeps vertical touch scrolling on the list even where item or popup
+            // gesture handling would otherwise swallow the drag on touch devices.
+            "scrollbar-gutter-stable h-full overflow-x-hidden overscroll-y-contain py-1.5 [touch-action:pan-y] [&::-webkit-scrollbar-track]:my-2",
             getVirtualizedScrollFadeClassName({
               top: showTopScrollFade,
               bottom: showBottomScrollFade,

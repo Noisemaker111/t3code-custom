@@ -261,7 +261,7 @@ function VirtualizedComboboxListInner({
           style={LIST_STYLE}
           contentContainerClassName={layoutState.overflows ? "ps-1 pe-0" : "px-1"}
           className={cn(
-            "min-h-0 h-full overflow-x-hidden overscroll-y-contain [&::-webkit-scrollbar-track]:my-1",
+            "min-h-0 h-full overflow-x-hidden overscroll-y-contain [touch-action:pan-y] [&::-webkit-scrollbar-track]:my-1",
             layoutState.overflows && "scrollbar-gutter-stable",
             getVirtualizedScrollFadeClassName({
               top: layoutState.topFade,

@@ -90,7 +90,7 @@ function MenuPopup({
           data-slot="menu-popup"
           {...props}
         >
-          <div className="max-h-[min(var(--available-height),calc(100dvh-2rem))] w-full overflow-y-auto overscroll-contain p-1">
+          <div className="max-h-[min(var(--available-height),calc(100dvh-2rem))] w-full overflow-y-auto overscroll-contain [touch-action:pan-y] p-1">
             {children}
           </div>
         </MenuPrimitive.Popup>

@@ -55,9 +55,10 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
   const shouldAllowOverlayScroll = (target: EventTarget | null) => {
     return (
       isElementOfAnyWindow(target) &&
-      target.closest(
-        "[data-model-picker-content], [data-model-picker-effort], [data-model-picker-option-menu]",
-      )
+      (popup.contains(target) ||
+        target.closest(
+          "[data-model-picker-content], [data-model-picker-effort], [data-model-picker-option-menu]",
+        ))
     );
   };
   const preventBackgroundWheel = (event: WheelEvent) => {
@@ -506,7 +507,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                 {picker}
                 <div
                   data-model-picker-effort
-                  className="flex min-h-0 w-48 flex-col sm:shrink-0 border-l border-border/70 bg-muted/40 max-sm:h-auto max-sm:max-h-[min(13rem,36dvh)] max-sm:w-full max-sm:shrink-0 max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:border-t max-sm:border-l-0"
+                  className="flex min-h-0 w-48 flex-col [touch-action:pan-y] sm:shrink-0 border-l border-border/70 bg-muted/40 max-sm:h-auto max-sm:max-h-[min(13rem,36dvh)] max-sm:w-full max-sm:shrink-0 max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:border-t max-sm:border-l-0"
                   onKeyDown={(event) => {
                     if (event.key !== "ArrowLeft" || event.altKey || event.ctrlKey || event.metaKey)
                       return;

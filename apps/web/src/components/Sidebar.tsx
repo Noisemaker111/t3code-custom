@@ -1632,6 +1632,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     if (isMobile) {
       setOpenMobile(false);
+      // Already on this thread: tapping its row just returns to the chat, and a
+      // same-route navigation would otherwise leave the drawer open.
+      if (state === undefined && scopedThreadKey(threadRef) === routeThreadKey) {
+        return Promise.resolve();
+      }
     }
     return router.navigate({
       to: "/$environmentId/$threadId",
@@ -1678,6 +1683,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     clearSelection();
     if (isMobile) {
       setOpenMobile(false);
+      // Already on this draft: tapping its row just returns to the composer.
+      if (routeTarget?.kind === "draft" && routeTarget.draftId === draftId) {
+        return;
+      }
     }
     void router.navigate({ to: "/draft/$draftId", params: { draftId } });
   };
@@ -1781,6 +1790,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (event.shiftKey) {
       event.preventDefault();
       rangeSelectTo(threadKey, orderedThreadKeysRef.current, openThreadKey);
+      return;
+    }
+    // On mobile the open thread's row is the way back to the chat: close the drawer
+    // instead of navigating nowhere, even when the tap counts as a trailing click.
+    if (isMobile && routeThreadKey === threadKey) {
+      setOpenMobile(false);
       return;
     }
     // macOS keeps counting quick clicks across rows, so only the open row's trailing click is a double-click.

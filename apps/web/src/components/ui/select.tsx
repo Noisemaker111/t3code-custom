@@ -167,7 +167,7 @@ function SelectPopup({
           >
             <SelectPrimitive.List
               className={cn(
-                "max-h-[min(var(--available-height),calc(100dvh-2rem))] overflow-y-auto overscroll-contain p-1",
+                "max-h-[min(var(--available-height),calc(100dvh-2rem))] overflow-y-auto overscroll-contain [touch-action:pan-y] p-1",
                 className,
               )}
               data-slot="select-list"

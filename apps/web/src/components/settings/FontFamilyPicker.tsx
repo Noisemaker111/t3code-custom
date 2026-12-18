@@ -233,7 +233,7 @@ export function FontFamilyPicker({
                 onScroll={handleMetricsChange}
                 onLayout={handleMetricsChange}
                 onReady={handleMetricsChange}
-                className="min-h-0"
+                className="min-h-0 [touch-action:pan-y]"
                 style={{ height: listHeight }}
               />
             </ComboboxListVirtualized>
