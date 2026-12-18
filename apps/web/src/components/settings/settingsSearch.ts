@@ -690,6 +690,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs custom fork compute cpu gpu ram pool tab")],
   },
   {
+    id: "jon-lab-ettin-planning",
+    title: msg("Ettin delegation planning"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("jon labs ettin worker routing delegation planning subagents")],
+  },
+  {
     id: "jon-lab-token-control-page",
     title: msg("Token Control page"),
     to: "/settings/labs",

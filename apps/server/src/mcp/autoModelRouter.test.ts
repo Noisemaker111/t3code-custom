@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import {
+  leadPlanningHint,
+  scopeCorrection,
   autoRouteModeFor,
   logAutoRouteDecision,
   logAutoRouteOutcome,
@@ -81,6 +83,33 @@ const opencode = provider({
 const noon = new Date("2026-12-15T12:00:00");
 
 describe("shouldAutoRoute", () => {
+  it("routes omitted targets under planning and respects explicit choices and opt-outs", () => {
+    expect(shouldAutoRoute({ planning: true, target: undefined, env: {} })).toBe(true);
+    expect(shouldAutoRoute({ planning: true, target: { model: "pinned" }, env: {} })).toBe(false);
+    expect(
+      shouldAutoRoute({ planning: true, target: undefined, env: { T3_AUTO_ROUTE: "0" } }),
+    ).toBe(false);
+    expect(scopeCorrection(decision({ executionMode: "inline", allowSubagent: false }))).toContain(
+      "inline",
+    );
+    expect(scopeCorrection(decision({ executionMode: "split", allowSubagent: false }))).toContain(
+      "Stop:",
+    );
+    expect(scopeCorrection(decision())).toBeUndefined();
+  });
+  it("uses only known planning hints and fails open", async () => {
+    const hint = (flow: string) =>
+      leadPlanningHint("continue parity", "OpenARK", async () => Response.json({ flow }));
+    expect(await hint("api")).toContain("stock API");
+    expect(await hint("replay")).toContain("replay");
+    expect(await hint("inline")).toBe("");
+    expect(await hint("unexpected")).toBe("");
+    expect(
+      await leadPlanningHint("x", "x", async () => {
+        throw new Error("offline");
+      }),
+    ).toBe("");
+  });
   it("enables model auto, the env opt-in, and nothing else", () => {
     expect(shouldAutoRoute({ target: { model: "auto" }, env: {} })).toBe(true);
     expect(shouldAutoRoute({ target: {}, env: { T3_AUTO_ROUTE: "1" } })).toBe(true);
@@ -537,9 +566,7 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
 
     const hangingFetch = ((_url: string, init?: RequestInit) =>
       new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () =>
-          reject(new Error("AbortError")),
-        );
+        init?.signal?.addEventListener("abort", () => reject(new Error("AbortError")));
       })) as unknown as typeof fetch;
     await expect(
       postAutoRouteLog(

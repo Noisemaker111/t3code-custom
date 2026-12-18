@@ -14,6 +14,51 @@ import * as path from "node:path";
  * inherited provider/model exactly as if auto-routing did not exist.
  */
 
+// Only send the bounded lead prompt to the host-local planner. A response selects
+// fixed guidance, never arbitrary text from a service in the provider context.
+export async function leadPlanningHint(
+  prompt: string,
+  cwd: string,
+  fetchFn = globalThis.fetch,
+): Promise<string> {
+  if (
+    process.env.T3_ETTIN_ROUTE_OFF === "1" ||
+    process.env.T3_AUTO_ROUTE_OFF === "1" ||
+    (routeLogInTests(process.env) && fetchFn === globalThis.fetch)
+  )
+    return "";
+  try {
+    const response = await fetchFn("http://127.0.0.1:47842/plan", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prompt: prompt.slice(0, 1200), project: path.basename(cwd) }),
+      redirect: "error",
+      signal: AbortSignal.timeout(100),
+    });
+    if (!response.ok) return "";
+    const { flow } = (await response.json()) as { flow?: string };
+    if (flow !== "api" && flow !== "replay" && flow !== "general") return "";
+    const evidence =
+      flow === "api"
+        ? "Use the stock API path planner for uncovered signatures."
+        : flow === "replay"
+          ? "Use the parity report planner for independent replay checks."
+          : "Start from a reproducer.";
+    return `[Ettin planning] ${evidence} Where delegation is authorized, check existing work and use delegate_task with automatic routing for independent evidence while you own the blocking decision. One outcome per worker with separate Goal:, Inputs:, Ownership:, Proof:, Stop: lines. One writer per resource. Reuse proven results, escalate conflicting evidence and verify the integrated outcome. Respect any limits in the request.`;
+  } catch {
+    return "";
+  }
+}
+
+export function scopeCorrection(decision: AutoRouteDecision): string | undefined {
+  if (decision.allowSubagent !== false) return undefined;
+  if (decision.executionMode === "inline")
+    return "Handle this small step inline. Do not retry the same delegation.";
+  if (decision.executionMode === "split")
+    return "Separate independent outcomes first. Give each worker one Goal:, Inputs:, Ownership:, Proof: and Stop: on separate lines. Keep shared decisions and integrated verification with the lead.";
+  return undefined;
+}
+
 export type AutoRouteEffort = "low" | "medium" | "high";
 export type AutoRouteMode = "normal" | "overnight";
 
@@ -25,6 +70,9 @@ export interface AutoRouteCandidate {
 
 export interface AutoRouteDecision extends AutoRouteCandidate {
   readonly effort: string;
+  readonly executionMode?: string;
+  readonly allowSubagent?: boolean;
+  readonly subagentReason?: string;
   readonly fallbackChain?: ReadonlyArray<AutoRouteCandidate>;
   /** 20-D task vector emitted by `model-router.ts` (`--json`), when present. */
   readonly vector?: Readonly<Record<string, number>> | undefined;
@@ -61,6 +109,8 @@ export interface AutoRouteRequest {
   readonly mode: AutoRouteMode;
   readonly routerPath: string;
   readonly timeoutMs: number;
+  readonly isBatch?: boolean;
+  readonly explicitUserSubagent?: boolean;
   readonly environmentId?: string | undefined;
   readonly availableProviders?: ReadonlyArray<AutoRouteAvailableProvider> | undefined;
 }
@@ -81,6 +131,8 @@ export interface AutoRouteResult {
 export interface ResolveAutoModelRouteInput {
   readonly task: string;
   readonly cwd?: string | undefined;
+  readonly isBatch?: boolean;
+  readonly explicitUserSubagent?: boolean;
   readonly environmentId?: string | undefined;
   readonly availableProviders: ReadonlyArray<AutoRouteAvailableProvider>;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -130,10 +182,11 @@ export interface AutoRouteTargetLike {
 /**
  * Auto-routing is wanted when the caller asks for `model: "auto"`, or when
  * the caller named neither model nor provider instance and the operator
- * opted the whole server in with `T3_AUTO_ROUTE=1`. `T3_AUTO_ROUTE_OFF=1`
+ * enabled planning or opted the whole server in with `T3_AUTO_ROUTE=1`. `T3_AUTO_ROUTE_OFF=1`
  * always wins.
  */
 export function shouldAutoRoute(input: {
+  readonly planning?: boolean;
   readonly target: AutoRouteTargetLike | undefined;
   readonly env: Readonly<Record<string, string | undefined>>;
 }): boolean {
@@ -142,7 +195,8 @@ export function shouldAutoRoute(input: {
   return (
     input.target?.model === undefined &&
     input.target?.providerInstanceId === undefined &&
-    input.env.T3_AUTO_ROUTE === "1"
+    (input.env.T3_AUTO_ROUTE === "1" ||
+      (input.planning === true && input.env.T3_AUTO_ROUTE !== "0"))
   );
 }
 
@@ -384,7 +438,13 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 export async function runEttinRouteHttp(
   request: Pick<
     AutoRouteRequest,
-    "prompt" | "mode" | "timeoutMs" | "environmentId" | "availableProviders"
+    | "prompt"
+    | "mode"
+    | "timeoutMs"
+    | "environmentId"
+    | "availableProviders"
+    | "explicitUserSubagent"
+    | "isBatch"
   >,
   opts: {
     readonly url?: string | undefined;
@@ -406,6 +466,8 @@ export async function runEttinRouteHttp(
       prompt: request.prompt,
       mode: request.mode,
       stream: "delegate_task",
+      ...(request.isBatch ? { isBatch: true } : {}),
+      ...(request.explicitUserSubagent ? { explicitUserSubagent: true } : {}),
     };
     if (request.environmentId !== undefined && request.environmentId.length > 0) {
       payload.environmentId = request.environmentId;
@@ -443,6 +505,13 @@ export async function resolveAutoModelRoute(
 ): Promise<AutoRouteResult | null> {
   const env = input.env ?? process.env;
   if (env.T3_AUTO_ROUTE_OFF === "1") return null;
+  if (
+    routeLogInTests(env) &&
+    !input.runRouter &&
+    !env.T3_ETTIN_ROUTE_URL &&
+    !env.T3_MODEL_ROUTER_PATH
+  )
+    return null;
   const timeoutMs = input.timeoutMs ?? DEFAULT_AUTO_ROUTER_TIMEOUT_MS;
   const routerPath = env.T3_MODEL_ROUTER_PATH ?? DEFAULT_MODEL_ROUTER_PATH;
   try {
@@ -455,6 +524,7 @@ export async function resolveAutoModelRoute(
     const runRouter =
       input.runRouter ??
       (async (req: AutoRouteRequest) => {
+        if (routeLogInTests(env) && !env.T3_ETTIN_ROUTE_URL) return runModelRouterCli(req);
         try {
           return await runEttinRouteHttp(req, { env });
         } catch {
@@ -468,6 +538,8 @@ export async function resolveAutoModelRoute(
           mode,
           routerPath,
           timeoutMs,
+          ...(input.isBatch ? { isBatch: true } : {}),
+          ...(input.explicitUserSubagent ? { explicitUserSubagent: true } : {}),
           environmentId: input.environmentId,
           availableProviders: input.availableProviders,
         }),

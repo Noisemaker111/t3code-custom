@@ -4,6 +4,8 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
+  isDelegatedAppThread,
+  isJonLabEnabled,
   CommandId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
@@ -49,6 +51,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
+import { leadPlanningHint } from "../mcp/autoModelRouter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeRestoreMissingWorktree,
@@ -2979,6 +2982,24 @@ export const layer: Layer.Layer<
       });
       let inlineDeliveredHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = [];
       let promptDroppedOnTerminal = false;
+      const planningHint =
+        message.createdBy === "user" &&
+        !isDelegatedAppThread(projection.thread) &&
+        !slashCommand &&
+        !goalCommand &&
+        !manualResume &&
+        !noteContinuation &&
+        !isProviderCommand(providerMessage) &&
+        projection.thread.interactionMode !== "plan" &&
+        run.outputSchema === undefined &&
+        (yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "ettin-planning")),
+          Effect.orElseSucceed(() => false),
+        ))
+          ? yield* Effect.promise(() =>
+              leadPlanningHint(promptText, resolvedRuntimePolicy.cwd ?? ""),
+            )
+          : "";
       const inlineDeliveryLock = yield* Semaphore.make(1);
       // A turn recovered in a fresh native session delivers to that session instead.
       let deliveryTarget = {
@@ -3025,7 +3046,12 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
+          const context = [
+            delivery.context,
+            sideChatContext,
+            restartNote,
+            compact || turnInput.resume ? "" : planningHint,
+          ]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;

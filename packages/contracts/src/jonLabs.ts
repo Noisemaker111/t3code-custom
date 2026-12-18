@@ -15,6 +15,7 @@ export const JonLabFeatureId = Schema.Literals([
   "open-asks-bar",
   "subagent-robot-dock",
   "chat-swipe-sidebar",
+  "ettin-planning",
   "run-supervisor",
 ]);
 export type JonLabFeatureId = typeof JonLabFeatureId.Type;
@@ -114,6 +115,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     description:
       "On a touch screen in a chat, swiping right from the left portion of the chat (or swiping left anywhere) opens the sidebar (the mobile drawer, or the desktop sidebar if it was collapsed), so you can leave the chat and pick a thread without reaching for the toggle button. On mobile the drawer follows your finger while swiping: drag back or release short to cancel, and swipe left on the open drawer (or tap the backdrop, or tap the thread you are already on) to return to the chat. Vertical scrolling, text fields, code and diff panels, dialogs, previews, and terminals are left alone.",
     offDescription: "Touch swipes in the chat do nothing. Use the sidebar toggle button as before.",
+    defaultEnabled: true,
+  },
+  {
+    id: "ettin-planning",
+    title: "Ettin delegation planning",
+    description:
+      "Suggest independent checks before substantial work, route unassigned workers locally and return inline or oversized briefs to the lead.",
+    offDescription:
+      "Skip planning hints and scope checks. Routing still follows explicit auto requests and server environment settings.",
     defaultEnabled: true,
   },
   {

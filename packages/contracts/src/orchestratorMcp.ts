@@ -205,6 +205,12 @@ export const clampedPositiveInt = (maximum: number) =>
   );
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  explicitUserSubagent: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "True only when the user explicitly requested this child. Preserves that request through automatic routing.",
+    }),
+  ),
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(

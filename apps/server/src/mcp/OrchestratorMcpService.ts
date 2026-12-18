@@ -1,4 +1,5 @@
 import {
+  isJonLabEnabled,
   CommandId,
   ProviderDriverKind,
   type RunId,
@@ -133,6 +134,7 @@ import {
   logAutoRouteDecision,
   resolveAutoModelRoute,
   shouldAutoRoute,
+  scopeCorrection,
   type AutoRouteResult,
 } from "./autoModelRouter.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -1587,6 +1589,11 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
+
+  const delegationPlanning = serverSettings.getSettings.pipe(
+    Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "ettin-planning")),
+    Effect.orElseSucceed(() => false),
+  );
 
   const projectDefaultModelSelection = Effect.fn(
     "OrchestratorMcpService.projectDefaultModelSelection",
@@ -3403,12 +3410,12 @@ const make = Effect.gen(function* () {
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const cwd = yield* parentWorkspaceCwd(parent);
-      // Automatic model routing: `target.model: "auto"`, or an omitted
-      // model+instance under `T3_AUTO_ROUTE=1`. Fail-open: a null route (or a
+      const planning = yield* delegationPlanning;
+      // Fail-open: a null route (or a
       // retry replay) strips "auto" and inherits exactly as before.
       let effectiveTarget = input.target;
       let autoRoute: AutoRouteResult | null = null;
-      if (shouldAutoRoute({ target: input.target, env: process.env })) {
+      if (shouldAutoRoute({ planning, target: input.target, env: process.env })) {
         const capable = yield* loadOrchestrationCapableInstanceIds();
         const scoped = withWorkspaceModels(providers, cwd).filter(
           (candidate) =>
@@ -3423,6 +3430,7 @@ const make = Effect.gen(function* () {
           : yield* Effect.promise(() =>
               resolveAutoModelRoute({
                 task: input.task,
+                explicitUserSubagent: input.explicitUserSubagent === true,
                 cwd,
                 environmentId: input.target?.environmentId,
                 availableProviders: scoped,
@@ -3430,6 +3438,9 @@ const make = Effect.gen(function* () {
               }),
             );
         if (route !== null) {
+          const correction =
+            planning && !input.explicitUserSubagent ? scopeCorrection(route.decision) : undefined;
+          if (correction) return yield* failure("invalid_request", correction);
           autoRoute = route;
           const requestedOptions = normalizeTargetOptions(input.target?.options);
           const options = [...route.options, ...requestedOptions];
@@ -3587,9 +3598,9 @@ const make = Effect.gen(function* () {
             void logAutoRouteDecision({
               taskId,
               taskVec: autoRoute.decision.vector,
-              chosenProvider: autoRoute.decision.provider,
-              chosenModel: autoRoute.decision.model,
-              chosenEffort: autoRoute.decision.effort,
+              chosenProvider: autoRoute.provider,
+              chosenModel: autoRoute.model,
+              chosenEffort: autoRoute.effort,
               project: String(parent.thread.projectId),
               promptPreview: input.task,
               threadId: String(scope.thread.threadId),
@@ -3700,6 +3711,7 @@ const make = Effect.gen(function* () {
           );
         }
         const providers = yield* loadProviders;
+        const planning = yield* delegationPlanning;
         const batchKey = yield* requestKey(input.clientRequestId);
         const pipelineId = PipelineId.make(
           stableCommandId({
@@ -3736,6 +3748,8 @@ const make = Effect.gen(function* () {
           status: OrchestratorMcpDelegateBatchTaskResult["status"];
         }> = [];
 
+        // Validate every brief before dispatch so a scope correction cannot orphan siblings.
+        const prepared = [];
         for (const [index, taskInput] of input.tasks.entries()) {
           const key = keys[index]!;
           const title = firstLineTitle(taskInput.title);
@@ -3755,8 +3769,9 @@ const make = Effect.gen(function* () {
           });
           const isRetry = yield* threadManagement.hasReceipt(commandId);
           const cwd = yield* parentWorkspaceCwd(parent);
+          let autoRoute: AutoRouteResult | null = null;
           let effectiveTarget = taskInput.target;
-          if (shouldAutoRoute({ target: taskInput.target, env: process.env })) {
+          if (shouldAutoRoute({ planning, target: taskInput.target, env: process.env })) {
             const capable = yield* loadOrchestrationCapableInstanceIds();
             const scoped = withWorkspaceModels(providers, cwd).filter(
               (candidate) =>
@@ -3771,6 +3786,7 @@ const make = Effect.gen(function* () {
               : yield* Effect.promise(() =>
                   resolveAutoModelRoute({
                     task: taskInput.task,
+                    isBatch: true,
                     cwd,
                     environmentId: taskInput.target?.environmentId,
                     availableProviders: scoped,
@@ -3778,6 +3794,9 @@ const make = Effect.gen(function* () {
                   }),
                 );
             if (route !== null) {
+              autoRoute = route;
+              const correction = planning ? scopeCorrection(route.decision) : undefined;
+              if (correction) return yield* failure("invalid_request", correction);
               const requestedOptions = normalizeTargetOptions(taskInput.target?.options);
               const options = [...route.options, ...requestedOptions];
               effectiveTarget = {
@@ -3800,6 +3819,18 @@ const make = Effect.gen(function* () {
             skipProjectEnablementFilter: isRetry,
             skipAgentModeRefusal: isRetry,
           });
+          prepared.push({ key, title, commandId, isRetry, taskInput, target, autoRoute, index });
+        }
+        for (const {
+          key,
+          title,
+          commandId,
+          isRetry,
+          taskInput,
+          target,
+          autoRoute,
+          index,
+        } of prepared) {
           const runtimeMode = yield* resolveRuntimeMode(
             parent.thread.runtimeMode,
             taskInput.runtimeMode,
@@ -3934,6 +3965,18 @@ const make = Effect.gen(function* () {
                   "orchestration_error",
                   "Delegated task command did not produce a task projection.",
                 );
+              }
+              if (autoRoute !== null) {
+                void logAutoRouteDecision({
+                  taskId: taskEvent.event.payload.id,
+                  taskVec: autoRoute.decision.vector,
+                  chosenProvider: autoRoute.provider,
+                  chosenModel: autoRoute.model,
+                  chosenEffort: autoRoute.effort,
+                  project: String(parent.thread.projectId),
+                  promptPreview: taskInput.task,
+                  threadId: String(scope.thread.threadId),
+                });
               }
               const childThreadId = taskEvent.event.payload.childThreadId;
               const childRunEvent = result.storedEvents.find(
