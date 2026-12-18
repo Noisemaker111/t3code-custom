@@ -37,8 +37,10 @@ def check(release, supervisor):
         T3_COMPUTE_GUARD_DIR=str(profile / "guard"),
         T3_COMPUTE_GUARD_EXE=str(supervisor),
     )
+    pointer = release / "runtime.txt"
+    runtime = Path(pointer.read_text(encoding="utf-8-sig").strip()) if pointer.exists() else release / "runtime"
     process = subprocess.Popen(
-        [release / "runtime/electron.exe", "dist-electron/main.cjs", "--user-data-dir=" + str(profile / "chrome")],
+        [runtime / "electron.exe", "dist-electron/main.cjs", "--user-data-dir=" + str(profile / "chrome")],
         cwd=release / "apps/desktop",
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

@@ -1,4 +1,5 @@
 # Run after a completed custom build. Never overwrite a running release.
+param([ValidatePattern('^\d{8}-\d{6}$')][string]$ReuseServerRelease)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 # An older supervisor loses Electron's bootstrap and control descriptors.
@@ -11,8 +12,8 @@ $release = Join-Path $env:LOCALAPPDATA ("CustomT3\releases\" + (Get-Date -Format
 $desktop = [Environment]::GetFolderPath('Desktop')
 New-Item -ItemType Directory -Path $release | Out-Null
 [IO.File]::WriteAllText("$release\source.txt",$repo)
-function Copy-T3Build($from,$to,$options=@()) {
-    robocopy "$repo\$from" "$release\$to" @options /E /XJ /R:1 /W:1 /XF *.map /NFL /NDL /NJH /NJS | Out-Null
+function Copy-T3Build($from,$to,$options=@(),$sourceRoot=$repo) {
+    robocopy "$sourceRoot\$from" "$release\$to" @options /E /XJ /R:1 /W:1 /XF *.map /NFL /NDL /NJH /NJS | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "Copy failed for $from" }
 }
 . "$PSScriptRoot\custom-t3-runtime.ps1"
@@ -24,13 +25,21 @@ $runtime = Resolve-T3Runtime "$repo\apps\desktop\node_modules\electron\dist" "$e
 # Retain every referenced runtime directory when pruning old app snapshots.
 [IO.File]::WriteAllText("$release\runtime.txt",$runtime)
 Copy-T3Build apps\desktop\dist-electron apps\desktop\dist-electron
-Copy-T3Build apps\server\dist apps\server\dist @('/XD',"$repo\apps\server\dist\client")
-Copy-T3Build apps\web\dist apps\server\dist\client
+if ($ReuseServerRelease) {
+    $base = Join-Path $env:LOCALAPPDATA "CustomT3\releases\$ReuseServerRelease"
+    if ((Get-Content -LiteralPath "$base\source.txt" -Raw).Trim() -ne $repo) { throw 'Server snapshot belongs to a different checkout' }
+    Copy-T3Build apps\server\dist apps\server\dist -sourceRoot $base
+} else {
+    Copy-T3Build apps\server\dist apps\server\dist @('/XD',"$repo\apps\server\dist\client")
+    Copy-T3Build apps\web\dist apps\server\dist\client
+}
 foreach ($dir in @('.','apps\desktop','apps\server')) {
-    Copy-Item "$repo\$dir\package.json" "$release\$dir"
+    $packageRoot = if ($ReuseServerRelease -and $dir -eq 'apps\server') { $base } else { $repo }
+    Copy-Item "$packageRoot\$dir\package.json" "$release\$dir"
     New-Item -ItemType Junction -Path "$release\$dir\node_modules" -Target "$repo\$dir\node_modules" | Out-Null
 }
-foreach ($dir in @('apps\desktop\resources','apps\server\resources')) { Copy-T3Build $dir $dir }
+Copy-T3Build apps\desktop\resources apps\desktop\resources
+Copy-T3Build apps\server\resources apps\server\resources -sourceRoot $(if ($ReuseServerRelease) { $base } else { $repo })
 foreach ($file in @('apps\desktop\dist-electron\main.cjs','apps\server\dist\bin.mjs','apps\server\dist\client\index.html')) {
     if (!(Test-Path "$release\$file")) { throw "Missing $file" }
 }
