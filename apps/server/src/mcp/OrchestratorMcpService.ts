@@ -86,6 +86,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
@@ -4666,6 +4667,27 @@ const make = Effect.gen(function* () {
       yield* assertSendableThread(target.thread, parent?.thread.id);
 
       const mode = input.mode ?? "auto";
+      const nowMs = yield* Clock.currentTimeMillis;
+      if (!/\bNeeds quota override:\s*\S+/i.test(input.message)) {
+        const providers = yield* providerRegistry.getProviders.pipe(
+          Effect.orElseSucceed(() => [] as readonly ServerProvider[]),
+        );
+        const targetProvider = providers.find(
+          (provider) => provider.instanceId === target.thread.modelSelection.instanceId,
+        );
+        const exhausted = exhaustedUsageWindow(
+          targetProvider,
+          nowMs,
+          target.thread.modelSelection.model,
+        );
+        if (exhausted !== undefined) {
+          const resetNote = exhausted.resetsAt ? ` (resets ${exhausted.resetsAt})` : "";
+          return yield* failure(
+            "invalid_request",
+            `Target thread's provider (${target.thread.modelSelection.instanceId}/${target.thread.modelSelection.model}) is quota-exhausted on window "${exhausted.id}"${resetNote}. Do not wake a rate-limited chat; for read-only questions use t3_thread_read or ask-project.ts, or wait for reset / use another provider.`,
+          );
+        }
+      }
       if (
         !input.freshContext &&
         mode !== "steer" &&
@@ -4683,10 +4705,9 @@ const make = Effect.gen(function* () {
               (pt) => pt.id === targetState.thread.activeProviderThreadId,
             ) ?? targetState.providerThreads.at(-1);
           const usedTokens = activeProviderThread?.contextUsage?.usedTokens ?? 0;
-          if (usedTokens >= 60_000) {
+          if (usedTokens >= 30_000) {
             const latestRun = targetState.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
             const lastAt = latestRun?.completedAt ?? targetState.thread.updatedAt;
-            const nowMs = yield* Clock.currentTimeMillis;
             const idleMinutes = Math.max(0, (nowMs - DateTime.toEpochMillis(lastAt)) / 60_000);
             const providerRaw =
               `${targetState.thread.modelSelection.instanceId} ${targetState.thread.modelSelection.model}`.toLowerCase();
@@ -4698,7 +4719,7 @@ const make = Effect.gen(function* () {
             if (idleMinutes >= ttlMinutes) {
               return yield* failure(
                 "invalid_request",
-                `Target thread has ${Math.round(usedTokens / 1000)}k context tokens and has been idle ${Math.round(idleMinutes)}m (past ~${ttlMinutes}m cache TTL). Pass freshContext: true to avoid paying a cold-cache rewrite, or include \`Needs cold wake: <reason>\` in the message.`,
+                `Target thread has ${Math.round(usedTokens / 1000)}k context tokens and has been idle ${Math.round(idleMinutes)}m (past ~${ttlMinutes}m cache TTL). For read-only questions use t3_thread_read or ask-project.ts instead of waking the chat; if it must execute work, pass freshContext: true to start fresh without a cold-cache rewrite, or include \`Needs cold wake: <reason>\`.`,
               );
             }
           }

@@ -19,6 +19,7 @@ import {
   type ThreadPullRequestLink,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -29,6 +30,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -1475,5 +1477,164 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         expect(sends).toEqual([delegatedChildId]);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "sendToThread blocks quota-exhausted providers and cold-cache idle threads (>=30k tok past TTL)",
+    () =>
+      Effect.gen(function* () {
+        const targetId = ThreadId.make("thread-mcp-quota-and-cold-target");
+        const parentShell = makeShell({
+          threadId: parentThreadId,
+          title: "Parent",
+          status: "running",
+          activeRunId,
+        });
+        const targetShell = makeShell({
+          threadId: targetId,
+          title: "Stale Codex Target",
+          status: "completed",
+          activeRunId: null,
+        });
+        const currentNowMs = yield* Clock.currentTimeMillis;
+        const staleCompletedAt = DateTime.makeUnsafe(currentNowMs - 40 * 60_000);
+        const resetsAtFuture = new Date(currentNowMs + 3 * 3_600_000).toISOString();
+
+        const targetProjection: OrchestrationV2ThreadProjection = makeProjection(targetShell, {
+          runs: [
+            {
+              id: RunId.make("run-stale-1"),
+              threadId: targetId,
+              ordinal: 1,
+              status: "completed",
+              providerInstanceId: parentInstanceId,
+              model: "gpt-5.4",
+              requestedAt: staleCompletedAt,
+              startedAt: staleCompletedAt,
+              completedAt: staleCompletedAt,
+              error: null,
+            } as unknown as OrchestrationV2Run,
+          ],
+          providerThreads: [
+            {
+              id: targetShell.activeProviderThreadId ?? ("pt-stale" as any),
+              contextUsage: { usedTokens: 45_000, maxTokens: 258_400 },
+            } as any,
+          ],
+        });
+        const parentProjection = makeProjection(parentShell, {
+          runs: [
+            {
+              id: activeRunId,
+              threadId: parentThreadId,
+              ordinal: 1,
+              status: "running",
+              providerInstanceId: parentInstanceId,
+              model: "gpt-5.4",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: null,
+              error: null,
+            } as unknown as OrchestrationV2Run,
+          ],
+        });
+
+        let exhaustedPercent = 100;
+        const sends: Array<{ threadId: ThreadId; freshContext?: boolean }> = [];
+        const baseLayer = OrchestratorMcpService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.effect(
+                ThreadManagementService.ThreadManagementService,
+                Effect.map(ThreadManagementService.ThreadManagementService, (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === targetId ? targetProjection : parentProjection,
+                      ),
+                    getProjectThreadRecords: (input) =>
+                      Effect.succeed(
+                        input.threadId === targetId ? targetProjection : parentProjection,
+                      ),
+                    getThreadShell: (threadId) =>
+                      Effect.succeed(threadId === targetId ? targetShell : parentShell),
+                    sendToThread: (input) => {
+                      sends.push({
+                        threadId: input.threadId,
+                        ...(input.freshContext ? { freshContext: true } : {}),
+                      });
+                      return Effect.succeed(makeSendResult(input, RunId.make("run-sent")));
+                    },
+                  }),
+                ),
+              ),
+              Layer.effect(
+                ProviderRegistry.ProviderRegistry,
+                Effect.map(ProviderRegistry.ProviderRegistry, (real) =>
+                  ProviderRegistry.ProviderRegistry.of({
+                    ...real,
+                    getProviders: Effect.suspend(() =>
+                      Effect.map(real.getProviders, (providers) => {
+                        const existing = providers.find((p) => p.instanceId === parentInstanceId);
+                        const base = existing ?? {
+                          instanceId: parentInstanceId,
+                          driver: "codex" as const,
+                          provider: "codex" as const,
+                          models: [],
+                        };
+                        return [
+                          ...providers.filter((p) => p.instanceId !== parentInstanceId),
+                          {
+                            ...base,
+                            usageLimits: {
+                              checkedAt: new Date(currentNowMs).toISOString(),
+                              windows: [
+                                {
+                                  id: "primary",
+                                  label: "5h window",
+                                  usedPercent: exhaustedPercent,
+                                  resetsAt: resetsAtFuture,
+                                },
+                              ],
+                            },
+                          } as any,
+                        ];
+                      }),
+                    ),
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+          const quotaBlocked = yield* service
+            .sendToThread(makeScope(), { threadId: targetId, message: "what is new?" })
+            .pipe(Effect.flip);
+          expect(quotaBlocked.code).toBe("invalid_request");
+          expect(quotaBlocked.message).toContain("quota-exhausted");
+          expect(quotaBlocked.message).toContain("ask-project.ts");
+
+          exhaustedPercent = 40;
+          const coldBlocked = yield* service
+            .sendToThread(makeScope(), { threadId: targetId, message: "what is new?" })
+            .pipe(Effect.flip);
+          expect(coldBlocked.code).toBe("invalid_request");
+          expect(coldBlocked.message).toContain("45k context tokens");
+          expect(coldBlocked.message).toContain("freshContext: true");
+
+          const freshSent = yield* service.sendToThread(makeScope(), {
+            threadId: targetId,
+            message: "apply the concrete patch",
+            freshContext: true,
+          });
+          expect(freshSent.threadId).toBe(targetId);
+          expect(sends).toEqual([{ threadId: targetId, freshContext: true }]);
+        }).pipe(Effect.provide(baseLayer));
+      }),
   );
 });
