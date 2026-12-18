@@ -28,7 +28,8 @@ import {
   type ComponentProps,
   type ReactElement,
 } from "react";
-import { createPortal } from "react-dom";
+import { WorkLogDetails } from "./WorkLog";
+import { createPortal, flushSync } from "react-dom";
 import * as DateTime from "effect/DateTime";
 import { Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
@@ -346,6 +347,25 @@ it("opens Edit on the first destination prompt and only offers a conversation re
 });
 
 describe("MessagesTimeline work rows", () => {
+  it("keeps a reader's position when output arrives before the scroll event", async () => {
+    function Output() {
+      const [height, setHeight] = useState(1000);
+      return (
+        <WorkLogDetails followLive>
+          <div data-testid="output" onClick={() => setHeight(1400)} style={{ minHeight: height }} />
+        </WorkLogDetails>
+      );
+    }
+    await using screen = await render(<Output />, { router: false });
+    const output = screen.getByTestId("output").element() as HTMLElement;
+    const node = output.parentElement!;
+    expect(node.scrollTop).toBeGreaterThan(200);
+    node.scrollTop = 100;
+    flushSync(() => output.click());
+    expect(node.scrollHeight).toBeGreaterThanOrEqual(1400);
+    expect(node.scrollTop).toBe(100);
+  });
+
   it("stays at the end when a shorter question reveals an unmeasured earlier reply", async () => {
     setup();
     const props = baseProps();

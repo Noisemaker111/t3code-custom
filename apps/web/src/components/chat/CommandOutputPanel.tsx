@@ -1,3 +1,4 @@
+import { useOutputScroll } from "./useOutputScroll";
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { TERMINAL_PALETTES, terminalOutputSpans } from "@t3tools/shared/terminalOutput";
@@ -12,8 +13,6 @@ import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import type { TurnItemSource } from "./timelineRowContext";
-
-const FOLLOW_SLACK_PX = 8;
 
 export function useCommandOutputStreaming(environmentId: EnvironmentId): boolean {
   return (
@@ -41,17 +40,9 @@ export function CommandOutputPanel(props: {
       : orchestrationEnvironment.v2.commandOutput({ environmentId: props.environmentId, input }),
   );
   const [height, setHeight] = useState<number>();
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const followRef = useRef(true);
+  const { scrollRef, onScroll } = useOutputScroll(true);
   const text = data?.output.text ?? "";
   const { resolvedTheme } = useTheme();
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pins the output scroller's scrollTop to the bottom after each commit while the user follows
-  useLayoutEffect(() => {
-    const element = scrollRef.current;
-    if (element && followRef.current) element.scrollTop = element.scrollHeight;
-  });
-
   if (text.length === 0) {
     if (error) {
       return (
@@ -81,11 +72,7 @@ export function CommandOutputPanel(props: {
     <>
       <div
         ref={scrollRef}
-        onScroll={(event) => {
-          const element = event.currentTarget;
-          followRef.current =
-            element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_SLACK_PX;
-        }}
+        onScroll={onScroll}
         className={cn(
           "overflow-auto text-muted-foreground",
           props.resizable === "compact" ? "max-h-16 whitespace-pre" : "max-h-80",

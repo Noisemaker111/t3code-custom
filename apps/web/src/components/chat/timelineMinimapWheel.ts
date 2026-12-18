@@ -35,7 +35,8 @@ function stopGlide(timeline: HTMLElement): WheelGlide | undefined {
 function glideBy(timeline: HTMLElement, distance: number): void {
   const current = stopGlide(timeline);
   const scrollTop = timeline.scrollTop;
-  const base = current ? current.to + scrollTop - current.written : scrollTop;
+  const remaining = current ? current.to - current.written : 0;
+  const base = scrollTop + (remaining * distance > 0 ? remaining : 0);
   const maxScrollTop = timeline.scrollHeight - timeline.clientHeight;
   const glide: WheelGlide = {
     from: scrollTop,
@@ -51,6 +52,14 @@ function glideBy(timeline: HTMLElement, distance: number): void {
       signal: glide.interruptions.signal,
     });
   }
+  // A native wheel over the chat supersedes a glide from the minimap.
+  timeline.addEventListener(
+    "wheel",
+    (event) => {
+      if (event.isTrusted) stopGlide(timeline);
+    },
+    { passive: true, signal: glide.interruptions.signal },
+  );
   const step = (time: number) => {
     if (!timeline.isConnected) {
       stopGlide(timeline);

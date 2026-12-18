@@ -27,7 +27,6 @@ import type { useUsageLimitsPanel } from "./useUsageLimitsPanel";
 interface ComposerResumeInput {
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
-  readonly currentRouteThreadKeyRef: { readonly current: string | null };
   readonly activeThread: EnvironmentThreadShell | undefined;
   readonly resumableRunId: RunId | null;
   readonly hasHeldQueuedRuns: boolean;
@@ -47,7 +46,7 @@ interface ComposerResumeInput {
     interactionMode: ProviderInteractionMode;
   }) => Promise<AtomCommandResult<void, unknown>>;
   readonly clearUsageLimitsFor: ReturnType<typeof useUsageLimitsPanel>["clearFor"];
-  readonly scrollToEnd: ReturnType<typeof useTimelineFollow>["scrollToEnd"];
+  readonly captureResumeScroll: ReturnType<typeof useTimelineFollow>["captureResumeScroll"];
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
 }
 
@@ -60,7 +59,6 @@ export function useComposerResume(input: ComposerResumeInput) {
   const {
     environmentId,
     routeThreadKey,
-    currentRouteThreadKeyRef,
     activeThread,
     resumableRunId,
     hasHeldQueuedRuns,
@@ -74,7 +72,7 @@ export function useComposerResume(input: ComposerResumeInput) {
     composerRef,
     persistThreadSettingsForNextTurn,
     clearUsageLimitsFor,
-    scrollToEnd,
+    captureResumeScroll,
     setThreadError,
   } = input;
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
@@ -103,6 +101,7 @@ export function useComposerResume(input: ComposerResumeInput) {
       return;
     }
     const threadId = activeThread.id;
+    const scrollOnSuccess = captureResumeScroll();
     sendInFlightRef.current = true;
     setResumingThreadKeys((current) => new Set(current).add(routeThreadKey));
     setThreadError(threadId, null);
@@ -157,7 +156,7 @@ export function useComposerResume(input: ComposerResumeInput) {
       }
     } else {
       clearUsageLimitsFor(routeThreadKey);
-      if (currentRouteThreadKeyRef.current === routeThreadKey) scrollToEnd();
+      scrollOnSuccess();
     }
     sendInFlightRef.current = false;
     setResumingThreadKeys((current) => {

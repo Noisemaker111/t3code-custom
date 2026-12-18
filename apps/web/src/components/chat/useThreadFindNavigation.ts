@@ -1,5 +1,6 @@
 import type { LegendListRef } from "@legendapp/list/react";
 import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
+import type { TimelineViewport } from "./timelineViewport";
 import type { ThreadFindMatch } from "./threadFind";
 import { useThreadFindHighlights } from "./threadFindHighlights";
 
@@ -22,6 +23,7 @@ interface RevealInputs {
 
 /** Positioning bookkeeping that outlives a render: pending jumps and the pinned match during paging. */
 interface RevealState {
+  interrupted: string | null;
   positioning: { key: string; rowIndex: number; entries: FindEntries } | null;
   settledMatch: string | null;
   activeRange: Range | null;
@@ -62,9 +64,13 @@ function revealThreadFindMatch(
     state.pagingPosition = null;
     return;
   }
+  if (state.interrupted === matchKey) return;
   const list = listRef.current;
   const stillCurrent = () =>
-    list !== null && listRef.current === list && readInputs().matchKey === matchKey;
+    state.interrupted !== matchKey &&
+    list !== null &&
+    listRef.current === list &&
+    readInputs().matchKey === matchKey;
   const revealAgain = () => revealThreadFindMatch(state.activeRange, readInputs(), context);
   const pagingPosition = state.pagingPosition;
   if (pagingPosition && pagingPosition.key !== matchKey) state.pagingPosition = null;
@@ -188,6 +194,7 @@ function revealThreadFindMatch(
 }
 
 export function useThreadFindNavigation({
+  viewport,
   container,
   query,
   match,
@@ -200,6 +207,7 @@ export function useThreadFindNavigation({
   historyControls,
   deferredTurnKey = null,
 }: {
+  viewport: TimelineViewport | null;
   container: HTMLElement | null;
   query: string;
   match: ThreadFindMatch | null;
@@ -224,6 +232,7 @@ export function useThreadFindNavigation({
   const historyLoading = historyControls?.loading ?? false;
   const historyError = historyControls?.error ?? null;
   const stateRef = useRef<RevealState>({
+    interrupted: null,
     positioning: null,
     settledMatch: null,
     activeRange: null,
@@ -231,6 +240,19 @@ export function useThreadFindNavigation({
     revealedMatch: null,
     positionedEntries: null,
   });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribe to viewport gestures until this search selection changes
+  useEffect(() => {
+    const state = stateRef.current;
+    state.interrupted = null;
+    if (!matchKey) return;
+    return viewport?.subscribe((navigation) => {
+      if (navigation.source === "pointer" && !navigation.onScrollbar) return;
+      if (state.interrupted !== matchKey && state.positioning) listRef.current?.cancelScroll();
+      state.interrupted = matchKey;
+      state.pagingPosition = null;
+      state.positioning = null;
+    });
+  }, [viewport, matchKey, listRef]);
   const readInputs = useEffectEvent((): RevealInputs => ({
     matchKey,
     rowIndex,
@@ -276,6 +298,7 @@ export function useThreadFindNavigation({
       requestedPagesRef.current = { key: matchKey, pages: new Set() };
     if (
       !match ||
+      stateRef.current.interrupted === matchKey ||
       !listReady ||
       rowIndex >= 0 ||
       entries.some((entry) => entry.id === match.entryId)

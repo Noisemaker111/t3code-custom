@@ -2597,6 +2597,7 @@ export default function ChatView(props: ChatViewProps) {
     onComposerPageScrollKeyUpStable,
     onComposerPageScrollReleaseStable,
     scrollToEnd,
+    captureResumeScroll,
     onTimelineAnchorReadyStable,
     onTimelineAnchorSizeChangedStable,
     onTimelineFooterGrowStable,
@@ -3502,7 +3503,6 @@ export default function ChatView(props: ChatViewProps) {
   const { onResume, isResuming } = useComposerResume({
     environmentId,
     routeThreadKey,
-    currentRouteThreadKeyRef,
     activeThread,
     resumableRunId,
     hasHeldQueuedRuns,
@@ -3516,7 +3516,7 @@ export default function ChatView(props: ChatViewProps) {
     composerRef,
     persistThreadSettingsForNextTurn,
     clearUsageLimitsFor,
-    scrollToEnd,
+    captureResumeScroll,
     setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({
@@ -4372,11 +4372,12 @@ export default function ChatView(props: ChatViewProps) {
               }}
               inert={isRevertingCheckpoint}
               data-chat-composer-overlay="true"
-              className={
+              className={cn(
+                "absolute z-20 scrollbar-gutter-both",
                 isDraftHeroState
-                  ? "pointer-events-auto absolute inset-0 z-20 flex flex-col overflow-y-auto pt-12 pb-8 *:shrink-0"
-                  : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
-              }
+                  ? "pointer-events-auto inset-0 flex flex-col overflow-y-auto pt-12 pb-8 *:shrink-0"
+                  : "pointer-events-none inset-x-0 bottom-0 pt-1.5 sm:pt-2",
+              )}
             >
               <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">
                 <div

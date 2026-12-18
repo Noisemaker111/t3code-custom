@@ -25,6 +25,16 @@ describe("forwardWheelToTimeline", () => {
     expect(timeline.scrollTop).toBe(120);
   });
 
+  it("drops the unfinished distance when the wheel reverses", () => {
+    using timeline = mountTimeline();
+    using _timers = fakeTimers();
+    timeline.scrollTop = 500;
+    forwardWheelToTimeline(wheel(400, -120), timeline);
+    forwardWheelToTimeline(wheel(-100, 120), timeline);
+    vi.advanceTimersByTime(200);
+    expect(timeline.scrollTop).toBe(400);
+  });
+
   it("glides mouse wheel notches and accumulates them", () => {
     using timeline = mountTimeline();
     using _timers = fakeTimers();

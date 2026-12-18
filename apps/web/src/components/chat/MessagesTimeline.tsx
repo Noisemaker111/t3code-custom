@@ -1398,7 +1398,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const laneWidthRef = useRef<number | null>(null);
   const layoutResizedRef = useRef(false);
   const layoutResizeResetFrameRef = useRef<number | null>(null);
-  const pendingResizePinRef = useRef(false);
+  const pendingResizePinRef = useRef<symbol | null>(null);
   const markLayoutResized = () => {
     layoutResizedRef.current = true;
     if (layoutResizeResetFrameRef.current !== null) {
@@ -1422,9 +1422,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
       return;
     }
     if (pendingResizePinRef.current) return;
-    pendingResizePinRef.current = true;
+    const pin = Symbol();
+    pendingResizePinRef.current = pin;
     queueMicrotask(() => {
-      pendingResizePinRef.current = false;
+      if (pendingResizePinRef.current !== pin) return;
+      pendingResizePinRef.current = null;
       if (listRef.current !== list) return;
       flushSync(() => void list.scrollToEnd({ animated: false }));
     });
@@ -1649,6 +1651,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? preserveReadingPosition(scrollNode, shouldPreserveReadingPosition)
       : undefined;
     const stopListeningToViewportNavigation = viewport?.subscribe((navigation) => {
+      pendingResizePinRef.current = null;
       if (
         (navigation.source === "wheel" || navigation.source === "key") &&
         navigation.direction === "up" &&
@@ -1743,6 +1746,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           .join("\n") || null;
 
   useThreadFindNavigation({
+    viewport: attachedViewport,
     // Find reveals its match only after the opening restore settles; both
     // scroll the list directly, so the restore would otherwise pull it back.
     listReady: findListReady && !restoringThreadPosition,

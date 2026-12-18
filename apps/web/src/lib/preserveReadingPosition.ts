@@ -130,6 +130,8 @@ export function preserveReadingPosition(
       capture();
     });
   };
+  scroller.addEventListener("pointerdown", interrupt);
+  scroller.addEventListener("keydown", interrupt);
   scroller.addEventListener("wheel", interrupt, { passive: true });
   scroller.addEventListener("touchmove", interrupt, { passive: true });
   return () => {
@@ -138,6 +140,8 @@ export function preserveReadingPosition(
     scroller.removeEventListener("scroll", capture);
     scroller.removeEventListener("input", capture);
     document.removeEventListener("selectionchange", captureSelection);
+    scroller.removeEventListener("pointerdown", interrupt);
+    scroller.removeEventListener("keydown", interrupt);
     scroller.removeEventListener("wheel", interrupt);
     scroller.removeEventListener("touchmove", interrupt);
   };

@@ -163,7 +163,7 @@ export function startTimelinePositionRestore({
   const unsubscribe = viewport.subscribe(() => {
     if (cancelled) return;
     stop();
-    void list.scrollToOffset({ offset: viewport.scrollNode.scrollTop, animated: false });
+    list.cancelScroll();
     onPositioned(listIdentityKey);
   });
   const finish = () => {

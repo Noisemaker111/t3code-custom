@@ -292,15 +292,22 @@ export function createPageScrollController({
       }
 
       stop({ cancelDiscreteAnimation: true });
-      state.activeKey = key;
       onScrollStart?.(key);
+      state.activeKey = key;
 
       const start = container.scrollTop;
+      let lastWritten = start;
       const distance = readPageScrollDistance(container) * getDirection(key);
       state.animation = new AbortController();
       void animatePageScroll(
         (progress) => {
+          // A native scrollbar or another scroll owner may move before its event arrives.
+          if (Math.abs(container.scrollTop - lastWritten) > 1) {
+            stop({ cancelDiscreteAnimation: true });
+            return;
+          }
           container.scrollTop = start + distance * progress;
+          lastWritten = container.scrollTop;
         },
         state.animation.signal,
         env,

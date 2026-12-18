@@ -1,8 +1,35 @@
 import { describe, expect, test } from "vite-plus/test";
 
-import { getTimelinePageScrollKey } from "./pageScrollController";
+import { createPageScrollController, getTimelinePageScrollKey } from "./pageScrollController";
 
 describe("page scroll helpers", () => {
+  test.each(["PageUp", "PageDown"] as const)("a newer scroll interrupts %s after keyup", (key) => {
+    const container = {
+      scrollTop: 500,
+      clientHeight: 600,
+      scrollHeight: 10000,
+      getBoundingClientRect: () => ({ height: 600 }),
+    };
+    const frames: FrameRequestCallback[] = [];
+    const controller = createPageScrollController({
+      getContainer: () => container,
+      getScrollPaddingBottomPx: () => 0,
+      env: {
+        now: () => 0,
+        requestAnimationFrame: (frame) => frames.push(frame),
+        cancelAnimationFrame: () => {},
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+        prefersReducedMotion: () => false,
+      },
+    });
+    controller.handleKeyDown(key);
+    controller.handleKeyUp(key);
+    container.scrollTop = 4500;
+    frames[0]!(500);
+    expect(container.scrollTop).toBe(4500);
+  });
+
   const composerPageScrollEvent = (
     overrides: Partial<Parameters<typeof getTimelinePageScrollKey>[0]> = {},
   ) => ({
