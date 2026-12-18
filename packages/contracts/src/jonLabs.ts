@@ -14,6 +14,7 @@ export const JonLabFeatureId = Schema.Literals([
   "thread-companion",
   "open-asks-bar",
   "subagent-robot-dock",
+  "chat-swipe-sidebar",
   "run-supervisor",
 ]);
 export type JonLabFeatureId = typeof JonLabFeatureId.Type;
@@ -105,6 +106,14 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "The row of animated robots above the composer that mirror running subagents (pose per state) and open the subagent's conversation when clicked.",
     offDescription:
       "The robots are not rendered above the composer. Subagents themselves are unaffected.",
+    defaultEnabled: true,
+  },
+  {
+    id: "chat-swipe-sidebar",
+    title: "Swipe to sidebar",
+    description:
+      "On a touch screen in a chat, swiping left anywhere (or swiping right starting at the left edge) opens the sidebar (the mobile drawer, or the desktop sidebar if it was collapsed), so you can leave the chat and pick a thread without reaching for the toggle button. Vertical scrolling, text fields, code and diff panels, dialogs, previews, and terminals are left alone.",
+    offDescription: "Touch swipes in the chat do nothing. Use the sidebar toggle button as before.",
     defaultEnabled: true,
   },
   {

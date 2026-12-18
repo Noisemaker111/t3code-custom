@@ -750,6 +750,15 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs custom fork open asks strips composer recorded paste send remove")],
   },
   {
+    id: "jon-lab-chat-swipe-sidebar",
+    title: msg("Swipe to sidebar"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("jon labs custom fork swipe left touch gesture chat open sidebar drawer mobile"),
+    ],
+  },
+  {
     id: "worktree-fast-checkout",
     title: msg("Fast worktree checkout"),
     to: "/settings/labs",
