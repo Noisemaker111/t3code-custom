@@ -336,7 +336,7 @@ describe("QuickAnswerService", () => {
           expect(body.model).toBe("muse-ember-1.1");
           expect(body.temperature).toBe(0);
           expect(body.reasoning_effort).toBe("minimal");
-          expect(body.max_tokens).toBe(350);
+          expect(body.max_tokens).toBe(1024);
           expect(body.response_format).toEqual({ type: "json_object" });
           expect(receivedBody).toContain("Auditing UI layout");
           expect(receivedBody).toContain("still working?");
@@ -463,7 +463,7 @@ describe("QuickAnswerService", () => {
     ),
   );
 
-  it.effect("ettin side_lane calls Ember once to write the answer and persists the card", () =>
+  it.effect("ettin side_lane returns immediately without blocking on Ember answer generation", () =>
     runWithMemoryDb((sql) =>
       Effect.gen(function* () {
         yield* seedRouteThread(sql, "thread-ettin-2");
@@ -483,16 +483,10 @@ describe("QuickAnswerService", () => {
 
         expect(result.route).toBe("side_lane");
         expect(result.reason).toBe("ettin-local");
-        expect(result.card?.answer).toContain("Still running");
-        expect(result.card?.question).toBe("still working?");
-        expect(result.cards?.length).toBe(1);
-        expect(result.cards?.[0]?.cardId).toBe(result.card?.cardId);
+        expect(result.card).toBeUndefined();
         expect(ettin.calls()).toBe(1);
-        expect(ember.calls()).toBe(1);
-
-        const stored = yield* listQuickAnswers(sql, "thread-ettin-2");
-        expect(stored.length).toBe(1);
-        expect(stored[0]?.answer).toContain("Still running");
+        expect(ember.calls()).toBe(0);
+        expect((yield* listQuickAnswers(sql, "thread-ettin-2")).length).toBe(0);
       }),
     ),
   );

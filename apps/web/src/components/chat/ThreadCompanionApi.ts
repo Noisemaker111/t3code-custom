@@ -143,7 +143,7 @@ export async function routeThreadPrompt(
         init: {
           method: "POST",
           body: JSON.stringify({ threadId, prompt }),
-          signal: AbortSignal.timeout(2800),
+          signal: AbortSignal.timeout(4500),
         },
       },
     );

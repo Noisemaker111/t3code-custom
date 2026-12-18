@@ -218,7 +218,7 @@ async function fetchPromptRouteDecision(input: {
       model: input.model,
       temperature: 0,
       reasoning_effort: "minimal",
-      max_tokens: 350,
+      max_tokens: 1024,
       response_format: { type: "json_object" },
       messages: [
         {
@@ -297,7 +297,11 @@ async function fetchEttinRouteDecision(input: {
 }
 
 export const buildLiveThreadSnapshot = Effect.fn("QuickAnswerService.buildLiveThreadSnapshot")(
-  function* (sql: SqlClient.SqlClient, threadId: string) {
+  function* (
+    sql: SqlClient.SqlClient,
+    threadId: string,
+    opts: { readonly includeGit?: boolean } = {},
+  ) {
     const capturedAt = DateTime.formatIso(yield* DateTime.now);
     let threadTitle = "Thread";
     let workspaceRoot: string | null = null;
@@ -405,7 +409,7 @@ export const buildLiveThreadSnapshot = Effect.fn("QuickAnswerService.buildLiveTh
     const openAsks = yield* listOpenThreadAsks(sql, threadId).pipe(
       Effect.orElseSucceed(() => [] as ReadonlyArray<ThreadUnresolvedAsk>),
     );
-    const gitSummary = readGitSummary(workspaceRoot);
+    const gitSummary = opts.includeGit === false ? null : readGitSummary(workspaceRoot);
 
     return {
       capturedAt,
@@ -637,9 +641,9 @@ export const routePromptWithContext = Effect.fn("QuickAnswerService.routePromptW
     }
 
     yield* ensureQuickAnswersSchema(sql);
-    const snapshot = yield* buildLiveThreadSnapshot(sql, input.threadId);
-    const snapshotText = formatSnapshotForPrompt(snapshot);
-    const ettinContext = formatSnapshotForEttin(snapshot);
+    // Keep routing sub-20ms: skip synchronous git spawns before the 7ms Ettin classifier.
+    const fastSnapshot = yield* buildLiveThreadSnapshot(sql, input.threadId, { includeGit: false });
+    const ettinContext = formatSnapshotForEttin(fastSnapshot);
 
     const ettinRouteUrl =
       opts.ettinRouteUrl ??
@@ -660,20 +664,21 @@ export const routePromptWithContext = Effect.fn("QuickAnswerService.routePromptW
       return { route: "main_chat", reason: "ettin-local" } satisfies PromptRouteResult;
     }
 
+    // Decouple routing from answer generation: return immediately (~15ms) so the UI
+    // clears the composer and calls /quick-ask asynchronously instead of timing out into main_chat
+    // whenever Ember/Vertex is busy or retrying 429s.
     if (ettinDecision?.loaded === true && ettinDecision.route === "side_lane") {
-      const card = yield* askQuickAnswer(
-        sql,
-        { threadId: input.threadId, question: input.prompt },
-        opts,
-      );
-      const cards = yield* listQuickAnswers(sql, input.threadId);
       return {
         route: "side_lane",
         reason: "ettin-local",
-        card,
-        cards,
       } satisfies PromptRouteResult;
     }
+
+    const snapshot: ThreadLiveSnapshot = {
+      ...fastSnapshot,
+      gitSummary: readGitSummary(fastSnapshot.workspaceRoot),
+    };
+    const snapshotText = formatSnapshotForPrompt(snapshot);
 
     const endpoint =
       opts.endpoint ??

@@ -3649,6 +3649,10 @@ export default function ChatView(props: ChatViewProps) {
           const routedCards = routed.cards ?? (routed.card ? [routed.card] : []);
           if (routedCards.length > 0) {
             threadCompanion.setCards(routedCards);
+          } else {
+            // Fast Ettin side-lane route: run the answer fetch asynchronously so slow
+            // Ember responses never abort back into a main-model turn.
+            threadCompanion.runQuickAsk(promptText);
           }
           return;
         }
