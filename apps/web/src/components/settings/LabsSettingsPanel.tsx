@@ -13,7 +13,6 @@ import {
   isJonLabEnabled,
   JON_LAB_FEATURES,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
-  withJonLabEnabled,
   type JonLabFeature,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
@@ -44,7 +43,11 @@ import {
   useScopedSettingsMixed,
   useUpdateScopedSettings,
 } from "./useScopedSettings";
-import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
+import {
+  SettingsScopeProvider,
+  useOptionalSettingsScope,
+  useSettingsScope,
+} from "./SettingsScopeContext";
 import { firstManagedDenial, usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { threadPopoutsSupported } from "~/threadPopoutStore";
 
@@ -137,11 +140,14 @@ function LabsSettings() {
         <FastWorktreeCheckoutRow />
         <AgentFeedbackRow />
       </SettingsSection>
-      <SettingsSection id="jon-labs" title={gt`Jon's Labs`}>
-        {JON_LAB_FEATURES.map((feature) => (
-          <JonLabRow key={feature.id} feature={feature} />
-        ))}
-      </SettingsSection>
+      {/* The feature gates follow the primary environment, regardless of the page picker. */}
+      <SettingsScopeProvider search={{}} onChange={() => {}}>
+        <SettingsSection id="jon-labs" title={gt`Jon's Labs`} description={gt`All environments`}>
+          {JON_LAB_FEATURES.map((feature) => (
+            <JonLabRow key={feature.id} feature={feature} />
+          ))}
+        </SettingsSection>
+      </SettingsScopeProvider>
     </SettingsPageContainer>
   );
 }
@@ -157,19 +163,14 @@ function JonLabRow({ feature }: { readonly feature: JonLabFeature }) {
       id={`jon-lab-${feature.id}`}
       title={feature.title}
       settingKeys={["jonLabsEnabled"]}
+      settingField={feature.id}
+      mixed={false}
       description={enabled ? feature.description : feature.offDescription}
       control={
-        <ScopedSwitch
-          settingKeys={["jonLabsEnabled"]}
+        <Switch
           checked={enabled}
           onCheckedChange={(checked) =>
-            updateSettings({
-              jonLabsEnabled: withJonLabEnabled(
-                settings.jonLabsEnabled,
-                feature.id,
-                Boolean(checked),
-              ),
-            })
+            updateSettings({ jonLabsEnabled: { [feature.id]: checked } })
           }
           aria-label={feature.title}
         />

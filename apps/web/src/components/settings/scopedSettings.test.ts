@@ -135,6 +135,26 @@ const checkout = resolveSettingsScope(
 );
 
 describe("scoped settings targets", () => {
+  it("applies a shared Lab change without copying other choices between machines", () => {
+    const local = environment("Laptop", {
+      settings: { jonLabsEnabled: { "thread-companion": false } },
+    });
+    const remote = environment("Server", {
+      settings: { jonLabsEnabled: { "thread-companion": true, "remote-only": false } },
+    });
+    const { serverWrites } = planScopedSettingsPatch(all, [remote, local], {
+      jonLabsEnabled: { "run-supervisor": false },
+    });
+    expect(
+      serverWrites.map(
+        ({ previous, patch }) => applyServerSettingsPatch(previous, patch).jonLabsEnabled,
+      ),
+    ).toEqual([
+      { "thread-companion": true, "remote-only": false, "run-supervisor": false },
+      { "thread-companion": false, "run-supervisor": false },
+    ]);
+  });
+
   it("uses the named environment even when a different primary is available", () => {
     const selected = selectScopedSettingsEnvironments(named, environments, laptop.environmentId);
     expect(selected.environments).toEqual([server]);

@@ -3,7 +3,6 @@ import {
   JON_LAB_FEATURES,
   JON_LABS_GUIDE,
   OrchestratorMcpFailure,
-  withJonLabEnabled,
   type ServerSettings,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -46,11 +45,8 @@ export const layer = McpToolAccess.toLayer(JonLabsToolkit, {
       const set = Effect.gen(function* () {
         // The turn may have ended, or the thread's modes changed, while this waited for the lock.
         yield* check;
-        const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
-        let next = current.jonLabsEnabled;
-        for (const change of changes) {
-          next = withJonLabEnabled(next, change.id, change.enabled);
-        }
+        // The settings service merges by id under its write lock. Never replay a stale catalog.
+        const next = Object.fromEntries(changes.map(({ id, enabled }) => [id, enabled]));
         const saved = yield* settings
           .updateSettings({ jonLabsEnabled: next })
           .pipe(Effect.mapError(unavailable));
