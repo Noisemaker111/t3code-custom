@@ -958,15 +958,25 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             });
           }
         }
-        const idleMinutes = Math.max(
-          0,
-          Math.round((nowMs - DateTime.toEpochMillis(entry.updatedAt)) / 60_000),
-        );
+        const updatedMs =
+          entry.updatedAt !== undefined && entry.updatedAt !== null
+            ? DateTime.toEpochMillis(entry.updatedAt)
+            : nowMs;
+        const idleMinutes = Math.max(0, Math.round((nowMs - updatedMs) / 60_000));
+        const modelSel = (
+          entry as {
+            readonly modelSelection?: { readonly instanceId?: unknown; readonly model?: unknown };
+            readonly providerInstanceId?: unknown;
+            readonly model?: unknown;
+          }
+        ).modelSelection;
+        const fallbackProv = (entry as { readonly providerInstanceId?: unknown }).providerInstanceId;
+        const fallbackModel = (entry as { readonly model?: unknown }).model;
         threadContexts.push({
           threadId: entry.id,
           title: entry.title,
-          provider: String(entry.modelSelection.instanceId),
-          model: entry.modelSelection.model,
+          provider: String(modelSel?.instanceId ?? fallbackProv ?? "unknown"),
+          model: String(modelSel?.model ?? fallbackModel ?? "unknown"),
           idleMinutes,
           messages,
         });

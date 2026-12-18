@@ -4689,6 +4689,14 @@ const make = Effect.gen(function* () {
           : null;
       const isIdle =
         targetState !== null && ThreadManagementService.latestActiveRun(targetState) === undefined;
+      const isCrossProject =
+        parent !== undefined && parent.thread.projectId !== target.thread.projectId;
+      // Cross-project default sends must never hijack or steer another project's active turn;
+      // queue politely behind active work unless the caller explicitly passed steer/restart.
+      const effectiveMode =
+        isCrossProject && (input.mode === undefined || input.mode === "auto") && !isIdle
+          ? "queue"
+          : mode;
       const latestRun =
         targetState !== null
           ? targetState.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0]
@@ -4911,7 +4919,7 @@ const make = Effect.gen(function* () {
           messageId,
           text: outboundText,
           attachments: [],
-          mode,
+          mode: effectiveMode,
           ...(effectiveFreshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           createdBy: "agent",
