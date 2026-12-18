@@ -656,12 +656,15 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
           onForceStop: () => void forceStop.forceStopThread(activeThread.id, runStop.runId),
         })
       : null;
+  const nonSubagentBackgroundTasks = activeBackgroundTasks.filter(
+    (task) => task.kind !== "subagent",
+  );
   const backgroundWorkNow = activeThread
     ? backgroundWorkNowItems(
         {
           environmentId,
           threadId: activeThread.id,
-          tasks: activeBackgroundTasks,
+          tasks: nonSubagentBackgroundTasks,
           turnItems,
           // Interrupt stops the active run first, not this work; the composer owns that Stop.
           stopDisabled: runIsLive || !canOperateThread || isStoppingBackgroundWork,

@@ -462,6 +462,7 @@ import { ChatRightPanel } from "./chat/ChatRightPanel";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
+import { SubagentRobotDock } from "./chat/SubagentRobotDock";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
@@ -4406,10 +4407,46 @@ export default function ChatView(props: ChatViewProps) {
                           }
                           onPromote={onPromoteQuickAnswerStable}
                           onDismiss={threadCompanion.dismissCard}
+                          trailing={
+                            subagentsSurfaceAvailable &&
+                            activeThreadRef !== null &&
+                            !isProviderSubagent &&
+                            !embedded ? (
+                              <SubagentRobotDock
+                                threadRef={activeThreadRef}
+                                projection={serverProjection ?? null}
+                                parentThread={serverProjection?.thread ?? activeThreadShell ?? null}
+                                parentDriver={lockedProvider ?? null}
+                                childSubagentShells={childSubagentShells}
+                                pendingSubagentTasks={pendingSubagentTasks}
+                                turnItems={serverProjection?.turnItems ?? EMPTY_TURN_ITEMS}
+                                reopenedRemoteTasks={reopenedRemoteTasks}
+                                subagentRequests={subagentRequests}
+                              />
+                            ) : null
+                          }
                         />
                       </>
                     ) : null}
                     <div className="relative">
+                      {companionThreadId === null &&
+                      subagentsSurfaceAvailable &&
+                      activeThreadRef !== null &&
+                      !isDraftHeroState &&
+                      !isProviderSubagent &&
+                      !embedded ? (
+                        <SubagentRobotDock
+                          threadRef={activeThreadRef}
+                          projection={serverProjection ?? null}
+                          parentThread={serverProjection?.thread ?? activeThreadShell ?? null}
+                          parentDriver={lockedProvider ?? null}
+                          childSubagentShells={childSubagentShells}
+                          pendingSubagentTasks={pendingSubagentTasks}
+                          turnItems={serverProjection?.turnItems ?? EMPTY_TURN_ITEMS}
+                          reopenedRemoteTasks={reopenedRemoteTasks}
+                          subagentRequests={subagentRequests}
+                        />
+                      ) : null}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}

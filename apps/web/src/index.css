@@ -2907,3 +2907,56 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+@keyframes t3-subagent-robot-groove {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(-4.5deg);
+  }
+  25% {
+    transform: translate3d(0, 1.5px, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0, 0, 0) rotate(4.5deg);
+  }
+  75% {
+    transform: translate3d(0, 1.5px, 0) rotate(0deg);
+  }
+}
+
+@keyframes t3-subagent-robot-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.t3-subagent-robot-head {
+  transform-origin: 21px 30px;
+}
+
+.t3-subagent-robot-head[data-pose="running"] {
+  will-change: transform;
+  animation: t3-subagent-robot-groove 1.85s ease-in-out infinite;
+}
+
+.t3-subagent-robot-head[data-pose="sleeping"] {
+  transform: translate3d(0, 1.4px, 0) rotate(-2.5deg);
+}
+
+.t3-subagent-robot-head[data-pose="failed"] {
+  transform: translate3d(0, 1px, 0) rotate(2.5deg);
+}
+
+.t3-subagent-robot-buffer {
+  transform-origin: 21px 19.1px;
+  will-change: transform;
+  animation: t3-subagent-robot-spin 1.15s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t3-subagent-robot-head[data-pose="running"],
+  .t3-subagent-robot-buffer {
+    animation: none;
+    will-change: auto;
+  }
+}

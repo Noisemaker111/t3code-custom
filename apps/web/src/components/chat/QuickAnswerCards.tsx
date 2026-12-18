@@ -1,6 +1,6 @@
 import { T, useGT } from "gt-react";
 import { ArrowUpRightIcon, CornerDownRightIcon, Loader2Icon, XIcon, ZapIcon } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 
 import { Button } from "../ui/button";
 import type { QuickAnswerCard } from "./ThreadCompanionApi";
@@ -13,6 +13,7 @@ export function QuickAnswerCards(props: {
   readonly onFollowUp: (question: string, priorCardId: string) => void;
   readonly onPromote: (card: QuickAnswerCard) => void;
   readonly onDismiss: (cardId: string) => void;
+  readonly trailing?: ReactNode;
 }) {
   const gt = useGT();
   const [replyCardId, setReplyCardId] = useState<string | null>(null);
@@ -30,7 +31,7 @@ export function QuickAnswerCards(props: {
   const hasCards = props.cards.length > 0 || props.pendingQuestion !== null;
 
   return (
-    <div className="mb-2 flex flex-col gap-2">
+    <div className="flex flex-col gap-2">
       {hasCards ? (
         <div className="flex flex-col gap-2">
           {props.cards.map((card) => {
@@ -122,25 +123,30 @@ export function QuickAnswerCards(props: {
         </div>
       ) : null}
 
-      <div className="flex items-center justify-between gap-2 px-0.5">
-        <button
-          type="button"
-          onClick={props.onToggleQuickAskArmed}
-          aria-pressed={props.quickAskArmed}
-          className={
-            props.quickAskArmed
-              ? "inline-flex items-center gap-1.5 rounded-lg border border-warning/60 bg-warning-surface px-2.5 py-1 text-xs font-medium text-warning-foreground transition-colors"
-              : "inline-flex items-center gap-1.5 rounded-lg border border-transparent px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-border/70 hover:bg-muted/50 hover:text-foreground"
-          }
-        >
-          <ZapIcon className="size-3.5 shrink-0" />
-          <span>{props.quickAskArmed ? <T>Quick ask on for next send</T> : <T>Quick ask</T>}</span>
-        </button>
-        {props.quickAskArmed ? (
-          <span className="truncate text-xs text-muted-foreground">
-            <T>Answered on the side without pausing the main thread</T>
-          </span>
-        ) : null}
+      <div className="flex items-end justify-between gap-2 px-0.5">
+        <div className="mb-2 flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={props.onToggleQuickAskArmed}
+            aria-pressed={props.quickAskArmed}
+            className={
+              props.quickAskArmed
+                ? "inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-warning/60 bg-warning-surface px-2.5 py-1 text-xs font-medium text-warning-foreground transition-colors"
+                : "inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-transparent px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-border/70 hover:bg-muted/50 hover:text-foreground"
+            }
+          >
+            <ZapIcon className="size-3.5 shrink-0" />
+            <span>
+              {props.quickAskArmed ? <T>Quick ask on for next send</T> : <T>Quick ask</T>}
+            </span>
+          </button>
+          {props.quickAskArmed ? (
+            <span className="truncate text-xs text-muted-foreground">
+              <T>Answered on the side without pausing the main thread</T>
+            </span>
+          ) : null}
+        </div>
+        {props.trailing ? <div className="ml-auto shrink-0">{props.trailing}</div> : null}
       </div>
     </div>
   );
