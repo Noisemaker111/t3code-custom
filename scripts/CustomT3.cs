@@ -27,7 +27,8 @@ class CustomT3 {
                 string cmd = row["CommandLine"] as string;
                 if (exe == null || cmd == null || cmd.Contains("--type=") ||
                     !cmd.Replace('\\','/').Contains("dist-electron/main.cjs")) continue;
-                if (!exe.StartsWith(repo + "\\", StringComparison.OrdinalIgnoreCase) &&
+                if (!exe.StartsWith(Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(root)), "runtimes") + "\\", StringComparison.OrdinalIgnoreCase) &&
+                    !exe.StartsWith(repo + "\\", StringComparison.OrdinalIgnoreCase) &&
                     !exe.StartsWith(Path.GetDirectoryName(root) + "\\", StringComparison.OrdinalIgnoreCase)) continue;
                 try {
                     var p = Process.GetProcessById(Convert.ToInt32(row["ProcessId"]));
@@ -117,7 +118,7 @@ class CustomT3 {
     static int Launch(string[] args) {
         try {
             string root = @"SNAPSHOT_ROOT";
-            var start = new ProcessStartInfo(Path.Combine(root, @"runtime\electron.exe"), "dist-electron/main.cjs");
+            var start = new ProcessStartInfo(Path.Combine(@"RUNTIME_ROOT", "electron.exe"), "dist-electron/main.cjs");
             start.WorkingDirectory = Path.Combine(root, @"apps\desktop");
             start.UseShellExecute = false;
             foreach (var key in new [] {"VITE_DEV_SERVER_URL","ELECTRON_RUN_AS_NODE","T3_HOME","T3CODE_HOME"})

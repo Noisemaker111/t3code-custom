@@ -93,6 +93,7 @@ interface StubbedDesktop {
   readonly backends?: ReadonlyArray<{ readonly stop: () => Effect.Effect<void> }>;
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
+  readonly probeHosts?: string[];
   readonly activationStarted?: Deferred.Deferred<void>;
 }
 
@@ -193,7 +194,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         } as unknown as DesktopBackendPool.DesktopBackendPool["Service"]),
         Effect.provideService(DesktopServerExposure.DesktopServerExposure, {
           configureFromSettings: () => Effect.succeed({ mode: "local-only" }),
-          backendConfig: Effect.succeed({ httpBaseUrl: new URL("http://127.0.0.1:3773") }),
+          backendConfig: Effect.succeed({ bindHost: "127.0.0.1", httpBaseUrl: new URL("http://127.0.0.1:3773") }),
         } as unknown as DesktopServerExposure.DesktopServerExposure["Service"]),
         Effect.provideService(DesktopWslBackend.DesktopWslBackend, {
           reconcile: Effect.void,
@@ -259,7 +260,12 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
             },
           }),
           stub.fileSystem,
-          Layer.mock(NetService.NetService, {}),
+          Layer.mock(NetService.NetService, {
+            canListenOnHost: (_port, host) => Effect.sync(() => {
+              stub.probeHosts?.push(host);
+              return true;
+            }),
+          }),
           Path.layer,
           Layer.succeed(
             HttpClient.HttpClient,
@@ -287,9 +293,11 @@ it.effect.each([false])(
       const releaseHistory = yield* Deferred.make<void>();
       const tokenRequested = yield* Deferred.make<void>();
       const events: string[] = [];
+      const probeHosts: string[] = [];
       const app = yield* runStubbedDesktop({
         localEnvironmentEnabled: true,
-        environment: {},
+        probeHosts,
+        environment: { configuredBackendPort: Option.none() },
         fileSystem: FileSystem.layerNoop({}),
         record: (event) =>
           Effect.sync(() => {
@@ -328,6 +336,7 @@ it.effect.each([false])(
       yield* Deferred.succeed(releaseSnapShot, undefined);
       yield* Deferred.await(tokenRequested);
       // The backend spawns before menus, and its token is minted without waiting for the renderer.
+      assert.deepEqual(probeHosts, ["127.0.0.1"]);
       assert.deepEqual(
         events.filter((event) => event !== "token"),
         ["identity", "ready", "identity", "backend", "menu", "window"],

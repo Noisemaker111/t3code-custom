@@ -15,7 +15,14 @@ function Copy-T3Build($from,$to,$options=@()) {
     robocopy "$repo\$from" "$release\$to" @options /E /XJ /R:1 /W:1 /XF *.map /NFL /NDL /NJH /NJS | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "Copy failed for $from" }
 }
-Copy-T3Build apps\desktop\node_modules\electron\dist runtime
+. "$PSScriptRoot\custom-t3-runtime.ps1"
+$approved = @(Get-NetFirewallApplicationFilter | Where-Object Program -Like "$env:LOCALAPPDATA\CustomT3\releases\*\runtime\electron.exe" | ForEach-Object {
+    $filter = $_
+    if ($filter | Get-NetFirewallRule | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' -and $_.Direction -eq 'Inbound' }) { $filter.Program }
+})
+$runtime = Resolve-T3Runtime "$repo\apps\desktop\node_modules\electron\dist" "$env:LOCALAPPDATA\CustomT3" $approved
+# Retain every referenced runtime directory when pruning old app snapshots.
+[IO.File]::WriteAllText("$release\runtime.txt",$runtime)
 Copy-T3Build apps\desktop\dist-electron apps\desktop\dist-electron
 Copy-T3Build apps\server\dist apps\server\dist @('/XD',"$repo\apps\server\dist\client")
 Copy-T3Build apps\web\dist apps\server\dist\client
@@ -24,10 +31,10 @@ foreach ($dir in @('.','apps\desktop','apps\server')) {
     New-Item -ItemType Junction -Path "$release\$dir\node_modules" -Target "$repo\$dir\node_modules" | Out-Null
 }
 foreach ($dir in @('apps\desktop\resources','apps\server\resources')) { Copy-T3Build $dir $dir }
-foreach ($file in @('runtime\electron.exe','apps\desktop\dist-electron\main.cjs','apps\server\dist\bin.mjs','apps\server\dist\client\index.html')) {
+foreach ($file in @('apps\desktop\dist-electron\main.cjs','apps\server\dist\bin.mjs','apps\server\dist\client\index.html')) {
     if (!(Test-Path "$release\$file")) { throw "Missing $file" }
 }
-(Get-Content "$PSScriptRoot\CustomT3.cs" -Raw).Replace('SNAPSHOT_ROOT',$release) | Set-Content "$release\launcher.cs" -Encoding utf8
+(Get-Content "$PSScriptRoot\CustomT3.cs" -Raw).Replace('SNAPSHOT_ROOT',$release).Replace('RUNTIME_ROOT',$runtime) | Set-Content "$release\launcher.cs" -Encoding utf8
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /r:System.Management.dll "/win32icon:$repo\assets\prod\t3-black-windows.ico" /r:System.Web.Extensions.dll "/out:$release\Custom T3.exe" "$release\launcher.cs"
 if ($LASTEXITCODE) { throw 'Launcher compilation failed' }
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut("$desktop\T3 Code.lnk")
