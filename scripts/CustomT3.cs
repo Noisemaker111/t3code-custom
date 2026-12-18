@@ -1,11 +1,83 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.Collections.Generic;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 class CustomT3 {
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int how);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int id);
+    [DllImport("user32.dll")] static extern int GetClassName(IntPtr h, System.Text.StringBuilder name, int size);
+    [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
+    delegate bool Visit(IntPtr h, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr data);
+
+    static Process Existing(string root) {
+        string repo = File.ReadAllText(Path.Combine(root, "source.txt")).Trim();
+        using (var query = new System.Management.ManagementObjectSearcher(
+            "SELECT ProcessId, ExecutablePath, CommandLine FROM Win32_Process WHERE Name='electron.exe'"))
+        using (var rows = query.Get()) {
+            foreach (System.Management.ManagementObject row in rows) {
+                string exe = row["ExecutablePath"] as string;
+                string cmd = row["CommandLine"] as string;
+                if (exe == null || cmd == null || cmd.Contains("--type=") ||
+                    !cmd.Replace('\\','/').Contains("dist-electron/main.cjs")) continue;
+                if (!exe.StartsWith(repo + "\\", StringComparison.OrdinalIgnoreCase) &&
+                    !exe.StartsWith(Path.GetDirectoryName(root) + "\\", StringComparison.OrdinalIgnoreCase)) continue;
+                try {
+                    var p = Process.GetProcessById(Convert.ToInt32(row["ProcessId"]));
+                    if (p.SessionId == Process.GetCurrentProcess().SessionId) return p;
+                } catch (ArgumentException) { }
+            }
+        }
+        return null;
+    }
+
+    static IntPtr FindWindow(int pid) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, data) => {
+            int owner;
+            GetWindowThreadProcessId(h, out owner);
+            if (owner != pid || GetWindowTextLength(h) == 0) return true;
+            var name = new System.Text.StringBuilder(80);
+            GetClassName(h, name, name.Capacity);
+            if (name.ToString() != "Chrome_WidgetWin_1") return true;
+            found = h;
+            return !IsWindowVisible(h);
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    static void Reveal(Process app) {
+        var timer = Stopwatch.StartNew();
+        while (!app.HasExited && timer.ElapsedMilliseconds < 30000) {
+            IntPtr h = FindWindow(app.Id);
+            if (h != IntPtr.Zero) {
+                // A hidden but non-iconic Chromium window can ignore SW_RESTORE.
+                if (!IsWindowVisible(h) && !IsIconic(h)) {
+                    ShowWindowAsync(h, 6);
+                    for (int i = 0; i < 20 && !IsIconic(h); i++) System.Threading.Thread.Sleep(25);
+                }
+                if (IsIconic(h) || !IsWindowVisible(h)) ShowWindowAsync(h, 9);
+                System.Threading.Thread.Sleep(100);
+                if (IsWindowVisible(h) && !IsIconic(h)) {
+                    SetForegroundWindow(h);
+                    if (GetForegroundWindow() == h) return;
+                    if (timer.ElapsedMilliseconds > 2000) return;
+                }
+            }
+            System.Threading.Thread.Sleep(150);
+        }
+        throw new Exception(app.HasExited ? "T3 exited during startup with code " + app.ExitCode :
+            "T3 is running but its window did not open. Active sessions were left running.");
+    }
+
     static void Pin(string root) {
         string file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                                    @".t3\userdata\desktop-settings.json");
@@ -35,20 +107,32 @@ class CustomT3 {
 
     [STAThread]
     static int Main(string[] args) {
+        // Serialize double clicks through the first visible window and settings migration.
+        using (var gate = new System.Threading.Mutex(false, @"Local\T3CodeCustomLauncher")) {
+            try {
+                if (!gate.WaitOne(0)) return 0;
+            } catch (System.Threading.AbandonedMutexException) { }
+            try { return Launch(args); }
+            finally { gate.ReleaseMutex(); }
+        }
+    }
+
+    static int Launch(string[] args) {
         try {
             string root = @"SNAPSHOT_ROOT";
             var start = new ProcessStartInfo(Path.Combine(root, @"runtime\electron.exe"), "dist-electron/main.cjs");
             start.WorkingDirectory = Path.Combine(root, @"apps\desktop");
             start.UseShellExecute = false;
-            foreach (var key in new [] {"VITE_DEV_SERVER_URL","ELECTRON_RUN_AS_NODE","T3_HOME"})
+            foreach (var key in new [] {"VITE_DEV_SERVER_URL","ELECTRON_RUN_AS_NODE","T3_HOME","T3CODE_HOME"})
                 start.EnvironmentVariables.Remove(key);
+            var existing = Existing(root);
+            if (existing != null) {
+                if (args.Length == 0) Reveal(existing);
+                return 0;
+            }
             Pin(root);
             if (args.Length == 1 && args[0] == "--prepare") return 0;
-            // T3's profile lock forwards repeat launches to the existing window.
-            // Losing the profile lock interrupts Effect with exit code 130.
-            var app = Process.Start(start);
-            if (app.WaitForExit(12000) && app.ExitCode != 0 && app.ExitCode != 130)
-                throw new Exception("T3 exited during startup with code " + app.ExitCode);
+            Reveal(Process.Start(start));
             return 0;
         } catch (Exception error) {
             MessageBox.Show(error.Message, "Custom T3 launch failed");

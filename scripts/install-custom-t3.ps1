@@ -5,13 +5,13 @@ $release = Join-Path $env:LOCALAPPDATA ("CustomT3\releases\" + (Get-Date -Format
 $desktop = [Environment]::GetFolderPath('Desktop')
 New-Item -ItemType Directory -Path $release | Out-Null
 [IO.File]::WriteAllText("$release\source.txt",$repo)
-function Copy-T3Build($from,$to) {
-    robocopy "$repo\$from" "$release\$to" /E /XJ /R:1 /W:1 /XF *.map /NFL /NDL /NJH /NJS | Out-Null
+function Copy-T3Build($from,$to,$options=@()) {
+    robocopy "$repo\$from" "$release\$to" @options /E /XJ /R:1 /W:1 /XF *.map /NFL /NDL /NJH /NJS | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "Copy failed for $from" }
 }
 Copy-T3Build apps\desktop\node_modules\electron\dist runtime
 Copy-T3Build apps\desktop\dist-electron apps\desktop\dist-electron
-Copy-T3Build apps\server\dist apps\server\dist
+Copy-T3Build apps\server\dist apps\server\dist @('/XD',"$repo\apps\server\dist\client")
 Copy-T3Build apps\web\dist apps\server\dist\client
 foreach ($dir in @('.','apps\desktop','apps\server')) {
     Copy-Item "$repo\$dir\package.json" "$release\$dir"
@@ -22,7 +22,21 @@ foreach ($file in @('runtime\electron.exe','apps\desktop\dist-electron\main.cjs'
     if (!(Test-Path "$release\$file")) { throw "Missing $file" }
 }
 (Get-Content "$PSScriptRoot\CustomT3.cs" -Raw).Replace('SNAPSHOT_ROOT',$release) | Set-Content "$release\launcher.cs" -Encoding utf8
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /r:System.Web.Extensions.dll "/out:$release\Custom T3.exe" "$release\launcher.cs"
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /r:System.Management.dll "/win32icon:$repo\assets\prod\t3-black-windows.ico" /r:System.Web.Extensions.dll "/out:$release\Custom T3.exe" "$release\launcher.cs"
 if ($LASTEXITCODE) { throw 'Launcher compilation failed' }
-Copy-Item "$release\Custom T3.exe" "$desktop\Custom T3.exe" -Force
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut("$desktop\T3 Code.lnk")
+$legacy = "$desktop\Custom T3.exe"
+$previous = $shortcut.TargetPath
+if ($previous -and $previous -ne $legacy -and !$previous.StartsWith("$env:LOCALAPPDATA\CustomT3\releases\", [StringComparison]::OrdinalIgnoreCase)) {
+    throw "T3 Code shortcut belongs to a different installation: $previous"
+}
+$shortcut.TargetPath = "$release\Custom T3.exe"
+$shortcut.WorkingDirectory = $release
+$shortcut.Arguments = ''
+$shortcut.IconLocation = "$release\Custom T3.exe,0"
+$shortcut.Description = 'Open Custom T3 Code'
+$shortcut.Save()
+if ($previous -eq $legacy -and (Test-Path -LiteralPath $legacy)) {
+    Move-Item -LiteralPath $legacy -Destination "$release\previous-launcher.exe"
+}
 Write-Output $release
