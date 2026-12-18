@@ -34,6 +34,7 @@ import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "../../backend/DesktopLocalEnvironmentAuth.ts";
 import * as DesktopClockFormat from "../../app/DesktopClockFormat.ts";
 import * as DesktopCustomFrontend from "../../app/DesktopCustomFrontend.ts";
+import * as DesktopCustomServer from "../../app/DesktopCustomServer.ts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
 import * as DesktopPrimaryPaste from "../../app/DesktopPrimaryPaste.ts";
@@ -118,6 +119,23 @@ export const chooseCustomFrontend = DesktopIpc.makeIpcMethod({
       settings.get.pipe(Effect.map((current) => current.customFrontend)),
       frontend.choose,
     );
+  }),
+});
+
+export const isCustomServer = DesktopIpc.makeSyncIpcMethod({
+  channel: IpcChannels.IS_CUSTOM_SERVER_CHANNEL,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.window.isCustomServer")(function* () {
+    return (yield* DesktopCustomServer.DesktopCustomServer).current() !== undefined;
+  }),
+});
+
+export const restartBackend = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.RESTART_BACKEND_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.restartBackend")(function* () {
+    yield* (yield* DesktopCustomServer.DesktopCustomServer).reloadNow;
   }),
 });
 

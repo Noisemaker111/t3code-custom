@@ -9,6 +9,7 @@ import {
   HomeIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  ServerIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -198,9 +199,11 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
   const gt = useGT();
   const navigate = useNavigate();
   const [rebuilding, setRebuilding] = useState(false);
+  const [restartingBackend, setRestartingBackend] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const desktopBridge = typeof window !== "undefined" ? window.desktopBridge : undefined;
   const isCustom = desktopBridge?.isCustomFrontend?.() === true;
+  const isCustomServer = desktopBridge?.isCustomServer?.() === true;
 
   const handleRebuild = async () => {
     if (rebuilding) return;
@@ -218,6 +221,22 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
       setStatusNote(err instanceof Error ? err.message.slice(0, 60) : "Hub unreachable");
     } finally {
       setRebuilding(false);
+    }
+  };
+
+  const handleRestartBackend = async () => {
+    if (restartingBackend || !desktopBridge?.restartBackend) return;
+    setRestartingBackend(true);
+    setStatusNote("Restarting backend: running threads will reconnect…");
+    try {
+      await desktopBridge.restartBackend();
+      setStatusNote("Backend restarted. Reconnecting…");
+    } catch (err) {
+      setStatusNote(
+        `Backend restart failed: ${err instanceof Error ? err.message.slice(0, 60) : "unknown error"}`,
+      );
+    } finally {
+      setRestartingBackend(false);
     }
   };
 
@@ -273,6 +292,18 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
             </MenuItem>
           ) : null}
         </MenuGroup>
+        {isCustomServer && desktopBridge?.restartBackend ? (
+          <>
+            <MenuSeparator />
+            <MenuGroup>
+              <MenuGroupLabel>Backend · Custom</MenuGroupLabel>
+              <MenuItem disabled={restartingBackend} onClick={() => void handleRestartBackend()}>
+                <ServerIcon className="size-3.5" />
+                <span>{restartingBackend ? "Restarting backend…" : "Restart backend"}</span>
+              </MenuItem>
+            </MenuGroup>
+          </>
+        ) : null}
         {statusNote ? (
           <>
             <MenuSeparator />

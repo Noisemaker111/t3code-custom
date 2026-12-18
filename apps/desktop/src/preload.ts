@@ -113,6 +113,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   isCustomFrontend: () => ipcRenderer.sendSync(IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL) === true,
   restoreBundledFrontend: () => ipcRenderer.invoke(IpcChannels.RESTORE_BUNDLED_FRONTEND_CHANNEL),
   chooseCustomFrontend: () => ipcRenderer.invoke(IpcChannels.CHOOSE_CUSTOM_FRONTEND_CHANNEL),
+  isCustomServer: () => ipcRenderer.sendSync(IpcChannels.IS_CUSTOM_SERVER_CHANNEL) === true,
+  restartBackend: () => ipcRenderer.invoke(IpcChannels.RESTART_BACKEND_CHANNEL),
   getDatabaseMigrationProgress: () =>
     ipcRenderer.invoke(IpcChannels.GET_DATABASE_MIGRATION_PROGRESS_CHANNEL),
   getAppBranding: () => {

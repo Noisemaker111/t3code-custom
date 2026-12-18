@@ -45,6 +45,8 @@ import {
   isCustomFrontend,
   restoreBundledFrontend,
   chooseCustomFrontend,
+  isCustomServer,
+  restartBackend,
   getDatabaseMigrationProgress,
   getLocalEnvironmentBootstraps,
   getLocalEnvironmentBearerToken,
@@ -116,6 +118,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handleSync(isCustomFrontend);
   yield* ipc.handle(restoreBundledFrontend);
   yield* ipc.handle(chooseCustomFrontend);
+  yield* ipc.handleSync(isCustomServer);
+  yield* ipc.handle(restartBackend);
   yield* ipc.handle(getDatabaseMigrationProgress);
   yield* installRelayTelemetryEnabled();
   yield* ipc.handleSync(getSystemLocale);
