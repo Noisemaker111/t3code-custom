@@ -17,6 +17,9 @@ import * as Stream from "effect/Stream";
 import { HttpClient } from "effect/http";
 import { msg } from "gt-i18n";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 
 import {
   SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
@@ -463,6 +466,75 @@ function drainBackendOutput(
   );
 }
 
+// --- compute guard (opt-in): run the local Windows backend inside compute's native Job Object supervisor ---
+// T3_COMPUTE_GUARD=1 wraps the spawned server in `compute-supervise guard --passthrough-stdio` (the Rust
+// supervisor that replaced win-supervise/pc-sandbox-supervisor): kill-on-close containment, hard CPU/RAM caps
+// hot-driven by <guardDir>/limits.json (compute daemon owns that file), JSONL telemetry in
+// <guardDir>/telemetry.jsonl, server stdout/stderr passed through untouched, bootstrap fds inherited through
+// the guard. T3_COMPUTE_GUARD_EXE overrides the binary; T3_COMPUTE_GUARD_CPU_PCT / _RAM_MB seed limits.json;
+// T3_COMPUTE_GUARD_DIR overrides the state dir (tests). Default off until the fd3-through-guard path is
+// flipped live; stdin-delivered (WSL) backends never wrap because the guarded child's stdin is its control pipe.
+function quoteWinArg(arg: string): string {
+  return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
+}
+
+function resolveComputeGuardExe(): string | null {
+  const override = process.env.T3_COMPUTE_GUARD_EXE;
+  if (override) return existsSync(override) ? override : null;
+  const home = os.homedir();
+  const candidates = [
+    path.join(home, "Projects", "compute", "tools", "compute-pool", "win-supervise.exe"),
+    path.join(home, ".local", "bin", "compute-supervise.exe"),
+  ];
+  return candidates.find((candidate) => existsSync(candidate)) ?? null;
+}
+
+function resolveComputeGuardLaunch(
+  options: RunBackendProcessOptions,
+): { readonly executablePath: string; readonly args: ReadonlyArray<string> } | null {
+  if (process.env.T3_COMPUTE_GUARD !== "1") return null;
+  if (process.platform !== "win32") return null;
+  if (options.bootstrapDelivery !== "fd3") return null;
+  const guardExe = resolveComputeGuardExe();
+  if (!guardExe) return null;
+  const guardDir =
+    process.env.T3_COMPUTE_GUARD_DIR ?? path.join(os.homedir(), ".compute-fleet", "main-t3-guard");
+  const cpuPct = process.env.T3_COMPUTE_GUARD_CPU_PCT ?? "0";
+  const ramMb = process.env.T3_COMPUTE_GUARD_RAM_MB ?? "0";
+  try {
+    mkdirSync(guardDir, { recursive: true });
+    const limitsPath = path.join(guardDir, "limits.json");
+    if (!existsSync(limitsPath)) {
+      writeFileSync(
+        limitsPath,
+        JSON.stringify({ cpuPct: Number(cpuPct) || 0, ramMb: Number(ramMb) || 0 }),
+      );
+    }
+  } catch {
+    return null;
+  }
+  const cmdline = [options.executablePath, ...options.args].map(quoteWinArg).join(" ");
+  return {
+    executablePath: guardExe,
+    args: [
+      "guard",
+      "--passthrough-stdio",
+      "--telemetry-file",
+      path.join(guardDir, "telemetry.jsonl"),
+      "--limits-file",
+      path.join(guardDir, "limits.json"),
+      "--cpu-pct",
+      cpuPct,
+      "--ram-mb",
+      ramMb,
+      "--interval-ms",
+      "1000",
+      "--cmdline",
+      cmdline,
+    ],
+  };
+}
+
 const encodeBootstrapJson = Schema.encodeEffect(Schema.fromJsonString(DesktopBackendBootstrap));
 const decodeDesktopTelemetryControlLine = Schema.decodeUnknownEffect(
   Schema.fromJsonString(DesktopTelemetryControlMessage),
@@ -516,18 +588,28 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
       additionalFds[`fd${options.bootstrap.desktopBrowserControlFd}`] = { type: "output" };
     }
   }
-  const command = ChildProcess.make(options.executablePath, options.args, {
-    cwd: options.cwd,
-    env: options.env,
-    extendEnv: options.extendEnv,
-    stdin: options.bootstrapDelivery === "stdin" ? bootstrapStream : "ignore",
-    stdout: options.captureOutput ? "pipe" : "inherit",
-    stderr: options.captureOutput ? "pipe" : "inherit",
-    killSignal: "SIGTERM",
-    forceKillAfter: DEFAULT_BACKEND_TERMINATE_GRACE,
-    // wsl.exe drops extra file descriptors; deliver its bootstrap via stdin.
-    ...(options.bootstrapDelivery === "fd3" ? { additionalFds } : {}),
-  });
+  const guardLaunch = resolveComputeGuardLaunch(options);
+  const command = ChildProcess.make(
+    guardLaunch?.executablePath ?? options.executablePath,
+    guardLaunch?.args ?? options.args,
+    {
+      cwd: options.cwd,
+      env: options.env,
+      extendEnv: options.extendEnv,
+      // Guarded: stdin is the guard's control pipe, held open for the backend's life (EOF = teardown).
+      stdin: guardLaunch
+        ? Stream.never
+        : options.bootstrapDelivery === "stdin"
+          ? bootstrapStream
+          : "ignore",
+      stdout: options.captureOutput ? "pipe" : "inherit",
+      stderr: options.captureOutput ? "pipe" : "inherit",
+      killSignal: "SIGTERM",
+      forceKillAfter: DEFAULT_BACKEND_TERMINATE_GRACE,
+      // wsl.exe drops extra file descriptors; deliver its bootstrap via stdin.
+      ...(options.bootstrapDelivery === "fd3" ? { additionalFds } : {}),
+    },
+  );
 
   const handle = yield* spawner.spawn(command).pipe(
     Effect.mapError(

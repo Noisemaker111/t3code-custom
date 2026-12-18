@@ -441,6 +441,65 @@ describe("DesktopBackendManager", () => {
     }),
   );
 
+  it.effect("wraps the local Windows backend in the compute guard when T3_COMPUTE_GUARD=1", () =>
+    Effect.gen(function* () {
+      if (process.platform !== "win32") return;
+      const spawned = yield* Ref.make<ChildProcess.Command | null>(null);
+      const layerSpawner = Layer.succeed(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make((command) =>
+          Ref.set(spawned, command).pipe(Effect.as(makeProcess())),
+        ),
+      );
+      const savedEnv = {
+        guard: process.env.T3_COMPUTE_GUARD,
+        guardExe: process.env.T3_COMPUTE_GUARD_EXE,
+        guardDir: process.env.T3_COMPUTE_GUARD_DIR,
+      };
+      const restoreEnv = () => {
+        for (const [key, value] of [
+          ["T3_COMPUTE_GUARD", savedEnv.guard],
+          ["T3_COMPUTE_GUARD_EXE", savedEnv.guardExe],
+          ["T3_COMPUTE_GUARD_DIR", savedEnv.guardDir],
+        ] as const) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      };
+      process.env.T3_COMPUTE_GUARD = "1";
+      process.env.T3_COMPUTE_GUARD_EXE = process.execPath;
+      process.env.T3_COMPUTE_GUARD_DIR = `${process.env.TEMP ?? "/tmp"}/t3-compute-guard-test-${process.pid}`;
+      yield* DesktopBackendManager.runBackendProcess({
+        ...baseConfig,
+        desktopTelemetryStream: Stream.empty,
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerSpawner,
+            layerHealthyHttpClient,
+            Layer.mock(NetService.NetService, {}),
+          ),
+        ),
+        Effect.onExit(() => Effect.sync(restoreEnv)),
+      );
+      const command = yield* Ref.get(spawned);
+      assert.isDefined(command);
+      if (!command || command._tag !== "StandardCommand") {
+        throw new Error("Expected backend to spawn a standard command.");
+      }
+      assert.equal(command.command, process.execPath);
+      assert.equal(command.args[0], "guard");
+      assert.include(command.args, "--passthrough-stdio");
+      assert.include(command.args, "--telemetry-file");
+      assert.include(command.args, "--limits-file");
+      const cmdlineAt = command.args.indexOf("--cmdline");
+      assert.isAbove(cmdlineAt, -1);
+      const cmdline = command.args[cmdlineAt + 1] ?? "";
+      assert.include(cmdline, "--bootstrap-fd");
+      assert.include(cmdline, "/electron");
+    }),
+  );
+
   it.effect("publishes the WSL backend on Windows Tailscale once loopback forwarding is up", () =>
     Effect.gen(function* () {
       const backendExit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
