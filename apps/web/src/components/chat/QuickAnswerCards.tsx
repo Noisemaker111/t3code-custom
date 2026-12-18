@@ -2,8 +2,23 @@ import { T, useGT } from "gt-react";
 import { ArrowUpRightIcon, CornerDownRightIcon, Loader2Icon, XIcon, ZapIcon } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 
+import { registerReloadSnapshotParticipant } from "~/lib/reloadSnapshot";
 import { Button } from "../ui/button";
 import type { QuickAnswerCard } from "./ThreadCompanionApi";
+
+let quickAskReplySnapshot: { readonly cardId: string; readonly draft: string } | null = null;
+
+registerReloadSnapshotParticipant<{ readonly cardId: string; readonly draft: string }>(
+  "quick-ask-reply",
+  {
+    capture: () => (quickAskReplySnapshot?.draft ? quickAskReplySnapshot : undefined),
+    restore: (snapshot) => {
+      if (snapshot && typeof snapshot.cardId === "string" && typeof snapshot.draft === "string") {
+        quickAskReplySnapshot = snapshot;
+      }
+    },
+  },
+);
 
 export function QuickAnswerCards(props: {
   readonly cards: ReadonlyArray<QuickAnswerCard>;
@@ -16,15 +31,22 @@ export function QuickAnswerCards(props: {
   readonly trailing?: ReactNode;
 }) {
   const gt = useGT();
-  const [replyCardId, setReplyCardId] = useState<string | null>(null);
-  const [replyDraft, setReplyDraft] = useState("");
+  const [replyCardId, setReplyCardId] = useState<string | null>(
+    () => quickAskReplySnapshot?.cardId ?? null,
+  );
+  const [replyDraft, setReplyDraft] = useState(() => quickAskReplySnapshot?.draft ?? "");
+
+  const updateReplyDraft = (cardId: string | null, draft: string) => {
+    setReplyCardId(cardId);
+    setReplyDraft(draft);
+    quickAskReplySnapshot = cardId && draft ? { cardId, draft } : null;
+  };
 
   const submitFollowUp = (e: FormEvent, cardId: string) => {
     e.preventDefault();
     const q = replyDraft.trim();
     if (!q) return;
-    setReplyDraft("");
-    setReplyCardId(null);
+    updateReplyDraft(null, "");
     props.onFollowUp(q, cardId);
   };
 
@@ -71,8 +93,7 @@ export function QuickAnswerCards(props: {
                     size="xs"
                     variant="ghost"
                     onClick={() => {
-                      setReplyCardId(isReplying ? null : card.cardId);
-                      setReplyDraft("");
+                      updateReplyDraft(isReplying ? null : card.cardId, "");
                     }}
                   >
                     <CornerDownRightIcon className="size-3.5" />
@@ -101,7 +122,7 @@ export function QuickAnswerCards(props: {
                     <input
                       type="text"
                       value={replyDraft}
-                      onChange={(e) => setReplyDraft(e.target.value)}
+                      onChange={(e) => updateReplyDraft(card.cardId, e.target.value)}
                       placeholder={gt`Ask a quick follow-up...`}
                       className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-inset focus:ring-warning/60"
                     />

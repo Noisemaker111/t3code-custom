@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { registerReloadSnapshotParticipant } from "../../lib/reloadSnapshot";
 import {
   askThreadQuickAnswer,
   dismissThreadQuickAnswer,
@@ -28,11 +29,38 @@ const EMPTY_BUCKET: ThreadCompanionBucket = {
   pendingQuickQuestion: null,
 };
 
+const quickAskArmedByThread = new Map<string, boolean>();
+
+registerReloadSnapshotParticipant<Record<string, boolean>>("quick-ask-armed", {
+  capture: () => {
+    const armed: Record<string, boolean> = {};
+    for (const [key, value] of quickAskArmedByThread) {
+      if (value) armed[key] = true;
+    }
+    return Object.keys(armed).length > 0 ? armed : undefined;
+  },
+  restore: (snapshot) => {
+    if (!snapshot || typeof snapshot !== "object") return;
+    for (const [key, value] of Object.entries(snapshot)) {
+      if (value) quickAskArmedByThread.set(key, true);
+    }
+  },
+});
+
 export function useThreadCompanion(threadId: string | null) {
-  const [bucket, setBucket] = useState<ThreadCompanionBucket>(EMPTY_BUCKET);
+  const [bucket, setBucket] = useState<ThreadCompanionBucket>(() =>
+    threadId && quickAskArmedByThread.get(threadId)
+      ? { ...EMPTY_BUCKET, threadId, quickAskArmed: true }
+      : EMPTY_BUCKET,
+  );
   const [busyAskId, setBusyAskId] = useState<string | null>(null);
 
-  const activeBucket = bucket.threadId === threadId ? bucket : EMPTY_BUCKET;
+  const activeBucket =
+    bucket.threadId === threadId
+      ? bucket
+      : threadId && quickAskArmedByThread.get(threadId)
+        ? { ...EMPTY_BUCKET, threadId, quickAskArmed: true }
+        : EMPTY_BUCKET;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches persisted companion asks and quick-answer cards for the active server thread
   useEffect(() => {
@@ -48,7 +76,10 @@ export function useThreadCompanion(threadId: string | null) {
         threadId,
         asks: nextAsks,
         cards: nextCards,
-        quickAskArmed: prev.threadId === threadId ? prev.quickAskArmed : false,
+        quickAskArmed:
+          prev.threadId === threadId
+            ? prev.quickAskArmed
+            : quickAskArmedByThread.get(threadId) === true,
         pendingQuickQuestion: prev.threadId === threadId ? prev.pendingQuickQuestion : null,
       }));
     });
@@ -102,7 +133,10 @@ export function useThreadCompanion(threadId: string | null) {
     if (!threadId) return;
     setBucket((prev) => {
       const base = prev.threadId === threadId ? prev : { ...EMPTY_BUCKET, threadId };
-      return { ...base, quickAskArmed: !base.quickAskArmed };
+      const nextArmed = !base.quickAskArmed;
+      if (nextArmed) quickAskArmedByThread.set(threadId, true);
+      else quickAskArmedByThread.delete(threadId);
+      return { ...base, quickAskArmed: nextArmed };
     });
   };
 
@@ -117,6 +151,7 @@ export function useThreadCompanion(threadId: string | null) {
   const runQuickAsk = (question: string, priorCardId?: string | null) => {
     const clean = question.trim();
     if (!threadId || !clean) return;
+    quickAskArmedByThread.delete(threadId);
     setBucket((prev) => ({
       ...(prev.threadId === threadId ? prev : { ...EMPTY_BUCKET, threadId }),
       quickAskArmed: false,

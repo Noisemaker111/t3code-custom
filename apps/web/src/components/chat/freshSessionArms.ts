@@ -1,10 +1,26 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 
+import { registerReloadSnapshotParticipant } from "../../lib/reloadSnapshot";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 
 /** Threads whose next message starts a fresh provider session, keyed by thread, valued by when it was armed. */
 const freshSessionArmsAtom = Atom.make<Readonly<Record<string, number>>>({}).pipe(Atom.keepAlive);
+
+registerReloadSnapshotParticipant<Readonly<Record<string, number>>>("fresh-session-arms", {
+  capture: () => {
+    const current = appAtomRegistry.get(freshSessionArmsAtom);
+    return Object.keys(current).length > 0 ? current : undefined;
+  },
+  restore: (snapshot) => {
+    if (snapshot && typeof snapshot === "object") {
+      appAtomRegistry.set(freshSessionArmsAtom, {
+        ...appAtomRegistry.get(freshSessionArmsAtom),
+        ...snapshot,
+      });
+    }
+  },
+});
 
 export function armFreshSession(threadKey: string): void {
   appAtomRegistry.set(freshSessionArmsAtom, {

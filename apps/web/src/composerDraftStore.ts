@@ -9,6 +9,7 @@ import {
   forgetComposerDraftEditorState,
 } from "./components/chat/composerDraftHistoryCache";
 import { base64Bytes } from "./lib/base64";
+import { registerAfterReloadSnapshot } from "./lib/reloadSnapshot";
 import { elementContextToPreviewAnnotation } from "./lib/elementContext";
 import {
   ResponseContextRecord,
@@ -279,6 +280,10 @@ const composerPersistStorage: PersistStorage<ComposerPersistState> = {
   setItem: (name, value) => composerDebouncedStorage.setItem(name, value),
   removeItem: (name) => composerDebouncedStorage.removeItem(name),
 };
+
+registerAfterReloadSnapshot(() => {
+  composerDebouncedStorage.flush();
+});
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("beforeunload", () => {

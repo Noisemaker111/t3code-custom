@@ -27,6 +27,7 @@ import {
 } from "../../navigationHistory";
 import { hasMcpFailuresAtom } from "../../state/presentation";
 import { primaryServerKeybindingsAtom } from "../../state/server";
+import { safeReloadWindow } from "../../lib/reloadSnapshot";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { T3Wordmark } from "../T3Wordmark";
@@ -209,7 +210,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
       const res = await hubPost<{ ok?: boolean; error?: string }>("/api/t3/rebuild-frontend", {});
       if (res?.ok) {
         setStatusNote("Swapped — reloading…");
-        window.setTimeout(() => window.location.reload(), 350);
+        window.setTimeout(() => void safeReloadWindow(), 350);
       } else {
         setStatusNote(res?.error ? `Failed: ${res.error.slice(0, 60)}` : "Build failed");
       }
@@ -226,9 +227,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
         aria-label={gt`T3 Code menu`}
         className={cn(
           "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 cursor-pointer items-center gap-1 overflow-hidden rounded-md px-1.5 outline-hidden ring-ring transition-colors [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset md:inline-flex",
-          onBackdrop
-            ? "text-white hover:bg-white/10"
-            : "text-foreground hover:bg-accent/60",
+          onBackdrop ? "text-white hover:bg-white/10" : "text-foreground hover:bg-accent/60",
         )}
       >
         <SidebarBrandMark onBackdrop={onBackdrop} />
@@ -252,14 +251,12 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
         </MenuGroup>
         <MenuSeparator />
         <MenuGroup>
-          <MenuGroupLabel>
-            {isCustom ? "Frontend · Custom" : "Frontend · Bundled"}
-          </MenuGroupLabel>
+          <MenuGroupLabel>{isCustom ? "Frontend · Custom" : "Frontend · Bundled"}</MenuGroupLabel>
           <MenuItem disabled={rebuilding} onClick={() => void handleRebuild()}>
             <HammerIcon className="size-3.5" />
             <span>{rebuilding ? "Rebuilding frontend…" : "Update & rebuild frontend"}</span>
           </MenuItem>
-          <MenuItem onClick={() => window.location.reload()}>
+          <MenuItem onClick={() => void safeReloadWindow()}>
             <RefreshCwIcon className="size-3.5" />
             <span>Reload window</span>
           </MenuItem>

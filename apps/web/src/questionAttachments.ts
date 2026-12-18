@@ -32,6 +32,7 @@ import {
   movePreparingComposerImagesToThread,
 } from "./components/chat/preparingComposerImages";
 import { releaseDraftAttachments } from "./lib/attachmentUploadQueue";
+import { registerReloadSnapshotParticipant } from "./lib/reloadSnapshot";
 import {
   carryDisplacedCustomAnswerIntoPrompt,
   threadContextsReferencedByAnswer,
@@ -43,6 +44,26 @@ export const usePendingUserInputAnswers = create<
   Record<string, Record<string, PendingUserInputDraftAnswer>>
 >(() => ({}));
 export const usePendingUserInputQuestionIndex = create<Record<string, number>>(() => ({}));
+
+registerReloadSnapshotParticipant<{
+  readonly answers: Record<string, Record<string, PendingUserInputDraftAnswer>>;
+  readonly indices: Record<string, number>;
+}>("pending-user-input", {
+  capture: () => {
+    const answers = usePendingUserInputAnswers.getState();
+    const indices = usePendingUserInputQuestionIndex.getState();
+    if (Object.keys(answers).length === 0 && Object.keys(indices).length === 0) return undefined;
+    return { answers, indices };
+  },
+  restore: (snapshot) => {
+    if (snapshot.answers && typeof snapshot.answers === "object") {
+      usePendingUserInputAnswers.setState(snapshot.answers);
+    }
+    if (snapshot.indices && typeof snapshot.indices === "object") {
+      usePendingUserInputQuestionIndex.setState(snapshot.indices);
+    }
+  },
+});
 
 // Tracks pending question requests observed open so off-screen voice commits ignore requests
 // that resolved after the user switched threads.

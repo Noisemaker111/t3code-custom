@@ -1457,9 +1457,19 @@ export const make = Effect.gen(function* () {
       const window = yield* electronWindow.main;
       if (Option.isNone(window) || window.value.isDestroyed()) return;
       const webContents = window.value.webContents;
-      if (command === "reload") webContents.reload();
-      else if (command === "forceReload") webContents.reloadIgnoringCache();
-      else webContents.toggleDevTools();
+      if (command === "reload" || command === "forceReload") {
+        // Let the renderer finish active voice dictation and capture its one-shot reload snapshot.
+        yield* Effect.promise(() =>
+          webContents
+            .executeJavaScript("window.__t3PrepareForReload?.(15000)")
+            .catch(() => undefined),
+        ).pipe(Effect.timeoutOption("16 seconds"));
+        if (window.value.isDestroyed()) return;
+        if (command === "reload") webContents.reload();
+        else webContents.reloadIgnoringCache();
+      } else {
+        webContents.toggleDevTools();
+      }
     }),
     syncAppearance: Effect.gen(function* () {
       shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;

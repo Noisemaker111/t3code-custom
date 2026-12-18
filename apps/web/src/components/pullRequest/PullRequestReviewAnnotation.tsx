@@ -48,6 +48,7 @@ import {
   PullRequestMarkdownTextarea,
   type PullRequestCompletionScope,
 } from "./PullRequestMarkdownTextarea";
+import { registerReloadSnapshotParticipant } from "~/lib/reloadSnapshot";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface UnsentReply {
@@ -72,6 +73,22 @@ const keepUnsentReply = (key: string, change: Partial<UnsentReply>) => {
   else unsentReplies.set(key, next);
   for (const listener of unsentReplyListeners) listener();
 };
+
+registerReloadSnapshotParticipant<ReadonlyArray<readonly [string, UnsentReply]>>(
+  "pr-unsent-replies",
+  {
+    capture: () => (unsentReplies.size > 0 ? [...unsentReplies.entries()] : undefined),
+    restore: (entries) => {
+      if (!Array.isArray(entries)) return;
+      for (const [key, value] of entries) {
+        if (typeof key === "string" && value && typeof value === "object") {
+          unsentReplies.set(key, value);
+        }
+      }
+      for (const listener of unsentReplyListeners) listener();
+    },
+  },
+);
 
 const CARD_CLASS =
   "mx-3 my-2 rounded-xl border border-border/70 bg-background p-3 text-sm shadow-sm";

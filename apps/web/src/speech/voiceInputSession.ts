@@ -27,6 +27,7 @@ import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
+import { configureSafeReloadGuards, registerBeforeReloadSnapshot } from "../lib/reloadSnapshot";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
 import {
   createAppleSpeechVoiceInputPlatform,
@@ -390,6 +391,31 @@ export class VoiceInputSession {
     return this.controller.stop();
   }
 
+  /** Commits any spoken streaming preview text into the target draft right before a page reload. */
+  commitPreviewForReload(): void {
+    if (
+      this.disposed ||
+      !this.target ||
+      !voiceInputBlocksSubmission(this.controller.currentState)
+    ) {
+      return;
+    }
+    const preview = this.activity.preview;
+    const spoken = preview ? `${preview.committed}${preview.tentative}`.trim() : "";
+    if (!spoken) return;
+    const draft = this.target.readDraft();
+    if (!draft) return;
+    const { start, end } = draft.selection;
+    const before = draft.text.slice(0, start);
+    const after = draft.text.slice(end);
+    const prefix = before.length > 0 && !/\s$/u.test(before) ? " " : "";
+    const suffix = after.length > 0 && !/^\s/u.test(after) ? " " : "";
+    const nextText = `${before}${prefix}${spoken}${suffix}${after}`;
+    const caret = before.length + prefix.length + spoken.length;
+    this.target.commitDraft(nextText, { start: caret, end: caret });
+    this.publishActivity(SILENT_ACTIVITY);
+  }
+
   cancel(): void {
     this.pendingSubmission = null;
     this.controller.cancel();
@@ -454,6 +480,59 @@ export function hasActiveVoiceInputMatching(predicate: (ownerKey: string) => boo
   }
   return false;
 }
+
+export function hasAnyActiveVoiceInput(): boolean {
+  for (const session of sessions.keys()) {
+    if (voiceInputBlocksSubmission(session.state)) return true;
+  }
+  return false;
+}
+
+export function commitActiveVoicePreviewsForReload(): void {
+  for (const session of sessions.keys()) {
+    session.commitPreviewForReload();
+  }
+}
+
+/**
+ * Stops any actively recording voice input sessions and waits until transcription/post-processing
+ * commits into the draft (or `timeoutMs` elapses) so reloads never cut off live dictation.
+ */
+export async function waitForActiveVoiceInputsToFinish(timeoutMs = 12_000): Promise<void> {
+  const active = [...sessions.keys()].filter((session) =>
+    voiceInputBlocksSubmission(session.state),
+  );
+  if (active.length === 0) return;
+  for (const session of active) {
+    if (session.state.phase === "recording") {
+      void session.stop();
+    }
+  }
+  await new Promise<void>((resolve) => {
+    const cleanups: Array<() => void> = [];
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      for (const off of cleanups) off();
+      resolve();
+    };
+    const check = () => {
+      if (!hasAnyActiveVoiceInput()) finish();
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    for (const session of active) cleanups.push(session.subscribe(check));
+    cleanups.push(subscribeRegistry(check));
+    check();
+  });
+}
+
+registerBeforeReloadSnapshot(commitActiveVoicePreviewsForReload);
+configureSafeReloadGuards({
+  isVoiceActive: hasAnyActiveVoiceInput,
+  finishVoice: waitForActiveVoiceInputsToFinish,
+});
 
 function sameKey(session: VoiceInputSession, key: SessionKey): boolean {
   return (
