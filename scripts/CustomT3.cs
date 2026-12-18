@@ -11,7 +11,6 @@ class CustomT3 {
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int how);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int id);
     [DllImport("user32.dll")] static extern int GetClassName(IntPtr h, System.Text.StringBuilder name, int size);
     [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
@@ -54,22 +53,20 @@ class CustomT3 {
         return found;
     }
 
-    static void Reveal(Process app) {
+    static void Reveal(Process app, bool restore) {
         var timer = Stopwatch.StartNew();
         while (!app.HasExited && timer.ElapsedMilliseconds < 30000) {
             IntPtr h = FindWindow(app.Id);
             if (h != IntPtr.Zero) {
-                // A hidden but non-iconic Chromium window can ignore SW_RESTORE.
-                if (!IsWindowVisible(h) && !IsIconic(h)) {
-                    ShowWindowAsync(h, 6);
-                    for (int i = 0; i < 20 && !IsIconic(h); i++) System.Threading.Thread.Sleep(25);
+                // A cold launch may still be preparing a hidden window.
+                // Let Electron show it when ready. Never minimize an active app.
+                if (restore) {
+                    if (IsIconic(h)) ShowWindowAsync(h, 9);
+                    else if (!IsWindowVisible(h)) ShowWindowAsync(h, 5);
                 }
-                if (IsIconic(h) || !IsWindowVisible(h)) ShowWindowAsync(h, 9);
-                System.Threading.Thread.Sleep(100);
                 if (IsWindowVisible(h) && !IsIconic(h)) {
-                    SetForegroundWindow(h);
-                    if (GetForegroundWindow() == h) return;
-                    if (timer.ElapsedMilliseconds > 2000) return;
+                    if (restore) SetForegroundWindow(h);
+                    return;
                 }
             }
             System.Threading.Thread.Sleep(150);
@@ -125,14 +122,25 @@ class CustomT3 {
             start.UseShellExecute = false;
             foreach (var key in new [] {"VITE_DEV_SERVER_URL","ELECTRON_RUN_AS_NODE","T3_HOME","T3CODE_HOME"})
                 start.EnvironmentVariables.Remove(key);
+            // Electron is interactive. Only its local server and that server's
+            // descendants belong to the Compute job. Respect an explicit opt-out.
+            if (!start.EnvironmentVariables.ContainsKey("T3_COMPUTE_GUARD")) {
+                string supervisor = start.EnvironmentVariables["T3_COMPUTE_GUARD_EXE"] ??
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                        @"Projects\compute\tools\compute-pool\win-supervise.exe");
+                if (File.Exists(supervisor)) {
+                    start.EnvironmentVariables["T3_COMPUTE_GUARD_EXE"] = supervisor;
+                    start.EnvironmentVariables["T3_COMPUTE_GUARD"] = "1";
+                }
+            }
             var existing = Existing(root);
             if (existing != null) {
-                if (args.Length == 0) Reveal(existing);
+                if (args.Length == 0) Reveal(existing, true);
                 return 0;
             }
             Pin(root);
             if (args.Length == 1 && args[0] == "--prepare") return 0;
-            Reveal(Process.Start(start));
+            Reveal(Process.Start(start), false);
             return 0;
         } catch (Exception error) {
             MessageBox.Show(error.Message, "Custom T3 launch failed");

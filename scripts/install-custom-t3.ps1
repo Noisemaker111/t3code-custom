@@ -1,6 +1,12 @@
 # Run after a completed custom build. Never overwrite a running release.
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
+# An older supervisor loses Electron's bootstrap and control descriptors.
+$native = Join-Path $HOME 'Projects\compute\tools\native.mjs'
+if ((Test-Path -LiteralPath $native) -and !$env:T3_COMPUTE_GUARD_EXE -and $env:T3_COMPUTE_GUARD -ne '0') {
+    & node $native build win-supervise | Out-Host
+    if ($LASTEXITCODE) { throw 'Could not prepare the Compute supervisor' }
+}
 $release = Join-Path $env:LOCALAPPDATA ("CustomT3\releases\" + (Get-Date -Format yyyyMMdd-HHmmss))
 $desktop = [Environment]::GetFolderPath('Desktop')
 New-Item -ItemType Directory -Path $release | Out-Null

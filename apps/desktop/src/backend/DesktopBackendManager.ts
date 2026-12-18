@@ -472,8 +472,8 @@ function drainBackendOutput(
 // hot-driven by <guardDir>/limits.json (compute daemon owns that file), JSONL telemetry in
 // <guardDir>/telemetry.jsonl, server stdout/stderr passed through untouched, bootstrap fds inherited through
 // the guard. T3_COMPUTE_GUARD_EXE overrides the binary; T3_COMPUTE_GUARD_CPU_PCT / _RAM_MB seed limits.json;
-// T3_COMPUTE_GUARD_DIR overrides the state dir (tests). Default off until the fd3-through-guard path is
-// flipped live; stdin-delivered (WSL) backends never wrap because the guarded child's stdin is its control pipe.
+// T3_COMPUTE_GUARD_DIR overrides the state dir (tests). The custom Windows launcher opts in.
+// WSL backends use stdin for bootstrap, which the supervisor reserves for lifecycle control.
 function quoteWinArg(arg: string): string {
   return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
 }
