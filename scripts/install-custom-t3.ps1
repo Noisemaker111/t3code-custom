@@ -30,12 +30,21 @@ $previous = $shortcut.TargetPath
 if ($previous -and $previous -ne $legacy -and !$previous.StartsWith("$env:LOCALAPPDATA\CustomT3\releases\", [StringComparison]::OrdinalIgnoreCase)) {
     throw "T3 Code shortcut belongs to a different installation: $previous"
 }
-$shortcut.TargetPath = "$release\Custom T3.exe"
-$shortcut.WorkingDirectory = $release
-$shortcut.Arguments = ''
-$shortcut.IconLocation = "$release\Custom T3.exe,0"
-$shortcut.Description = 'Open Custom T3 Code'
-$shortcut.Save()
+$target = "$desktop\T3 Code.exe"
+if (Test-Path -LiteralPath $target) {
+    $hash = (Get-FileHash -LiteralPath $target).Hash
+    $owned = Get-ChildItem "$env:LOCALAPPDATA\CustomT3\releases\*\Custom T3.exe" -File |
+        Where-Object { (Get-FileHash -LiteralPath $_.FullName).Hash -eq $hash } |
+        Select-Object -First 1
+    if (!$owned) { throw "Unrecognized desktop executable: $target" }
+}
+Copy-Item -LiteralPath "$release\Custom T3.exe" -Destination $target -Force
+if ((Get-FileHash $target).Hash -ne (Get-FileHash "$release\Custom T3.exe").Hash) {
+    throw 'Desktop launcher verification failed'
+}
+if ($previous -and (Test-Path -LiteralPath "$desktop\T3 Code.lnk")) {
+    Move-Item -LiteralPath "$desktop\T3 Code.lnk" -Destination "$release\previous-shortcut.lnk"
+}
 if ($previous -eq $legacy -and (Test-Path -LiteralPath $legacy)) {
     Move-Item -LiteralPath $legacy -Destination "$release\previous-launcher.exe"
 }
