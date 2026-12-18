@@ -136,6 +136,7 @@ import {
   type AutoRouteResult,
 } from "./autoModelRouter.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
+import { buildColdCompactHandoff, type HandoffTimelineMessage } from "./coldCompactHandoff.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -4668,77 +4669,239 @@ const make = Effect.gen(function* () {
 
       const mode = input.mode ?? "auto";
       const nowMs = yield* Clock.currentTimeMillis;
-      if (!/\bNeeds quota override:\s*\S+/i.test(input.message)) {
-        const providers = yield* providerRegistry.getProviders.pipe(
-          Effect.orElseSucceed(() => [] as readonly ServerProvider[]),
-        );
-        const targetProvider = providers.find(
-          (provider) => provider.instanceId === target.thread.modelSelection.instanceId,
-        );
-        const exhausted = exhaustedUsageWindow(
-          targetProvider,
-          nowMs,
-          target.thread.modelSelection.model,
-        );
-        if (exhausted !== undefined) {
-          const resetNote = exhausted.resetsAt ? ` (resets ${exhausted.resetsAt})` : "";
-          return yield* failure(
-            "invalid_request",
-            `Target thread's provider (${target.thread.modelSelection.instanceId}/${target.thread.modelSelection.model}) is quota-exhausted on window "${exhausted.id}"${resetNote}. Do not wake a rate-limited chat; for read-only questions use t3_thread_read or ask-project.ts, or wait for reset / use another provider.`,
-          );
-        }
-      }
-      if (
-        !input.freshContext &&
-        mode !== "steer" &&
-        !/\bNeeds cold wake:\s*\S+/i.test(input.message)
-      ) {
-        const targetState = yield* threadManagement
-          .getThreadRecords(input.threadId, ["runs", "providerThreads"])
-          .pipe(Effect.orElseSucceed(() => null));
-        if (
-          targetState !== null &&
-          ThreadManagementService.latestActiveRun(targetState) === undefined
-        ) {
-          const activeProviderThread =
-            targetState.providerThreads.find(
-              (pt) => pt.id === targetState.thread.activeProviderThreadId,
-            ) ?? targetState.providerThreads.at(-1);
-          const usedTokens = activeProviderThread?.contextUsage?.usedTokens ?? 0;
-          if (usedTokens >= 30_000) {
-            const latestRun = targetState.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
-            const lastAt = latestRun?.completedAt ?? targetState.thread.updatedAt;
-            const idleMinutes = Math.max(0, (nowMs - DateTime.toEpochMillis(lastAt)) / 60_000);
-            const providerRaw =
-              `${targetState.thread.modelSelection.instanceId} ${targetState.thread.modelSelection.model}`.toLowerCase();
-            const ttlMinutes = /claude|anthropic/.test(providerRaw)
-              ? 60
-              : /antigravity|gemini/.test(providerRaw)
-                ? 15
-                : 10;
-            if (idleMinutes >= ttlMinutes) {
-              return yield* failure(
-                "invalid_request",
-                `Target thread has ${Math.round(usedTokens / 1000)}k context tokens and has been idle ${Math.round(idleMinutes)}m (past ~${ttlMinutes}m cache TTL). For read-only questions use t3_thread_read or ask-project.ts instead of waking the chat; if it must execute work, pass freshContext: true to start fresh without a cold-cache rewrite, or include \`Needs cold wake: <reason>\`.`,
-              );
-            }
-          }
-        }
-      }
       const key = yield* requestKey(input.clientRequestId);
+      const commandId = stableCommandId({
+        scope,
+        requestKey: key,
+        operation: "thread-send",
+      });
       const messageId = stableOperationMessageId({
         scope,
         requestKey: key,
         operation: "thread-send",
       });
+
+      const targetState =
+        mode !== "steer"
+          ? yield* threadManagement
+              .getThreadRecords(input.threadId, ["runs", "providerThreads"])
+              .pipe(Effect.orElseSucceed(() => null))
+          : null;
+      const isIdle =
+        targetState !== null && ThreadManagementService.latestActiveRun(targetState) === undefined;
+      const latestRun =
+        targetState !== null
+          ? targetState.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0]
+          : undefined;
+      const activeProviderThread =
+        targetState !== null
+          ? (targetState.providerThreads.find(
+              (pt) => pt.id === targetState.thread.activeProviderThreadId,
+            ) ?? targetState.providerThreads.at(-1))
+          : undefined;
+      const usedTokens = activeProviderThread?.contextUsage?.usedTokens ?? 0;
+      const lastAt = latestRun?.completedAt ?? target.thread.updatedAt;
+      const idleMinutes = Math.max(0, (nowMs - DateTime.toEpochMillis(lastAt)) / 60_000);
+      const providerRaw =
+        `${target.thread.modelSelection.instanceId} ${target.thread.modelSelection.model}`.toLowerCase();
+      const ttlMinutes = /claude|anthropic/.test(providerRaw)
+        ? 60
+        : /antigravity|gemini/.test(providerRaw)
+          ? 15
+          : 10;
+
+      const providers = isIdle
+        ? yield* providerRegistry.getProviders.pipe(
+            Effect.orElseSucceed(() => [] as readonly ServerProvider[]),
+          )
+        : ([] as readonly ServerProvider[]);
+      const targetProvider = providers.find(
+        (provider) => provider.instanceId === target.thread.modelSelection.instanceId,
+      );
+      const exhausted = isIdle
+        ? exhaustedUsageWindow(targetProvider, nowMs, target.thread.modelSelection.model)
+        : undefined;
+      const latestRunError =
+        latestRun && typeof (latestRun as { error?: unknown }).error === "string"
+          ? String((latestRun as { error?: unknown }).error)
+          : latestRun &&
+              typeof (latestRun as { error?: { message?: unknown } }).error?.message === "string"
+            ? String((latestRun as { error?: { message?: unknown } }).error?.message)
+            : "";
+      const recentRateLimit =
+        isIdle &&
+        idleMinutes < 10 &&
+        /\b429\b|too many requests|rate.?limit|usage.?limit/i.test(latestRunError);
+      const quotaUnavailable =
+        isIdle &&
+        (exhausted !== undefined || recentRateLimit) &&
+        !/\bNeeds quota override:\s*\S+/i.test(input.message);
+      const coldCache =
+        isIdle &&
+        !input.freshContext &&
+        usedTokens >= 30_000 &&
+        idleMinutes >= ttlMinutes &&
+        !/\bNeeds cold wake:\s*\S+/i.test(input.message);
+
+      const loadHandoffMessages = (): Effect.Effect<ReadonlyArray<HandoffTimelineMessage>> =>
+        Effect.gen(function* () {
+          const timeline = yield* threadManagement
+            .getTimelinePage(input.threadId, {
+              beforePosition: Number.POSITIVE_INFINITY,
+              limit: 40,
+              view: "messages",
+            })
+            .pipe(Effect.orElseSucceed(() => null));
+          if (timeline === null) return [];
+          const messageIds = timeline.items
+            .filter(
+              (row): row is typeof row & {
+                item: { type: "user_message" | "assistant_message"; messageId: MessageId };
+              } => row.item.type === "user_message" || row.item.type === "assistant_message",
+            )
+            .map((row) => row.item.messageId);
+          if (messageIds.length === 0) return [];
+          const records = yield* threadManagement
+            .getThreadRecords(input.threadId, ["messages"], { messageIds })
+            .pipe(Effect.orElseSucceed(() => null));
+          const byId = new Map((records?.messages ?? []).map((m) => [m.id, m.text] as const));
+          const out: Array<HandoffTimelineMessage> = [];
+          for (const row of timeline.items) {
+            if (row.item.type !== "user_message" && row.item.type !== "assistant_message") continue;
+            const text = (byId.get(row.item.messageId) ?? "").trim();
+            if (!text) continue;
+            out.push({
+              role: row.item.type === "user_message" ? "user" : "assistant",
+              text,
+            });
+          }
+          return out;
+        });
+
+      if (quotaUnavailable) {
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        const preferredDrivers = ["antigravity", "claudeAgent", "opencode", "codex"];
+        const fallbackCandidates = providers
+          .filter(
+            (provider) =>
+              provider.instanceId !== target.thread.modelSelection.instanceId &&
+              provider.enabled &&
+              provider.installed &&
+              provider.auth.status !== "unauthenticated" &&
+              isProviderAvailable(provider) &&
+              (settings === null ||
+                resolveProjectProviderInstanceEnabled(
+                  settings,
+                  target.thread.projectId,
+                  provider.instanceId,
+                )),
+          )
+          .toSorted((a, b) => {
+            const ai = preferredDrivers.indexOf(a.driver);
+            const bi = preferredDrivers.indexOf(b.driver);
+            return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+          });
+        let fallbackSelection: ModelSelection | null = null;
+        for (const candidate of fallbackCandidates) {
+          const modelSlug = candidate.models[0]?.slug;
+          if (!modelSlug) continue;
+          if (exhaustedUsageWindow(candidate, nowMs, modelSlug) !== undefined) continue;
+          fallbackSelection = { instanceId: candidate.instanceId, model: modelSlug };
+          break;
+        }
+        if (fallbackSelection !== null) {
+          const messages = yield* loadHandoffMessages();
+          const handoff = yield* Effect.promise(() =>
+            buildColdCompactHandoff({
+              threadId: input.threadId,
+              threadTitle: target.thread.title,
+              usedTokens,
+              idleMinutes,
+              reason: "quota-handoff",
+              messages,
+            }),
+          );
+          const handoffTitle = target.thread.title.endsWith(" (handoff)")
+            ? target.thread.title
+            : `${target.thread.title} (handoff)`;
+          const launched = yield* threadLaunch
+            .launch({
+              commandId,
+              projectId: target.thread.projectId,
+              title: handoffTitle,
+              titleRenamed: true,
+              modelSelection: fallbackSelection,
+              runtimeMode: target.thread.runtimeMode,
+              interactionMode: target.thread.interactionMode,
+              workspaceStrategy: target.thread.worktreePath
+                ? { type: "existing_worktree", worktreePath: target.thread.worktreePath }
+                : { type: "root" },
+              initialMessage: {
+                messageId,
+                ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
+                text: `${handoff.packet}\n\n${input.message}`,
+                attachments: [],
+                ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+              },
+              createdBy: "agent",
+              creationSource: "mcp",
+            })
+            .pipe(
+              Effect.mapError((error) =>
+                failure(
+                  "orchestration_error",
+                  `Unable to hand off quota-exhausted thread ${input.threadId}: ${error.message}`,
+                ),
+              ),
+            );
+          const launchedRun = launched.projection.runs.toSorted(
+            (a, b) => b.ordinal - a.ordinal,
+          )[0];
+          if (launchedRun !== undefined) {
+            return {
+              threadId: launched.threadId,
+              link: threadLinkFor(scope, launched.threadId, launched.projection.thread.title),
+              messageId,
+              runId: launchedRun.id,
+              status: launchedRun.status,
+              delivery: "started",
+            } satisfies OrchestratorMcpThreadSendResult;
+          }
+        }
+        const resetNote = exhausted?.resetsAt ? ` (resets ${exhausted.resetsAt})` : "";
+        const why = exhausted
+          ? `quota-exhausted on window "${exhausted.id}"${resetNote}`
+          : "recently hit a 429 rate limit";
+        return yield* failure(
+          "invalid_request",
+          `Target thread's provider (${target.thread.modelSelection.instanceId}/${target.thread.modelSelection.model}) is ${why} and no healthy fallback provider is available for automatic handoff. For read-only questions call t3_project_ask instead.`,
+        );
+      }
+
+      let outboundText = input.message;
+      let effectiveFreshContext = input.freshContext === true;
+      if (coldCache) {
+        const messages = yield* loadHandoffMessages();
+        const handoff = yield* Effect.promise(() =>
+          buildColdCompactHandoff({
+            threadId: input.threadId,
+            threadTitle: target.thread.title,
+            usedTokens,
+            idleMinutes,
+            reason: "cold-cache",
+            messages,
+          }),
+        );
+        outboundText = `${handoff.packet}\n\n${input.message}`;
+        effectiveFreshContext = true;
+      }
+
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
@@ -4746,10 +4909,10 @@ const make = Effect.gen(function* () {
             ? { linkedSender: scope.client.senderThread }
             : {}),
           messageId,
-          text: input.message,
+          text: outboundText,
           attachments: [],
           mode,
-          ...(input.freshContext ? { freshContext: true } : {}),
+          ...(effectiveFreshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           createdBy: "agent",
           creationSource: "mcp",

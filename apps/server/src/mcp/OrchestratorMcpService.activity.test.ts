@@ -29,6 +29,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
@@ -1480,10 +1481,12 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
   );
 
   it.effect(
-    "sendToThread blocks quota-exhausted providers and cold-cache idle threads (>=30k tok past TTL)",
+    "sendToThread auto-compacts cold-cache wakes with freshContext and hands off quota-exhausted threads to a healthy provider",
     () =>
       Effect.gen(function* () {
         const targetId = ThreadId.make("thread-mcp-quota-and-cold-target");
+        const handoffThreadId = ThreadId.make("thread-mcp-quota-handoff-new");
+        const fallbackInstanceId = ProviderInstanceId.make("claudeAgent");
         const parentShell = makeShell({
           threadId: parentThreadId,
           title: "Parent",
@@ -1540,7 +1543,9 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         });
 
         let exhaustedPercent = 100;
-        const sends: Array<{ threadId: ThreadId; freshContext?: boolean }> = [];
+        let includeFallback = true;
+        const sends: Array<{ threadId: ThreadId; freshContext?: boolean; text: string }> = [];
+        const launches: Array<{ title: string; instanceId: string; text: string }> = [];
         const baseLayer = OrchestratorMcpService.layer.pipe(
           Layer.provide(
             Layer.mergeAll(
@@ -1559,12 +1564,61 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
                       ),
                     getThreadShell: (threadId) =>
                       Effect.succeed(threadId === targetId ? targetShell : parentShell),
+                    getTimelinePage: () =>
+                      Effect.succeed({
+                        items: [],
+                        totalItems: 0,
+                        hasMore: false,
+                        hasEarlier: false,
+                      }),
                     sendToThread: (input) => {
                       sends.push({
                         threadId: input.threadId,
+                        text: input.text,
                         ...(input.freshContext ? { freshContext: true } : {}),
                       });
                       return Effect.succeed(makeSendResult(input, RunId.make("run-sent")));
+                    },
+                  }),
+                ),
+              ),
+              Layer.effect(
+                ThreadLaunchService.ThreadLaunchService,
+                Effect.map(ThreadLaunchService.ThreadLaunchService, (real) =>
+                  ThreadLaunchService.ThreadLaunchService.of({
+                    ...real,
+                    launch: (launchInput) => {
+                      launches.push({
+                        title: launchInput.title,
+                        instanceId: String(launchInput.modelSelection.instanceId),
+                        text: launchInput.initialMessage?.text ?? "",
+                      });
+                      const launchedShell = makeShell({
+                        threadId: handoffThreadId,
+                        title: launchInput.title,
+                        status: "running",
+                        activeRunId: RunId.make("run-handoff-1"),
+                      });
+                      return Effect.succeed({
+                        threadId: handoffThreadId,
+                        resumed: false,
+                        projection: makeProjection(launchedShell, {
+                          runs: [
+                            {
+                              id: RunId.make("run-handoff-1"),
+                              threadId: handoffThreadId,
+                              ordinal: 1,
+                              status: "starting",
+                              providerInstanceId: launchInput.modelSelection.instanceId,
+                              model: launchInput.modelSelection.model,
+                              requestedAt: now,
+                              startedAt: now,
+                              completedAt: null,
+                              error: null,
+                            } as unknown as OrchestrationV2Run,
+                          ],
+                        }),
+                      });
                     },
                   }),
                 ),
@@ -1581,10 +1635,23 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
                           instanceId: parentInstanceId,
                           driver: "codex" as const,
                           provider: "codex" as const,
-                          models: [],
+                          enabled: true,
+                          installed: true,
+                          auth: { status: "authenticated" as const },
+                          status: "ready" as const,
+                          models: [{ slug: "gpt-5.4" }],
+                        };
+                        const fallbackProvider = {
+                          instanceId: fallbackInstanceId,
+                          driver: "claudeAgent" as const,
+                          provider: "claudeAgent" as const,
+                          enabled: true,
+                          installed: true,
+                          auth: { status: "authenticated" as const },
+                          status: "ready" as const,
+                          models: [{ slug: "claude-opus-4-6" }],
                         };
                         return [
-                          ...providers.filter((p) => p.instanceId !== parentInstanceId),
                           {
                             ...base,
                             usageLimits: {
@@ -1599,6 +1666,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
                               ],
                             },
                           } as any,
+                          ...(includeFallback ? [fallbackProvider as any] : []),
                         ];
                       }),
                     ),
@@ -1612,28 +1680,37 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
 
-          const quotaBlocked = yield* service
-            .sendToThread(makeScope(), { threadId: targetId, message: "what is new?" })
-            .pipe(Effect.flip);
-          expect(quotaBlocked.code).toBe("invalid_request");
-          expect(quotaBlocked.message).toContain("quota-exhausted");
-          expect(quotaBlocked.message).toContain("ask-project.ts");
-
-          exhaustedPercent = 40;
-          const coldBlocked = yield* service
-            .sendToThread(makeScope(), { threadId: targetId, message: "what is new?" })
-            .pipe(Effect.flip);
-          expect(coldBlocked.code).toBe("invalid_request");
-          expect(coldBlocked.message).toContain("45k context tokens");
-          expect(coldBlocked.message).toContain("freshContext: true");
-
-          const freshSent = yield* service.sendToThread(makeScope(), {
+          // 1. Quota-exhausted with a healthy fallback -> auto-compact & route to continuation thread!
+          const handedOff = yield* service.sendToThread(makeScope(), {
             threadId: targetId,
             message: "apply the concrete patch",
-            freshContext: true,
           });
-          expect(freshSent.threadId).toBe(targetId);
-          expect(sends).toEqual([{ threadId: targetId, freshContext: true }]);
+          expect(handedOff.threadId).toBe(handoffThreadId);
+          expect(launches).toHaveLength(1);
+          expect(launches[0]?.instanceId).toBe("claudeAgent");
+          expect(launches[0]?.text).toContain("<CONTEXT_HANDOFF>");
+          expect(launches[0]?.text).toContain("apply the concrete patch");
+
+          // 2. Quota-exhausted with NO healthy fallback -> fails cleanly pointing to t3_project_ask
+          includeFallback = false;
+          const noFallback = yield* service
+            .sendToThread(makeScope(), { threadId: targetId, message: "what is new?" })
+            .pipe(Effect.flip);
+          expect(noFallback.code).toBe("invalid_request");
+          expect(noFallback.message).toContain("quota-exhausted");
+          expect(noFallback.message).toContain("t3_project_ask");
+
+          // 3. Healthy provider + cold-cache idle thread (45k tok, 40m idle) -> auto-compacts & sends with freshContext: true (NEVER blocks!)
+          exhaustedPercent = 40;
+          const coldCompacted = yield* service.sendToThread(makeScope(), {
+            threadId: targetId,
+            message: "continue from compacted state",
+          });
+          expect(coldCompacted.threadId).toBe(targetId);
+          expect(sends).toHaveLength(1);
+          expect(sends[0]?.freshContext).toBe(true);
+          expect(sends[0]?.text).toContain("<CONTEXT_HANDOFF>");
+          expect(sends[0]?.text).toContain("continue from compacted state");
         }).pipe(Effect.provide(baseLayer));
       }),
   );

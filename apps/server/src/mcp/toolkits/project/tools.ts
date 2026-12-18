@@ -83,6 +83,31 @@ const ProjectReadTool = Tool.make("t3_project_read", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+const ProjectAskTool = Tool.make("t3_project_ask", {
+  ...shared,
+  description:
+    "Ask a fast $0 read-only question about any registered project (e.g. compute, thread-control, tokens-and-context, ettin, t3code-custom, voltage, rust-craft) without waking its chat. Grounded in AGENTS.md, recent commits, newest docs, and recent threads; also says if main chat action is needed with a suggested prompt.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    project: TrimmedNonEmptyString.annotate({
+      description: "Project ID, title, or repo folder name (e.g. 'compute').",
+    }),
+    question: TrimmedNonEmptyString.annotate({
+      description: "Read-only question about what the project does, owns, or its latest state.",
+    }),
+  }),
+  success: Schema.Struct({
+    projectId: ProjectId,
+    projectTitle: Schema.String,
+    answer: Schema.String,
+    needsMainChat: Schema.Boolean,
+    suggestedMainPrompt: Schema.NullOr(Schema.String),
+    mode: Schema.Literals(["ember", "packet-only"]),
+    threadsChecked: NonNegativeInt,
+  }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
 const ProjectCreateTool = Tool.make("t3_project_create", {
   ...shared,
   description:
@@ -256,6 +281,7 @@ export const ProjectToolkit = Toolkit.make(
   ThreadImportTool,
   ProjectListTool,
   ProjectReadTool,
+  ProjectAskTool,
   ProjectCreateTool,
   ProjectUpdateTool,
   ProjectDeleteTool,

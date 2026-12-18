@@ -16,6 +16,8 @@ import {
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import type { Tool } from "effect/ai";
+import * as path from "node:path";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -29,6 +31,7 @@ import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -56,6 +59,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import { runProjectAsk, type ProjectAskThreadContext } from "../../projectAsk.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
@@ -884,6 +888,102 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           message: "The project was not found.",
         });
       return (yield* withSavedProjectSettings)(result.value);
+    }),
+  ),
+  t3_project_ask: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const projects = yield* access;
+      const page = yield* projects.listPage({ cursor: 0, limit: 100 }).pipe(Effect.mapError(unavailable));
+      const needle = input.project.trim().toLowerCase();
+      const matched =
+        page.projects.find((p) => String(p.id).toLowerCase() === needle) ??
+        page.projects.find(
+          (p) =>
+            p.title.toLowerCase() === needle ||
+            path.basename(p.workspaceRoot).toLowerCase() === needle,
+        ) ??
+        page.projects.find(
+          (p) =>
+            p.title.toLowerCase().includes(needle) ||
+            path.basename(p.workspaceRoot).toLowerCase().includes(needle),
+        );
+      if (!matched) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Project "${input.project}" was not found. Call t3_project_list to see registered projects.`,
+        });
+      }
+      const threadsService = yield* ThreadManagement.ThreadManagementService;
+      const nowMs = yield* Clock.currentTimeMillis;
+      const listed = yield* threadsService
+        .listProjectThreads({ projectId: matched.id, includeSubagents: false })
+        .pipe(Effect.orElseSucceed(() => []));
+      const recentThreads = listed
+        .toSorted(
+          (a, b) => DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt),
+        )
+        .slice(0, 2);
+      const threadContexts: Array<ProjectAskThreadContext> = [];
+      for (const entry of recentThreads) {
+        const timeline = yield* threadsService
+          .getTimelinePage(entry.id, {
+            beforePosition: Number.POSITIVE_INFINITY,
+            limit: 8,
+            view: "messages",
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        const messages: Array<{ role: "user" | "assistant"; text: string }> = [];
+        if (timeline !== null) {
+          const messageIds = timeline.items
+            .filter(
+              (row): row is typeof row & {
+                item: { type: "user_message" | "assistant_message"; messageId: MessageId };
+              } => row.item.type === "user_message" || row.item.type === "assistant_message",
+            )
+            .map((row) => row.item.messageId);
+          const records =
+            messageIds.length > 0
+              ? yield* threadsService
+                  .getThreadRecords(entry.id, ["messages"], { messageIds })
+                  .pipe(Effect.orElseSucceed(() => null))
+              : null;
+          const byId = new Map((records?.messages ?? []).map((m) => [m.id, m.text] as const));
+          for (const row of timeline.items.slice(-4)) {
+            if (row.item.type !== "user_message" && row.item.type !== "assistant_message") continue;
+            const text = (byId.get(row.item.messageId) ?? "").trim();
+            if (!text) continue;
+            messages.push({
+              role: row.item.type === "user_message" ? "user" : "assistant",
+              text,
+            });
+          }
+        }
+        const idleMinutes = Math.max(
+          0,
+          Math.round((nowMs - DateTime.toEpochMillis(entry.updatedAt)) / 60_000),
+        );
+        threadContexts.push({
+          threadId: entry.id,
+          title: entry.title,
+          provider: String(entry.modelSelection.instanceId),
+          model: entry.modelSelection.model,
+          idleMinutes,
+          messages,
+        });
+      }
+      const result = yield* Effect.promise(() =>
+        runProjectAsk({
+          projectId: matched.id,
+          projectTitle: matched.title,
+          workspaceRoot: matched.workspaceRoot,
+          question: input.question,
+          threads: threadContexts,
+        }),
+      );
+      return {
+        ...result,
+        projectId: matched.id,
+      };
     }),
   ),
   t3_project_create: McpToolAccess.writesEnvironment(

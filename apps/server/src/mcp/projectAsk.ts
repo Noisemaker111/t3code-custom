@@ -1,0 +1,221 @@
+import { execFile } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import * as path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+export const DEFAULT_LOCAL_EMBER_URL = "http://127.0.0.1:8319/v1/chat/completions";
+export const DEFAULT_LOCAL_EMBER_MODEL = "muse-ember-1.1";
+
+export interface ProjectAskThreadMessage {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+}
+
+export interface ProjectAskThreadContext {
+  readonly threadId: string;
+  readonly title: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly idleMinutes: number | null;
+  readonly messages: ReadonlyArray<ProjectAskThreadMessage>;
+}
+
+export interface ProjectAskInput {
+  readonly projectId: string;
+  readonly projectTitle: string;
+  readonly workspaceRoot: string;
+  readonly question: string;
+  readonly threads: ReadonlyArray<ProjectAskThreadContext>;
+  readonly emberUrl?: string | undefined;
+  readonly model?: string | undefined;
+  readonly fetchImpl?: typeof fetch | undefined;
+  readonly timeoutMs?: number | undefined;
+}
+
+export interface ProjectAskResult {
+  readonly projectId: string;
+  readonly projectTitle: string;
+  readonly answer: string;
+  readonly needsMainChat: boolean;
+  readonly suggestedMainPrompt: string | null;
+  readonly mode: "ember" | "packet-only";
+  readonly threadsChecked: number;
+}
+
+function readCappedFile(filePath: string, maxChars: number): string | null {
+  if (!existsSync(filePath)) return null;
+  try {
+    const text = readFileSync(filePath, "utf8").trim();
+    return text.length > maxChars ? `${text.slice(0, maxChars)}\n...[truncated]` : text;
+  } catch {
+    return null;
+  }
+}
+
+async function readRecentCommits(workspaceRoot: string, limit = 12): Promise<ReadonlyArray<string>> {
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["-C", workspaceRoot, "log", "-n", String(limit), "--date=short", "--format=%ad %h %s"],
+      { timeout: 2500, windowsHide: true },
+    );
+    return stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function readRecentDocs(
+  workspaceRoot: string,
+  maxDocs = 2,
+  maxChars = 2200,
+): ReadonlyArray<{ readonly name: string; readonly excerpt: string }> {
+  const docsDir = path.join(workspaceRoot, "docs");
+  if (!existsSync(docsDir)) return [];
+  try {
+    const candidates = readdirSync(docsDir)
+      .filter((file) => file.endsWith(".md"))
+      .map((file) => {
+        const full = path.join(docsDir, file);
+        return { name: `docs/${file}`, full, mtime: statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.mtime - a.mtime)
+      .slice(0, maxDocs);
+    const out: Array<{ name: string; excerpt: string }> = [];
+    for (const candidate of candidates) {
+      const excerpt = readCappedFile(candidate.full, maxChars);
+      if (excerpt) out.push({ name: candidate.name, excerpt });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function formatProjectAskPacket(input: {
+  readonly projectTitle: string;
+  readonly agentsMd: string | null;
+  readonly commits: ReadonlyArray<string>;
+  readonly docs: ReadonlyArray<{ readonly name: string; readonly excerpt: string }>;
+  readonly threads: ReadonlyArray<ProjectAskThreadContext>;
+}): string {
+  const sections: Array<string> = [`# Project: ${input.projectTitle}`];
+  if (input.commits.length > 0) {
+    sections.push(`## Recent commits\n${input.commits.join("\n")}`);
+  }
+  if (input.agentsMd) {
+    sections.push(`## AGENTS.md\n${input.agentsMd}`);
+  }
+  for (const doc of input.docs) {
+    sections.push(`## ${doc.name}\n${doc.excerpt}`);
+  }
+  if (input.threads.length > 0) {
+    const rendered = input.threads.map((thread) => {
+      const msgs = thread.messages
+        .map((m) => `  [${m.role}] ${m.text.length > 900 ? `${m.text.slice(0, 900)}...[truncated]` : m.text}`)
+        .join("\n");
+      const age = thread.idleMinutes === null ? "" : `, ${thread.idleMinutes}m idle`;
+      return `### Thread "${thread.title}" (${thread.provider}/${thread.model}${age})\n${msgs}`;
+    });
+    sections.push(`## Latest T3 threads (read-only snapshot)\n${rendered.join("\n\n")}`);
+  }
+  return sections.join("\n\n");
+}
+
+export function parseMainChatDirective(raw: string): {
+  readonly answer: string;
+  readonly needsMainChat: boolean;
+  readonly suggestedMainPrompt: string | null;
+} {
+  const lines = raw.trim().split(/\r?\n/);
+  let needsMainChat = false;
+  let suggestedMainPrompt: string | null = null;
+  const kept: Array<string> = [];
+  for (const line of lines) {
+    const match = /^\s*Main chat needed:\s*(yes|no)\b(?:\s*[—:-]\s*(.+))?$/i.exec(line);
+    if (match) {
+      needsMainChat = match[1]?.toLowerCase() === "yes";
+      const prompt = match[2]?.trim();
+      suggestedMainPrompt = needsMainChat && prompt ? prompt : null;
+    } else {
+      kept.push(line);
+    }
+  }
+  return {
+    answer: kept.join("\n").trim() || raw.trim(),
+    needsMainChat,
+    suggestedMainPrompt,
+  };
+}
+
+export async function runProjectAsk(input: ProjectAskInput): Promise<ProjectAskResult> {
+  const agentsMd = readCappedFile(path.join(input.workspaceRoot, "AGENTS.md"), 2800);
+  const commits = await readRecentCommits(input.workspaceRoot, 12);
+  const docs = readRecentDocs(input.workspaceRoot, 2, 2200);
+  const packet = formatProjectAskPacket({
+    projectTitle: input.projectTitle,
+    agentsMd,
+    commits,
+    docs,
+    threads: input.threads,
+  });
+
+  const url = input.emberUrl ?? process.env.T3_LOCAL_EMBER_URL ?? DEFAULT_LOCAL_EMBER_URL;
+  const model = input.model ?? DEFAULT_LOCAL_EMBER_MODEL;
+  const fetchFn = input.fetchImpl ?? fetch;
+
+  try {
+    const response = await fetchFn(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(input.timeoutMs ?? 20_000),
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        max_tokens: 2400,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are a fast, read-only $0 project briefer inside T3 Code. Answer the question accurately from the provided repo + recent-thread snapshot in <=180 words of plain English. Never invent facts not in the snapshot; state gaps plainly. End with one final line: `Main chat needed: no` (for read-only Q&A) or `Main chat needed: yes — <1-2 line delta prompt for that project's main chat>`.",
+          },
+          {
+            role: "user",
+            content: `Question: ${input.question}\n\n${packet}`,
+          },
+        ],
+      }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const payload = (await response.json()) as {
+      choices?: ReadonlyArray<{ message?: { content?: string | null } }>;
+    };
+    const content = String(payload.choices?.[0]?.message?.content ?? "").trim();
+    if (!content) throw new Error("empty response");
+    const parsed = parseMainChatDirective(content);
+    return {
+      projectId: input.projectId,
+      projectTitle: input.projectTitle,
+      answer: parsed.answer,
+      needsMainChat: parsed.needsMainChat,
+      suggestedMainPrompt: parsed.suggestedMainPrompt,
+      mode: "ember",
+      threadsChecked: input.threads.length,
+    };
+  } catch {
+    return {
+      projectId: input.projectId,
+      projectTitle: input.projectTitle,
+      answer: packet.length > 6000 ? `${packet.slice(0, 6000)}\n...[truncated]` : packet,
+      needsMainChat: false,
+      suggestedMainPrompt: null,
+      mode: "packet-only",
+      threadsChecked: input.threads.length,
+    };
+  }
+}
