@@ -1,9 +1,6 @@
 /**
- * One-shot frontend reload handoff.
- *
- * Captures ephemeral in-progress UI state into sessionStorage right before a reload
- * (Ctrl+R, frontend switcher rebuild, or Electron custom-frontend reload), then restores
- * each slice once on the next boot and immediately clears storage so nothing stale lingers.
+ * One-shot reload handoff: restores each slice once on the next boot.
+ * The envelope stays until entries drain, so a mid-boot reload cannot consume it.
  */
 
 const RELOAD_SNAPSHOT_STORAGE_KEY = "t3code:reload-snapshot:v1";
@@ -28,12 +25,32 @@ let installed = false;
 let restoredOnBoot = false;
 let capturedForUnload = false;
 let resetCaptureTimer: number | null = null;
+let pendingSavedAt: number | null = null;
 
 function readStorage(): Storage | null {
   try {
     return typeof window !== "undefined" ? window.sessionStorage : null;
   } catch {
     return null;
+  }
+}
+
+function persistPendingRestoreEntries(): void {
+  const storage = readStorage();
+  if (!storage) return;
+  try {
+    if (pendingRestoreEntries.size === 0) {
+      storage.removeItem(RELOAD_SNAPSHOT_STORAGE_KEY);
+      pendingSavedAt = null;
+      return;
+    }
+    const envelope: ReloadSnapshotEnvelope = {
+      savedAt: pendingSavedAt ?? Date.now(),
+      entries: Object.fromEntries(pendingRestoreEntries),
+    };
+    storage.setItem(RELOAD_SNAPSHOT_STORAGE_KEY, JSON.stringify(envelope));
+  } catch {
+    // Best-effort: the in-memory pending entries still restore on this boot.
   }
 }
 
@@ -45,7 +62,6 @@ function hydratePendingFromStorage(): void {
   let raw: string | null = null;
   try {
     raw = storage.getItem(RELOAD_SNAPSHOT_STORAGE_KEY);
-    storage.removeItem(RELOAD_SNAPSHOT_STORAGE_KEY);
   } catch {
     return;
   }
@@ -59,13 +75,26 @@ function hydratePendingFromStorage(): void {
       !parsed.entries ||
       typeof parsed.entries !== "object"
     ) {
+      // Invalid or expired snapshots are cleared; valid ones stay in storage until
+      // their entries drain, so a mid-boot reload re-hydrates them on the next boot.
+      try {
+        storage.removeItem(RELOAD_SNAPSHOT_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors while discarding an unusable snapshot.
+      }
       return;
     }
+    pendingSavedAt = parsed.savedAt;
     for (const [key, value] of Object.entries(parsed.entries)) {
       if (value !== undefined) pendingRestoreEntries.set(key, value);
     }
+    if (pendingRestoreEntries.size === 0) persistPendingRestoreEntries();
   } catch {
-    // Ignore corrupted one-shot snapshot.
+    try {
+      storage.removeItem(RELOAD_SNAPSHOT_STORAGE_KEY);
+    } catch {
+      // Ignore corrupted one-shot snapshot cleanup errors.
+    }
   }
 }
 
@@ -82,6 +111,9 @@ export function registerReloadSnapshotParticipant<T>(
   if (pendingRestoreEntries.has(key)) {
     const value = pendingRestoreEntries.get(key) as T;
     pendingRestoreEntries.delete(key);
+    // Rewrite storage with only the entries still waiting (or clear it once drained),
+    // preserving the original save time so the max-age is not extended by each drain.
+    persistPendingRestoreEntries();
     try {
       participant.restore(value);
     } catch {
@@ -136,6 +168,12 @@ export function captureReloadSnapshot(): void {
     } catch {
       // Skip failing participant instead of losing the rest of the snapshot.
     }
+  }
+
+  // Entries whose participant has not registered yet (e.g. a lazy chunk that triggered
+  // this reload) must ride along, or capturing the registered slices would overwrite them.
+  for (const [key, value] of pendingRestoreEntries) {
+    if (!(key in entries)) entries[key] = value;
   }
 
   const storage = readStorage();
@@ -197,6 +235,7 @@ export function resetReloadSnapshotForTests(): void {
   beforeSnapshotFlushes.clear();
   afterSnapshotFlushes.clear();
   pendingRestoreEntries.clear();
+  pendingSavedAt = null;
   restoredOnBoot = false;
   capturedForUnload = false;
   if (resetCaptureTimer !== null && typeof window !== "undefined") {

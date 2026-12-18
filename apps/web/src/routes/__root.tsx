@@ -66,7 +66,8 @@ import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../state/serv
 import { readProject } from "../state/entities";
 
 import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
-import { isChunkLoadError } from "../lib/chunkReloadGuard";
+import { isChunkLoadError, reloadOnceForChunkLoadError } from "../lib/chunkReloadGuard";
+import { safeReloadWindow } from "../lib/reloadSnapshot";
 import { shouldResumeSnapShotSetupOnStartup } from "../lib/snapShotSetupResume";
 
 // Confirming a hosted pairing link strips its token from the URL, which reloads the routes; the
@@ -275,6 +276,17 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
     ? window.desktopBridge.restoreBundledFrontend
     : undefined;
 
+  // A chunk recovery reload is already on its way; render nothing rather than flash the error page.
+  if (
+    isChunkLoadError(error) &&
+    reloadOnceForChunkLoadError(
+      () => window.sessionStorage,
+      () => safeReloadWindow(),
+    )
+  ) {
+    return null;
+  }
+
   return (
     <StandalonePage>
       <StandalonePageHeader title={gt`Something went wrong.`} description={message} />
@@ -282,13 +294,11 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
       <div className="mt-5 flex flex-wrap gap-2">
         <Button
           size="sm"
-          onClick={() =>
-            isChunkLoadError(error) ? window.location.reload() : void router.invalidate()
-          }
+          onClick={() => (isChunkLoadError(error) ? safeReloadWindow() : void router.invalidate())}
         >
           <T>Try again</T>
         </Button>
-        <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+        <Button size="sm" variant="outline" onClick={() => safeReloadWindow()}>
           <T>Reload app</T>
         </Button>
         {restoreBundledFrontend ? (

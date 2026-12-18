@@ -1,5 +1,7 @@
 import type { MessageId, RunId } from "@t3tools/contracts";
 
+import { registerReloadSnapshotParticipant } from "../../lib/reloadSnapshot";
+
 export interface TimelineRunObservation {
   readonly threadKey: string | null;
   readonly hydrated: boolean;
@@ -128,3 +130,123 @@ export function rememberTimelinePosition(
     if (oldest !== undefined) rememberedTimelinePositions.delete(oldest);
   }
 }
+
+type SerializedTimelinePosition = {
+  readonly threadKey: string;
+  readonly rowId: string;
+  readonly offsetWithinRow: number;
+  readonly scrollOffset: number;
+  readonly atEnd: boolean;
+  readonly disclosures?: {
+    readonly runs: ReadonlyArray<string>;
+    readonly workGroups: ReadonlyArray<string>;
+    readonly attempts: ReadonlyArray<string>;
+    readonly workGroupState: {
+      readonly scrollPositions: ReadonlyArray<
+        readonly [string, { readonly entryId: string; readonly offset: number }]
+      >;
+      readonly expandedEntries: ReadonlyArray<string>;
+    };
+  };
+};
+
+registerReloadSnapshotParticipant<ReadonlyArray<SerializedTimelinePosition>>("timeline-positions", {
+  capture: () => {
+    if (rememberedTimelinePositions.size === 0) return undefined;
+    return [...rememberedTimelinePositions.entries()].slice(-10).map(([threadKey, position]) => ({
+      threadKey,
+      rowId: position.rowId,
+      offsetWithinRow: position.offsetWithinRow,
+      scrollOffset: position.scrollOffset,
+      atEnd: position.atEnd,
+      ...(position.disclosures
+        ? {
+            disclosures: {
+              runs: [...position.disclosures.runs],
+              workGroups: [...position.disclosures.workGroups],
+              attempts: [...position.disclosures.attempts],
+              workGroupState: {
+                scrollPositions: [...position.disclosures.workGroupState.scrollPositions.entries()],
+                expandedEntries: [...position.disclosures.workGroupState.expandedEntries],
+              },
+            },
+          }
+        : {}),
+    }));
+  },
+  restore: (entries) => {
+    if (!Array.isArray(entries)) return;
+    rememberedTimelinePositions.clear();
+    for (const entry of entries) {
+      if (
+        !entry ||
+        typeof entry !== "object" ||
+        typeof entry.threadKey !== "string" ||
+        typeof entry.rowId !== "string" ||
+        typeof entry.offsetWithinRow !== "number" ||
+        typeof entry.scrollOffset !== "number" ||
+        typeof entry.atEnd !== "boolean"
+      ) {
+        continue;
+      }
+      const disclosures = entry.disclosures;
+      rememberedTimelinePositions.set(entry.threadKey, {
+        rowId: entry.rowId,
+        offsetWithinRow: entry.offsetWithinRow,
+        scrollOffset: entry.scrollOffset,
+        atEnd: entry.atEnd,
+        ...(disclosures && typeof disclosures === "object"
+          ? {
+              disclosures: {
+                runs: new Set(
+                  Array.isArray(disclosures.runs)
+                    ? disclosures.runs.filter(
+                        (run: unknown): run is RunId => typeof run === "string",
+                      )
+                    : [],
+                ),
+                workGroups: new Set(
+                  Array.isArray(disclosures.workGroups)
+                    ? disclosures.workGroups.filter(
+                        (group: unknown): group is string => typeof group === "string",
+                      )
+                    : [],
+                ),
+                attempts: new Set(
+                  Array.isArray(disclosures.attempts)
+                    ? disclosures.attempts.filter(
+                        (attempt: unknown): attempt is RunAttemptId => typeof attempt === "string",
+                      )
+                    : [],
+                ),
+                workGroupState: {
+                  scrollPositions: new Map(
+                    Array.isArray(disclosures.workGroupState?.scrollPositions)
+                      ? disclosures.workGroupState.scrollPositions.filter(
+                          (
+                            pair: unknown,
+                          ): pair is readonly [string, { entryId: string; offset: number }] =>
+                            Array.isArray(pair) &&
+                            typeof pair[0] === "string" &&
+                            pair[1] !== null &&
+                            typeof pair[1] === "object" &&
+                            typeof pair[1].entryId === "string" &&
+                            typeof pair[1].offset === "number",
+                        )
+                      : [],
+                  ),
+                  expandedEntries: new Set(
+                    Array.isArray(disclosures.workGroupState?.expandedEntries)
+                      ? disclosures.workGroupState.expandedEntries.filter(
+                          (id: unknown): id is string => typeof id === "string",
+                        )
+                      : [],
+                  ),
+                },
+              },
+            }
+          : {}),
+      });
+    }
+  },
+});

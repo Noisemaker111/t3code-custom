@@ -145,6 +145,15 @@ const registerDesktopSchemePrivileges = Effect.sync(registerDesktopSchemePrivile
 
 export const layerSchemePrivileges = Layer.effectDiscard(registerDesktopSchemePrivileges);
 
+const HASHED_ASSET_FILENAME_PATTERN = /-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/;
+
+function isHashedAssetPathname(pathname: string): boolean {
+  const normalized = pathname.replace(/\\/g, "/");
+  if (!normalized.includes("/assets/")) return false;
+  const filename = normalized.slice(normalized.lastIndexOf("/") + 1);
+  return HASHED_ASSET_FILENAME_PATTERN.test(filename);
+}
+
 const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
   request: Request,
   assetDirectory: string,
@@ -171,15 +180,60 @@ const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
     const stat = yield* fileSystem.stat(assetPath).pipe(Effect.orElseSucceed(() => null));
     if (stat?.type !== "File") filePath = path.join(root, "index.html");
   }
-  let readPath = filePath;
+  // Index/fallback HTML and unhashed assets must revalidate; hashed chunks are immutable.
+  const isHashedAsset = filePath === assetPath && isHashedAssetPathname(pathname);
+  const cacheControl = isHashedAsset ? "public, max-age=31536000, immutable" : "no-cache";
+  let contents: Uint8Array | null = null;
+  let liveNotFound = false;
+  let readPath: string | null = null;
   if (local) {
     const resolved = yield* fileSystem.realPath(filePath).pipe(Effect.orElseSucceed(() => null));
-    if (resolved === null || !resolved.startsWith(root + path.sep)) {
+    if (resolved === null) {
+      liveNotFound = true;
+    } else if (!resolved.startsWith(root + path.sep)) {
       return new Response(null, { status: 404 });
+    } else {
+      readPath = resolved;
     }
-    readPath = resolved;
+  } else {
+    readPath = filePath;
   }
-  const contents = yield* fileSystem.readFile(readPath).pipe(Effect.orElseSucceed(() => null));
+  if (readPath !== null) {
+    const liveRead = yield* fileSystem.readFile(readPath).pipe(
+      Effect.map((bytes) => ({ _tag: "Found" as const, contents: bytes })),
+      Effect.catchTags({
+        PlatformError: (cause) =>
+          Effect.succeed(
+            cause.reason._tag === "NotFound"
+              ? { _tag: "NotFound" as const }
+              : { _tag: "Failed" as const },
+          ),
+      }),
+    );
+    if (liveRead._tag === "Found") contents = liveRead.contents;
+    else if (liveRead._tag === "NotFound") liveNotFound = true;
+  }
+  if (contents === null && liveNotFound && isHashedAsset) {
+    // An atomic swap can replace the live directory while an older document still fetches
+    // its lazy chunks; serve those hashed chunks from the previous build instead of 404ing.
+    const previousRoot = path.join(path.dirname(root), `${path.basename(root)}-prev`);
+    const previousPath = path.resolve(previousRoot, path.relative(root, filePath));
+    if (previousPath.startsWith(previousRoot + path.sep)) {
+      const previousRootReal = yield* fileSystem
+        .realPath(previousRoot)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (previousRootReal !== null) {
+        const previousResolved = yield* fileSystem
+          .realPath(previousPath)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (previousResolved !== null && previousResolved.startsWith(previousRootReal + path.sep)) {
+          contents = yield* fileSystem
+            .readFile(previousResolved)
+            .pipe(Effect.orElseSucceed(() => null));
+        }
+      }
+    }
+  }
   if (contents === null) return new Response(null, { status: 404 });
   // Slice the exact view instead of copying, without exposing the rest of a pooled Buffer slab.
   const body =
@@ -189,6 +243,7 @@ const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
   return new Response(request.method === "HEAD" ? null : body, {
     headers: {
       "content-type": Option.getOrElse(Mime.getType(filePath), () => "application/octet-stream"),
+      "Cache-Control": cacheControl,
     },
   });
 });

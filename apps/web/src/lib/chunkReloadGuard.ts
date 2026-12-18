@@ -1,22 +1,29 @@
 // Deploys and desktop server swaps can invalidate lazy chunks; one reload fetches the fresh index.
-// Keyed by build and kept across boots: a chunk loaded after boot can fail on every visit.
+// A timestamp cooldown kept across boots: a chunk loaded after boot can fail on every visit,
+// but repeated local rebuilds (which share APP_VERSION) must not break chunk recovery.
 const CHUNK_RELOAD_GUARD_KEY = "t3code:chunk-load-reloaded";
+export const CHUNK_RELOAD_COOLDOWN_MS = 30_000;
 
 export function reloadOnceForChunkLoadError(
   getStorage: () => Storage = () => window.sessionStorage,
   reload: () => void = () => window.location.reload(),
-  build = import.meta.env.APP_VERSION,
+  // Kept for call-site compatibility; recovery is keyed by time, not by build.
+  _build: string | undefined = import.meta.env.APP_VERSION,
+  now: () => number = () => Date.now(),
 ): boolean {
-  let alreadyReloaded: boolean;
   try {
     const storage = getStorage();
-    alreadyReloaded = storage.getItem(CHUNK_RELOAD_GUARD_KEY) === build;
-    if (!alreadyReloaded) storage.setItem(CHUNK_RELOAD_GUARD_KEY, build);
+    const currentTime = now();
+    const previousReload = Number(storage.getItem(CHUNK_RELOAD_GUARD_KEY));
+    // Legacy values stored the build string (NaN here) and simply count as expired.
+    if (!Number.isNaN(previousReload) && currentTime - previousReload < CHUNK_RELOAD_COOLDOWN_MS) {
+      return false;
+    }
+    storage.setItem(CHUNK_RELOAD_GUARD_KEY, String(currentTime));
   } catch {
     // Without storage, the reload guard cannot prevent an infinite loop.
     return false;
   }
-  if (alreadyReloaded) return false;
   reload();
   return true;
 }

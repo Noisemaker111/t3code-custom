@@ -1,6 +1,8 @@
 import type { CodeViewScrollTarget } from "@pierre/diffs";
 import { useEffect, useLayoutEffect, useState } from "react";
 
+import { registerReloadSnapshotParticipant } from "../../lib/reloadSnapshot";
+
 // StyledDiffCodeView's diffHeaderHeight.
 const STICKY_HEADER_HEIGHT = 32;
 
@@ -33,6 +35,41 @@ interface SavedPosition {
 
 // Session-only, like the panel's folds.
 const positionByScopeKey = new Map<string, SavedPosition>();
+
+registerReloadSnapshotParticipant<ReadonlyArray<readonly [string, SavedPosition]>>(
+  "code-view-scrolls",
+  {
+    capture: () =>
+      positionByScopeKey.size > 0 ? [...positionByScopeKey.entries()].slice(-20) : undefined,
+    restore: (entries) => {
+      if (!Array.isArray(entries)) return;
+      positionByScopeKey.clear();
+      for (const [scopeKey, position] of entries.slice(-20)) {
+        if (
+          typeof scopeKey !== "string" ||
+          !position ||
+          typeof position !== "object" ||
+          typeof position.scrollTop !== "number" ||
+          !Number.isFinite(position.scrollTop)
+        ) {
+          continue;
+        }
+        const line = position.line;
+        positionByScopeKey.set(scopeKey, {
+          scrollTop: position.scrollTop,
+          line:
+            line !== null &&
+            typeof line === "object" &&
+            typeof line.id === "string" &&
+            typeof line.lineNumber === "number" &&
+            (line.side === "additions" || line.side === "deletions")
+              ? line
+              : null,
+        });
+      }
+    },
+  },
+);
 
 // The first line under the sticky file header, by one hit test in the file's shadow root.
 function topLine(viewer: Viewer): TopLine | null {

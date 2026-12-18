@@ -2,6 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
+import { registerReloadSnapshotParticipant } from "../lib/reloadSnapshot";
 import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
@@ -448,6 +449,10 @@ interface SidebarThreadPartitionInput {
 
 function scrollSidebarToTop(content: HTMLElement | null) {
   content?.closest("[data-slot=scroll-area-viewport]")?.scrollTo({ top: 0 });
+}
+
+function sidebarScrollViewport(content: HTMLElement | null): HTMLElement | null {
+  return content?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? null;
 }
 
 function threadShellKey(thread: Pick<SidebarThreadSummary, "environmentId" | "id">): string {
@@ -1127,6 +1132,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const threadListRef = useRef<HTMLUListElement | null>(null);
   const searchResultsListRef = useRef<HTMLUListElement | null>(null);
   const sidebarContentRef = useRef<HTMLDivElement | null>(null);
+  const pendingSidebarScrollTopRef = useRef<number | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the reload participant and restores the viewport scrollTop pre-paint on mount
+  useLayoutEffect(() => {
+    const applySidebarScrollRestore = () => {
+      const scrollTop = pendingSidebarScrollTopRef.current;
+      if (scrollTop === null) return;
+      const viewport = sidebarScrollViewport(sidebarContentRef.current);
+      if (viewport) viewport.scrollTop = scrollTop;
+    };
+    const unregister = registerReloadSnapshotParticipant<number>("sidebar-scroll", {
+      capture: () => sidebarScrollViewport(sidebarContentRef.current)?.scrollTop,
+      restore: (scrollTop) => {
+        if (typeof scrollTop !== "number" || !Number.isFinite(scrollTop)) return;
+        pendingSidebarScrollTopRef.current = scrollTop;
+        applySidebarScrollRestore();
+      },
+    });
+    applySidebarScrollRestore();
+    let frameId: number | null = null;
+    if (pendingSidebarScrollTopRef.current !== null) {
+      // The mount reveal scrolls on the first frame; re-applying after it keeps the restored spot.
+      frameId = window.requestAnimationFrame(applySidebarScrollRestore);
+    }
+    return () => {
+      unregister();
+      if (frameId !== null) window.cancelAnimationFrame(frameId);
+    };
+  }, []);
   const dragLabelOffsetRef = useRef(0);
   const dragCarriedRef = useRef<{ height: number; contentHeight: number } | null>(null);
   const listMotionRef = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);

@@ -22,6 +22,7 @@ import {
   ComposerSpeechNotice,
 } from "../chat/ComposerSpeechButton";
 import { ComposerSurface } from "../chat/ComposerSurface";
+import { registerReloadSnapshotParticipant } from "../../lib/reloadSnapshot";
 import { VoiceInputSetup } from "../chat/VoiceInputSetup";
 import { fmtMs } from "./hubApi";
 
@@ -48,6 +49,43 @@ export type AgentRunRecord = {
   ok: boolean;
   at: number;
 };
+
+type WhiteboardPromptSnapshot = {
+  prompt: string;
+  chatOpen: boolean;
+};
+
+const liveWhiteboardPromptProviders = new Map<string, () => WhiteboardPromptSnapshot | undefined>();
+const restoredWhiteboardPrompts = new Map<string, WhiteboardPromptSnapshot>();
+
+registerReloadSnapshotParticipant<Readonly<Record<string, WhiteboardPromptSnapshot>>>(
+  "whiteboard-prompt",
+  {
+    capture: () => {
+      const snapshots: Record<string, WhiteboardPromptSnapshot> =
+        Object.fromEntries(restoredWhiteboardPrompts);
+      for (const [boardId, readSnapshot] of liveWhiteboardPromptProviders) {
+        const snapshot = readSnapshot();
+        if (snapshot) snapshots[boardId] = snapshot;
+      }
+      return Object.keys(snapshots).length > 0 ? snapshots : undefined;
+    },
+    restore: (snapshot) => {
+      if (!snapshot || typeof snapshot !== "object") return;
+      restoredWhiteboardPrompts.clear();
+      for (const [boardId, value] of Object.entries(snapshot)) {
+        if (
+          value !== null &&
+          typeof value === "object" &&
+          typeof value.prompt === "string" &&
+          typeof value.chatOpen === "boolean"
+        ) {
+          restoredWhiteboardPrompts.set(boardId, value);
+        }
+      }
+    },
+  },
+);
 
 const QUICK_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
   {
@@ -420,11 +458,19 @@ export function WhiteboardComposerBar({
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Prompt lives locally inside the composer so typing/dictation NEVER re-renders Excalidraw!
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(() => restoredWhiteboardPrompts.get(boardId)?.prompt ?? "");
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
 
-  const [chatOpen, setChatOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(
+    () => restoredWhiteboardPrompts.get(boardId)?.chatOpen ?? false,
+  );
+  const [shownBoardId, setShownBoardId] = useState(boardId);
+  if (shownBoardId !== boardId) {
+    setShownBoardId(boardId);
+    setPrompt("");
+    setChatOpen(false);
+  }
   const [speech, setSpeech] = useState<SpeechBridgeState>({
     active: false,
     recording: false,
@@ -436,11 +482,16 @@ export function WhiteboardComposerBar({
     cancel: () => {},
   });
 
-  // Reset input & collapse drawer on board switch
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes this bar's live prompt/chat state to the reload-snapshot provider registry while mounted
   useEffect(() => {
-    setPrompt("");
-    setChatOpen(false);
-  }, [boardId]);
+    liveWhiteboardPromptProviders.set(boardId, () => ({
+      prompt: promptRef.current,
+      chatOpen,
+    }));
+    return () => {
+      liveWhiteboardPromptProviders.delete(boardId);
+    };
+  }, [boardId, chatOpen]);
 
   // Auto-scroll hidden conversation drawer to latest turn when opened or updated
   useEffect(() => {

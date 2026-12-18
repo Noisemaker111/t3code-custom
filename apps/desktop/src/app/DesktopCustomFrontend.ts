@@ -41,6 +41,9 @@ const make = Effect.gen(function* () {
   const dialog = yield* ElectronDialog.ElectronDialog;
   const window = yield* DesktopWindow.DesktopWindow;
   const reload = window.runMainContentsCommand("forceReload");
+  // Directory rebuilds reuse unchanged chunks from the HTTP cache (index is no-cache,
+  // hashed assets immutable), so they take a normal reload; switches keep forceReload.
+  const reloadDirectory = window.runMainContentsCommand("reload");
   const watcher = yield* FiberHandle.make<void>();
   const switches = yield* Semaphore.make(1);
   const listeners = new Set<() => void>();
@@ -98,7 +101,7 @@ const make = Effect.gen(function* () {
               }),
             ),
           ),
-          Stream.runForEach(() => reload),
+          Stream.runForEach(() => reloadDirectory),
           Effect.ignore,
           Effect.andThen(Effect.never),
         ),

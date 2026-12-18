@@ -367,6 +367,7 @@ import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
+import { registerReloadSnapshotParticipant } from "../../lib/reloadSnapshot";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
   const armed = Date.now() <= deadline.current;
@@ -648,6 +649,53 @@ function createPromptCursorClamper() {
     },
   };
 }
+
+interface ComposerCaretSnapshot {
+  readonly cursor: number;
+  readonly expandedCursor: number;
+  readonly selectionStart: number;
+  readonly selectionEnd: number;
+  readonly focused: boolean;
+}
+
+const liveComposerCaretProviders = new Map<string, () => ComposerCaretSnapshot | undefined>();
+const restoredComposerCarets = new Map<string, ComposerCaretSnapshot>();
+
+registerReloadSnapshotParticipant<Readonly<Record<string, ComposerCaretSnapshot>>>(
+  "composer-caret",
+  {
+    capture: () => {
+      const snapshots: Record<string, ComposerCaretSnapshot> =
+        Object.fromEntries(restoredComposerCarets);
+      for (const [targetKey, readSnapshot] of liveComposerCaretProviders) {
+        const snapshot = readSnapshot();
+        if (snapshot) snapshots[targetKey] = snapshot;
+      }
+      return Object.keys(snapshots).length > 0 ? snapshots : undefined;
+    },
+    restore: (snapshot) => {
+      if (!snapshot || typeof snapshot !== "object") return;
+      restoredComposerCarets.clear();
+      for (const [targetKey, value] of Object.entries(snapshot)) {
+        if (
+          value !== null &&
+          typeof value === "object" &&
+          typeof value.cursor === "number" &&
+          Number.isFinite(value.cursor) &&
+          typeof value.expandedCursor === "number" &&
+          Number.isFinite(value.expandedCursor) &&
+          typeof value.selectionStart === "number" &&
+          Number.isFinite(value.selectionStart) &&
+          typeof value.selectionEnd === "number" &&
+          Number.isFinite(value.selectionEnd) &&
+          typeof value.focused === "boolean"
+        ) {
+          restoredComposerCarets.set(targetKey, value);
+        }
+      }
+    },
+  },
+);
 
 function createComposerCitationVoiceDraft(input: {
   readonly label: string | null;
@@ -1369,6 +1417,48 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   useLayoutEffect(() => {
     hiddenThreadRef.current = hiddenThread;
   });
+  const restoredComposerCaretTargetRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes this composer's live caret through the reload participant provider, keyed by draft target
+  useLayoutEffect(() => {
+    liveComposerCaretProviders.set(composerDraftTargetKey, () => {
+      const editor = composerEditorRef.current;
+      if (!editor) return undefined;
+      const snapshot = editor.readSnapshot();
+      const selection = editor.readSelectionRange();
+      const activeElement = composerFormRef.current?.ownerDocument.activeElement;
+      return {
+        cursor: snapshot.cursor,
+        expandedCursor: snapshot.expandedCursor,
+        selectionStart: selection.start,
+        selectionEnd: selection.end,
+        focused:
+          activeElement instanceof Element &&
+          composerFormRef.current?.contains(activeElement) === true &&
+          activeElement.closest('[data-testid="composer-editor"]') !== null,
+      };
+    });
+    return () => {
+      liveComposerCaretProviders.delete(composerDraftTargetKey);
+    };
+  }, [composerDraftTargetKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the caret saved before a reload for this draft target, focusing only when the composer had focus
+  useLayoutEffect(() => {
+    if (restoredComposerCaretTargetRef.current === composerDraftTargetKey) return;
+    const saved = restoredComposerCarets.get(composerDraftTargetKey);
+    if (!saved) return;
+    restoredComposerCaretTargetRef.current = composerDraftTargetKey;
+    setComposerCursor(saved.cursor);
+    const targetKey = composerDraftTargetKey;
+    const cursor = saved.cursor;
+    const focused = saved.focused;
+    window.requestAnimationFrame(() => {
+      if (composerDraftTargetKeyRef.current !== targetKey) return;
+      // Re-apply after mount effects that reset the caret to the end of a filled draft.
+      setComposerCursor(cursor);
+      if (!focused || hiddenThreadRef.current) return;
+      composerEditorRef.current?.focusAt(cursor);
+    });
+  }, [composerDraftTargetKey]);
   // The window that shows this composer: a thread pop-out's keys and focus are its own.
   const view = useOwnerWindow();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to keydown, window blur and the desktop paste-as-text event to arm plain-text paste

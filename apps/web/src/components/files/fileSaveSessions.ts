@@ -10,6 +10,10 @@ import { getMessages, msg } from "gt-react";
 import { useEffect } from "react";
 
 import { toastManager } from "~/components/ui/toast";
+import {
+  registerAfterReloadSnapshot,
+  registerReloadSnapshotParticipant,
+} from "~/lib/reloadSnapshot";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { projectEnvironment } from "~/state/projects";
@@ -19,6 +23,7 @@ import { FileSaveCoordinator } from "./fileSaveCoordinator";
 import {
   confirmProjectFileQueryData,
   getUnsavedProjectFileQueryData,
+  setProjectFileQueryData,
 } from "./projectFilesQueryState";
 
 export interface FileSaveTarget {
@@ -49,9 +54,12 @@ export interface FileSaveSessionDeps {
     onDismissed: () => void,
   ) => () => void;
   readonly readUnsaved: (target: FileSaveTarget) => string | null;
+  /** Seeds the editor's unsaved-contents overlay after a reload restore; absent in tests. */
+  readonly restoreUnsaved?: (target: FileSaveTarget, contents: string) => void;
 }
 
 interface FileSaveSession {
+  readonly target: FileSaveTarget;
   readonly coordinator: FileSaveCoordinator;
   /** Lease count per listener; surfaces may share one listener. */
   readonly listeners: Map<FilePendingListener, number>;
@@ -71,12 +79,54 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
   const sessions = new Map<string, FileSaveSession>();
   /** Dismisses each file's visible failure; it outlives the session that reported it. */
   const visibleFailures = new Map<string, () => void>();
+  /** Contents restored from a reload snapshot, consumed by the next session for the file. */
+  const restoredUnsaved = new Map<string, string>();
 
   const recover = (target: FileSaveTarget, coordinator: FileSaveCoordinator) => {
     if (!deps.canPersist(target)) return;
-    const unsaved = deps.readUnsaved(target);
+    const unsaved = restoredUnsaved.get(fileSaveKey(target)) ?? deps.readUnsaved(target);
     if (unsaved !== null) coordinator.change(unsaved);
   };
+
+  registerAfterReloadSnapshot(() => {
+    for (const session of sessions.values()) session.coordinator.flush();
+  });
+
+  registerReloadSnapshotParticipant<
+    ReadonlyArray<{ readonly target: FileSaveTarget; readonly contents: string }>
+  >("file-unsaved-contents", {
+    capture: () => {
+      const entries: Array<{ target: FileSaveTarget; contents: string }> = [];
+      for (const session of sessions.values()) {
+        const contents = session.coordinator.unconfirmedContents;
+        if (contents !== null) entries.push({ target: session.target, contents });
+      }
+      return entries.length > 0 ? entries : undefined;
+    },
+    restore: (entries) => {
+      if (!Array.isArray(entries)) return;
+      for (const entry of entries) {
+        const target = entry?.target;
+        if (
+          !target ||
+          typeof target !== "object" ||
+          typeof target.environmentId !== "string" ||
+          typeof target.cwd !== "string" ||
+          typeof target.relativePath !== "string" ||
+          typeof entry.contents !== "string"
+        ) {
+          continue;
+        }
+        const key = fileSaveKey(target);
+        restoredUnsaved.set(key, entry.contents);
+        deps.restoreUnsaved?.(target, entry.contents);
+        const session = sessions.get(key);
+        if (session && session.coordinator.unconfirmedContents !== entry.contents) {
+          session.coordinator.change(entry.contents);
+        }
+      }
+    },
+  });
 
   const create = (key: string, target: FileSaveTarget): FileSaveSession => {
     const listeners = new Map<FilePendingListener, number>();
@@ -91,6 +141,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       persist: (contents) => deps.persist(target, contents),
       // A successful write means the file saves again, so an earlier failure is outdated.
       onConfirmed: (contents) => {
+        restoredUnsaved.delete(key);
         const dismissFailure = visibleFailures.get(key);
         visibleFailures.delete(key);
         dismissFailure?.();
@@ -118,6 +169,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
     });
     const unsubscribeWritable = deps.subscribeWritable(target, () => recover(target, coordinator));
     const session: FileSaveSession = {
+      target,
       coordinator,
       listeners,
       unsubscribeWritable,
@@ -217,6 +269,8 @@ const fileSaveSessions = createFileSaveSessions({
   },
   readUnsaved: ({ environmentId, cwd, relativePath }) =>
     getUnsavedProjectFileQueryData(environmentId, cwd, relativePath)?.contents ?? null,
+  restoreUnsaved: ({ environmentId, cwd, relativePath }, contents) =>
+    setProjectFileQueryData(environmentId, cwd, relativePath, contents),
 });
 
 /** Holds the file's save session while the surface is mounted; the last surface to leave flushes. */

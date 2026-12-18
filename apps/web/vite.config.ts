@@ -68,6 +68,8 @@ const configuredHostedAppUrl = (() => {
 })();
 const sourcemapEnv = process.env.T3CODE_WEB_SOURCEMAP?.trim().toLowerCase();
 
+const fastBuild = process.env.T3_FAST_BUILD === "1";
+
 // `vp run dev --share --built` rebuilds on every change. The license manifest
 // is about 2 s of each build, and nothing in that mode reads it.
 const builtDev = process.env.T3CODE_BUILT_DEV === "1";
@@ -81,8 +83,9 @@ const bundledDev = bundledDevEnv === "1" || bundledDevEnv === "true";
 // `vp i` or worktree removal elsewhere rebuilds every long-running server and leaks native memory.
 const rolldownWatchExclude = [/[\\/]node_modules[\\/]/];
 
-const buildSourcemap: boolean | "hidden" =
-  sourcemapEnv === "0" || sourcemapEnv === "false"
+const buildSourcemap: boolean | "hidden" = fastBuild
+  ? false
+  : sourcemapEnv === "0" || sourcemapEnv === "false"
     ? false
     : sourcemapEnv === "hidden"
       ? "hidden"
@@ -414,7 +417,7 @@ export default defineConfig(({ command, mode }) => {
       devCompressionPlugin(),
       desktopFrontendPlugin(),
       chunkCycleGuardPlugin(),
-      dropUnreferencedAssetsPlugin(),
+      fastBuild ? undefined : dropUnreferencedAssetsPlugin(),
       wholeCjkFontsOnlyPlugin(),
       skipLicenses
         ? undefined
@@ -429,10 +432,10 @@ export default defineConfig(({ command, mode }) => {
           }),
       tanstackRouter({ autoCodeSplitting: true }),
       // Precompute before React Compiler, without loading GT's compiler in dev or tests (generaltranslation/gt#3093).
-      command === "build"
+      command === "build" && !fastBuild
         ? import("@generaltranslation/compiler").then(({ vite }) => vite())
         : undefined,
-      react({ compiler: true }),
+      react({ compiler: !fastBuild }),
       tailwindPlugins(bundledDev),
       warmBundledDevPlugin(),
       bundledDev ? bundledDevStableNamesPlugin() : undefined,
@@ -529,13 +532,14 @@ export default defineConfig(({ command, mode }) => {
     },
     // Tailwind needs devSourcemap to avoid Rolldown SOURCEMAP_BROKEN on sourcemapped builds.
     css: {
-      devSourcemap: buildSourcemap !== false,
+      devSourcemap: fastBuild ? false : buildSourcemap !== false,
     },
     build: {
       outDir: "dist",
       emptyOutDir: true,
       manifest: true,
       sourcemap: buildSourcemap,
+      ...(fastBuild ? { minify: false, cssMinify: false, reportCompressedSize: false } : {}),
       ...(builtDev ? { watch: { exclude: rolldownWatchExclude } } : {}),
       rolldownOptions: {
         input: ["index.html", "epub-preview.html"],

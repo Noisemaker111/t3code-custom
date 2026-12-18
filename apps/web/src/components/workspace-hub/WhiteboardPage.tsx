@@ -24,6 +24,11 @@ import {
 } from "./hubApi";
 import { HubButton } from "./ui";
 import {
+  registerAfterReloadSnapshot,
+  registerReloadSnapshotParticipant,
+} from "../../lib/reloadSnapshot";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import {
   WhiteboardComposerBar,
   type AgentRunRecord,
   type UsedThreadRef,
@@ -83,6 +88,13 @@ type LocalBoardCache = {
 };
 
 type SaveState = "idle" | "saving" | "saved" | "local";
+
+type WhiteboardCameraSnapshot = {
+  boardId: string;
+  scrollX: number;
+  scrollY: number;
+  zoom: number;
+};
 
 const BOARD_LS_PREFIX = "t3hub:excalidraw:";
 const LAST_BOARD_LS_KEY = "t3hub:wb:__last_id";
@@ -448,7 +460,50 @@ export function WhiteboardPage() {
   const suppressEchoUntilRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSaveRef = useRef<{
+    boardId: string;
+    title: string;
+    elements: readonly OrderedExcalidrawElement[];
+    gridSize?: number | null;
+  } | null>(null);
+  const pendingCameraRef = useRef<WhiteboardCameraSnapshot | null>(null);
   const dropOffsetRef = useRef<number>(0);
+
+  // Writes the debounced snapshot synchronously, so the last strokes before an
+  // unmount or reload reach localStorage instead of dying with the timer.
+  const flushPendingBoardSave = useStableCallback(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    if (!pending) return;
+    pendingSaveRef.current = null;
+    writeLocalBoard({
+      id: pending.boardId,
+      title: pending.title,
+      updatedAt: new Date().toISOString(),
+      envelope: {
+        kind: "excalidraw-v1",
+        elements: pending.elements,
+        appState: { gridSize: pending.gridSize ?? null },
+      },
+    });
+  });
+
+  const applyPendingCamera = useStableCallback((api: ExcalidrawImperativeAPI) => {
+    const camera = pendingCameraRef.current;
+    if (!camera || camera.boardId !== activeBoardIdRef.current) return;
+    pendingCameraRef.current = null;
+    const zoom = api.getAppState().zoom;
+    api.updateScene({
+      appState: {
+        scrollX: camera.scrollX,
+        scrollY: camera.scrollY,
+        zoom: { ...zoom, value: camera.zoom as typeof zoom.value },
+      },
+    });
+  });
 
   const activeTitle = useMemo(() => {
     const hit = boards.find((b) => b.id === activeBoardId);
@@ -553,16 +608,59 @@ export function WhiteboardPage() {
   }, []);
 
   // Cleanup timers and in-flight agent requests on unmount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes the pending board save to localStorage and aborts in-flight agent requests on unmount
   useEffect(() => {
     return () => {
       agentAbortRef.current?.abort();
       agentAbortRef.current = null;
+      flushPendingBoardSave();
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
     };
-  }, []);
+  }, [flushPendingBoardSave]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the pending-save flush with the reload snapshot while mounted
+  useEffect(() => registerAfterReloadSnapshot(flushPendingBoardSave), [flushPendingBoardSave]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the camera reload participant while mounted
+  useEffect(
+    () =>
+      registerReloadSnapshotParticipant<WhiteboardCameraSnapshot>("whiteboard-camera", {
+        capture: () => {
+          const api = apiRef.current;
+          if (!api) return undefined;
+          const appState = api.getAppState();
+          return {
+            boardId: activeBoardIdRef.current,
+            scrollX: appState.scrollX,
+            scrollY: appState.scrollY,
+            zoom: appState.zoom?.value ?? 1,
+          };
+        },
+        restore: (camera) => {
+          if (
+            !camera ||
+            typeof camera !== "object" ||
+            typeof camera.boardId !== "string" ||
+            typeof camera.scrollX !== "number" ||
+            !Number.isFinite(camera.scrollX) ||
+            typeof camera.scrollY !== "number" ||
+            !Number.isFinite(camera.scrollY) ||
+            typeof camera.zoom !== "number" ||
+            !Number.isFinite(camera.zoom) ||
+            camera.zoom <= 0
+          ) {
+            return;
+          }
+          pendingCameraRef.current = camera;
+          const api = apiRef.current;
+          if (api) applyPendingCamera(api);
+        },
+      }),
+    [applyPendingCamera],
+  );
 
   // Close header popovers on outside click / Escape
   useEffect(() => {
@@ -602,6 +700,7 @@ export function WhiteboardPage() {
       elements: readonly OrderedExcalidrawElement[],
       gridSize?: number | null,
     ) => {
+      if (pendingSaveRef.current?.boardId === boardId) pendingSaveRef.current = null;
       const updatedAt = new Date().toISOString();
       const { shapeCount, textSummary } = extractTextSummary(elements);
       const envelope: ExcalidrawEnvelope = {
@@ -676,6 +775,7 @@ export function WhiteboardPage() {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
+      pendingSaveRef.current = null;
 
       const restored = restoreElements(remoteEls, null) as readonly OrderedExcalidrawElement[];
       const api = apiRef.current;
@@ -744,6 +844,7 @@ export function WhiteboardPage() {
   }, [activeBoardId, applyIncomingBoard]);
 
   // Sync latest remote board if newer than local copy + load board prompt history
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes the outgoing board's pending save when the board changes or unmounts
   useEffect(() => {
     let cancelled = false;
     const boardId = activeBoardId;
@@ -812,12 +913,9 @@ export function WhiteboardPage() {
 
     return () => {
       cancelled = true;
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
+      flushPendingBoardSave();
     };
-  }, [activeBoardId]);
+  }, [activeBoardId, flushPendingBoardSave]);
 
   const handleSceneChange = useCallback(
     (elements: readonly OrderedExcalidrawElement[], appState: { gridSize?: number | null }) => {
@@ -835,8 +933,10 @@ export function WhiteboardPage() {
       const boardId = activeBoardIdRef.current;
       const title = activeTitleRef.current;
       const gridSize = appState.gridSize ?? null;
+      pendingSaveRef.current = { boardId, title, elements, gridSize };
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = null;
+        pendingSaveRef.current = null;
         void persistCurrent(boardId, title, elements, gridSize);
       }, SAVE_DEBOUNCE_MS);
     },
@@ -944,7 +1044,7 @@ export function WhiteboardPage() {
     setAgentRunning(false);
   };
 
-  const handleExcalidrawAPI = useCallback((api: ExcalidrawImperativeAPI) => {
+  const handleExcalidrawAPI = useStableCallback((api: ExcalidrawImperativeAPI) => {
     apiRef.current = api;
     const pending = pendingRemoteRef.current;
     if (pending && pending.boardId === activeBoardIdRef.current) {
@@ -958,7 +1058,8 @@ export function WhiteboardPage() {
         });
       }
     }
-  }, []);
+    applyPendingCamera(api);
+  });
 
   const handleFitView = useCallback(() => {
     const api = apiRef.current;

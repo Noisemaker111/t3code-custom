@@ -3,6 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
+import { registerReloadSnapshotParticipant } from "./reloadSnapshot";
 
 export type TerminalFocusOwner = "drawer" | "right-panel";
 
@@ -39,6 +40,28 @@ interface TerminalFocusTarget {
 
 const focusTargets = new Set<TerminalFocusTarget>();
 const lastThreadFocus = new Map<string, "composer" | { terminalId: string }>();
+
+registerReloadSnapshotParticipant<Readonly<Record<string, "composer" | { terminalId: string }>>>(
+  "thread-focus",
+  {
+    capture: () => (lastThreadFocus.size > 0 ? Object.fromEntries(lastThreadFocus) : undefined),
+    restore: (snapshot) => {
+      if (!snapshot || typeof snapshot !== "object") return;
+      for (const [threadKey, value] of Object.entries(snapshot)) {
+        if (value === "composer") {
+          lastThreadFocus.set(threadKey, "composer");
+        } else if (
+          value !== null &&
+          typeof value === "object" &&
+          typeof value.terminalId === "string" &&
+          value.terminalId.length > 0
+        ) {
+          lastThreadFocus.set(threadKey, { terminalId: value.terminalId });
+        }
+      }
+    },
+  },
+);
 // One request at a time: the newest terminal the user asked for wins, so an
 // older request never fires later and steals focus.
 let pendingFocus: { readonly threadKey: string; readonly terminalId: string } | null = null;

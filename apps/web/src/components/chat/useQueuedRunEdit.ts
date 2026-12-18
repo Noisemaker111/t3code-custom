@@ -33,15 +33,17 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import { restoreTrailingTokenSpace } from "@t3tools/shared/composerInlineTokens";
 import { Atom } from "effect/reactivity";
-import type { RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { useAssetUrls } from "../../assets/assetUrls";
 import {
+  composerDraftHasUserContent,
   queuedRunEditDraftId,
   useComposerDraftStore,
   type ComposerFileAttachment,
   type ComposerImageAttachment,
   type ComposerThreadTarget,
 } from "../../composerDraftStore";
+import { registerReloadSnapshotParticipant } from "../../lib/reloadSnapshot";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   awaitAttachmentUploads,
@@ -102,6 +104,46 @@ interface EditingQueuedRun {
 const queuedRunEdits = makeQueuedRunEditStore<EditingQueuedRun>({
   registry: appAtomRegistry,
   label: "web-queued-run-edits",
+});
+
+registerReloadSnapshotParticipant<Readonly<Record<string, EditingQueuedRun>>>("queued-run-edits", {
+  capture: () => {
+    const current = appAtomRegistry.get(queuedRunEdits.atom);
+    const entries: Record<string, EditingQueuedRun> = {};
+    for (const [editKey, edit] of Object.entries(current)) {
+      // The store's exit watches are live subscriptions, never snapshot data.
+      const copy: Record<string, unknown> = { ...edit };
+      delete copy.watches;
+      entries[editKey] = copy as unknown as EditingQueuedRun;
+    }
+    return Object.keys(entries).length > 0 ? entries : undefined;
+  },
+  restore: (snapshot) => {
+    // Restores the edit entries only: the persisted `queued-edit:` composer draft
+    // is left untouched, and the hook re-attaches the exit watch on mount.
+    if (!snapshot || typeof snapshot !== "object") return;
+    const restored: Record<string, EditingQueuedRun> = {};
+    for (const [editKey, edit] of Object.entries(snapshot)) {
+      if (
+        edit !== null &&
+        typeof edit === "object" &&
+        typeof edit.threadId === "string" &&
+        typeof edit.runId === "string" &&
+        typeof edit.messageId === "string" &&
+        typeof edit.originalText === "string" &&
+        Array.isArray(edit.originalAttachments) &&
+        Array.isArray(edit.existingAttachments)
+      ) {
+        restored[editKey] = edit;
+      }
+    }
+    if (Object.keys(restored).length > 0) {
+      appAtomRegistry.set(queuedRunEdits.atom, {
+        ...appAtomRegistry.get(queuedRunEdits.atom),
+        ...restored,
+      });
+    }
+  },
 });
 
 interface QueuedRunEditContent {
@@ -321,6 +363,45 @@ export function useQueuedRunEdit(input: {
     } else discardQueuedEditDraft(target);
   };
 
+  // The run started or was cancelled from another client. A changed
+  // edit moves into the thread's own draft when that draft is empty;
+  // otherwise it is dropped. Edits outlive navigation, so the toast is
+  // unscoped and names the thread: the user may be anywhere by now.
+  const handleRunLeftQueue = (edit: EditingQueuedRun, reply: ResponseContextRecord | null) => {
+    const threadRef = { environmentId, threadId: edit.threadId };
+    const recovery = recoverQueuedMessageEdit({
+      editTarget: queuedRunEditDraftId(routeThreadRef, edit.runId),
+      threadTarget: threadDraftTarget,
+      originalText: edit.originalText,
+      ...(edit.originalModelSelection
+        ? { originalModelSelection: edit.originalModelSelection }
+        : {}),
+      originalReplyTo: reply,
+      removedExistingAttachment: edit.existingAttachments.length < edit.originalAttachments.length,
+      existingAttachmentContextIds: (edit.context?.records ?? []).flatMap((record) =>
+        (record.kind === "image" || record.kind === "file") && "attachmentId" in record
+          ? [record.contextId]
+          : [],
+      ),
+    });
+    if (recovery === "clean") return;
+    const title = appAtomRegistry.get(environmentThreadShells.threadShellAtom(threadRef))?.title;
+    toastManager.add(
+      stackedThreadToast({
+        type: recovery === "kept" ? "info" : "warning",
+        title: m(msg("Queued message is no longer queued")),
+        description:
+          title === undefined
+            ? recovery === "kept"
+              ? m(msg("Your unsaved edit was kept in the composer."))
+              : m(msg("Your unsaved edit was discarded."))
+            : recovery === "kept"
+              ? m(msg`Your unsaved edit in “${{ title }}” was kept in the composer.`)
+              : m(msg`Your unsaved edit in “${{ title }}” was discarded.`),
+      }),
+    );
+  };
+
   const beginEdit = useStableCallback((request: EditQueuedRunRequest) => {
     if (activeThreadId === null) return;
     if (editing !== null && editing.runId !== request.runId) clearEditDraft(editing.runId);
@@ -338,25 +419,44 @@ export function useQueuedRunEdit(input: {
       collectComposerPromptInlineTokens,
     );
     const store = useComposerDraftStore.getState();
-    store.clearComposerContent(target);
-    store.clearDraftThread(target);
-    store.setPrompt(target, text);
+    // A persisted edit draft (e.g. restored after a frontend reload) wins over
+    // re-seeding from the server message: never wipe edits the user already made.
+    const existingDraft = store.getComposerDraft(target);
+    const preserveExistingDraft =
+      existingDraft !== null &&
+      composerDraftHasUserContent(existingDraft) &&
+      (existingDraft.prompt !== text ||
+        existingDraft.images.length > 0 ||
+        existingDraft.files.length > 0 ||
+        existingDraft.terminalContexts.length > 0 ||
+        existingDraft.previewAnnotations.length > 0 ||
+        existingDraft.reviewComments.length > 0);
     const run = serverProjection?.runs.find((run) => run.id === request.runId);
     const followsThreadSelection = message?.followsThreadSelection === true;
     const originalModelSelection = followsThreadSelection
       ? serverProjection?.thread.modelSelection
       : run?.modelSelection;
-    if (run && !followsThreadSelection)
-      store.setModelSelection(target, run.modelSelection, { explicit: true, replaceOptions: true });
-    store.setThreadContexts(
-      target,
-      records.filter((record): record is ThreadContextRecord => record.kind === "thread"),
-    );
-    store.setEnvironmentContexts(
-      target,
-      records.filter((record): record is EnvironmentContextRecord => record.kind === "environment"),
-    );
-    if (reply) store.setReplyTo(target, reply);
+    if (!preserveExistingDraft) {
+      store.clearComposerContent(target);
+      store.clearDraftThread(target);
+      store.setPrompt(target, text);
+      if (run && !followsThreadSelection)
+        store.setModelSelection(target, run.modelSelection, {
+          explicit: true,
+          replaceOptions: true,
+        });
+      store.setThreadContexts(
+        target,
+        records.filter((record): record is ThreadContextRecord => record.kind === "thread"),
+      );
+      store.setEnvironmentContexts(
+        target,
+        records.filter(
+          (record): record is EnvironmentContextRecord => record.kind === "environment",
+        ),
+      );
+      if (reply) store.setReplyTo(target, reply);
+    }
     const threadRef = { environmentId, threadId: activeThreadId };
     queuedRunEdits.begin(
       editKey,
@@ -382,46 +482,7 @@ export function useQueuedRunEdit(input: {
               get(environmentThreadDetails.quietThreadAtom(threadRef))?.projection.runs ?? null,
           ),
         }),
-        // The run started or was cancelled from another client. A changed
-        // edit moves into the thread's own draft when that draft is empty;
-        // otherwise it is dropped. Edits outlive navigation, so the toast is
-        // unscoped and names the thread: the user may be anywhere by now.
-        onRunLeftQueue: (_, edit) => {
-          const recovery = recoverQueuedMessageEdit({
-            editTarget: queuedRunEditDraftId(routeThreadRef, edit.runId),
-            threadTarget: threadDraftTarget,
-            originalText: edit.originalText,
-            ...(edit.originalModelSelection
-              ? { originalModelSelection: edit.originalModelSelection }
-              : {}),
-            originalReplyTo: reply ?? null,
-            removedExistingAttachment:
-              edit.existingAttachments.length < edit.originalAttachments.length,
-            existingAttachmentContextIds: (edit.context?.records ?? []).flatMap((record) =>
-              (record.kind === "image" || record.kind === "file") && "attachmentId" in record
-                ? [record.contextId]
-                : [],
-            ),
-          });
-          if (recovery === "clean") return;
-          const title = appAtomRegistry.get(
-            environmentThreadShells.threadShellAtom(threadRef),
-          )?.title;
-          toastManager.add(
-            stackedThreadToast({
-              type: recovery === "kept" ? "info" : "warning",
-              title: m(msg("Queued message is no longer queued")),
-              description:
-                title === undefined
-                  ? recovery === "kept"
-                    ? m(msg("Your unsaved edit was kept in the composer."))
-                    : m(msg("Your unsaved edit was discarded."))
-                  : recovery === "kept"
-                    ? m(msg`Your unsaved edit in “${{ title }}” was kept in the composer.`)
-                    : m(msg`Your unsaved edit in “${{ title }}” was discarded.`),
-            }),
-          );
-        },
+        onRunLeftQueue: (_, edit) => handleRunLeftQueue(edit, reply ?? null),
       },
     );
     focusComposerSoon();
@@ -432,6 +493,41 @@ export function useQueuedRunEdit(input: {
     queuedRunEdits.end(editKey);
     focusComposerSoon();
   });
+  const reattachedEditKeyRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-attaches the exit watch for an edit restored from a reload snapshot, which restored the atom entry without a watch
+  useEffect(() => {
+    if (editing === null) {
+      reattachedEditKeyRef.current = null;
+      return;
+    }
+    const watchKey = `${editKey}:${editing.runId}`;
+    if (reattachedEditKeyRef.current === watchKey) return;
+    reattachedEditKeyRef.current = watchKey;
+    const threadRef = { environmentId, threadId: editing.threadId };
+    const records = editing.context?.records ?? [];
+    const replyRecord = editing.originalReplyContextId
+      ? records.find((record) => record.contextId === editing.originalReplyContextId)
+      : undefined;
+    const reply =
+      (replyRecord !== undefined && isResponseContextRecord(replyRecord)
+        ? replyRecord
+        : undefined) ??
+      records.find(isResponseContextRecord) ??
+      null;
+    queuedRunEdits.begin(editKey, editing, {
+      runs: makeQueuedRunsAtom({
+        threadId: editing.threadId,
+        snapshot: threadEnvironment.snapshotAtom(environmentId),
+        detailStatus: environmentThreadDetails.statusAtom(threadRef),
+        runs: Atom.make(
+          (get) =>
+            get(environmentThreadDetails.quietThreadAtom(threadRef))?.projection.runs ?? null,
+        ),
+      }),
+      onRunLeftQueue: (_, edit) => handleRunLeftQueue(edit, reply),
+    });
+  }, [editKey, editing, environmentId, handleRunLeftQueue]);
+
   /** Cancels the queued run of an edit already written to the stash. */
   const removeEditedRun = useStableCallback(async (move: QueuedMessageStashMove) => {
     // Keeps the edit open, and out of the run-left-queue recovery, until the cancel settles.

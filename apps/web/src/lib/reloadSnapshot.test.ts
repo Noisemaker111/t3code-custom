@@ -68,10 +68,10 @@ describe("reloadSnapshot", () => {
     expect(order).toEqual(["before", "capture", "after"]);
     expect(storage.getItem("t3code:reload-snapshot:v1")).not.toBeNull();
 
-    // Simulate fresh boot after reload: restore reads & immediately removes the one-shot key.
+    // Simulate fresh boot after reload: hydrate keeps the envelope until the entry drains.
     resetReloadSnapshotForTests();
     installReloadSnapshot();
-    expect(storage.getItem("t3code:reload-snapshot:v1")).toBeNull();
+    expect(storage.getItem("t3code:reload-snapshot:v1")).not.toBeNull();
 
     let restored: Record<string, string> | null = null;
     registerReloadSnapshotParticipant<Record<string, string>>("pending-user-input", {
@@ -81,5 +81,61 @@ describe("reloadSnapshot", () => {
       },
     });
     expect(restored).toEqual({ q1: "Yes, ship it", q2: "Spoken preview committed" });
+    // The only entry drained, so the one-shot key is now cleared.
+    expect(storage.getItem("t3code:reload-snapshot:v1")).toBeNull();
+  });
+
+  it("survives a double boot when a lazy participant has not registered yet", () => {
+    const storage = installMockSessionStorage();
+
+    registerReloadSnapshotParticipant("early-slice", {
+      capture: () => "early value",
+      restore: () => undefined,
+    });
+    registerReloadSnapshotParticipant("lazy-slice", {
+      capture: () => "lazy value",
+      restore: () => undefined,
+    });
+    captureReloadSnapshot();
+    expect(storage.getItem("t3code:reload-snapshot:v1")).not.toBeNull();
+
+    // First boot after the reload: only the early participant registers (and drains).
+    resetReloadSnapshotForTests();
+    installReloadSnapshot();
+    let restoredEarly: unknown;
+    registerReloadSnapshotParticipant("early-slice", {
+      capture: () => "early value",
+      restore: (value) => {
+        restoredEarly = value;
+      },
+    });
+    expect(restoredEarly).toBe("early value");
+    // The lazy entry is still pending, so it stays in storage for the next boot.
+    const remaining = JSON.parse(storage.getItem("t3code:reload-snapshot:v1") ?? "{}") as {
+      entries: Record<string, unknown>;
+    };
+    expect(remaining.entries).toEqual({ "lazy-slice": "lazy value" });
+
+    // A chunk-recovery reload interrupts boot before the lazy chunk registers.
+    resetReloadSnapshotForTests();
+    installReloadSnapshot();
+    let restoredLazy: unknown;
+    let restoredEarlyAgain: unknown;
+    registerReloadSnapshotParticipant("lazy-slice", {
+      capture: () => undefined,
+      restore: (value) => {
+        restoredLazy = value;
+      },
+    });
+    registerReloadSnapshotParticipant("early-slice", {
+      capture: () => undefined,
+      restore: (value) => {
+        restoredEarlyAgain = value;
+      },
+    });
+    expect(restoredLazy).toBe("lazy value");
+    // The early slice already drained on the first boot, so it is not restored twice.
+    expect(restoredEarlyAgain).toBeUndefined();
+    expect(storage.getItem("t3code:reload-snapshot:v1")).toBeNull();
   });
 });
