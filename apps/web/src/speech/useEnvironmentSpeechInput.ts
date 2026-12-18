@@ -47,7 +47,7 @@ import {
   useRawAudioChoice,
 } from "./voiceConsent";
 import {
-  consumePendingVoiceResumeOwnerKey,
+  consumePendingVoiceResumeHandoff,
   IDLE_VOICE_STATE,
   presentVoiceOwner,
   useRetainedVoiceInputSession,
@@ -445,8 +445,9 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     if (!session) return;
     if (session.ownerKey === input.ownerKey && voiceInputBlocksSubmission(session.state)) {
       session.adopt(createTarget());
-    } else if (!input.disabled && consumePendingVoiceResumeOwnerKey(input.ownerKey)) {
-      void session.start(createTarget());
+    } else if (!input.disabled) {
+      const handoff = consumePendingVoiceResumeHandoff(input.ownerKey);
+      if (handoff) void session.start(createTarget(), undefined, handoff.spokenSoFar);
     }
   }, [session, input.ownerKey, input.disabled, createTarget]);
   // `modelId` is passed when setup has only just chosen the model and state has not caught up.

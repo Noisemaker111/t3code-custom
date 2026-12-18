@@ -27,10 +27,7 @@ import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
-import {
-  registerBeforeReloadSnapshot,
-  registerReloadSnapshotParticipant,
-} from "../lib/reloadSnapshot";
+import { registerReloadSnapshotParticipant } from "../lib/reloadSnapshot";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
 import {
   createAppleSpeechVoiceInputPlatform,
@@ -125,10 +122,19 @@ function cleanupContext({ text, selection }: DraftInput): DraftInput {
  * The browser has one microphone, so every editor shares one dictation per destination. The
  * recording belongs to the target that started it, not to whichever editor is mounted now.
  */
+function joinSpoken(prefix: string, next: string): string {
+  const left = prefix.trim();
+  const right = next.trim();
+  if (!left) return right;
+  if (!right) return left;
+  return `${left} ${right}`;
+}
+
 export class VoiceInputSession {
   readonly key: SessionKey;
   private readonly controller: VoiceInputController;
   private target: VoiceInputTarget | null = null;
+  private carryOverTranscript = "";
   private pendingSubmission: {
     readonly ownerKey: string;
     readonly submit: (text: string) => void;
@@ -217,7 +223,14 @@ export class VoiceInputSession {
           cloudProvider: key.cloudProvider,
           cloudModel: key.cloudModel,
           onText: (preview) => {
-            if (!this.disposed) this.publishActivity({ ...this.activity, preview });
+            if (this.disposed) return;
+            const merged = this.carryOverTranscript
+              ? {
+                  committed: joinSpoken(this.carryOverTranscript, preview.committed),
+                  tentative: preview.tentative,
+                }
+              : preview;
+            this.publishActivity({ ...this.activity, preview: merged });
           },
         })
       : createAppleSpeechVoiceInputPlatform(platformInput);
@@ -264,7 +277,40 @@ export class VoiceInputSession {
           }
         };
       },
-      getTranscriber: () => (key.grantId ? platform.transcriber : null),
+      getTranscriber: () => {
+        if (!key.grantId || !platform.transcriber) return null;
+        const base = platform.transcriber;
+        return {
+          prepare: async (options) => {
+            const prepared = await base.prepare(options);
+            const merge = (text: string) => joinSpoken(this.carryOverTranscript, text);
+            const baseStart = prepared.start;
+            const baseStreaming = prepared.streaming;
+            return {
+              ...prepared,
+              ...(baseStart
+                ? {
+                    start: async (uri, startOptions) => {
+                      const result = await baseStart(uri, startOptions);
+                      return result === null ? null : merge(result);
+                    },
+                  }
+                : {}),
+              transcribe: async (uri, transcribeOptions) =>
+                merge(await prepared.transcribe(uri, transcribeOptions)),
+              ...(baseStreaming
+                ? {
+                    streaming: {
+                      ...baseStreaming,
+                      finish: async (finishOptions) =>
+                        merge(await baseStreaming.finish(finishOptions)),
+                    },
+                  }
+                : {}),
+            };
+          },
+        };
+      },
       requestPermission: async () => ({ granted: true, canAskAgain: true }),
       configureRecording: async () => undefined,
       releaseRecording: async () => platform.cancelRecording(),
@@ -300,8 +346,12 @@ export class VoiceInputSession {
         if (this.target?.attachRecording) {
           for (const listener of registryListeners) listener();
         }
-        if (state.phase !== "recording" && state.phase !== "transcribing")
+        if (state.phase !== "recording" && state.phase !== "transcribing") {
           this.publishActivity(SILENT_ACTIVITY);
+          if (state.phase === "idle" || state.phase === "error") {
+            this.carryOverTranscript = "";
+          }
+        }
         if (state.phase === "error") {
           this.pendingSubmission = null;
           return;
@@ -350,6 +400,7 @@ export class VoiceInputSession {
   start(
     target: VoiceInputTarget,
     onSpeechStatus?: (status: EnvironmentSpeechStatus) => void,
+    carryOverTranscript = "",
   ): Promise<void> {
     if (this.disposed) return Promise.resolve();
     const busyElsewhere =
@@ -359,9 +410,17 @@ export class VoiceInputSession {
     this.pendingSubmission = null;
     this.target = target;
     this.onSpeechStatus = onSpeechStatus;
+    this.carryOverTranscript = carryOverTranscript.trim();
     this.levelHistory.fill(0);
     for (const listener of this.levelListeners) listener();
-    this.publishActivity(SILENT_ACTIVITY);
+    this.publishActivity(
+      this.carryOverTranscript
+        ? {
+            ...SILENT_ACTIVITY,
+            preview: { committed: this.carryOverTranscript, tentative: "" },
+          }
+        : SILENT_ACTIVITY,
+    );
     const draftHadText = (target.readDraft()?.text.trim().length ?? 0) > 0;
     this.publish({ ...this.snapshot, target, draftHadText });
     return this.controller.start();
@@ -394,32 +453,15 @@ export class VoiceInputSession {
     return this.controller.stop();
   }
 
-  /** Commits any spoken streaming preview text into the target draft right before a page reload. */
-  commitPreviewForReload(): void {
-    if (
-      this.disposed ||
-      !this.target ||
-      !voiceInputBlocksSubmission(this.controller.currentState)
-    ) {
-      return;
-    }
+  /** Reads the accumulated spoken text so far so it transfers inside the dictation session across a reload. */
+  readSpokenSoFar(): string {
     const preview = this.activity.preview;
-    const spoken = preview ? `${preview.committed}${preview.tentative}`.trim() : "";
-    if (!spoken) return;
-    const draft = this.target.readDraft();
-    if (!draft) return;
-    const { start, end } = draft.selection;
-    const before = draft.text.slice(0, start);
-    const after = draft.text.slice(end);
-    const prefix = before.length > 0 && !/\s$/u.test(before) ? " " : "";
-    const suffix = after.length > 0 && !/^\s/u.test(after) ? " " : "";
-    const nextText = `${before}${prefix}${spoken}${suffix}${after}`;
-    const caret = before.length + prefix.length + spoken.length;
-    this.target.commitDraft(nextText, { start: caret, end: caret });
-    this.publishActivity(SILENT_ACTIVITY);
+    const fromPreview = preview ? joinSpoken(preview.committed, preview.tentative) : "";
+    return fromPreview || this.carryOverTranscript;
   }
 
   cancel(): void {
+    this.carryOverTranscript = "";
     this.pendingSubmission = null;
     this.controller.cancel();
   }
@@ -484,34 +526,39 @@ export function hasActiveVoiceInputMatching(predicate: (ownerKey: string) => boo
   return false;
 }
 
-export function commitActiveVoicePreviewsForReload(): void {
-  for (const session of sessions.keys()) {
-    session.commitPreviewForReload();
-  }
+export interface VoiceReloadHandoff {
+  readonly ownerKey: string;
+  readonly spokenSoFar: string;
 }
 
-let pendingVoiceResumeOwnerKey: string | null = null;
+let pendingVoiceResumeHandoff: VoiceReloadHandoff | null = null;
 
-/** Consumes the one-shot dictation handoff key so the remounted editor immediately resumes recording. */
-export function consumePendingVoiceResumeOwnerKey(ownerKey: string): boolean {
-  if (pendingVoiceResumeOwnerKey !== ownerKey) return false;
-  pendingVoiceResumeOwnerKey = null;
-  return true;
+/** Consumes the one-shot dictation handoff so the remounted editor resumes recording with its spoken prefix intact. */
+export function consumePendingVoiceResumeHandoff(ownerKey: string): VoiceReloadHandoff | null {
+  if (pendingVoiceResumeHandoff?.ownerKey !== ownerKey) return null;
+  const handoff = pendingVoiceResumeHandoff;
+  pendingVoiceResumeHandoff = null;
+  return handoff;
 }
 
-registerBeforeReloadSnapshot(commitActiveVoicePreviewsForReload);
-registerReloadSnapshotParticipant<string>("active-voice-owner", {
+registerReloadSnapshotParticipant<VoiceReloadHandoff>("active-voice-handoff", {
   capture: () => {
     for (const session of sessions.keys()) {
       if (session.ownerKey !== null && session.state.phase === "recording") {
-        return session.ownerKey;
+        return {
+          ownerKey: session.ownerKey,
+          spokenSoFar: session.readSpokenSoFar(),
+        };
       }
     }
     return undefined;
   },
-  restore: (ownerKey) => {
-    if (typeof ownerKey === "string" && ownerKey.length > 0) {
-      pendingVoiceResumeOwnerKey = ownerKey;
+  restore: (handoff) => {
+    if (handoff && typeof handoff.ownerKey === "string" && handoff.ownerKey.length > 0) {
+      pendingVoiceResumeHandoff = {
+        ownerKey: handoff.ownerKey,
+        spokenSoFar: typeof handoff.spokenSoFar === "string" ? handoff.spokenSoFar : "",
+      };
     }
   },
 });
