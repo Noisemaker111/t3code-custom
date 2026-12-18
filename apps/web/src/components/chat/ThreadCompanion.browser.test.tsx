@@ -111,9 +111,6 @@ describe("ThreadCompanion UI", () => {
       />,
     );
 
-    const asksToggle = screen.getByRole("button", { name: /3 open asks/i });
-    await asksToggle.click();
-
     expect(screen.getByText(/Remove Ember Router from the model picker/i)).toBeTruthy();
 
     // Check zero horizontal overflow at desktop width
@@ -146,7 +143,7 @@ describe("ThreadCompanion UI", () => {
     expect(onPromote).toHaveBeenCalledTimes(1);
 
     await screen
-      .getByRole("button", { name: /^Done$/i })
+      .getByRole("button", { name: /^Send$/i })
       .first()
       .click();
     expect(onResolve).toHaveBeenCalledWith("ask_1");

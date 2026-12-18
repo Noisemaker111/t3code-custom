@@ -173,6 +173,7 @@ import {
   buildPromotedQuickAnswerPrompt,
   routeThreadPrompt,
   type QuickAnswerCard,
+  type ThreadUnresolvedAsk,
 } from "./chat/ThreadCompanionApi";
 import { ThreadOpenAsksBar } from "./chat/ThreadOpenAsksBar";
 import { useThreadCompanion } from "./chat/useThreadCompanion";
@@ -3662,6 +3663,13 @@ export default function ChatView(props: ChatViewProps) {
     return onSend(e, dispatchMode, submissionIntent, directAnnotation, detachedOverride);
   };
 
+  const onPasteAskStable = useStableCallback((ask: ThreadUnresolvedAsk) => {
+    const text = ask.fullSourceText || ask.sourceQuote;
+    useComposerDraftStore.getState().setPrompt(composerDraftTarget, text);
+    promptRef.current = text;
+    focusComposerStable();
+  });
+
   const onPromoteQuickAnswerStable = useStableCallback((card: QuickAnswerCard) => {
     threadCompanion.promoteCard(card);
     const promoted = buildPromotedQuickAnswerPrompt(card);
@@ -4396,6 +4404,7 @@ export default function ChatView(props: ChatViewProps) {
                           busyAskId={threadCompanion.busyAskId}
                           onResolve={threadCompanion.resolveAsk}
                           onDismiss={threadCompanion.dismissAsk}
+                          onPaste={onPasteAskStable}
                         />
                         <QuickAnswerCards
                           cards={threadCompanion.cards}
