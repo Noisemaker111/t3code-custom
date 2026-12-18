@@ -30,8 +30,10 @@ if ($ReuseServerRelease) {
     if ((Get-Content -LiteralPath "$base\source.txt" -Raw).Trim() -ne $repo) { throw 'Server snapshot belongs to a different checkout' }
     Copy-T3Build apps\server\dist apps\server\dist -sourceRoot $base
 } else {
-    Copy-T3Build apps\server\dist apps\server\dist @('/XD',"$repo\apps\server\dist\client")
-    Copy-T3Build apps\web\dist apps\server\dist\client
+    Copy-T3Build apps\server\dist apps\server\dist
+    $revision = git -C $repo rev-parse HEAD
+    if ($LASTEXITCODE) { throw 'Cannot identify source revision' }
+    [IO.File]::WriteAllText("$release\revision.txt",$revision)
 }
 foreach ($dir in @('.','apps\desktop','apps\server')) {
     $packageRoot = if ($ReuseServerRelease -and $dir -eq 'apps\server') { $base } else { $repo }
