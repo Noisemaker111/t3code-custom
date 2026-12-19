@@ -199,7 +199,7 @@ export function SidebarProjectScopeMenu({
       items={orderedKeys}
       filteredItems={filteredKeys}
       autoHighlight
-      virtualized
+      virtualized={!combobox.nativeScroll}
       itemToStringLabel={labelForKey}
       open={menuState.open}
       onOpenChange={(open, eventDetails) => {

@@ -333,7 +333,7 @@ function ScopeMenu({
         filteredItems={filteredValues}
         filter={null}
         autoHighlight
-        virtualized
+        virtualized={!combobox.nativeScroll}
         open={open}
         itemToStringLabel={(choiceValue) => optionByValue.get(choiceValue)?.label ?? choiceValue}
         value={selectedValue}

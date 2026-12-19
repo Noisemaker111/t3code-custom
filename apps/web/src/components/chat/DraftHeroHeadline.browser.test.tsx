@@ -5,8 +5,9 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 
+import "~/index.css";
 import { AppRoot } from "~/AppRoot";
 // The draft route loads ChatView lazily; importing it here keeps its first transform out of the test's timeout.
 import "~/components/ChatView";
@@ -106,4 +107,51 @@ it("lays a right-to-left project name out right to left in the project tooltip",
     expect(tooltip.element().closest("[data-slot='tooltip-popup']")).not.toBeNull();
   });
   expect(tooltip.element().closest("[dir]")?.getAttribute("dir")).toBe("rtl");
+});
+
+it("scrolls a long New Chat project picker by touch", async () => {
+  await page.viewport(390, 720);
+  const projects = Array.from({ length: 60 }, (_, i) => ({
+    id: ProjectId.make("project-scroll-" + i),
+    title: "Scroll project " + i,
+  }));
+  using _environment = installFakeEnvironment([], { extraProjects: projects });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-scroll");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(
+      scopeProjectRef(ENVIRONMENT_ID, ProjectId.make("project-scroll-0")),
+      draftId,
+    );
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await page.getByRole("combobox", { name: "Scroll project 0" }).click();
+  const list = page.getByRole("listbox");
+  await expect.element(list).toBeVisible();
+  const viewport = list.element() as HTMLElement;
+  await vi.waitFor(() => expect(viewport.clientHeight).toBeGreaterThan(80));
+  await vi.waitFor(() => expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight));
+  const rect = viewport.getBoundingClientRect();
+  const frame = window.frameElement?.getBoundingClientRect();
+  const x = (frame?.left ?? 0) + rect.x + rect.width / 2;
+  const y = (frame?.top ?? 0) + rect.y + rect.height * 0.8;
+  const session = cdp();
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  try {
+    for (let i = 0; i <= 10; i++) {
+      await session.send("Input.dispatchTouchEvent", {
+        type: i === 0 ? "touchStart" : "touchMove",
+        touchPoints: [{ x, y: y - i * rect.height * 0.06 }],
+      });
+    }
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(20));
+  } finally {
+    await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  }
 });

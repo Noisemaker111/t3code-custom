@@ -127,10 +127,12 @@ function CommandDialogPopup({
         <CommandDialogPrimitive.Popup
           // The first tabbable can be an input addon, such as a submenu's Back button.
           // Skip disabled inputs and Autocomplete's hidden sync input so Base UI focuses the popup.
-          initialFocus={() =>
-            popupRef.current?.querySelector<HTMLInputElement>(
-              'input:not(:disabled):not([aria-hidden="true"])',
-            ) ?? true
+          initialFocus={(method) =>
+            method === "touch"
+              ? popupRef.current
+              : (popupRef.current?.querySelector<HTMLInputElement>(
+                  'input:not(:disabled):not([aria-hidden="true"])',
+                ) ?? true)
           }
           finalFocus={resolveFinalFocus}
           ref={popupRef}

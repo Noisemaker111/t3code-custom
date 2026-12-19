@@ -1,3 +1,4 @@
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -3053,6 +3054,8 @@ function OpenCommandPaletteDialog(props: {
     displayedGroups = isBrowsing && !relativePathNeedsActiveProject ? browseGroups : [];
   }
   const resultRows = buildCommandPaletteRows(displayedGroups);
+  const mobile = useMediaQuery("(pointer: coarse), (max-width: 767px)");
+  const nativeScroll = mobile && resultRows.rows.length <= 500;
   const autoHighlightsFirstRow =
     !isBrowsing && !isRemoteProjectCloneFlow && newProjectFlow === null;
 
@@ -3668,7 +3671,7 @@ function OpenCommandPaletteDialog(props: {
       }}
       mode="none"
       items={resultRows.itemValues}
-      virtualized
+      virtualized={!nativeScroll}
       onItemHighlighted={(value, eventDetails) => {
         if (eventDetails.reason === "none" && highlightClearedRef.current) return;
         highlightClearedRef.current = false;
@@ -3727,6 +3730,7 @@ function OpenCommandPaletteDialog(props: {
       ) : null}
       <CommandPaletteThreadQueryContext value={threadSearchQuery}>
         <CommandPaletteVirtualizedResults
+          nativeScroll={nativeScroll}
           rows={resultRows.rows}
           listRef={resultListRef}
           highlightedItemValue={highlightedItemValue}

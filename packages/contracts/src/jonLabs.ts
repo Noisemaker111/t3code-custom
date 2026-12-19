@@ -17,6 +17,7 @@ export const JonLabFeatureId = Schema.Literals([
   "chat-swipe-sidebar",
   "ettin-planning",
   "run-supervisor",
+  "mobile-build-updates",
 ]);
 export type JonLabFeatureId = typeof JonLabFeatureId.Type;
 
@@ -133,6 +134,14 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "A server reactor that steers threads out of ruts: it interrupts repeated polling, repeated identical failures with no new hypothesis, stale-baseline debugging, and commands silent for minutes, and escalates to the parent thread when a delegate keeps spinning.",
     offDescription:
       "The reactor ignores every turn item and stops its silent-command sweep. Threads run unsupervised, exactly as stock; the moves it would have made simply never happen.",
+    defaultEnabled: true,
+  },
+  {
+    id: "mobile-build-updates",
+    title: "Mobile frontend updates",
+    description:
+      "Check for a new web build on resume and every minute. Reload idle mobile and installed clients with state restoration.",
+    offDescription: "Keep the current build until the app reloads manually.",
     defaultEnabled: true,
   },
 ];

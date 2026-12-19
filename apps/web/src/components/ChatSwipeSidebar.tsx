@@ -85,7 +85,7 @@ function isIgnoredSwipePath(path: readonly EventTarget[]): boolean {
     if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) return true;
     if (
       node.matches(
-        '[role="dialog"], [role="alertdialog"], [role="menu"], [data-app-sidebar], [data-preview-panel-mode], [data-preview-viewport], [data-server-browser-surface], [contenteditable="true"], canvas',
+        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="combobox-popup"], [data-app-sidebar], [data-preview-panel-mode], [data-preview-viewport], [data-server-browser-surface], [contenteditable="true"], canvas',
       )
     ) {
       return true;
@@ -102,7 +102,7 @@ function isIgnoredCloseSwipePath(path: readonly EventTarget[]): boolean {
     if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) return true;
     if (
       node.matches(
-        '[role="menu"], [role="alertdialog"], [data-preview-panel-mode], [data-preview-viewport], [data-server-browser-surface], [contenteditable="true"], canvas',
+        '[role="menu"], [role="listbox"], [data-slot="combobox-popup"], [role="alertdialog"], [data-preview-panel-mode], [data-preview-viewport], [data-server-browser-surface], [contenteditable="true"], canvas',
       )
     ) {
       return true;

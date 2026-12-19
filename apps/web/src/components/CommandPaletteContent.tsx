@@ -88,8 +88,8 @@ export function CommandPaletteContent({
         >
           {children}
         </CommandPanel>
-        <CommandFooter className="max-sm:flex-col max-sm:items-start">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+        <CommandFooter className="max-sm:flex-col max-sm:items-start pointer-coarse:has-[>div:only-child]:hidden">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 pointer-coarse:hidden">
             <KbdGroup>
               <Kbd>
                 <ArrowUpIcon />

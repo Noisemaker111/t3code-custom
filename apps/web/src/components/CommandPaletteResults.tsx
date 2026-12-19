@@ -114,6 +114,7 @@ function commandPaletteRowsAreEqual(previous: CommandPaletteRow, next: CommandPa
 }
 
 interface CommandPaletteVirtualizedResultsProps extends Omit<CommandPaletteResultsProps, "groups"> {
+  nativeScroll?: boolean;
   rows: ReadonlyArray<CommandPaletteRow>;
   listRef: RefObject<LegendListRef | null>;
 }
@@ -145,6 +146,33 @@ export function CommandPaletteVirtualizedResults(props: CommandPaletteVirtualize
     return <CommandPaletteEmptyState {...props} />;
   }
 
+  const renderRow = (row: CommandPaletteRow) =>
+    row.kind === "label" ? (
+      <div className={row.first ? undefined : "pt-1.5"}>
+        <CommandListHeading>{row.label}</CommandListHeading>
+      </div>
+    ) : row.itemIndex === null ? (
+      <DisabledCommandPaletteResultRow item={row.item} />
+    ) : (
+      <CommandPaletteResultRow
+        index={row.itemIndex}
+        item={row.item}
+        keybindings={props.keybindings}
+        isActive={props.highlightedItemValue === row.item.value}
+        onExecuteItem={onExecuteItem}
+      />
+    );
+  if (props.nativeScroll) {
+    return (
+      <CommandListVirtualized className="block h-auto min-h-0 touch-pan-y overflow-y-auto overscroll-y-contain scroll-py-6">
+        <div className="p-2">
+          {props.rows.map((row) => (
+            <Fragment key={row.key}>{renderRow(row)}</Fragment>
+          ))}
+        </div>
+      </CommandListVirtualized>
+    );
+  }
   return (
     <CommandListVirtualized>
       <LegendList<CommandPaletteRow>
@@ -155,23 +183,7 @@ export function CommandPaletteVirtualizedResults(props: CommandPaletteVirtualize
         itemsAreEqual={commandPaletteRowsAreEqual}
         getItemType={(row) => row.kind}
         extraData={rowInputs}
-        renderItem={({ item: row }) =>
-          row.kind === "label" ? (
-            <div className={row.first ? undefined : "pt-1.5"}>
-              <CommandListHeading>{row.label}</CommandListHeading>
-            </div>
-          ) : row.itemIndex === null ? (
-            <DisabledCommandPaletteResultRow item={row.item} />
-          ) : (
-            <CommandPaletteResultRow
-              index={row.itemIndex}
-              item={row.item}
-              keybindings={props.keybindings}
-              isActive={props.highlightedItemValue === row.item.value}
-              onExecuteItem={onExecuteItem}
-            />
-          )
-        }
+        renderItem={({ item }) => renderRow(item)}
         estimatedItemSize={40}
         drawDistance={400}
         onLayout={updateScrollFade}

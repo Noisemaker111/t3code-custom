@@ -41,6 +41,7 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
+import { MobileBuildUpdates } from "./MobileBuildUpdates";
 import { ChatSwipeSidebar } from "./ChatSwipeSidebar";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
@@ -516,6 +517,7 @@ export function AppSidebarLayout({
         <SidebarControl showSidebar={showSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}
         <ChatSwipeSidebar />
+        <MobileBuildUpdates />
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>
   );

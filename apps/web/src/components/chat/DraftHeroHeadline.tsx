@@ -399,7 +399,7 @@ function DraftHeroProjectPicker({
       items={orderedKeys}
       filteredItems={filteredKeys}
       autoHighlight
-      virtualized
+      virtualized={!combobox.nativeScroll}
       itemToStringLabel={labelForKey}
       open={pickerOpen}
       onItemHighlighted={(key, eventDetails) => {

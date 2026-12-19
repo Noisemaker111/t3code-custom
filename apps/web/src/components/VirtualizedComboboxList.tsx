@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
@@ -88,6 +89,7 @@ function scrollVirtualizedComboboxIndexIntoView(list: LegendListRef | null, inde
 }
 
 export interface VirtualizedComboboxController {
+  readonly nativeScroll: boolean;
   readonly listRef: RefObject<LegendListRef | null>;
   readonly getHighlightedKey: () => string | null;
   readonly clearHighlight: () => void;
@@ -105,10 +107,12 @@ export interface VirtualizedComboboxController {
  * without storing highlight state in the parent menu.
  */
 export function useVirtualizedCombobox(): VirtualizedComboboxController {
+  const nativeScroll = useMediaQuery("(pointer: coarse), (max-width: 767px)");
   const listRef = useRef<LegendListRef | null>(null);
   const [highlightStore] = useState(() => new VirtualizedComboboxHighlightStore());
 
   return {
+    nativeScroll,
     listRef,
     getHighlightedKey: highlightStore.getKey,
     clearHighlight: highlightStore.clear,
@@ -146,6 +150,18 @@ export interface VirtualizedComboboxListProps {
  */
 export function VirtualizedComboboxList(props: VirtualizedComboboxListProps) {
   if (props.items.length === 0) return null;
+  // Give mobile Safari one scroll owner. The listbox itself measures the rows
+  // and Base UI handles keyboard navigation without a nested virtual viewport.
+  if (props.controller.nativeScroll) {
+    return (
+      <ComboboxListVirtualized
+        aria-multiselectable={props["aria-multiselectable"]}
+        className="h-auto max-h-80 min-h-0 overflow-x-hidden overflow-y-auto overscroll-y-contain touch-pan-y"
+      >
+        {props.items.map(props.renderItem)}
+      </ComboboxListVirtualized>
+    );
+  }
   return <VirtualizedComboboxListInner {...props} />;
 }
 

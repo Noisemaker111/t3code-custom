@@ -676,6 +676,13 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "jon-lab-mobile-build-updates",
+    title: msg("Mobile frontend updates"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("jon labs custom fork mobile build updates")],
+  },
+  {
     id: "jon-lab-wordmark-menu",
     title: msg("Wordmark menu"),
     to: "/settings/labs",
