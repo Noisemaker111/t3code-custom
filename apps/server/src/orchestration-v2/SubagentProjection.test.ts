@@ -365,7 +365,7 @@ it("exposes the provider failure rather than a progress message from the failed 
   assert.isNull(result.messageId);
 });
 
-it("orders a task's assistant messages by turn item, not by timestamps", () => {
+function orderedMessages() {
   const { projection, run } = taskFixture();
   const at = DateTime.makeUnsafe("2026-07-24T10:05:00.000Z");
   const message = (id: string, text: string, ordinal: number) => {
@@ -387,6 +387,78 @@ it("orders a task's assistant messages by turn item, not by timestamps", () => {
       turnItem: { ...artifacts.turnItem, runId: run.id },
     };
   };
+  return { projection, run, message };
+}
+
+it("retains a delegate report across checkout updates within its own task", () => {
+  const { projection, run, message } = orderedMessages();
+  const findings = message(
+    "findings",
+    "Eight failing constructors in this commit share a call site. ".repeat(9),
+    3,
+  );
+  const update = message(
+    "update",
+    "The trunk commit remains local because pushes are disabled.",
+    4,
+  );
+  const correction = message("correction", "Correction: the previous commit fixed only two.", 4);
+  for (const phase of ["final_answer", undefined, "commentary"] as const) {
+    const read = (last: typeof update) =>
+      subagentResultForRun(
+        {
+          ...projection,
+          messages: [last.message, findings.message],
+          turnItems: [{ ...findings.turnItem, ...(phase && { phase }) }, last.turnItem],
+        },
+        run,
+      ).text;
+    assert.equal(
+      read(update),
+      phase === "commentary"
+        ? update.message.text
+        : `${findings.message.text}\n\n${update.message.text}`,
+    );
+    assert.equal(read(correction), correction.message.text);
+  }
+  for (const text of [
+    "Can't land from this worker thread — repo protocol has the lead land ready SHAs.",
+    "Can’t land from this read-only probe. Landing to origin/main is the lead chat’s call.",
+    "Landing is deferred to the lead for trunk integration and combined testing.",
+  ]) {
+    const landing = message("landing", text, 5);
+    assert.equal(
+      subagentResultForRun(
+        { ...projection, turnItems: [findings.turnItem, update.turnItem, landing.turnItem] },
+        run,
+      ).text,
+      `${findings.message.text}\n\n${text}`,
+    );
+  }
+  const task = { ...run, delegatedTaskId: NodeId.make("task") };
+  const continuation = {
+    ...task,
+    id: RunId.make("continued"),
+    ordinal: 2,
+    startedAt: DateTime.makeUnsafe("2026-07-24T10:00:00.000Z"),
+  };
+  const records = {
+    ...projection,
+    runs: [task, continuation],
+    messages: [findings.message, { ...update.message, runId: continuation.id }],
+  };
+  assert.equal(
+    subagentResultForRun(records, continuation).text,
+    `${findings.message.text}\n\n${update.message.text}`,
+  );
+  assert.equal(
+    subagentResultForRun(records, { ...continuation, delegatedTaskId: NodeId.make("other") }).text,
+    update.message.text,
+  );
+});
+
+it("orders a task's assistant messages by turn item, not by timestamps", () => {
+  const { projection, run, message } = orderedMessages();
   const progress = message("progress", "Starting step 0.", 1);
   const report = message("report", "All steps passed.", 2);
   const result = subagentResultForRun(

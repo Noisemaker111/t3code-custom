@@ -308,6 +308,20 @@ export function delegatedTaskReportRuns(
   return end === -1 ? earlier : earlier.slice(0, end);
 }
 
+// Stop hooks can produce a second final answer containing only checkout housekeeping.
+// Keep that update verbatim after the report. A new technical answer still supersedes it.
+function isCheckoutUpdate(text: string) {
+  return (
+    text.length <= 360 &&
+    /\b(?:commits?|committed|uncommitted|push(?:ed|es|ing)?|unpushed|working tree|worktree|clean tree|git status|(?:nothing to|cannot|can['’]t|unable to) land|landing (?:is |was )?(?:deferred|blocked|left to|reserved|pending)|ahead of origin|in sync with origin)\b/i.test(
+      text,
+    ) &&
+    !/\b(?:correction|retract|supersedes|disregard|incorrect|(?:was|were|is) wrong|actually|instead|revised|invalidates?|false positive)\b/i.test(
+      text,
+    )
+  );
+}
+
 /**
  * `runs` scopes where a run that completed without saying anything finds its report, see
  * `delegatedTaskReportRuns`. The projection must hold the assistant records of every run given.
@@ -319,10 +333,10 @@ export function subagentResultForRun(
   run: OrchestrationV2Run,
 ) {
   const result = resultOfRun(projection, run);
+  const checkoutOnly = run.delegatedTaskId != null && isCheckoutUpdate(result.text);
   if (
     run.status !== "completed" ||
-    result.messageId !== null ||
-    result.turnItemId !== null ||
+    (!checkoutOnly && (result.messageId !== null || result.turnItemId !== null)) ||
     subagentStopNotice(projection, run) !== undefined
   )
     return result;
@@ -331,7 +345,13 @@ export function subagentResultForRun(
     run,
   )) {
     const report = resultOfRun(projection, earlier);
-    if (report.messageId !== null || report.turnItemId !== null) return report;
+    if (report.messageId === null && report.turnItemId === null) continue;
+    if (!checkoutOnly) return report;
+    if (isCheckoutUpdate(report.text)) continue;
+    if (report.text.length > result.text.length) {
+      return { ...result, text: `${report.text}\n\n${result.text}` };
+    }
+    return result;
   }
   return result;
 }
@@ -344,17 +364,17 @@ function resultOfRun(
   readonly messageId: OrchestrationV2ConversationMessage["id"] | null;
   readonly turnItemId: OrchestrationV2TurnItem["id"] | null;
 } {
-  const turnItem =
-    projection.turnItems
-      .filter(
-        (
-          candidate,
-        ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
-          candidate.runId === run.id &&
-          candidate.type === "assistant_message" &&
-          candidate.text.trim().length > 0,
-      )
-      .toSorted((left, right) => right.ordinal - left.ordinal)[0] ?? null;
+  const items = projection.turnItems
+    .filter(
+      (
+        candidate,
+      ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
+        candidate.runId === run.id &&
+        candidate.type === "assistant_message" &&
+        candidate.text.trim().length > 0,
+    )
+    .toSorted((left, right) => right.ordinal - left.ordinal);
+  const turnItem = items[0] ?? null;
   const messages = projection.messages.filter(
     (candidate) =>
       candidate.runId === run.id &&
@@ -362,14 +382,14 @@ function resultOfRun(
       candidate.text.trim().length > 0,
   );
   // Prefer turn item order; providers can finalize messages with identical timestamps.
-  const message =
-    messages.find((candidate) => candidate.id === turnItem?.messageId) ??
+  const byTime = () =>
     messages.toSorted(
       (left, right) =>
         DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
         DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt),
-    )[0] ??
-    null;
+    );
+  const message =
+    messages.find((candidate) => candidate.id === turnItem?.messageId) ?? byTime()[0] ?? null;
   const failure =
     run.status === "failed"
       ? projection.turnItems
@@ -380,7 +400,29 @@ function resultOfRun(
     failure !== undefined && turnItem !== null && turnItem.ordinal < failure.ordinal
       ? (message?.text ?? turnItem.text)
       : undefined;
-  const report = message?.text ?? turnItem?.text;
+  let report = message?.text ?? turnItem?.text;
+  if (run.status === "completed" && report && isCheckoutUpdate(report)) {
+    const previous = items
+      .slice(1)
+      .find(
+        (item) =>
+          item.delivery !== "async" &&
+          (item.phase === "final_answer" || item.phase === undefined) &&
+          !isCheckoutUpdate(item.text),
+      );
+    const prior = previous
+      ? (messages.find((candidate) => candidate.id === previous.messageId)?.text ?? previous.text)
+      : turnItem === null
+        ? byTime().find((candidate) => !isCheckoutUpdate(candidate.text))?.text
+        : undefined;
+    if (
+      prior &&
+      prior !== report &&
+      (previous?.phase === "final_answer" || prior.length > Math.max(240, report.length))
+    ) {
+      report = `${prior}\n\n${report}`;
+    }
+  }
   const text =
     (failure?.type === "error"
       ? reportBeforeFailure === undefined
