@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { AnalyticsPage } from "../components/workspace-hub/AnalyticsPage";
+import { TelemetryAnalyticsPage } from "../components/workspace-hub/TelemetryAnalyticsPage";
 
 export const Route = createFileRoute("/_chat/analytics")({
-  component: AnalyticsPage,
+  component: () => <TelemetryAnalyticsPage initialTab="traffic" />,
 });

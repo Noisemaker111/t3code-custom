@@ -1,10 +1,9 @@
 import {
   ActivityIcon,
-  BarChart3Icon,
-  CpuIcon,
+  BrainCircuitIcon,
   DatabaseIcon,
   HomeIcon,
-  PresentationIcon,
+  PenToolIcon,
 } from "lucide-react";
 import { useEffect } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -15,9 +14,9 @@ import { prefetchHubBootstrap } from "./hubApi";
 export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: () => void }) {
   const navigate = useNavigate();
   const sidebarTabsEnabled = useJonLabEnabled("sidebar-tabs");
-  const computeEnabled = useJonLabEnabled("compute-page");
+  const ettinEnabled = useJonLabEnabled("ettin-page");
   const tokenControlEnabled = useJonLabEnabled("token-control-page");
-  const whiteboardEnabled = useJonLabEnabled("whiteboard-page");
+  const designEnabled = useJonLabEnabled("design-page");
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const { isMobile, setOpenMobile } = useSidebarMobile();
 
@@ -44,38 +43,28 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
         onDashboardClick();
       },
     },
-    ...(computeEnabled
+    ...(ettinEnabled
       ? [
           {
-            id: "compute",
-            label: "Compute",
-            icon: CpuIcon,
-            active: pathname === "/compute",
+            id: "ettin",
+            label: "Ettin",
+            icon: BrainCircuitIcon,
+            active: pathname === "/ettin",
             onClick: () => {
               closeIfMobile();
-              void navigate({ to: "/compute" });
+              void navigate({ to: "/ettin" });
             },
           },
         ]
       : []),
     {
       id: "telemetry",
-      label: "Telemetry",
+      label: "Telemetry & Analytics",
       icon: ActivityIcon,
-      active: pathname === "/telemetry",
+      active: pathname === "/telemetry" || pathname === "/analytics",
       onClick: () => {
         closeIfMobile();
         void navigate({ to: "/telemetry" });
-      },
-    },
-    {
-      id: "analytics",
-      label: "Analytics",
-      icon: BarChart3Icon,
-      active: pathname === "/analytics",
-      onClick: () => {
-        closeIfMobile();
-        void navigate({ to: "/analytics" });
       },
     },
     ...(tokenControlEnabled
@@ -92,16 +81,16 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
           },
         ]
       : []),
-    ...(whiteboardEnabled
+    ...(designEnabled
       ? [
           {
-            id: "whiteboard",
-            label: "Whiteboard",
-            icon: PresentationIcon,
-            active: pathname === "/whiteboard",
+            id: "design",
+            label: "Design",
+            icon: PenToolIcon,
+            active: pathname === "/design",
             onClick: () => {
               closeIfMobile();
-              void navigate({ to: "/whiteboard" });
+              void navigate({ to: "/design" });
             },
           },
         ]

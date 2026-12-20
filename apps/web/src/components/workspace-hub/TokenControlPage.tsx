@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { ArrowUpRightIcon, BrainCircuitIcon } from "lucide-react";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import {
   HubBadge,
@@ -18,6 +19,8 @@ import {
   fmtMs,
   hubGet,
   hubPeek,
+  type EttinStatusResponse,
+  type GcpCreditsQuotaResponse,
   type InsightsReport,
   type QuotasResponse,
   type TokenHistoryResponse,
@@ -43,7 +46,7 @@ type RoutingTelemetry = {
   }>;
 };
 
-type ControlTab = "quotas" | "failures";
+type ControlTab = "quotas" | "ettin" | "agents";
 type TraceFilter = "all" | "reasoning" | "command_execution" | "dynamic_tool" | "error";
 
 const JUNK_TOOL_RE = /^(?:reasoning|run schedule|pidout\s*=|preparing workspace)$/i;
@@ -51,9 +54,25 @@ const JUNK_TOOL_RE = /^(?:reasoning|run schedule|pidout\s*=|preparing workspace)
 function fmtResetClock(resetsAt: number | null | undefined): string {
   if (!resetsAt || !Number.isFinite(resetsAt)) return "—";
   const diffMin = Math.max(0, Math.round((resetsAt - Date.now()) / 60_000));
-  const rel = diffMin >= 1440 ? `${Math.round(diffMin / 1440)}d` : diffMin >= 60 ? `${Math.round(diffMin / 60)}h` : `${diffMin}m`;
+  const rel =
+    diffMin >= 1440
+      ? `${Math.round(diffMin / 1440)}d`
+      : diffMin >= 60
+        ? `${Math.round(diffMin / 60)}h`
+        : `${diffMin}m`;
   return `${fmtDetroit(new Date(resetsAt).toISOString(), false)} (${rel})`;
 }
+
+const HEAD_LABELS: Array<{
+  key: keyof EttinStatusResponse["health"]["heads"];
+  label: string;
+}> = [
+  { key: "routeLoaded", label: "Route" },
+  { key: "taskSizerLoaded", label: "Task sizer" },
+  { key: "rerankerLoaded", label: "Reranker" },
+  { key: "sideLaneLoaded", label: "Side lane" },
+  { key: "unifiedProfilerLoaded", label: "Profiler" },
+];
 
 export function TokenControlPage() {
   const navigate = useNavigate();
@@ -65,11 +84,21 @@ export function TokenControlPage() {
   const [search, setSearch] = useState("");
 
   const [quotas, setQuotas] = useState<QuotasResponse | null>(() => hubPeek("/api/tokens/quotas"));
-  const [history, setHistory] = useState<TokenHistoryResponse | null>(() => hubPeek("/api/tokens/history"));
+  const [gcpCredits, setGcpCredits] = useState<GcpCreditsQuotaResponse | null>(() =>
+    hubPeek("/api/usage/gcp-credits"),
+  );
+  const [history, setHistory] = useState<TokenHistoryResponse | null>(() =>
+    hubPeek("/api/tokens/history"),
+  );
   const [insights, setInsights] = useState<InsightsReport | null>(() =>
     hubPeek(`/api/tokens/insights?days=${days}`),
   );
-  const [routing, setRouting] = useState<RoutingTelemetry | null>(() => hubPeek("/api/tokens/routing"));
+  const [routing, setRouting] = useState<RoutingTelemetry | null>(() =>
+    hubPeek("/api/tokens/routing"),
+  );
+  const [ettinStatus, setEttinStatus] = useState<EttinStatusResponse | null>(() =>
+    hubPeek("/api/ettin/status"),
+  );
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(
@@ -78,16 +107,22 @@ export function TokenControlPage() {
       const q = force ? "&refresh=1" : "";
       const q1 = force ? "?refresh=1" : "";
       try {
-        const [qRes, hRes, iRes, rRes] = await Promise.allSettled([
+        const [qRes, gRes, hRes, iRes, rRes, eRes] = await Promise.allSettled([
           hubGet<QuotasResponse>(`/api/tokens/quotas${q1}`, { force }),
-          hubGet<TokenHistoryResponse>(`/api/tokens/history?days=${Math.max(days, 14)}${q}`, { force }),
+          hubGet<GcpCreditsQuotaResponse>("/api/usage/gcp-credits", { force }),
+          hubGet<TokenHistoryResponse>(`/api/tokens/history?days=${Math.max(days, 14)}${q}`, {
+            force,
+          }),
           hubGet<InsightsReport>(`/api/tokens/insights?days=${days}${q}`, { force }),
           hubGet<RoutingTelemetry>(`/api/tokens/routing${q1}`, { force }),
+          hubGet<EttinStatusResponse>(`/api/ettin/status${q1}`, { force }),
         ]);
         if (qRes.status === "fulfilled") setQuotas(qRes.value);
+        if (gRes.status === "fulfilled") setGcpCredits(gRes.value);
         if (hRes.status === "fulfilled") setHistory(hRes.value);
         if (iRes.status === "fulfilled") setInsights(iRes.value);
         if (rRes.status === "fulfilled") setRouting(rRes.value);
+        if (eRes.status === "fulfilled") setEttinStatus(eRes.value);
       } finally {
         setLoading(false);
       }
@@ -103,7 +138,15 @@ export function TokenControlPage() {
   const models = useMemo(() => {
     const byKey = new Map<
       string,
-      { model: string; providers: Set<string>; total: number; cached: number; uncached: number; output: number; costUsd: number }
+      {
+        model: string;
+        providers: Set<string>;
+        total: number;
+        cached: number;
+        uncached: number;
+        output: number;
+        costUsd: number;
+      }
     >();
     for (const row of history?.byModel ?? []) {
       const key = row.model.toLowerCase();
@@ -118,8 +161,8 @@ export function TokenControlPage() {
       };
       cur.providers.add(row.provider);
       cur.total += row.totalTokens;
-      cur.cached += row.cachedTokens;
-      cur.uncached += row.inputTokens;
+      cur.cached += row.cachedTokens ?? 0;
+      cur.uncached += row.inputTokens ?? 0;
       cur.output += row.outputTokens;
       cur.costUsd += row.costUsd;
       byKey.set(key, cur);
@@ -132,10 +175,11 @@ export function TokenControlPage() {
     const totalTokens = daysArr.reduce((a, d) => a + d.totalTokens, 0);
     const totalCached = daysArr.reduce((a, d) => a + d.cachedTokens, 0);
     const totalUncached = daysArr.reduce((a, d) => a + d.inputTokens, 0);
+    const totalOutput = daysArr.reduce((a, d) => a + d.outputTokens, 0);
     const totalCost = daysArr.reduce((a, d) => a + d.costUsd, 0);
     const denom = totalCached + totalUncached;
     const cachePct = denom > 0 ? Math.round((totalCached / denom) * 1000) / 10 : 0;
-    return { totalTokens, totalCached, totalUncached, totalCost, cachePct };
+    return { totalTokens, totalCached, totalUncached, totalOutput, totalCost, cachePct };
   }, [history]);
 
   const pools = useMemo(
@@ -160,10 +204,14 @@ export function TokenControlPage() {
     [insights],
   );
 
+  const effectiveRouting = ettinStatus?.routing ?? routing;
+  const ettinOnline = Boolean(ettinStatus?.health.ok);
+
   const traces = useMemo(() => {
     let rows = insights?.recentItems ?? [];
     if (traceFilter !== "all") rows = rows.filter((r) => r.type === traceFilter);
-    if (outliersOnly) rows = rows.filter((r) => r.outlierFlags.length > 0 || r.status === "failed");
+    if (outliersOnly)
+      rows = rows.filter((r) => r.outlierFlags.length > 0 || r.status === "failed");
     const q = search.trim().toLowerCase();
     if (q) {
       rows = rows.filter(
@@ -183,42 +231,49 @@ export function TokenControlPage() {
     void navigate({ to: "/$environmentId/$threadId", params: { environmentId, threadId } });
   };
 
+  const tabOptions: Array<{ value: ControlTab; label: string }> = [
+    { value: "quotas", label: "Quotas & Models" },
+    { value: "ettin", label: "Ettin & Routing" },
+    { value: "agents", label: "Agents & Friction" },
+  ];
+
+  const projectBudgets = insights?.projectBudgets ?? [];
+  const modelReliability = insights?.modelReliability ?? [];
+  const repeatedLoops = insights?.repeatedLoops ?? [];
+
   return (
     <HubPage
       title="Token Control"
-      subtitle={`${days}d quotas, Ettin routing & friction`}
-      headerCenter={
-        <HubSegmented
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: "quotas", label: "Quotas & Routing" },
-            { value: "failures", label: "Failures & Traces" },
-          ]}
-        />
-      }
+      subtitle={`${days}d tokens, credits, Ettin routing & agents`}
+      headerCenter={<HubSegmented value={tab} onChange={setTab} options={tabOptions} />}
       headerRight={
         <>
-          <HubDateRangePill days={days} onChange={setDays} options={[1, 3, 7, 14, 30]} />
+          <HubDateRangePill days={days} />
+          <HubSegmented
+            value={days}
+            onChange={setDays}
+            options={[
+              { value: 1, label: "1d" },
+              { value: 3, label: "3d" },
+              { value: 7, label: "7d" },
+              { value: 14, label: "14d" },
+              { value: 30, label: "30d" },
+            ]}
+          />
           <HubButton onClick={() => void load(true)} disabled={loading}>
             {loading ? "Refreshing..." : "Refresh"}
           </HubButton>
         </>
       }
+      statusLeft={`${fmtCompact(totals.totalTokens)} tokens (${fmtCompact(totals.totalOutput)} output) · Est. $${Math.round(totals.totalCost).toLocaleString()} API eq. · ${insights ? `${insights.threadsScanned} threads scanned` : "syncing agent insights"}`}
+      statusRight={`Detroit: ${fmtDetroit(history?.readAt ?? insights?.generatedAt ?? new Date().toISOString())}`}
     >
       {/* Mobile switcher */}
       <div className="lg:hidden">
-        <HubSegmented
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: "quotas", label: "Quotas & Routing" },
-            { value: "failures", label: "Failures & Traces" },
-          ]}
-        />
+        <HubSegmented value={tab} onChange={setTab} options={tabOptions} />
       </div>
 
-      {/* 4 clean, breathable KPI tiles */}
+      {/* 4 clean KPI tiles */}
       <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <HubKpiCard
           label="Prompt cache shield"
@@ -234,68 +289,128 @@ export function TokenControlPage() {
               ? `${hottestPool.name.replace(/\s*\([^)]*\)/g, "")} · resets ${fmtResetClock(hottestPool.resetsAt)}`
               : "No pool telemetry"
           }
-          tone={(hottestPool?.usedPct ?? 0) >= 90 ? "err" : (hottestPool?.usedPct ?? 0) >= 75 ? "warn" : "default"}
+          tone={
+            (hottestPool?.usedPct ?? 0) >= 90
+              ? "err"
+              : (hottestPool?.usedPct ?? 0) >= 75
+                ? "warn"
+                : "default"
+          }
         />
         <HubKpiCard
           label={`Command fail rate (${days}d)`}
           value={`${cmdFailPct}%`}
           sub={
             insights
-              ? `${insights.totals.failedCommands} failed / ${fmtCompact(insights.totals.commands)} · ${fmtMs(insights.retryWasteMs)} waste`
+              ? `${insights.totals.failedCommands} failed / ${fmtCompact(insights.totals.commands)} · ${fmtMs(insights.retryWasteMs ?? 0)} waste`
               : "Loading..."
           }
           tone={cmdFailPct >= 15 ? "err" : cmdFailPct >= 8 ? "warn" : "default"}
+          onClick={() => setTab("agents")}
         />
         <HubKpiCard
           label="Ettin decision model"
-          value={routing?.available ? fmtCompact(routing.tagged24h) : "Off"}
-          unit={routing?.available ? "tagged 24h" : undefined}
+          value={effectiveRouting?.available ? fmtCompact(effectiveRouting.tagged24h) : "Off"}
+          {...(effectiveRouting?.available ? { unit: "tagged 24h" } : {})}
           sub={
-            routing?.available
-              ? `${fmtCompact(routing.taggedTotal)} total · ${routing.recentRoutes.length} routed delegates`
-              : "Start tagger daemon"
+            ettinOnline
+              ? `Live · ${fmtCompact(effectiveRouting?.taggedTotal ?? 0)} total · ${effectiveRouting?.recentRoutes.length ?? 0} recent`
+              : effectiveRouting?.available
+                ? `${fmtCompact(effectiveRouting.taggedTotal)} total · daemon offline`
+                : "Start tagger daemon"
           }
-          tone={!routing?.available ? "warn" : "default"}
+          tone={!effectiveRouting?.available ? "warn" : "default"}
+          onClick={() => setTab("ettin")}
         />
       </section>
 
       {tab === "quotas" ? (
         <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
-          {/* Left: Live AI Plan Pools */}
+          {/* Left: Live AI Plan Pools + GCP Credits */}
           <HubPanel
-            title="Live AI plan pools"
-            subtitle="Usage headroom and reset clocks (Detroit time)"
+            title="Live AI plan pools & GCP credits"
+            subtitle="Usage headroom, Vertex AI credit grants & reset clocks (Detroit time)"
           >
             <div className="flex flex-col gap-3">
               {pools.length === 0 ? (
-                <div className="py-6 text-center text-xs text-muted-foreground">No plan pool readings yet.</div>
+                <div className="py-4 text-center text-xs text-muted-foreground">
+                  {quotas?.error
+                    ? `Plan pool source unavailable (${quotas.error}).`
+                    : "No plan pool readings yet."}
+                </div>
               ) : (
                 pools.map((p) => {
                   const pct = Math.round(p.usedPct ?? 0);
-                  const tone: HubTone = pct >= 90 ? "err" : pct >= 75 ? "warn" : "ok";
+                  const statusText = p.resetsAt
+                    ? `resets ${fmtResetClock(p.resetsAt)}`
+                    : (p.binding ?? undefined);
                   return (
-                    <div key={p.id} className="flex flex-col gap-1.5 border-b border-border/50 pb-2.5 last:border-b-0 last:pb-0">
-                      <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                        <span className="truncate font-medium text-foreground">{p.name}</span>
-                        <div className="flex shrink-0 items-center gap-2 tabular-nums">
-                          <span className="text-[11.5px] text-muted-foreground">
-                            {p.resetsAt ? `resets ${fmtResetClock(p.resetsAt)}` : p.binding ?? ""}
-                          </span>
-                          <HubBadge tone={tone}>{pct}%</HubBadge>
+                    <div
+                      key={p.id}
+                      className="border-b border-border/50 pb-2.5 last:border-b-0 last:pb-0"
+                    >
+                      <HubQuotaSegments
+                        label={p.name}
+                        valueLabel={`${pct}%`}
+                        pct={pct}
+                        segments={20}
+                        {...(statusText ? { status: pct >= 90 ? "Limited" : pct >= 70 ? "High" : "OK" } : {})}
+                      />
+                      {statusText ? (
+                        <div className="mt-1 text-right text-[11px] text-muted-foreground tabular-nums">
+                          {statusText}
                         </div>
-                      </div>
-                      <HubQuotaSegments usedPct={pct} segments={20} />
+                      ) : null}
                     </div>
                   );
                 })
               )}
+
+              {/* Google Cloud promotional credit balance from /api/usage/gcp-credits */}
+              {gcpCredits && gcpCredits.accounts.length > 0 ? (
+                <div className="mt-1 border-t border-border/70 pt-3">
+                  <div className="mb-2 text-[11.5px] font-semibold text-foreground">
+                    Google Cloud Credits (Vertex AI)
+                  </div>
+                  <div className="flex flex-col gap-2.5">
+                    {gcpCredits.accounts.map((acc) => {
+                      const win = acc.windows[0];
+                      if (!win) {
+                        return (
+                          <div
+                            key={acc.id}
+                            className="rounded-lg bg-muted/40 px-3 py-2 text-[12px] text-muted-foreground"
+                          >
+                            {acc.label}
+                          </div>
+                        );
+                      }
+                      const pct = Math.round(win.usedPercent);
+                      return (
+                        <div key={acc.id} className="flex flex-col gap-1">
+                          <HubQuotaSegments
+                            label={acc.label}
+                            valueLabel={`${pct}%`}
+                            pct={pct}
+                            segments={20}
+                            status={pct >= 90 ? "Limited" : pct >= 70 ? "High" : "OK"}
+                          />
+                          <div className="truncate text-[11px] text-muted-foreground">
+                            {win.label}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
             </div>
           </HubPanel>
 
           {/* Right: Deduped Model Burn */}
           <HubPanel
             title="Model token burn"
-            subtitle={`Deduplicated across providers · Est. $${totals.totalCost.toFixed(0)} API-equivalent`}
+            subtitle={`Deduplicated across providers · ${fmtCompact(totals.totalOutput)} output · Est. $${totals.totalCost.toFixed(0)} API-eq.`}
           >
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[12.5px]">
@@ -309,19 +424,29 @@ export function TokenControlPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/50 tabular-nums">
-                  {models.slice(0, 10).map((m) => {
-                    const hit = m.cached + m.uncached > 0 ? Math.round((m.cached / (m.cached + m.uncached)) * 100) : 0;
+                  {models.slice(0, 12).map((m) => {
+                    const hit =
+                      m.cached + m.uncached > 0
+                        ? Math.round((m.cached / (m.cached + m.uncached)) * 100)
+                        : 0;
                     return (
                       <tr key={m.model} className="hover:bg-muted/40">
                         <td className="py-2 pr-3 font-medium text-foreground">
-                          <div className="max-w-[200px] truncate" title={`${[...m.providers].join(", ")} / ${m.model}`}>
+                          <div
+                            className="max-w-[200px] truncate"
+                            title={`${[...m.providers].join(", ")} / ${m.model}`}
+                          >
                             {m.model}
                           </div>
                         </td>
                         <td className="py-2 px-2 text-right">{fmtCompact(m.total)}</td>
                         <td className="py-2 px-2 text-right text-muted-foreground">{hit}%</td>
-                        <td className="py-2 px-2 text-right text-muted-foreground">{fmtCompact(m.output)}</td>
-                        <td className="py-2 pl-2 text-right whitespace-nowrap">${Math.round(m.costUsd).toLocaleString()}</td>
+                        <td className="py-2 px-2 text-right text-muted-foreground">
+                          {fmtCompact(m.output)}
+                        </td>
+                        <td className="whitespace-nowrap py-2 pl-2 text-right">
+                          ${Math.round(m.costUsd).toLocaleString()}
+                        </td>
                       </tr>
                     );
                   })}
@@ -330,38 +455,215 @@ export function TokenControlPage() {
             </div>
           </HubPanel>
 
-          {/* Full-width bottom: Live Ettin Routing & Drift Telemetry */}
+          {/* Per-project agent activity & waste breakdown (moved out of Analytics) */}
           <HubPanel
             className="xl:col-span-2"
+            title={`Agent output & spend by project (${days}d)`}
+            subtitle="Which projects are consuming agent time, commands, and retries"
+          >
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead>
+                    <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                      <th className="py-1.5 pr-2">Project</th>
+                      <th className="py-1.5 px-2 text-right">Threads</th>
+                      <th className="py-1.5 px-2 text-right">Wall time</th>
+                      <th className="py-1.5 px-2 text-right">Fail %</th>
+                      <th className="py-1.5 pl-2 text-right">Share</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50 tabular-nums">
+                    {projectBudgets.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-4 text-center text-xs text-muted-foreground">
+                          No project budget breakdown in this window yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      projectBudgets.slice(0, 10).map((b) => (
+                        <tr key={b.projectId ?? b.projectTitle} className="hover:bg-muted/40">
+                          <td className="py-1.5 pr-2 font-medium text-foreground">
+                            {b.projectTitle}
+                          </td>
+                          <td className="py-1.5 px-2 text-right text-muted-foreground">
+                            {b.threads}
+                          </td>
+                          <td className="py-1.5 px-2 text-right">{fmtMs(b.totalMs)}</td>
+                          <td
+                            className={`py-1.5 px-2 text-right font-medium ${
+                              b.failPct >= 15
+                                ? "text-destructive"
+                                : b.failPct >= 8
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-muted-foreground"
+                            }`}
+                          >
+                            {b.failPct.toFixed(1)}%
+                          </td>
+                          <td className="py-1.5 pl-2 text-right">
+                            <HubBadge
+                              tone={
+                                b.status === "hot"
+                                  ? "err"
+                                  : b.status === "watch"
+                                    ? "warn"
+                                    : "neutral"
+                              }
+                            >
+                              {Math.round(b.sharePct)}%
+                            </HubBadge>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="overflow-x-auto">
+                <div className="mb-1.5 text-[11.5px] font-medium text-muted-foreground">
+                  Model reliability &amp; cost per thread
+                </div>
+                <table className="w-full text-left text-[12px]">
+                  <thead>
+                    <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                      <th className="py-1.5 pr-2">Model</th>
+                      <th className="py-1.5 px-2 text-right">Threads</th>
+                      <th className="py-1.5 px-2 text-right">Attempt fail</th>
+                      <th className="py-1.5 px-2 text-right">Final fail</th>
+                      <th className="py-1.5 pl-2 text-right">$/thread</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50 tabular-nums">
+                    {modelReliability.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-4 text-center text-xs text-muted-foreground">
+                          No model reliability rows in this window yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      modelReliability.slice(0, 8).map((r) => (
+                        <tr key={`${r.provider}:${r.model}`} className="hover:bg-muted/40">
+                          <td className="max-w-[180px] truncate py-1.5 pr-2 font-medium text-foreground">
+                            {r.model}
+                          </td>
+                          <td className="py-1.5 px-2 text-right text-muted-foreground">
+                            {r.threads}
+                          </td>
+                          <td className="py-1.5 px-2 text-right">{r.attemptFailPct.toFixed(1)}%</td>
+                          <td className="py-1.5 px-2 text-right text-muted-foreground">
+                            {r.finalFailPct.toFixed(1)}%
+                          </td>
+                          <td className="py-1.5 pl-2 text-right">
+                            ${r.costPerThread.toFixed(2)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </HubPanel>
+        </div>
+      ) : null}
+
+      {tab === "ettin" ? (
+        <div className="flex flex-col gap-3.5">
+          <HubPanel
+            title="Ettin brain status"
+            subtitle={
+              ettinStatus?.health.ok
+                ? `${ettinStatus.health.modelVersion ?? ettinStatus.health.model ?? "ettin"} · ${ettinStatus.health.catalogVectors ?? 0} catalog vectors · ${ettinStatus.health.memoryDescriptions ?? 0} memory entries · ${ettinStatus.health.telemetryPending ?? 0} pending / ${ettinStatus.health.telemetryDropped ?? 0} dropped`
+                : ettinStatus?.health.error || "Live daemon offline — showing telemetry.sqlite history"
+            }
+            right={
+              <HubButton onClick={() => void navigate({ to: "/ettin" })}>
+                <BrainCircuitIcon className="mr-1 inline size-3.5" />
+                Open full Ettin page
+                <ArrowUpRightIcon className="ml-0.5 inline size-3.5" />
+              </HubButton>
+            }
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <HubBadge tone={ettinOnline ? "ok" : "err"}>
+                {ettinOnline ? "Daemon online" : "Daemon offline"}
+              </HubBadge>
+              {HEAD_LABELS.map((h) => {
+                const ok = Boolean(ettinStatus?.health.heads[h.key]);
+                return (
+                  <HubBadge key={h.key} tone={ok ? "ok" : "neutral"}>
+                    {h.label}: {ok ? "Ready" : "—"}
+                  </HubBadge>
+                );
+              })}
+            </div>
+          </HubPanel>
+
+          <HubPanel
             title="Ettin live routing & thought telemetry"
-            subtitle="Trained 68M encoder decisions from telemetry.sqlite (last 24h drift + recent routed delegates)"
+            subtitle="Trained encoder decisions from telemetry.sqlite (last 24h complexity, drift + recent routed delegates)"
           >
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              <div className="flex flex-col gap-2">
-                <div className="text-[12px] font-medium text-muted-foreground">24h friction & drift tags</div>
-                {routing?.driftCounts.length ? (
-                  routing.driftCounts.map((d) => {
-                    const max = Math.max(...routing.driftCounts.map((x) => x.count), 1);
-                    const w = Math.max(8, Math.round((d.count / max) * 100));
-                    return (
-                      <div key={d.kind} className="flex flex-col gap-1">
-                        <div className="flex items-center justify-between text-[12px]">
-                          <span className="truncate font-mono text-foreground">{d.kind}</span>
-                          <span className="tabular-nums text-muted-foreground">{d.count}</span>
-                        </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                          <div className="h-full rounded-full bg-[#d9480f]" style={{ width: `${w}%` }} />
-                        </div>
-                      </div>
-                    );
-                  })
-                ) : (
-                  <div className="text-xs text-muted-foreground">No drift flags recorded in the last 24h.</div>
-                )}
+              <div className="flex flex-col gap-3">
+                <div>
+                  <div className="mb-1.5 text-[12px] font-medium text-muted-foreground">
+                    24h task complexity
+                  </div>
+                  {effectiveRouting?.complexityCounts.length ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {effectiveRouting.complexityCounts.map((c) => (
+                        <HubBadge key={c.level} tone="neutral">
+                          {c.level}: {c.count}
+                        </HubBadge>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-muted-foreground">No complexity tags yet.</div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="mb-1.5 text-[12px] font-medium text-muted-foreground">
+                    24h friction &amp; drift tags
+                  </div>
+                  {effectiveRouting?.driftCounts.length ? (
+                    <div className="flex flex-col gap-1.5">
+                      {effectiveRouting.driftCounts.map((d) => {
+                        const max = Math.max(
+                          ...effectiveRouting.driftCounts.map((x) => x.count),
+                          1,
+                        );
+                        const w = Math.max(8, Math.round((d.count / max) * 100));
+                        return (
+                          <div key={d.kind} className="flex flex-col gap-1">
+                            <div className="flex items-center justify-between text-[12px]">
+                              <span className="truncate font-mono text-foreground">{d.kind}</span>
+                              <span className="tabular-nums text-muted-foreground">{d.count}</span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                              <div
+                                className="h-full rounded-full bg-[#d9480f]"
+                                style={{ width: `${w}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-muted-foreground">
+                      No drift flags recorded in the last 24h.
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="overflow-x-auto lg:col-span-2">
-                <div className="mb-1.5 text-[12px] font-medium text-muted-foreground">Recent Ettin-routed delegates</div>
+                <div className="mb-1.5 text-[12px] font-medium text-muted-foreground">
+                  Recent Ettin-routed delegates
+                </div>
                 <table className="w-full text-left text-[12px]">
                   <thead>
                     <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
@@ -373,29 +675,47 @@ export function TokenControlPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/50">
-                    {(routing?.recentRoutes ?? []).length === 0 ? (
+                    {(effectiveRouting?.recentRoutes ?? []).length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="py-4 text-center text-xs text-muted-foreground">
-                          No hook-routed delegates logged yet — next auto-routed delegate will appear here.
+                        <td
+                          colSpan={5}
+                          className="py-4 text-center text-xs text-muted-foreground"
+                        >
+                          No hook-routed delegates logged yet — next auto-routed delegate will
+                          appear here.
                         </td>
                       </tr>
                     ) : (
-                      routing!.recentRoutes.slice(0, 10).map((r) => (
+                      effectiveRouting!.recentRoutes.slice(0, 15).map((r) => (
                         <tr key={r.decision_id} className="hover:bg-muted/40">
                           <td className="whitespace-nowrap py-1.5 pr-2 tabular-nums text-muted-foreground">
                             {fmtDetroit(r.ts, false)}
                           </td>
-                          <td className="py-1.5 px-2 font-medium">{r.project ?? "—"}</td>
+                          <td
+                            className="max-w-[140px] truncate whitespace-nowrap py-1.5 px-2 font-mono text-[11.5px] font-medium"
+                            title={r.project ?? ""}
+                          >
+                            {r.project
+                              ? r.project.replace(/^mcp:/, "").length > 14
+                                ? `${r.project.replace(/^mcp:/, "").slice(0, 12)}…`
+                                : r.project
+                              : "—"}
+                          </td>
                           <td className="whitespace-nowrap py-1.5 px-2 font-mono text-[11.5px]">
                             {r.chosen_model ?? "?"}
                             {r.chosen_effort ? ` (${r.chosen_effort})` : ""}
                           </td>
                           <td className="py-1.5 px-2">
-                            <HubBadge tone={r.task_complexity === "high" ? "warn" : "neutral"}>
+                            <HubBadge
+                              tone={r.task_complexity === "high" ? "warn" : "neutral"}
+                            >
                               {r.task_complexity ?? "—"}
                             </HubBadge>
                           </td>
-                          <td className="max-w-[280px] truncate py-1.5 pl-2 text-muted-foreground" title={r.prompt_preview ?? ""}>
+                          <td
+                            className="max-w-[280px] truncate py-1.5 pl-2 text-muted-foreground"
+                            title={r.prompt_preview ?? ""}
+                          >
                             {r.prompt_preview ?? "—"}
                           </td>
                         </tr>
@@ -407,11 +727,16 @@ export function TokenControlPage() {
             </div>
           </HubPanel>
         </div>
-      ) : (
+      ) : null}
+
+      {tab === "agents" ? (
         <div className="flex flex-col gap-3.5">
           <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
             {/* Real tool reliability (filtered) */}
-            <HubPanel title="Command & tool bottlenecks" subtitle="Real commands and tools sorted by total wall time">
+            <HubPanel
+              title="Command & tool bottlenecks"
+              subtitle="Real commands and tools sorted by total wall time"
+            >
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-[12.5px]">
                   <thead>
@@ -425,17 +750,31 @@ export function TokenControlPage() {
                   </thead>
                   <tbody className="divide-y divide-border/50 tabular-nums">
                     {cleanTools.map((t) => {
-                      const fp = t.count > 0 ? Math.round((t.failedCount / t.count) * 1000) / 10 : 0;
+                      const fp =
+                        t.count > 0 ? Math.round((t.failedCount / t.count) * 1000) / 10 : 0;
                       return (
                         <tr key={t.name} className="hover:bg-muted/40">
-                          <td className="max-w-[200px] truncate py-2 pr-2 font-mono text-[12px]" title={t.name}>
+                          <td
+                            className="max-w-[200px] truncate py-2 pr-2 font-mono text-[12px]"
+                            title={t.name}
+                          >
                             {t.name}
                           </td>
                           <td className="py-2 px-2 text-right">{fmtCompact(t.count)}</td>
-                          <td className={`py-2 px-2 text-right font-medium ${fp >= 15 ? "text-destructive" : fp >= 5 ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}`}>
+                          <td
+                            className={`py-2 px-2 text-right font-medium ${
+                              fp >= 15
+                                ? "text-destructive"
+                                : fp >= 5
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-muted-foreground"
+                            }`}
+                          >
                             {fp}%
                           </td>
-                          <td className="py-2 px-2 text-right text-muted-foreground">{fmtMs(t.p95Ms)}</td>
+                          <td className="py-2 px-2 text-right text-muted-foreground">
+                            {fmtMs(t.p95Ms)}
+                          </td>
                           <td className="py-2 pl-2 text-right">{fmtMs(t.totalMs)}</td>
                         </tr>
                       );
@@ -446,22 +785,82 @@ export function TokenControlPage() {
             </HubPanel>
 
             {/* Top actionable optimization leads */}
-            <HubPanel title="Top friction & waste patterns" subtitle="Highest-impact recurring loops and stalls">
+            <HubPanel
+              title="Top friction & waste patterns"
+              subtitle="Highest-impact recurring loops and stalls"
+            >
               <div className="flex flex-col gap-2.5">
                 {(insights?.leads ?? []).slice(0, 6).map((l, idx) => (
-                  <div key={idx} className="flex items-start justify-between gap-3 border-b border-border/50 pb-2 last:border-b-0 last:pb-0">
+                  <div
+                    key={idx}
+                    className="flex items-start justify-between gap-3 border-b border-border/50 pb-2 last:border-b-0 last:pb-0"
+                  >
                     <div className="min-w-0">
                       <div className="text-[12.5px] font-medium text-foreground">{l.title}</div>
-                      <div className="truncate text-[11.5px] text-muted-foreground" title={l.evidence}>
+                      <div
+                        className="truncate text-[11.5px] text-muted-foreground"
+                        title={l.evidence}
+                      >
                         {l.evidence}
                       </div>
                     </div>
-                    <HubBadge tone={l.severity === "high" ? "err" : "warn"}>{l.occurrences}×</HubBadge>
+                    <HubBadge tone={l.severity === "high" ? "err" : "warn"}>
+                      {l.occurrences}×
+                    </HubBadge>
                   </div>
                 ))}
+                {(insights?.leads ?? []).length === 0 ? (
+                  <div className="py-4 text-center text-xs text-muted-foreground">
+                    No recurring friction leads detected in this window.
+                  </div>
+                ) : null}
               </div>
             </HubPanel>
           </div>
+
+          {repeatedLoops.length > 0 ? (
+            <HubPanel
+              title="Repeated command loops"
+              subtitle="Click any loop to jump straight to the thread"
+            >
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead>
+                    <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                      <th className="py-1.5 pr-2">Project · Thread</th>
+                      <th className="py-1.5 px-2">Command</th>
+                      <th className="py-1.5 px-2 text-right">Repeats</th>
+                      <th className="py-1.5 pl-2 text-right">Wall time</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50 tabular-nums">
+                    {repeatedLoops.slice(0, 8).map((lp, idx) => (
+                      <tr
+                        key={`${lp.threadId}-${idx}`}
+                        onClick={() => openThread(lp.threadId)}
+                        className="cursor-pointer hover:bg-muted/40"
+                      >
+                        <td className="max-w-[220px] truncate py-1.5 pr-2">
+                          <span className="font-medium text-foreground">{lp.projectTitle}</span>
+                          <span className="text-muted-foreground"> · {lp.threadTitle}</span>
+                        </td>
+                        <td
+                          className="max-w-[400px] truncate py-1.5 px-2 font-mono text-[11.5px] text-muted-foreground"
+                          title={lp.command}
+                        >
+                          {lp.command}
+                        </td>
+                        <td className="py-1.5 px-2 text-right">
+                          <HubBadge tone="warn">{lp.count}×</HubBadge>
+                        </td>
+                        <td className="py-1.5 pl-2 text-right">{fmtMs(lp.totalMs)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </HubPanel>
+          ) : null}
 
           {/* Trace inspector */}
           <HubPanel
@@ -488,7 +887,11 @@ export function TokenControlPage() {
                   ]}
                 />
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-muted-foreground">
-                  <input type="checkbox" checked={outliersOnly} onChange={(e) => setOutliersOnly(e.target.checked)} />
+                  <input
+                    type="checkbox"
+                    checked={outliersOnly}
+                    onChange={(e) => setOutliersOnly(e.target.checked)}
+                  />
                   Issues only
                 </label>
               </div>
@@ -507,7 +910,8 @@ export function TokenControlPage() {
                 </thead>
                 <tbody className="divide-y divide-border/50">
                   {traces.map((r, i) => {
-                    const isFail = r.status === "failed" || (r.exitCode !== null && r.exitCode !== 0);
+                    const isFail =
+                      r.status === "failed" || (r.exitCode !== null && r.exitCode !== 0);
                     const detail = r.input || r.text || r.toolName || r.title || "—";
                     return (
                       <tr
@@ -522,7 +926,10 @@ export function TokenControlPage() {
                           <span className="font-medium text-foreground">{r.projectTitle}</span>
                           <span className="text-muted-foreground"> · {r.threadTitle}</span>
                         </td>
-                        <td className="max-w-[420px] truncate py-2 px-2 font-mono text-[11.5px] text-muted-foreground" title={detail}>
+                        <td
+                          className="max-w-[420px] truncate py-2 px-2 font-mono text-[11.5px] text-muted-foreground"
+                          title={detail}
+                        >
                           {detail}
                         </td>
                         <td className="whitespace-nowrap py-2 px-2 text-right tabular-nums">
@@ -543,7 +950,7 @@ export function TokenControlPage() {
             </div>
           </HubPanel>
         </div>
-      )}
+      ) : null}
     </HubPage>
   );
 }

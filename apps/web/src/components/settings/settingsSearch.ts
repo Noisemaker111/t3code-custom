@@ -690,6 +690,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs custom fork wordmark dropdown rebuild frontend restart backend")],
   },
   {
+    id: "jon-lab-ettin-page",
+    title: msg("Ettin page"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("jon labs custom fork ettin brain routing dashboard benchmarks tab")],
+  },
+  {
     id: "jon-lab-compute-page",
     title: msg("Compute page"),
     to: "/settings/labs",
@@ -708,14 +715,14 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Token Control page"),
     to: "/settings/labs",
     scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork token control ettin telemetry tab")],
+    searchTerms: [msg("jon labs custom fork token control agents quotas ettin telemetry tab")],
   },
   {
-    id: "jon-lab-whiteboard-page",
-    title: msg("Whiteboard page"),
+    id: "jon-lab-design-page",
+    title: msg("Design page"),
     to: "/settings/labs",
     scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork whiteboard canvas draw tab")],
+    searchTerms: [msg("jon labs custom fork design canvas quilt paper mcp projects tab")],
   },
   {
     id: "jon-lab-thread-companion",
@@ -745,7 +752,7 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "environment-defaults",
     searchTerms: [
       msg(
-        "jon labs custom fork sidebar tabs dashboard compute telemetry analytics token whiteboard",
+        "jon labs custom fork sidebar tabs dashboard ettin telemetry analytics token control design",
       ),
     ],
   },

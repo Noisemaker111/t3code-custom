@@ -1,6 +1,7 @@
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  BrainCircuitIcon,
   ChartNoAxesColumnIcon,
   ChevronDownIcon,
   CpuIcon,
@@ -200,6 +201,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
   const gt = useGT();
   const navigate = useNavigate();
   const wordmarkMenuEnabled = useJonLabEnabled("wordmark-menu");
+  const ettinEnabled = useJonLabEnabled("ettin-page");
   const computeEnabled = useJonLabEnabled("compute-page");
   const [rebuilding, setRebuilding] = useState(false);
   const [restartingBackend, setRestartingBackend] = useState(false);
@@ -274,6 +276,12 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
             <HomeIcon className="size-3.5" />
             <span>Dashboard</span>
           </MenuItem>
+          {ettinEnabled ? (
+            <MenuItem onClick={() => void navigate({ to: "/ettin" })}>
+              <BrainCircuitIcon className="size-3.5" />
+              <span>Ettin</span>
+            </MenuItem>
+          ) : null}
           {computeEnabled ? (
             <MenuItem onClick={() => void navigate({ to: "/compute" })}>
               <CpuIcon className="size-3.5" />

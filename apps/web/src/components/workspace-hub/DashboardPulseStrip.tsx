@@ -4,14 +4,14 @@ import {
   ActivityIcon,
   AlertTriangleIcon,
   ArrowUpRightIcon,
-  BarChart3Icon,
+  BrainCircuitIcon,
   ChevronRightIcon,
   CpuIcon,
   DatabaseIcon,
   FlameIcon,
   GlobeIcon,
   LayersIcon,
-  PresentationIcon,
+  PenToolIcon,
 } from "lucide-react";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { HubBadge, HubQuotaSegments, HubSparkline } from "./ui";
@@ -1056,18 +1056,17 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
       <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <button
           type="button"
-          onClick={() => void navigate({ to: "/telemetry" })}
+          onClick={() => void navigate({ to: "/ettin" })}
           className={`${SURFACE_CARD} group flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-card`}
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-blue-500/12 text-blue-600 dark:text-blue-400">
-              <ActivityIcon className="size-3.5" />
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-violet-500/12 text-violet-600 dark:text-violet-400">
+              <BrainCircuitIcon className="size-3.5" />
             </span>
             <div className="min-w-0">
-              <div className="truncate text-[12.5px] font-semibold text-foreground">Telemetry</div>
-              <div className="truncate text-[11px] text-muted-foreground tabular-nums">
-                {sites ? `${sites.sites.length} sites` : "Sites"} ·{" "}
-                {workers ? `${workers.totals.workers} workers` : "Workers"}
+              <div className="truncate text-[12.5px] font-semibold text-foreground">Ettin</div>
+              <div className="truncate text-[11px] text-muted-foreground">
+                Live brain · learning history
               </div>
             </div>
           </div>
@@ -1076,18 +1075,21 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
 
         <button
           type="button"
-          onClick={() => void navigate({ to: "/analytics" })}
+          onClick={() => void navigate({ to: "/telemetry" })}
           className={`${SURFACE_CARD} group flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-card`}
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-teal-500/12 text-teal-600 dark:text-teal-400">
-              <BarChart3Icon className="size-3.5" />
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-blue-500/12 text-blue-600 dark:text-blue-400">
+              <ActivityIcon className="size-3.5" />
             </span>
             <div className="min-w-0">
-              <div className="truncate text-[12.5px] font-semibold text-foreground">Analytics</div>
+              <div className="truncate text-[12.5px] font-semibold text-foreground">
+                Telemetry &amp; Analytics
+              </div>
               <div className="truncate text-[11px] text-muted-foreground tabular-nums">
-                {projectsAudit ? `${projectsAudit.summary.totalProjects} projects` : "Projects"} ·
-                prompt builder
+                {sites ? `${sites.sites.length} sites` : "Sites"} ·{" "}
+                {workers ? `${workers.totals.workers} workers` : "Workers"} ·{" "}
+                {projectsAudit ? `${projectsAudit.summary.totalProjects} proj` : "Audit"}
               </div>
             </div>
           </div>
@@ -1108,7 +1110,7 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
                 Token Control
               </div>
               <div className="truncate text-[11px] text-muted-foreground tabular-nums">
-                3D hotspot map · {insights ? `${insights.threadsScanned} traces` : "traces"}
+                Quotas · GCP · {insights ? `${insights.threadsScanned} traces` : "agents"}
               </div>
             </div>
           </div>
@@ -1117,17 +1119,17 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
 
         <button
           type="button"
-          onClick={() => void navigate({ to: "/whiteboard" })}
+          onClick={() => void navigate({ to: "/design" })}
           className={`${SURFACE_CARD} group flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-card`}
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/14 text-amber-600 dark:text-amber-400">
-              <PresentationIcon className="size-3.5" />
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-teal-500/14 text-teal-600 dark:text-teal-400">
+              <PenToolIcon className="size-3.5" />
             </span>
             <div className="min-w-0">
-              <div className="truncate text-[12.5px] font-semibold text-foreground">Whiteboard</div>
+              <div className="truncate text-[12.5px] font-semibold text-foreground">Design</div>
               <div className="truncate text-[11px] text-muted-foreground">
-                Excalidraw · AI draw bar
+                Quilt canvas · MCP projects
               </div>
             </div>
           </div>

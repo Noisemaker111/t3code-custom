@@ -7,9 +7,10 @@ import * as Schema from "effect/Schema";
 export const JonLabFeatureId = Schema.Literals([
   "wordmark-menu",
   "sidebar-tabs",
+  "ettin-page",
   "compute-page",
   "token-control-page",
-  "whiteboard-page",
+  "design-page",
   "festive-themes",
   "thread-companion",
   "open-asks-bar",
@@ -43,35 +44,45 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "sidebar-tabs",
     title: "Sidebar tabs",
     description:
-      "The tab row under the wordmark: Dashboard, Compute, Telemetry, Analytics, Token Control, and Whiteboard. Individual tabs can still be switched off on their own below.",
+      "The tab row under the wordmark: Dashboard, Ettin, Telemetry & Analytics, Token Control, and Design. Individual tabs can still be switched off on their own below.",
     offDescription:
       "The whole tab row disappears from the sidebar. The stock sidebar navigation (New thread, projects, threads) is unaffected.",
+    defaultEnabled: true,
+  },
+  {
+    id: "ettin-page",
+    title: "Ettin page",
+    description:
+      "The Ettin tab showing live local brain health, routing telemetry, loaded model heads, and the private learning dashboard (Overview, Runs, History, Benchmarks).",
+    offDescription:
+      "The Ettin tab disappears, and /ettin shows a turned-off notice instead of the page.",
     defaultEnabled: true,
   },
   {
     id: "compute-page",
     title: "Compute page",
     description:
-      "The Compute tab showing this machine's CPU/GPU/RAM pool, live jobs, and inline Guard/Routing controls, reached from the sidebar tabs and the wordmark menu.",
+      "The Compute page showing this machine's CPU/GPU/RAM pool, live jobs, and inline Guard/Routing controls, reached from the wordmark menu or /compute.",
     offDescription:
-      "The Compute tab and menu entry disappear, and /compute shows a turned-off notice instead of the page. No pool polling happens from the UI.",
+      "The Compute menu entry disappears, and /compute shows a turned-off notice instead of the page. No pool polling happens from the UI.",
     defaultEnabled: true,
   },
   {
     id: "token-control-page",
     title: "Token Control page",
-    description: "The Token Control tab for local token/Ettin telemetry and routing state.",
+    description:
+      "The Token Control tab for everything tokens and agents: plan quotas, GCP credits, model burn, per-project output, Ettin routing, bottlenecks, and trace inspection.",
     offDescription:
       "The Token Control tab disappears, and /token-control shows a turned-off notice instead of the page.",
     defaultEnabled: true,
   },
   {
-    id: "whiteboard-page",
-    title: "Whiteboard page",
+    id: "design-page",
+    title: "Design page",
     description:
-      "The Whiteboard tab: a shared canvas with a sticky chat composer that can draw and map threads.",
+      "The Design tab (replaces Whiteboard): embeds Quilt, a local open-source infinite canvas for multi-screen HTML designs, prototypes, design systems, and MCP agent editing across all projects.",
     offDescription:
-      "The Whiteboard tab disappears, and /whiteboard shows a turned-off notice instead of the page.",
+      "The Design tab disappears, and /design shows a turned-off notice instead of the page.",
     defaultEnabled: true,
   },
   {

@@ -1,11 +1,8 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { WhiteboardPage } from "../components/workspace-hub/WhiteboardPage";
-import { JonLabPageGate } from "../components/workspace-hub/JonLabPageGate";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/_chat/whiteboard")({
-  component: () => (
-    <JonLabPageGate featureId="whiteboard-page">
-      <WhiteboardPage />
-    </JonLabPageGate>
-  ),
+  beforeLoad: () => {
+    throw redirect({ to: "/design", replace: true });
+  },
+  component: () => null,
 });
