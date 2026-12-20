@@ -41,6 +41,7 @@ foreach ($dir in @('.','apps\desktop','apps\server')) {
     New-Item -ItemType Junction -Path "$release\$dir\node_modules" -Target "$repo\$dir\node_modules" | Out-Null
 }
 Copy-T3Build apps\desktop\resources apps\desktop\resources
+Copy-Item -LiteralPath "$repo\assets\prod\t3-black-windows.ico" -Destination "$release\apps\desktop\resources\icon.ico"
 Copy-T3Build apps\server\resources apps\server\resources -sourceRoot $(if ($ReuseServerRelease) { $base } else { $repo })
 foreach ($file in @('apps\desktop\dist-electron\main.cjs','apps\server\dist\bin.mjs','apps\server\dist\client\index.html')) {
     if (!(Test-Path "$release\$file")) { throw "Missing $file" }
