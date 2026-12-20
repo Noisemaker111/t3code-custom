@@ -1,5 +1,3 @@
-import * as Clock from "effect/Clock";
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -27,7 +25,6 @@ type Selection = DesktopAppSettings.CustomServer;
 
 const ACTIVE_RUNS_PATH = "/api/thread-companion/active-runs";
 const DRAIN_FOR_UPDATE_PATH = "/api/thread-companion/drain-for-update";
-const DEFAULT_UPDATE_GRACE_SECONDS = 90;
 const ServerUpdateStatus = Schema.Struct({
   activeRuns: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   humanRunStreaming: Schema.optionalKey(Schema.Boolean),
@@ -56,14 +53,6 @@ const make = Effect.gen(function* () {
   const pool = yield* DesktopBackendPool.DesktopBackendPool;
   const localAuth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
   const httpClient = yield* HttpClient.HttpClient;
-  const graceMillis =
-    (yield* Config.Int("T3CODE_CUSTOM_SERVER_UPDATE_GRACE_SECONDS").pipe(
-      Effect.filterOrElse(
-        (seconds) => seconds > 0,
-        () => Effect.succeed(DEFAULT_UPDATE_GRACE_SECONDS),
-      ),
-      Effect.orElseSucceed(() => DEFAULT_UPDATE_GRACE_SECONDS),
-    )) * 1000;
   const watcher = yield* FiberHandle.make<void>();
   const poller = yield* FiberHandle.make<void>();
   const switches = yield* Semaphore.make(1);
@@ -137,7 +126,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  // Caller must hold the switches permit. A rebuild may have removed dist during the grace window.
+  // Caller must hold the switches permit. A rebuild may have removed dist while waiting for idle.
   const swapIfAvailable = Effect.fn("desktop.customServer.swapIfAvailable")(function* (
     directory: string,
   ) {
@@ -153,33 +142,28 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const waitForSwap = Effect.fn("desktop.customServer.waitForSwap")(function* (
+  // Restarting at a tool boundary still loses the live provider turn. Only a positive
+  // idle response permits a restart, including after a timeout or a second rebuild.
+  const requestReload = Effect.fn("desktop.customServer.requestReload")(function* (
     directory: string,
-    deadline: number,
-    initial: Option.Option<typeof ServerUpdateStatus.Type>,
   ) {
-    let latest = initial;
-    const idle = yield* Effect.gen(function* () {
-      for (;;) {
-        yield* Effect.sleep(Duration.seconds(3));
-        const status = yield* fetchUpdateStatus;
-        if (Option.isSome(status)) latest = status;
-        if (Option.exists(status, (value) => value.activeRuns === 0)) return;
-      }
-    }).pipe(
-      Effect.timeoutOption(
-        Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))),
-      ),
-    );
-    yield* switches.withPermits(1)(
+    if (pending) return;
+    if (Option.exists(yield* fetchUpdateStatus, (status) => status.activeRuns === 0)) {
+      yield* swapIfAvailable(directory);
+      return;
+    }
+    pending = true;
+    yield* notify;
+    yield* FiberHandle.run(
+      poller,
       Effect.gen(function* () {
-        if (Option.isNone(idle)) {
-          yield* Effect.logWarning("Custom server update grace period ended", {
-            activeRuns: Option.getOrUndefined(latest)?.activeRuns,
-            humanRunStreaming: Option.getOrUndefined(latest)?.humanRunStreaming,
-          });
+        for (;;) {
+          yield* Effect.sleep(Duration.seconds(1));
+          const status = yield* fetchUpdateStatus;
+          if (!Option.exists(status, (value) => value.activeRuns === 0)) continue;
+          yield* switches.withPermits(1)(swapIfAvailable(directory));
+          return;
         }
-        yield* swapIfAvailable(directory);
       }),
     );
   });
@@ -191,15 +175,7 @@ const make = Effect.gen(function* () {
     const version = yield* binVersion(directory);
     if (version === undefined || version === loadedVersion) return;
     if (!(yield* hasRunningCustomPrimary(directory))) return;
-    const deadline = (yield* Clock.currentTimeMillis) + graceMillis;
-    const status = yield* fetchUpdateStatus;
-    if (Option.exists(status, (value) => value.activeRuns === 0)) {
-      yield* swapIfAvailable(directory);
-      return;
-    }
-    pending = true;
-    yield* notify;
-    yield* FiberHandle.run(poller, waitForSwap(directory, deadline, status));
+    yield* requestReload(directory);
   }, switches.withPermits(1));
 
   const watchLoop = (directory: string) => {
@@ -260,15 +236,17 @@ const make = Effect.gen(function* () {
   }, switches.withPermits(1));
 
   const reloadNow = Effect.gen(function* () {
-    yield* FiberHandle.clear(poller);
     if (current === undefined) {
       const saved = (yield* settings.get).customServer;
       if (saved && (yield* binVersion(saved.directory)) !== undefined) {
         yield* activate(saved.directory);
       }
     }
-    pending = false;
-    yield* restartPrimary;
+    if (current && (yield* hasRunningCustomPrimary(current.directory))) {
+      yield* requestReload(current.directory);
+    } else {
+      yield* restartPrimary;
+    }
   }).pipe(switches.withPermits(1), Effect.withSpan("desktop.customServer.reloadNow"));
 
   const restore = Effect.gen(function* () {

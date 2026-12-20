@@ -2746,7 +2746,21 @@ export const layer: Layer.Layer<
         sideChatHandoff !== undefined ||
         restartNote !== "" ||
         noteContinuation;
-      // Pending context turns the resume into a prompted turn, which needs no native resume.
+      const restartResume =
+        run.restartContinuationOfRunId !== undefined && attempt.reason !== "steering_restart";
+      // Automatic recovery must never replace an interrupted turn with a new prompt.
+      if (restartResume && (session.resumeTurn === undefined || carriesPendingContext)) {
+        yield* settleStartFailure({
+          signal: "resume-unsupported",
+          title: "This thread needs a manual resume",
+          error: new ProviderAdapter.ProviderResumeUnsupportedError({
+            driver: session.driver,
+            providerThreadId: providerThread.id,
+          }),
+        });
+        return;
+      }
+      // Pending context turns a manual resume into a prompted turn, which needs no native resume.
       if (
         manualResume &&
         unsentResumeMessage === undefined &&
@@ -3303,7 +3317,7 @@ export const layer: Layer.Layer<
           subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
         ),
         providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
-        resume: manualResume && unsentResumeMessage === undefined,
+        resume: restartResume || (manualResume && unsentResumeMessage === undefined),
         nativeThreadHasTurns:
           nativeInputRunIds.size > 0 ||
           (legacyInputRunIds.size > 0 &&

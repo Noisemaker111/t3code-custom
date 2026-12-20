@@ -140,7 +140,7 @@ const setup = (input?: {
     const clock: Clock.Clock = {
       ...testClock,
       sleep: (duration) =>
-        [500, 3_000].includes(Duration.toMillis(duration))
+        [500, 1_000].includes(Duration.toMillis(duration))
           ? Queue.offer(timers, undefined).pipe(Effect.andThen(testClock.sleep(duration)))
           : testClock.sleep(duration),
     };
@@ -288,7 +288,7 @@ describe("DesktopCustomServer", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("swaps at the grace deadline even when autonomous runs keep going", () =>
+  it.effect("keeps active runs through repeated builds, timeouts and the old forced deadline", () =>
     Effect.gen(function* () {
       const harness = yield* setup({ activeRuns: 2 });
       yield* withServer(
@@ -303,14 +303,21 @@ describe("DesktopCustomServer", () => {
           assert.isTrue(server.reloadPending());
           assert.strictEqual(yield* Ref.get(harness.starts), 1);
           yield* Queue.clear(harness.timers);
-          yield* rebuild(harness, "export {} // a second rebuild during the grace period");
+          yield* rebuild(harness, "export {} // a second rebuild during the wait");
 
-          yield* harness.testClock.adjust("2500 millis");
+          yield* harness.testClock.adjust("5 seconds");
+          assert.strictEqual(yield* Ref.get(harness.starts), 1);
+          yield* Ref.set(harness.status, 503);
+          yield* Ref.set(harness.activeRuns, 0);
+          yield* harness.testClock.adjust("2 seconds");
+          assert.isTrue(server.reloadPending());
+          yield* Ref.set(harness.status, 200);
+          yield* harness.testClock.adjust("1 second");
           yield* Queue.take(harness.restarted);
           assert.isFalse(server.reloadPending());
           assert.strictEqual(yield* Ref.get(harness.starts), 2);
           assert.strictEqual(yield* Ref.get(harness.stops), 2);
-          assert.strictEqual(yield* Ref.get(harness.activeRuns), 2);
+          assert.strictEqual(yield* Ref.get(harness.activeRuns), 0);
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -337,7 +344,7 @@ describe("DesktopCustomServer", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("reloadNow restarts the primary backend immediately", () =>
+  it.effect("queues one manual restart until the active chats finish", () =>
     Effect.gen(function* () {
       const harness = yield* setup({ activeRuns: 5 });
       yield* withServer(
@@ -347,7 +354,15 @@ describe("DesktopCustomServer", () => {
           assert.strictEqual(yield* server.choose(harness.dist), undefined);
           assert.strictEqual(yield* Ref.get(harness.starts), 1);
 
+          yield* Queue.clear(harness.restarted);
           yield* server.reloadNow;
+          yield* server.reloadNow;
+          yield* Queue.take(harness.timers);
+          assert.isTrue(server.reloadPending());
+          assert.strictEqual(yield* Ref.get(harness.stops), 1);
+          yield* Ref.set(harness.activeRuns, 0);
+          yield* harness.testClock.adjust("1 second");
+          yield* Queue.take(harness.restarted);
 
           assert.strictEqual(yield* Ref.get(harness.starts), 2);
           assert.strictEqual(yield* Ref.get(harness.stops), 2);
