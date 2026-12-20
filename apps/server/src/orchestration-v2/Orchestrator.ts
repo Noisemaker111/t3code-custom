@@ -114,6 +114,7 @@ import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { recordAutoRouteSettlement, runEffort } from "../mcp/autoModelRouter.ts";
+import { observedRouteModel } from "../mcp/routeExecution.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
@@ -18094,7 +18095,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           taskId: task.id,
           now: DateTime.toEpochMillis(now),
           childThreadId,
-          executedModel: turn?.model,
+          executedModel: observedRouteModel(turn),
           executedProvider: turn === undefined ? undefined : attempt?.providerInstanceId,
           executedEffort:
             turn !== undefined && attempt?.providerInstanceId === childRun.modelSelection.instanceId
