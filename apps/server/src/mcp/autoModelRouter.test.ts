@@ -686,6 +686,8 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
     const decisionId = await logAutoRouteDecision(
       {
         taskId: "task-log-dispatch",
+        modelVersion: "ettin-v2-fp16",
+        taskComplexity: "bounded_impl",
         taskVec: { complexity: 0.7, coding: 0.9 },
         chosenProvider: "codex",
         chosenModel: "gpt-6.3-astra",
@@ -706,6 +708,8 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
       taskId: "task-log-dispatch",
       childThreadId: "thread-child",
       stream: "delegate_task",
+      modelVersion: "ettin-v2-fp16",
+      task_complexity: "bounded_impl",
       task_vec: { complexity: 0.7, coding: 0.9 },
       chosenProvider: "codex",
       chosenModel: "gpt-6.3-astra",

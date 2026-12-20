@@ -3600,6 +3600,9 @@ const make = Effect.gen(function* () {
               now: DateTime.toEpochMillis(taskEvent.event.payload.updatedAt),
               childThreadId: taskEvent.event.payload.childThreadId ?? undefined,
               stream: "delegate_task",
+              modelVersion:
+                autoRoute.decision.model_version ?? autoRoute.decision.modelVersion,
+              taskComplexity: autoRoute.decision.telemetry?.task_complexity,
               taskVec: autoRoute.decision.vector,
               chosenProvider: autoRoute.decision.provider,
               chosenModel: autoRoute.decision.model,
@@ -3975,6 +3978,9 @@ const make = Effect.gen(function* () {
                   now: DateTime.toEpochMillis(taskEvent.event.payload.updatedAt),
                   childThreadId: taskEvent.event.payload.childThreadId ?? undefined,
                   stream: "delegate_batch",
+                  modelVersion:
+                    autoRoute.decision.model_version ?? autoRoute.decision.modelVersion,
+                  taskComplexity: autoRoute.decision.telemetry?.task_complexity,
                   taskVec: autoRoute.decision.vector,
                   chosenProvider: autoRoute.decision.provider,
                   chosenModel: autoRoute.decision.model,

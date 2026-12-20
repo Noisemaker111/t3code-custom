@@ -70,6 +70,13 @@ export interface AutoRouteDecision extends AutoRouteCandidate {
   readonly allowSubagent?: boolean;
   readonly subagentReason?: string;
   readonly fallbackChain?: ReadonlyArray<AutoRouteCandidate>;
+  /** Checkpoint version reported by Ettin `/route` (e.g. `ettin-v2-fp16`). */
+  readonly model_version?: string | undefined;
+  readonly modelVersion?: string | undefined;
+  readonly telemetry?: {
+    readonly intent?: string | undefined;
+    readonly task_complexity?: string | undefined;
+  } | undefined;
   /** 20-D task vector emitted by `model-router.ts` (`--json`), when present. */
   readonly vector?: Readonly<Record<string, number>> | undefined;
 }
@@ -801,6 +808,7 @@ interface AutoRouteRecord {
 export interface LogAutoRouteDecisionInput {
   readonly taskId: string;
   readonly childThreadId?: string | undefined;
+  readonly modelVersion?: string | undefined;
   readonly taskVec?: Readonly<Record<string, number>> | undefined;
   readonly chosenProvider: string;
   readonly chosenModel: string;
@@ -844,7 +852,7 @@ export async function logAutoRouteDecision(
       taskId: input.taskId,
       childThreadId: input.childThreadId,
       task_vec: input.taskVec ?? {},
-      modelVersion: "v1",
+      modelVersion: input.modelVersion ?? "unknown",
       chosenProvider: input.chosenProvider,
       chosenModel: input.chosenModel,
       chosenEffort: input.chosenEffort,
