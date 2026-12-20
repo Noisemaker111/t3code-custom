@@ -26,7 +26,8 @@ export async function leadPlanningHint(
       signal: AbortSignal.timeout(100),
     });
     if (!response.ok) return "";
-    const { flow } = (await response.json()) as { flow?: string };
+    const { flow, intent } = (await response.json()) as { flow?: string; intent?: string };
+    if (!intent) return "";
     if (flow !== "api" && flow !== "replay" && flow !== "general") return "";
     const evidence =
       flow === "api"
@@ -479,7 +480,15 @@ export async function runEttinRouteHttp(
     });
     if (!res.ok) throw new Error(`ettin /route HTTP ${res.status}`);
     const body = (await res.json()) as Record<string, unknown>;
-    if (body?.router !== "ettin" || !isDecision(body)) {
+    // Older servers also returned router=ettin after a keyword fallback.
+    const telemetry = body?.telemetry as { intent?: unknown } | undefined;
+    if (
+      body?.router !== "ettin" ||
+      body.abstained ||
+      typeof telemetry?.intent !== "string" ||
+      !telemetry.intent ||
+      !isDecision(body)
+    ) {
       throw new Error("invalid ettin /route response");
     }
     return body;

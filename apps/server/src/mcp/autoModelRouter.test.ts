@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import {
   leadPlanningHint,
+  runEttinRouteHttp,
   scopeCorrection,
   autoRouteModeFor,
   logAutoRouteDecision,
@@ -99,7 +100,7 @@ describe("shouldAutoRoute", () => {
   });
   it("uses only known planning hints and fails open", async () => {
     const hint = (flow: string) =>
-      leadPlanningHint("continue parity", "OpenARK", async () => Response.json({ flow }));
+      leadPlanningHint("continue parity", "OpenARK", async () => Response.json({ flow, intent: "implementation" }));
     expect(await hint("api")).toContain("stock API");
     expect(await hint("replay")).toContain("replay");
     expect(await hint("inline")).toBe("");
@@ -146,6 +147,20 @@ describe("autoRouteModeFor", () => {
 });
 
 describe("resolveAutoModelRoute effort mapping", () => {
+  it("rejects legacy routes and plans without a learned intent", async () => {
+    const old = { router: "ettin", ...decision(), profileSource: "ettin" };
+    const run = (body: object) =>
+      runEttinRouteHttp(
+        { prompt: "a delegated task", mode: "normal", timeoutMs: 300 },
+        { env: {}, fetchFn: async () => Response.json(body) },
+      );
+    await expect(run(old)).rejects.toThrow("invalid ettin");
+    const learned = { ...old, telemetry: { intent: "implementation" } };
+    await expect(run({ ...learned, abstained: true })).rejects.toThrow("invalid ettin");
+    await expect(run(learned)).resolves.toEqual(learned);
+    expect(await leadPlanningHint("a", "b", async () => Response.json({ flow: "api" }))).toBe("");
+  });
+
   it("inherits when Ettin is disabled without consulting a legacy prompt router", async () => {
     let attemptedCli = false;
     const result = await resolveAutoModelRoute({
