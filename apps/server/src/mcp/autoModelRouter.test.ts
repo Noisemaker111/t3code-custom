@@ -12,6 +12,7 @@ import {
   pickAutoRoute,
   promptWithBriefContext,
   recordAutoRouteSettlement,
+  reportProviderAvailability,
   runEffort,
   resolveAutoModelRoute,
   shouldAutoRoute,
@@ -87,11 +88,11 @@ const opencode = provider({
 const noon = new Date("2026-12-15T12:00:00");
 
 describe("shouldAutoRoute", () => {
-  it("routes omitted targets under planning and respects explicit choices and opt-outs", () => {
-    expect(shouldAutoRoute({ planning: true, target: undefined, env: {} })).toBe(true);
-    expect(shouldAutoRoute({ planning: true, target: { model: "pinned" }, env: {} })).toBe(false);
+  it("routes task-only calls and respects explicit choices and opt-outs", () => {
+    expect(shouldAutoRoute({ target: undefined, env: {} })).toBe(true);
+    expect(shouldAutoRoute({ target: { model: "pinned" }, env: {} })).toBe(false);
     expect(
-      shouldAutoRoute({ planning: true, target: undefined, env: { T3_AUTO_ROUTE: "0" } }),
+      shouldAutoRoute({ target: undefined, env: { T3_AUTO_ROUTE: "0" } }),
     ).toBe(false);
     expect(scopeCorrection(decision({ executionMode: "inline", allowSubagent: false }))).toContain(
       "inline",
@@ -116,7 +117,7 @@ describe("shouldAutoRoute", () => {
       }),
     ).toBe("");
   });
-  it("enables model auto, the env opt-in, and nothing else", () => {
+  it("accepts legacy auto and empty target objects", () => {
     expect(shouldAutoRoute({ target: { model: "auto" }, env: {} })).toBe(true);
     expect(shouldAutoRoute({ target: {}, env: { T3_AUTO_ROUTE: "1" } })).toBe(true);
     expect(shouldAutoRoute({ target: undefined, env: { T3_AUTO_ROUTE: "1" } })).toBe(true);
@@ -129,7 +130,7 @@ describe("shouldAutoRoute", () => {
         env: { T3_AUTO_ROUTE: "1" },
       }),
     ).toBe(false);
-    expect(shouldAutoRoute({ target: {}, env: {} })).toBe(false);
+    expect(shouldAutoRoute({ target: {}, env: {} })).toBe(true);
   });
 
   it("lets T3_AUTO_ROUTE_OFF win over every trigger", () => {
@@ -140,6 +141,32 @@ describe("shouldAutoRoute", () => {
       shouldAutoRoute({ target: {}, env: { T3_AUTO_ROUTE: "1", T3_AUTO_ROUTE_OFF: "1" } }),
     ).toBe(false);
   });
+});
+
+it("reports provider outages and authentication failures without forwarding error text", async () => {
+  const inputs: unknown[] = [];
+  const fakeFetch: typeof fetch = async (url, init) => {
+    expect(String(url)).toBe("http://127.0.0.1:47842/report-failure");
+    inputs.push(JSON.parse(String(init?.body)));
+    return Response.json({ ok: true });
+  };
+  const report = (code: string, message: string, retryAttempt?: number) => reportProviderAvailability({
+    providerInstanceId: "claudeAgent",
+    model: "claude-opus-5-5",
+    failure: { code, message },
+    retryAttempt,
+  }, { fetchFn: fakeFetch, env: {} });
+  await report("api_error_503", "API Error: 503 auth_unavailable: no auth available");
+  await report("api_error_503", "API Error: 503 service overloaded");
+  await report("api_error_503", "Service unavailable.", 1);
+  await report("api_error_503", "Service unavailable.", 2);
+  await report("api_error_503", "Service unavailable.", 3);
+  await report("validation_error", "The request was about auth_unavailable");
+  expect(inputs).toEqual(["auth_unavailable", "provider_retry_503"].map(failureCode => ({
+    failureCode,
+    providerInstanceId: "claudeAgent",
+    model: "claude-opus-5-5",
+  })));
 });
 
 describe("autoRouteModeFor", () => {

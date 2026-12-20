@@ -95,7 +95,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+    "Send the child assignment in `task`. Ettin selects the execution settings. Leave `target` out unless the user requests a specific target. The child receives no parent history. Use `isolation:'worktree'` for a separate checkout. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -109,7 +109,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const DelegateBatchTool = Tool.make("delegate_batch", {
   description:
-    "Start a pipelined batch of child agents. At most `maxConcurrent` run at once; the rest queue server-side and start automatically as slots free, with no parent turn in between. `dependsOn` names keys that must complete first. Successful completions are parked silently; you wake once when the whole pipeline settles (immediately on a failure, interrupt, question or approval). Retry with the same `clientRequestId` to get the original pipeline back.",
+    "Send each child assignment in `task`. Ettin selects the execution settings. Leave `target` out unless the user requests a specific target. At most `maxConcurrent` run at once. The rest start as slots free. `dependsOn` names tasks that must complete first. You wake when the pipeline settles, or immediately on failure, interruption, question or approval. Reuse `clientRequestId` to retrieve the original pipeline.",
   parameters: OrchestratorMcpDelegateBatchInput,
   success: OrchestratorMcpDelegateBatchResult,
   failure: OrchestratorMcpFailure,

@@ -1580,9 +1580,7 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       yield* Deferred.succeed(thread.finished, undefined);
       const task = yield* taskResult(a, taskId);
       expect(task?.status).toBe("completed");
-      expect(task?.result).toBe(
-        `Requested model gpt-5.4; the provider reported running gpt-5.4-mini.\n\n${long}`,
-      );
+      expect(task?.result).toBe(long);
       const status = yield* a.call("task_status", { taskId });
       expect(status.structuredContent).toMatchObject({
         status: "completed",
@@ -1827,8 +1825,9 @@ it.effect.each([
         const delegated = yield* delegateToBox(a);
         const status =
           scenario === "cancelled" || scenario === "interrupted" ? scenario : "completed";
-        const modelNote = scenario === "terminal" || scenario === "long";
-        if (modelNote) yield* Ref.set(thread.executedModel, "gpt-5.4-mini");
+        if (scenario === "terminal" || scenario === "long") {
+          yield* Ref.set(thread.executedModel, "gpt-5.4-mini");
+        }
         yield* Ref.set(thread.status, status);
         yield* Deferred.succeed(thread.finished, undefined);
         if (scenario === "cancel") {
@@ -1844,9 +1843,7 @@ it.effect.each([
         } else {
           expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
             status,
-            result: modelNote
-              ? `Requested model gpt-5.4; the provider reported running gpt-5.4-mini.\n\n${result}`
-              : result,
+            result,
           });
         }
         const pages = reads.filter((read) => read.itemId === undefined && read.limit === 100);

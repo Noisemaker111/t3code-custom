@@ -43,6 +43,7 @@ import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { reportProviderAvailability } from "../mcp/autoModelRouter.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -2241,7 +2242,25 @@ export const layer: Layer.Layer<
           }
           if (event.type === "turn.terminal") {
             yield* Ref.set(rootTerminalSeen, true);
+            const failure = event.failure;
+            if (event.status === "failed" && failure !== null) {
+              yield* Effect.promise(() => reportProviderAvailability({
+                providerInstanceId: input.run.providerInstanceId,
+                model: input.run.modelSelection.model,
+                failure,
+              }));
+            }
             yield* finalizeRootRun(event);
+          }
+          if (event.type === "turn_item.updated" &&
+              event.turnItem.runId === input.run.id && event.turnItem.type === "error" &&
+              event.turnItem.retry?.attempt === 2) {
+            void reportProviderAvailability({
+              providerInstanceId: input.run.providerInstanceId,
+              model: input.run.modelSelection.model,
+              failure: event.turnItem.failure,
+              retryAttempt: event.turnItem.retry.attempt,
+            });
           }
           if (event.type === "background_work.updated") {
             if (event.pending) {

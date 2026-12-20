@@ -190,7 +190,6 @@ export interface AutoRouteTargetLike {
  * always wins.
  */
 export function shouldAutoRoute(input: {
-  readonly planning?: boolean;
   readonly target: AutoRouteTargetLike | undefined;
   readonly env: Readonly<Record<string, string | undefined>>;
 }): boolean {
@@ -199,8 +198,7 @@ export function shouldAutoRoute(input: {
   return (
     input.target?.model === undefined &&
     input.target?.providerInstanceId === undefined &&
-    (input.env.T3_AUTO_ROUTE === "1" ||
-      (input.planning === true && input.env.T3_AUTO_ROUTE !== "0"))
+    input.env.T3_AUTO_ROUTE !== "0"
   );
 }
 
@@ -684,6 +682,45 @@ function routeLogDisabled(env: Readonly<Record<string, string | undefined>>): bo
 /** True under `vp test`/vitest-style runners, where live HTTP must never leak. */
 function routeLogInTests(env: Readonly<Record<string, string | undefined>>): boolean {
   return env.VITEST !== undefined || env.NODE_ENV === "test";
+}
+
+/**
+ * Send gateway outages and authentication verdicts, scoped to the actual provider.
+ * The input is a provider error item. Never pass a task, report or assistant message.
+ */
+export async function reportProviderAvailability(
+  input: {
+    readonly providerInstanceId: string;
+    readonly model: string;
+    readonly failure: { readonly code: string | null; readonly message: string };
+    readonly retryAttempt?: number | undefined;
+  },
+  opts?: PostAutoRouteLogOptions,
+): Promise<void> {
+  const { code, message } = input.failure;
+  const authUnavailable = code === "auth_unavailable" ||
+    (code === "api_error_503" && /^API Error:\s*503\s+auth_unavailable\b/u.test(message));
+  const failureCode = authUnavailable ? "auth_unavailable" :
+    code === "api_error_503" && input.retryAttempt === 2 ? "provider_retry_503" : undefined;
+  if (failureCode === undefined) return;
+  const env = routeLogEnv(opts);
+  if (env.T3_ETTIN_ROUTE_OFF === "1" ||
+      (opts?.fetchFn === undefined && opts?.url === undefined && routeLogInTests(env))) return;
+  try {
+    const url = opts?.url ?? new URL("report-failure", env.T3_ETTIN_ROUTE_URL ?? DEFAULT_ETTIN_ROUTE_URL);
+    await (opts?.fetchFn ?? fetch)(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        failureCode,
+        providerInstanceId: input.providerInstanceId,
+        model: input.model,
+      }),
+      signal: AbortSignal.timeout(opts?.timeoutMs ?? DEFAULT_ROUTE_LOG_TIMEOUT_MS),
+    });
+  } catch {
+    // Health reporting must never break task completion.
+  }
 }
 
 /** Fail-open POST to `/log-route`. Never throws; resolves `true` only on 2xx. */

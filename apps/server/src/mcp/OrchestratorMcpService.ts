@@ -3415,7 +3415,7 @@ const make = Effect.gen(function* () {
       // retry replay) strips "auto" and inherits exactly as before.
       let effectiveTarget = input.target;
       let autoRoute: AutoRouteResult | null = null;
-      if (shouldAutoRoute({ planning, target: input.target, env: process.env })) {
+      if (shouldAutoRoute({ target: input.target, env: process.env })) {
         const capable = yield* loadOrchestrationCapableInstanceIds();
         const scoped = withWorkspaceModels(providers, cwd).filter(
           (candidate) =>
@@ -3774,7 +3774,7 @@ const make = Effect.gen(function* () {
           const cwd = yield* parentWorkspaceCwd(parent);
           let autoRoute: AutoRouteResult | null = null;
           let effectiveTarget = taskInput.target;
-          if (shouldAutoRoute({ planning, target: taskInput.target, env: process.env })) {
+          if (shouldAutoRoute({ target: taskInput.target, env: process.env })) {
             const capable = yield* loadOrchestrationCapableInstanceIds();
             const scoped = withWorkspaceModels(providers, cwd).filter(
               (candidate) =>

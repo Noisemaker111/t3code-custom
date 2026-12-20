@@ -478,7 +478,7 @@ it("orders a task's assistant messages by turn item, not by timestamps", () => {
       { ...projection, messages: [report.message], providerTurns: [reported as never] },
       run,
     ).text,
-    "Requested model gpt-5.4; the provider reported running gpt-5.4-mini.\n\nAll steps passed.",
+    "All steps passed.",
   );
 });
 

@@ -4640,7 +4640,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       routerOutput: null,
       expected: { instanceId: codexInstanceId, model: "gpt-5.4" },
     },
-  ] as const)("delegate_task with model auto $name", ({ routerOutput, expected }) =>
+  ] as const)("task-only delegation $name", ({ routerOutput, expected }) =>
     Effect.gen(function* () {
       const commands: Array<OrchestrationV2ServerCommand> = [];
       const task = makeSubagent({
@@ -4715,7 +4715,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         yield* service.delegateTask(scope, {
           task: "Review the change.",
-          target: yield* decodeTarget({ model: "auto" }),
           mode: "async",
           clientRequestId: `auto-route-${expected.model}`,
         });

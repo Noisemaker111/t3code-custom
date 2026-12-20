@@ -31,7 +31,6 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
-import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -765,7 +764,7 @@ const make = Effect.gen(function* () {
       textOffset = part.textTruncated ? (part.nextTextOffset ?? null) : null;
     }
     return {
-      text: run === undefined ? text : withExecutedModelNote(text, run.model, run.executedModel),
+      text,
       executedModel,
     };
   });
