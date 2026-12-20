@@ -58,6 +58,10 @@ export interface AutoRouteCandidate {
   readonly provider: string;
   readonly model: string;
   readonly effort?: string;
+  readonly t3_target?: {
+    readonly providerInstanceId: string;
+    readonly model: string;
+  };
 }
 
 export interface AutoRouteDecision extends AutoRouteCandidate {
@@ -165,7 +169,8 @@ const EFFORT_OPTION_BY_DRIVER: Readonly<Record<string, string>> = {
   opencode: "variant",
 };
 
-const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh", "max"]);
+const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+const EFFORTS: ReadonlySet<string> = new Set(EFFORT_LEVELS);
 
 export function runEffort(
   options: ReadonlyArray<{ readonly id: string; readonly value: unknown }> | undefined,
@@ -381,6 +386,18 @@ export function effortOptionsFor(
   return [{ id: optionId, value: effort }];
 }
 
+function advertisedEfforts(
+  driver: string,
+  model: AutoRouteModel,
+): readonly AutoRouteEffort[] | undefined {
+  const hasDescriptors =
+    typeof model !== "string" && model.capabilities?.optionDescriptors !== undefined;
+  if (!hasDescriptors && driver !== "opencode" && !modelSlug(model).startsWith("google-vertex/")) {
+    return undefined;
+  }
+  return EFFORT_LEVELS.filter((effort) => effortOptionsFor(driver, effort, model).length > 0);
+}
+
 function normalizeEffort(value: string | undefined): AutoRouteEffort {
   return value !== undefined && EFFORTS.has(value) ? (value as AutoRouteEffort) : "medium";
 }
@@ -397,22 +414,33 @@ export function pickAutoRoute(
   for (const candidate of candidates) {
     if (candidate.provider.length === 0 || candidate.model.length === 0) continue;
     const effort = normalizeEffort(candidate.effort ?? decision.effort);
-    const vertex = candidate.model.startsWith("google-vertex/");
+    const exact = candidate.t3_target;
+    if (decision.t3_target !== undefined && !exact) continue;
+    const vertex = (exact?.model ?? candidate.model).startsWith("google-vertex/");
+    const drivers = driversForRouterProvider(candidate.provider);
     for (const provider of availableProviders) {
       if (provider.enabled === false) continue;
-      const drivers = driversForRouterProvider(candidate.provider);
-      // Match on driver, or on the instance id itself (`opencode`): live
-      // capabilities key the route by `providerInstanceId`.
-      if (!drivers.includes(provider.driver) && !drivers.includes(provider.instanceId)) {
+      const available = exact
+        ? provider.instanceId === exact.providerInstanceId
+        : drivers.includes(provider.driver) || drivers.includes(provider.instanceId);
+      if (!available) continue;
+      let matched: MatchedAutoRouteModel | undefined;
+      if (exact) {
+        const model = provider.models.find((item) => modelSlug(item) === exact.model);
+        if (model === undefined) continue;
+        if (advertisedEfforts(provider.driver, model)?.includes(effort) === false) continue;
+        matched = { model, slug: exact.model };
+      } else if (provider.models.length > 0) {
+        matched = matchAutoRouteModel(
+          provider,
+          provider.driver,
+          candidate.provider,
+          candidate.model,
+        );
+      }
+      if ((vertex || provider.models.length > 0) && matched === undefined) {
         continue;
       }
-      const matched =
-        provider.models.length > 0
-          ? matchAutoRouteModel(provider, provider.driver, candidate.provider, candidate.model)
-          : undefined;
-      if (provider.models.length > 0 && matched === undefined) continue;
-      // A Vertex publisher model needs the billed provider's full slug.
-      if (vertex && matched === undefined) continue;
       const options = effortOptionsFor(provider.driver, effort, matched?.model);
       // A measured setting must survive resolution. Never silently run it at default.
       if ((vertex || effort === "xhigh" || effort === "max") && options.length === 0) continue;
@@ -549,13 +577,18 @@ export async function runEttinRouteHttp(
         instanceId: provider.instanceId,
         driver: provider.driver,
         enabled: provider.enabled ?? true,
-        models: provider.models.map(modelSlug),
+        models: provider.models.map((model) => {
+          const slug = modelSlug(model);
+          const efforts = advertisedEfforts(provider.driver, model);
+          return efforts === undefined ? slug : { slug, efforts };
+        }),
       }));
     }
     const res = await fetchFn(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
+      redirect: "error",
       signal: ctrl.signal,
     });
     if (!res.ok) throw new Error(`ettin /route HTTP ${res.status}`);
@@ -698,16 +731,24 @@ export async function reportProviderAvailability(
   opts?: PostAutoRouteLogOptions,
 ): Promise<void> {
   const { code, message } = input.failure;
-  const authUnavailable = code === "auth_unavailable" ||
+  const authUnavailable =
+    code === "auth_unavailable" ||
     (code === "api_error_503" && /^API Error:\s*503\s+auth_unavailable\b/u.test(message));
-  const failureCode = authUnavailable ? "auth_unavailable" :
-    code === "api_error_503" && input.retryAttempt === 2 ? "provider_retry_503" : undefined;
+  const failureCode = authUnavailable
+    ? "auth_unavailable"
+    : code === "api_error_503" && (input.retryAttempt ?? 0) >= 2
+      ? "provider_retry_503"
+      : undefined;
   if (failureCode === undefined) return;
   const env = routeLogEnv(opts);
-  if (env.T3_ETTIN_ROUTE_OFF === "1" ||
-      (opts?.fetchFn === undefined && opts?.url === undefined && routeLogInTests(env))) return;
+  if (
+    env.T3_ETTIN_ROUTE_OFF === "1" ||
+    (opts?.fetchFn === undefined && opts?.url === undefined && routeLogInTests(env))
+  )
+    return;
   try {
-    const url = opts?.url ?? new URL("report-failure", env.T3_ETTIN_ROUTE_URL ?? DEFAULT_ETTIN_ROUTE_URL);
+    const url =
+      opts?.url ?? new URL("report-failure", env.T3_ETTIN_ROUTE_URL ?? DEFAULT_ETTIN_ROUTE_URL);
     await (opts?.fetchFn ?? fetch)(url, {
       method: "POST",
       headers: { "content-type": "application/json" },

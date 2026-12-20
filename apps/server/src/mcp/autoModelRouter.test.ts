@@ -91,9 +91,7 @@ describe("shouldAutoRoute", () => {
   it("routes task-only calls and respects explicit choices and opt-outs", () => {
     expect(shouldAutoRoute({ target: undefined, env: {} })).toBe(true);
     expect(shouldAutoRoute({ target: { model: "pinned" }, env: {} })).toBe(false);
-    expect(
-      shouldAutoRoute({ target: undefined, env: { T3_AUTO_ROUTE: "0" } }),
-    ).toBe(false);
+    expect(shouldAutoRoute({ target: undefined, env: { T3_AUTO_ROUTE: "0" } })).toBe(false);
     expect(scopeCorrection(decision({ executionMode: "inline", allowSubagent: false }))).toContain(
       "inline",
     );
@@ -150,23 +148,29 @@ it("reports provider outages and authentication failures without forwarding erro
     inputs.push(JSON.parse(String(init?.body)));
     return Response.json({ ok: true });
   };
-  const report = (code: string, message: string, retryAttempt?: number) => reportProviderAvailability({
-    providerInstanceId: "claudeAgent",
-    model: "claude-opus-5-5",
-    failure: { code, message },
-    retryAttempt,
-  }, { fetchFn: fakeFetch, env: {} });
+  const report = (code: string, message: string, retryAttempt?: number) =>
+    reportProviderAvailability(
+      {
+        providerInstanceId: "claudeAgent",
+        model: "claude-opus-5-5",
+        failure: { code, message },
+        retryAttempt,
+      },
+      { fetchFn: fakeFetch, env: {} },
+    );
   await report("api_error_503", "API Error: 503 auth_unavailable: no auth available");
   await report("api_error_503", "API Error: 503 service overloaded");
   await report("api_error_503", "Service unavailable.", 1);
   await report("api_error_503", "Service unavailable.", 2);
   await report("api_error_503", "Service unavailable.", 3);
   await report("validation_error", "The request was about auth_unavailable");
-  expect(inputs).toEqual(["auth_unavailable", "provider_retry_503"].map(failureCode => ({
-    failureCode,
-    providerInstanceId: "claudeAgent",
-    model: "claude-opus-5-5",
-  })));
+  expect(inputs).toEqual(
+    ["auth_unavailable", "provider_retry_503", "provider_retry_503"].map((failureCode) => ({
+      failureCode,
+      providerInstanceId: "claudeAgent",
+      model: "claude-opus-5-5",
+    })),
+  );
 });
 
 describe("autoRouteModeFor", () => {
@@ -191,6 +195,41 @@ describe("resolveAutoModelRoute effort mapping", () => {
     await expect(run({ ...learned, abstained: true })).rejects.toThrow("invalid ettin");
     await expect(run(learned)).resolves.toEqual(learned);
     expect(await leadPlanningHint("a", "b", async () => Response.json({ flow: "api" }))).toBe("");
+  });
+
+  it("sends the advertised settings for each model to Ettin", async () => {
+    await runEttinRouteHttp(
+      {
+        prompt: "a delegated task",
+        mode: "normal",
+        timeoutMs: 300,
+        availableProviders: [codex, claude],
+      },
+      {
+        env: {},
+        fetchFn: async (_url, init) => {
+          expect(JSON.parse(String(init?.body)).availableProviders).toEqual([
+            {
+              instanceId: "codex",
+              driver: "codex",
+              enabled: true,
+              models: [{ slug: "gpt-6.3-astra", efforts: ["low", "medium", "high"] }],
+            },
+            {
+              instanceId: "claude",
+              driver: "claudeAgent",
+              enabled: true,
+              models: ["claude-opus-5-5"],
+            },
+          ]);
+          return Response.json({
+            router: "ettin",
+            ...decision(),
+            telemetry: { intent: "implementation" },
+          });
+        },
+      },
+    );
   });
 
   it("inherits when Ettin is disabled without consulting a legacy prompt router", async () => {
@@ -405,6 +444,35 @@ describe("resolveAutoModelRoute effort mapping", () => {
 });
 
 describe("resolveAutoModelRoute fallback walking", () => {
+  it("uses the account and advertised model selected by Ettin, including on fallback", () => {
+    const slug = "gpt-6.2-sol";
+    const model = {
+      slug,
+      capabilities: {
+        optionDescriptors: [{ id: "reasoningEffort", type: "select", options: [{ id: "xhigh" }] }],
+      },
+    };
+    const account = (instanceId: string) =>
+      provider({ instanceId, driver: "codex", models: [model] });
+    const target = (providerInstanceId: string) => ({ providerInstanceId, model: slug });
+    const pick = decision({
+      provider: "codex",
+      model: slug,
+      effort: "xhigh",
+      t3_target: target("healthy"),
+      fallbackChain: [
+        { provider: "codex", model: slug, effort: "xhigh", t3_target: target("backup") },
+      ],
+    });
+    expect(pickAutoRoute(pick, [account("outage"), account("healthy")])).toMatchObject({
+      instanceId: "healthy",
+      model: slug,
+      options: [{ id: "reasoningEffort", value: "xhigh" }],
+    });
+    expect(pickAutoRoute(pick, [account("outage"), account("backup")])?.instanceId).toBe("backup");
+    expect(pickAutoRoute(pick, [account("outage")])).toBeNull();
+  });
+
   it("requires the Vertex model slug and the requested variant", () => {
     const slug = "google-vertex/gemini-helium";
     const pick = decision({ provider: "opencode", model: slug, effort: "high" });

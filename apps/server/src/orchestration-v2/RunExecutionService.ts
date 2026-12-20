@@ -2244,17 +2244,23 @@ export const layer: Layer.Layer<
             yield* Ref.set(rootTerminalSeen, true);
             const failure = event.failure;
             if (event.status === "failed" && failure !== null) {
-              yield* Effect.promise(() => reportProviderAvailability({
-                providerInstanceId: input.run.providerInstanceId,
-                model: input.run.modelSelection.model,
-                failure,
-              }));
+              yield* Effect.promise(() =>
+                reportProviderAvailability({
+                  providerInstanceId: input.run.providerInstanceId,
+                  model: input.run.modelSelection.model,
+                  failure,
+                }),
+              );
             }
             yield* finalizeRootRun(event);
           }
-          if (event.type === "turn_item.updated" &&
-              event.turnItem.runId === input.run.id && event.turnItem.type === "error" &&
-              event.turnItem.retry?.attempt === 2) {
+          if (
+            event.type === "turn_item.updated" &&
+            event.turnItem.runId === input.run.id &&
+            event.turnItem.type === "error" &&
+            event.turnItem.retry != null &&
+            event.turnItem.retry.attempt >= 2
+          ) {
             void reportProviderAvailability({
               providerInstanceId: input.run.providerInstanceId,
               model: input.run.modelSelection.model,
