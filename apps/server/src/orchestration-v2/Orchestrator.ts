@@ -113,7 +113,7 @@ import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullR
 import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
-import { recordAutoRouteSettlement } from "../mcp/autoModelRouter.ts";
+import { recordAutoRouteSettlement, runEffort } from "../mcp/autoModelRouter.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
@@ -18087,9 +18087,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // (strictly fail-open, fire-and-forget; taskIds absent from the
       // auto-route map are a zero-op, so non-auto tasks cost nothing).
       {
-        const usage = providerTurnForRun(childProjection, childRun)?.tokenUsage;
+        const turn = providerTurnForRun(childProjection, childRun);
+        const attempt = childProjection.attempts.find((row) => row.id === childRun.activeAttemptId);
+        const usage = turn?.tokenUsage;
         void recordAutoRouteSettlement({
           taskId: task.id,
+          now: DateTime.toEpochMillis(now),
+          childThreadId,
+          executedModel: turn?.model,
+          executedProvider: turn === undefined ? undefined : attempt?.providerInstanceId,
+          executedEffort:
+            turn !== undefined && attempt?.providerInstanceId === childRun.modelSelection.instanceId
+              ? runEffort(childRun.modelSelection.options)
+              : undefined,
           outcome:
             terminalStatus === "completed"
               ? "completed"

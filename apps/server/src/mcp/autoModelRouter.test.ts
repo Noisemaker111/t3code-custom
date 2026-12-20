@@ -10,6 +10,7 @@ import {
   postAutoRouteLog,
   promptWithBriefContext,
   recordAutoRouteSettlement,
+  runEffort,
   resolveAutoModelRoute,
   shouldAutoRoute,
   type AutoRouteAvailableProvider,
@@ -518,16 +519,19 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
         project: "tokens-and-context",
         promptPreview: "implement the thing",
         threadId: "thread-parent",
-        decisionId: "rt-test-dispatch",
+        childThreadId: "thread-child",
         now: 1_000,
       },
       { fetchFn, env: {} },
     );
-    expect(decisionId).toBe("rt-test-dispatch");
+    expect(decisionId).toBe("rt-task:task-log-dispatch");
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe("http://127.0.0.1:47842/log-route");
     expect(calls[0]?.body).toMatchObject({
-      decisionId: "rt-test-dispatch",
+      decisionId: "rt-task:task-log-dispatch",
+      taskId: "task-log-dispatch",
+      childThreadId: "thread-child",
+      stream: "delegate_task",
       task_vec: { complexity: 0.7, coding: 0.9 },
       chosenProvider: "codex",
       chosenModel: "gpt-6.3-astra",
@@ -537,6 +541,7 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
       threadId: "thread-parent",
     });
     expect(calls[0]?.body.outcome).toBeUndefined();
+    expect(calls[0]?.body.executedModel).toBeUndefined();
   });
 
   it("settlement pops the task, computes wall_ms, and re-posts the full row with the outcome", async () => {
@@ -549,7 +554,7 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
         chosenModel: "claude-opus-5-5",
         chosenEffort: "medium",
         promptPreview: "audit it",
-        decisionId: "rt-test-settle",
+        stream: "delegate_batch",
         now: 2_000,
       },
       { fetchFn, env: {} },
@@ -557,6 +562,10 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
     const posted = await recordAutoRouteSettlement(
       {
         taskId: "task-log-settle",
+        childThreadId: "thread-admitted-later",
+        executedProvider: "fallback-instance",
+        executedModel: "fallback-model",
+        executedEffort: runEffort([{ id: "thought_level", value: "high" }]),
         outcome: "completed",
         grossUncached: 12_345,
         outputTok: 678,
@@ -569,7 +578,13 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
     // INSERT OR REPLACE on the daemon: the settlement post must resend the
     // original decision fields alongside the outcome.
     expect(calls[1]?.body).toMatchObject({
-      decisionId: "rt-test-settle",
+      decisionId: "rt-task:task-log-settle",
+      stream: "delegate_batch",
+      taskId: "task-log-settle",
+      childThreadId: "thread-admitted-later",
+      executedProvider: "fallback-instance",
+      executedModel: "fallback-model",
+      executedEffort: "high",
       task_vec: { complexity: 0.4 },
       chosenProvider: "claudeAgent",
       chosenModel: "claude-opus-5-5",
@@ -589,6 +604,17 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("abstains on missing or conflicting run effort", () => {
+    expect(runEffort(undefined)).toBeUndefined();
+    expect(runEffort([{ id: "variant", value: "custom" }])).toBeUndefined();
+    expect(
+      runEffort([
+        { id: "effort", value: "medium" },
+        { id: "reasoningEffort", value: "high" },
+      ]),
+    ).toBeUndefined();
+  });
+
   it("treats an unrecognized taskId as a zero-op (no HTTP call)", async () => {
     const { calls, fetchFn } = capturingFetch();
     const posted = await recordAutoRouteSettlement(
@@ -600,7 +626,9 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
   });
 
   it("fails completely open on network error and timeout", async () => {
+    let attempts = 0;
     const throwingFetch = (async () => {
+      attempts++;
       throw new Error("ECONNREFUSED");
     }) as unknown as typeof fetch;
     const decisionId = await logAutoRouteDecision(
@@ -609,18 +637,31 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
         chosenProvider: "codex",
         chosenModel: "gpt-6.3-astra",
         chosenEffort: "high",
-        decisionId: "rt-test-down",
         now: 1_000,
       },
       { fetchFn: throwingFetch, env: {} },
     );
-    expect(decisionId).toBe("rt-test-down");
+    expect(decisionId).toBe("rt-task:task-log-down");
     await expect(
       recordAutoRouteSettlement(
         { taskId: "task-log-down", outcome: "failed", now: 2_000 },
         { fetchFn: throwingFetch, env: {} },
       ),
     ).resolves.toBe(false);
+    expect(attempts).toBe(3); // Dispatch, settlement and one bounded settlement retry.
+    const { calls, fetchFn } = capturingFetch();
+    await expect(
+      recordAutoRouteSettlement(
+        { taskId: "task-log-down", outcome: "failed", now: 8_000 },
+        { fetchFn, env: {} },
+      ),
+    ).resolves.toBe(true);
+    expect(calls[0]?.body).toMatchObject({
+      decisionId: "rt-task:task-log-down",
+      taskId: "task-log-down",
+      outcome: "failed",
+      wallMs: 1_000,
+    });
 
     const hangingFetch = ((_url: string, init?: RequestInit) =>
       new Promise((_resolve, reject) => {

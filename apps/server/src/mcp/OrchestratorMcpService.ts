@@ -3597,10 +3597,13 @@ const make = Effect.gen(function* () {
           if (autoRoute !== null) {
             void logAutoRouteDecision({
               taskId,
+              now: DateTime.toEpochMillis(taskEvent.event.payload.updatedAt),
+              childThreadId: taskEvent.event.payload.childThreadId ?? undefined,
+              stream: "delegate_task",
               taskVec: autoRoute.decision.vector,
-              chosenProvider: autoRoute.provider,
-              chosenModel: autoRoute.model,
-              chosenEffort: autoRoute.effort,
+              chosenProvider: autoRoute.decision.provider,
+              chosenModel: autoRoute.decision.model,
+              chosenEffort: autoRoute.decision.effort,
               project: String(parent.thread.projectId),
               promptPreview: input.task,
               threadId: String(scope.thread.threadId),
@@ -3969,10 +3972,13 @@ const make = Effect.gen(function* () {
               if (autoRoute !== null) {
                 void logAutoRouteDecision({
                   taskId: taskEvent.event.payload.id,
+                  now: DateTime.toEpochMillis(taskEvent.event.payload.updatedAt),
+                  childThreadId: taskEvent.event.payload.childThreadId ?? undefined,
+                  stream: "delegate_batch",
                   taskVec: autoRoute.decision.vector,
-                  chosenProvider: autoRoute.provider,
-                  chosenModel: autoRoute.model,
-                  chosenEffort: autoRoute.effort,
+                  chosenProvider: autoRoute.decision.provider,
+                  chosenModel: autoRoute.decision.model,
+                  chosenEffort: autoRoute.decision.effort,
                   project: String(parent.thread.projectId),
                   promptPreview: taskInput.task,
                   threadId: String(scope.thread.threadId),
