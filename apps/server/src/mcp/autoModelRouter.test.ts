@@ -1,3 +1,4 @@
+import * as NodeOS from "node:os";
 import { describe, expect, it } from "@effect/vitest";
 
 import {
@@ -101,7 +102,9 @@ describe("shouldAutoRoute", () => {
   });
   it("uses only known planning hints and fails open", async () => {
     const hint = (flow: string) =>
-      leadPlanningHint("continue parity", "OpenARK", async () => Response.json({ flow, intent: "implementation" }));
+      leadPlanningHint("continue parity", "OpenARK", async () =>
+        Response.json({ flow, intent: "implementation" }),
+      );
     expect(await hint("api")).toContain("stock API");
     expect(await hint("replay")).toContain("replay");
     expect(await hint("inline")).toBe("");
@@ -452,45 +455,63 @@ describe("resolveAutoModelRoute fail-open", () => {
 });
 
 describe("brief extraction", () => {
-  it("passes the brief's first 4 KB to the router", async () => {
-    let seenPrompt = "";
-    const brief = `Real task: ${"x".repeat(5_000)}`;
-    const route = await resolveAutoModelRoute({
-      task: "Do this C:\\tmp\\brief.md",
-      cwd: "C:\\work",
-      availableProviders: [codex],
-      env: {},
-      now: noon,
-      readBriefText: async (filePath) => {
-        expect(filePath).toBe("C:\\tmp\\brief.md");
-        return brief;
-      },
-      runRouter: async ({ prompt }) => {
-        seenPrompt = prompt;
-        return decision();
-      },
-    });
-    expect(route?.model).toBe("gpt-6.3-astra");
-    expect(seenPrompt).toContain("Real task:");
-    expect(seenPrompt.length).toBeLessThanOrEqual("Do this C:\\tmp\\brief.md\n\n".length + 4_096);
+  it("expands only a personal handoff and keeps the task ending in direct and batch routing", async () => {
+    const file = NodeOS.homedir().replaceAll("\\", "/") + "/.handoffs/project/issue-1/brief.md";
+    for (const isBatch of [false, true]) {
+      let seenPrompt = "";
+      const reads: string[] = [];
+      const route = await resolveAutoModelRoute({
+        task: 'Read README.md then "~/.handoffs/project/issue-1/brief.md" and report only.',
+        isBatch,
+        availableProviders: [codex],
+        env: {},
+        now: noon,
+        readBriefText: async (filePath) => {
+          reads.push(filePath);
+          return "x".repeat(5_000);
+        },
+        runRouter: async ({ prompt }) => {
+          seenPrompt = prompt;
+          return decision();
+        },
+      });
+      expect(route?.model).toBe("gpt-6.3-astra");
+      expect(reads.map((name) => name.replaceAll("\\", "/"))).toEqual([file]);
+      expect(seenPrompt).toBe(
+        "Read README.md then \n\n" + "x".repeat(4096) + "\n\n and report only.",
+      );
+    }
   });
 
-  it("falls back to the raw task when the brief cannot be read", async () => {
-    const prompt = await promptWithBriefContext(
-      "Do this C:\\tmp\\missing.md",
-      undefined,
-      async () => {
-        throw new Error("gone");
-      },
-    );
-    expect(prompt).toBe("Do this C:\\tmp\\missing.md");
+  it("never opens other documents, traversal paths, suffixes or alternate streams", async () => {
+    const reads: string[] = [];
+    for (const task of [
+      "Read README.md",
+      "Read ../.handoffs/project/job/brief.md",
+      "Read ~/.handoffs/project/job/brief.md.old",
+      "Read ~/.handoffs/project/job/brief.md:stream",
+      "Read ~/.handoffs/project/job/brief.md/ignored",
+      "Read ~/.handoffs/project/job/context.md",
+      "Read ~/.handoffs/project/sub/job/brief.md",
+      "Read ~/.handoffs/project/job/../job/brief.md",
+      "Read ~/.handoffs/project/job/brief.md?query",
+    ]) {
+      expect(
+        await promptWithBriefContext(task, NodeOS.homedir(), async (file) => {
+          reads.push(file);
+          return "private";
+        }),
+      ).toBe(task);
+    }
+    expect(reads).toEqual([]);
   });
 
-  it("leaves brief-free tasks untouched", async () => {
-    const prompt = await promptWithBriefContext("just fix the typo", undefined, async () => {
-      throw new Error("must not be called");
+  it("leaves the original task intact on a missing handoff", async () => {
+    const task = "Read ~/.handoffs/project/job/brief.md";
+    const prompt = await promptWithBriefContext(task, undefined, async () => {
+      throw new Error("gone");
     });
-    expect(prompt).toBe("just fix the typo");
+    expect(prompt).toBe(task);
   });
 });
 

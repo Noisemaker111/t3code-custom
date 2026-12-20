@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
-import * as path from "node:path";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 // Ettin owns intent. On failure the child inherits its parent selection.
 
@@ -21,7 +22,7 @@ export async function leadPlanningHint(
     const response = await fetchFn("http://127.0.0.1:47842/plan", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ prompt: prompt.slice(0, 1200), project: path.basename(cwd) }),
+      body: JSON.stringify({ prompt: prompt.slice(0, 1200), project: NodePath.basename(cwd) }),
       redirect: "error",
       signal: AbortSignal.timeout(100),
     });
@@ -212,30 +213,86 @@ export function autoRouteModeFor(now: Date): AutoRouteMode {
   return hour >= 0 && hour < 8 ? "overnight" : "normal";
 }
 
-const BRIEF_PATH_PATTERN = /"([^"\r\n]+?\.md)"|'([^'\r\n]+?\.md)'|([^\s"'`<>|]+?\.md)\b/i;
+// Only extract file addresses here. Assignment meaning belongs to Ettin.
+const BRIEF_PATH_PATTERN =
+  /"([^"\r\n]+?\.md)"|'([^'\r\n]+?\.md)'|(?<![^\s"'`<>(])([^\s"'`<>|]+?\.md)(?=$|[\s"'`<>)]|[.,;!?](?:\s|$))/gi;
 
-/**
- * When the task is just a pointer at a brief file (`Do this C:\...\brief.md`),
- * score the brief's first 4 KB instead of the pointer. Reads fail open to
- * the original task text.
- */
+async function readPersonalBrief(file: string, root: string): Promise<string> {
+  for (const dir of [root, NodePath.dirname(NodePath.dirname(file)), NodePath.dirname(file)]) {
+    if (!(await NodeFSP.lstat(dir)).isDirectory()) return "";
+  }
+  const expected = await NodeFSP.lstat(file);
+  if (
+    !expected.isFile() ||
+    expected.nlink !== 1 ||
+    NodePath.relative(file, await NodeFSP.realpath(file))
+  ) {
+    return "";
+  }
+
+  // Read from the verified handle, never a second path lookup. Reject a
+  // replaced file or redirected parent before reading even the first byte.
+  const handle = await NodeFSP.open(
+    file,
+    NodeFSP.constants.O_RDONLY | (NodeFSP.constants.O_NOFOLLOW ?? 0),
+  );
+  try {
+    const current = await handle.stat();
+    if (
+      current.dev !== expected.dev ||
+      current.ino !== expected.ino ||
+      current.nlink !== 1 ||
+      NodePath.relative(file, await NodeFSP.realpath(file))
+    ) {
+      return "";
+    }
+    const bytes = Buffer.alloc(4_096);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    return new TextDecoder().decode(bytes.subarray(0, bytesRead), { stream: true });
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Expand a personal handoff in place so the task's closing instructions survive truncation. */
 export async function promptWithBriefContext(
   task: string,
   cwd: string | undefined,
-  readBriefText: ReadBriefText = (filePath) => readFile(filePath, "utf8"),
+  readBriefText?: ReadBriefText,
+  root = NodePath.join(NodeOS.homedir(), ".handoffs"),
 ): Promise<string> {
-  const match = BRIEF_PATH_PATTERN.exec(task);
-  const referenced = match?.[1] ?? match?.[2] ?? match?.[3];
-  if (referenced === undefined) return task;
-  const filePath = path.isAbsolute(referenced)
-    ? referenced
-    : path.resolve(cwd ?? process.cwd(), referenced);
-  try {
-    const brief = (await readBriefText(filePath)).slice(0, 4_096);
-    return brief.trim().length === 0 ? task : `${task}\n\n${brief}`;
-  } catch {
-    return task;
+  for (const match of task.matchAll(BRIEF_PATH_PATTERN)) {
+    const ref = match[1] ?? match[2] ?? match[3];
+    if (!ref || ref.split(/[\\/]/).includes("..")) continue;
+    const file = /^[~][\\/]/.test(ref)
+      ? NodePath.resolve(NodePath.dirname(root), ref.slice(2))
+      : NodePath.resolve(cwd ?? process.cwd(), ref);
+    const parts = NodePath.relative(root, file).split(NodePath.sep);
+    if (
+      parts.length !== 3 ||
+      parts[2] !== "brief.md" ||
+      parts
+        .slice(0, 2)
+        .some((part) => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part) || part.endsWith("."))
+    ) {
+      continue;
+    }
+    try {
+      const brief = readBriefText ? await readBriefText(file) : await readPersonalBrief(file, root);
+      const content = brief.slice(0, 4_096).trim();
+      if (!content) return task;
+      return (
+        task.slice(0, match.index) +
+        "\n\n" +
+        content +
+        "\n\n" +
+        task.slice(match.index + match[0].length)
+      );
+    } catch {
+      return task;
+    }
   }
+  return task;
 }
 
 function modelSlug(model: AutoRouteModel): string {
@@ -530,11 +587,7 @@ export async function resolveAutoModelRoute(
   const timeoutMs = input.timeoutMs ?? DEFAULT_AUTO_ROUTER_TIMEOUT_MS;
   const routerPath = env.T3_MODEL_ROUTER_PATH ?? DEFAULT_MODEL_ROUTER_PATH;
   try {
-    const prompt = await promptWithBriefContext(
-      input.task,
-      input.cwd,
-      input.readBriefText ?? ((filePath) => readFile(filePath, "utf8")),
-    );
+    const prompt = await promptWithBriefContext(input.task, input.cwd, input.readBriefText);
     const mode = autoRouteModeFor(input.now ?? new Date());
     const runRouter =
       input.runRouter ??
