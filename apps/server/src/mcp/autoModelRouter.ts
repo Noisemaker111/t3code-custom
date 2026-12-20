@@ -59,7 +59,7 @@ export function scopeCorrection(decision: AutoRouteDecision): string | undefined
   return undefined;
 }
 
-export type AutoRouteEffort = "low" | "medium" | "high";
+export type AutoRouteEffort = "low" | "medium" | "high" | "xhigh";
 export type AutoRouteMode = "normal" | "overnight";
 
 export interface AutoRouteCandidate {
@@ -172,7 +172,7 @@ const EFFORT_OPTION_BY_DRIVER: Readonly<Record<string, string>> = {
   codex: "reasoningEffort",
 };
 
-const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high"]);
+const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh"]);
 
 export interface AutoRouteTargetLike {
   readonly model?: string | undefined;
@@ -342,12 +342,15 @@ export function pickAutoRoute(
           ? matchAutoRouteModel(provider, provider.driver, candidate.provider, candidate.model)
           : undefined;
       if (provider.models.length > 0 && matched === undefined) continue;
+      const options = effortOptionsFor(provider.driver, effort, matched?.model);
+      // An xhigh selection is benchmarked at that effort. Do not run it at the provider default.
+      if (effort === "xhigh" && options.length === 0) continue;
       return {
         instanceId: provider.instanceId,
         provider: provider.driver,
         model: matched?.slug ?? candidate.model,
         effort,
-        options: effortOptionsFor(provider.driver, effort, matched?.model),
+        options,
       };
     }
   }

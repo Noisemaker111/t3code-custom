@@ -146,6 +146,31 @@ describe("autoRouteModeFor", () => {
 });
 
 describe("resolveAutoModelRoute effort mapping", () => {
+  it("preserves xhigh through fallback and skips models that cannot deliver it", async () => {
+    const sol = {
+      slug: "gpt-6.2-sol",
+      capabilities: {
+        optionDescriptors: [{ id: "reasoningEffort", type: "select", options: [{ id: "xhigh" }] }],
+      },
+    } as const;
+    const route = await resolveAutoModelRoute({
+      task: "implement the feature",
+      availableProviders: [{ ...codex, models: [...codex.models, sol] }],
+      env: {},
+      now: noon,
+      runRouter: async () =>
+        decision({
+          effort: "xhigh",
+          fallbackChain: [{ provider: "codex", model: sol.slug, effort: "xhigh" }],
+        }),
+    });
+    expect(route).toMatchObject({
+      model: sol.slug,
+      effort: "xhigh",
+      options: [{ id: "reasoningEffort", value: "xhigh" }],
+    });
+  });
+
   it("maps codex effort to reasoningEffort", async () => {
     const route = await resolveAutoModelRoute({
       task: "implement the feature",
