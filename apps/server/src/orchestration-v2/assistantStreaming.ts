@@ -174,6 +174,7 @@ function readyBoundary(scan: AssistantTextScan): number {
 // Long enough to ride out normal gaps between chunks; short enough that text written before a
 // long tool call or background wait does not look lost.
 const ASSISTANT_IDLE_FLUSH_MS = 800;
+const STREAM_INTERVAL_MS = 400;
 
 type StreamedMessage = {
   readonly id: string;
@@ -214,7 +215,7 @@ function withText(
 }
 
 /**
- * Paragraph mode delivers streamed text at Markdown boundaries, at most every 400ms. A snapshot
+ * Paragraph mode delivers Markdown boundaries or short progress updates at most every 400ms. A snapshot
  * held back that way is delivered whole once its message has been idle for `idleFlushMs`, so a
  * provider that pauses mid-turn still shows everything it wrote.
  */
@@ -254,20 +255,33 @@ export function makeAssistantStreamingFilter(
     if (mode === "turn") return { delivered: null };
     const previous = tracks.get(key);
     const delivered = previous?.text ?? "";
-    const hold = (scan = previous?.scan ?? EMPTY_SCAN) => ({
+    // Single-line progress often ends immediately before a tool, without a paragraph break.
+    const commentary =
+      event.type === "turn_item.updated" &&
+      event.turnItem.type === "assistant_message" &&
+      event.turnItem.phase === "commentary";
+    if (commentary && extendsPrefix(delivered, message.text)) return { delivered: null };
+    const progress =
+      commentary &&
+      !/[\r\n]/.test(message.text) &&
+      /\S\s+\S/.test(message.text) &&
+      !MARKDOWN_FENCE_PATTERN.test(message.text);
+    const hold = (scan = previous?.scan ?? EMPTY_SCAN, dueAt = now + idleFlushMs) => ({
       delivered: null,
       key,
       track: {
         text: delivered,
         at: previous?.at ?? Number.NEGATIVE_INFINITY,
         held: message.text !== delivered ? event : null,
-        dueAt: now + idleFlushMs,
+        dueAt,
         scan,
       },
     });
-    if (previous && now - previous.at < 400) return hold();
+    if (previous && now - previous.at < STREAM_INTERVAL_MS) {
+      return progress ? hold(previous.scan, previous.at + STREAM_INTERVAL_MS) : hold();
+    }
     const scan = advanceScan(previous?.scan ?? EMPTY_SCAN, message.text);
-    const boundary = readyBoundary(scan);
+    const boundary = progress ? message.text.length : readyBoundary(scan);
     const ready = boundary === -1 ? "" : message.text.slice(0, boundary);
     // An idle delivery may already show more than the next boundary; never shrink it. A
     // provider rewrite or truncation is not a prefix and replaces it.

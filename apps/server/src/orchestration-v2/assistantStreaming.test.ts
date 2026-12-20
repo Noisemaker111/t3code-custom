@@ -1,4 +1,4 @@
-import { MessageId, ProviderDriverKind, ThreadId } from "@t3tools/contracts";
+import { MessageId, ProviderDriverKind, ThreadId, TurnItemId } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import { assert, it } from "vite-plus/test";
@@ -35,6 +35,56 @@ const snapshot = (id: string, text: string, streaming: boolean) =>
   }) satisfies ProviderAdapter.ProviderAdapterEvent;
 const shown = (event: ProviderAdapter.ProviderAdapterEvent | null) =>
   event?.type === "message.updated" ? event.message.text : null;
+
+it("shows progress before the next tool without streaming a lone token or replaying a stale update", () => {
+  const progress = (text: string, streaming = true) =>
+    ({
+      type: "turn_item.updated",
+      driver: ProviderDriverKind.make("codex"),
+      turnItem: {
+        id: TurnItemId.make("status"),
+        type: "assistant_message",
+        phase: "commentary",
+        threadId: ThreadId.make("thread"),
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        status: streaming ? "running" : "completed",
+        title: null,
+        startedAt: createdAt,
+        updatedAt: createdAt,
+        completedAt: streaming ? null : createdAt,
+        messageId: MessageId.make("message"),
+        text,
+        streaming,
+      },
+    }) satisfies ProviderAdapter.ProviderAdapterEvent;
+  const filter = makeAssistantStreamingFilter("paragraph");
+  const phrase = progress("Checking the files");
+  assert.isNull(filter.filter(progress("Checking"), 0));
+  assert.isFalse(filter.holds(phrase, 50));
+  assert.deepEqual(filter.filter(phrase, 50), phrase);
+  const more = progress("Checking the files now");
+  assert.isNull(filter.filter(more, 100));
+  assert.isNull(filter.filter(phrase, 150));
+  assert.isNull(filter.filter(progress("Checking"), 200));
+  assert.deepEqual(filter.takeIdleFlushes(449), []);
+  assert.deepEqual(filter.takeIdleFlushes(450), [more]);
+  assert.isNull(filter.filter(progress("Checking the files now."), 500));
+  const done = progress("Checking the files now.", false);
+  assert.deepEqual(filter.filter(done, 510), done);
+  assert.deepEqual(filter.takeIdleFlushes(1500), []);
+  assert.isNull(makeAssistantStreamingFilter("turn").filter(phrase, 50));
+  assert.isNull(filter.filter(progress("~~~ts example"), 1550));
+  assert.isNull(filter.filter(progress("~~~ts example\nconst x = 5"), 1575));
+  assert.isNull(
+    filter.filter({ ...phrase, turnItem: { ...phrase.turnItem, phase: "final_answer" } }, 1600),
+  );
+});
 
 const paragraphCases: ReadonlyArray<{
   readonly name: string;
