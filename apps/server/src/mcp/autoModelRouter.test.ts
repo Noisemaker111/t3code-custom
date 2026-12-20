@@ -9,6 +9,7 @@ import {
   logAutoRouteDecision,
   logAutoRouteOutcome,
   postAutoRouteLog,
+  pickAutoRoute,
   promptWithBriefContext,
   recordAutoRouteSettlement,
   runEffort,
@@ -377,6 +378,27 @@ describe("resolveAutoModelRoute effort mapping", () => {
 });
 
 describe("resolveAutoModelRoute fallback walking", () => {
+  it("requires the Vertex model slug and the requested variant", () => {
+    const slug = "google-vertex/gemini-helium";
+    const pick = decision({ provider: "opencode", model: slug, effort: "high" });
+    const alias = {
+      slug: "gemini-helium",
+      aliases: [slug],
+      capabilities: {
+        optionDescriptors: [{ id: "variant", type: "select" as const, options: [{ id: "high" }] }],
+      },
+    };
+    const opencode = (models: AutoRouteAvailableProvider["models"]) =>
+      provider({ instanceId: "opencode", driver: "opencode", models });
+    expect(pickAutoRoute(pick, [opencode([])])).toBeNull();
+    expect(pickAutoRoute(pick, [opencode([alias])])).toBeNull();
+    expect(pickAutoRoute(pick, [opencode([{ slug }])])).toBeNull();
+    expect(pickAutoRoute(pick, [opencode([alias, { ...alias, slug }])])).toMatchObject({
+      model: slug,
+      options: [{ id: "variant", value: "high" }],
+    });
+  });
+
   it("walks the fallback chain past a provider that is not live", async () => {
     const route = await resolveAutoModelRoute({
       task: "implement",

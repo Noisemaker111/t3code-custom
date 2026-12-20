@@ -323,6 +323,10 @@ function matchAutoRouteModel(
 ): MatchedAutoRouteModel | undefined {
   // A provider listing no models accepts any slug (mirrors the advertised-model check).
   if (provider.models.length === 0) return undefined;
+  if (candidateModel.startsWith("google-vertex/")) {
+    const model = provider.models.find((item) => modelSlug(item) === candidateModel);
+    return model === undefined ? undefined : { model, slug: candidateModel };
+  }
   const forms = modelSlugForms(routerProvider, candidateModel);
   const direct = provider.models.find((model) => {
     if (forms.includes(modelSlug(model))) return true;
@@ -395,6 +399,7 @@ export function pickAutoRoute(
   for (const candidate of candidates) {
     if (candidate.provider.length === 0 || candidate.model.length === 0) continue;
     const effort = normalizeEffort(candidate.effort ?? decision.effort);
+    const vertex = candidate.model.startsWith("google-vertex/");
     for (const provider of availableProviders) {
       if (provider.enabled === false) continue;
       const drivers = driversForRouterProvider(candidate.provider);
@@ -408,9 +413,11 @@ export function pickAutoRoute(
           ? matchAutoRouteModel(provider, provider.driver, candidate.provider, candidate.model)
           : undefined;
       if (provider.models.length > 0 && matched === undefined) continue;
+      // A Vertex publisher model needs the billed provider's full slug.
+      if (vertex && matched === undefined) continue;
       const options = effortOptionsFor(provider.driver, effort, matched?.model);
       // A measured setting must survive resolution. Never silently run it at default.
-      if ((effort === "xhigh" || effort === "max") && options.length === 0) continue;
+      if ((vertex || effort === "xhigh" || effort === "max") && options.length === 0) continue;
       return {
         instanceId: provider.instanceId,
         provider: provider.driver,
