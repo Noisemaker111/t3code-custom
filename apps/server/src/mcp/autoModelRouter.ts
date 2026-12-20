@@ -51,7 +51,7 @@ export function scopeCorrection(decision: AutoRouteDecision): string | undefined
   return undefined;
 }
 
-export type AutoRouteEffort = "low" | "medium" | "high" | "xhigh";
+export type AutoRouteEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type AutoRouteMode = "normal" | "overnight";
 
 export interface AutoRouteCandidate {
@@ -162,21 +162,18 @@ const EFFORT_OPTION_BY_DRIVER: Readonly<Record<string, string>> = {
   antigravity: "thought_level",
   claudeAgent: "effort",
   codex: "reasoningEffort",
+  opencode: "variant",
 };
 
-const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh"]);
+const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 export function runEffort(
   options: ReadonlyArray<{ readonly id: string; readonly value: unknown }> | undefined,
 ): string | undefined {
   const levels = new Set<string>();
   for (const { id, value } of options ?? []) {
-    if (
-      typeof value !== "string" ||
-      !(EFFORTS.has(value) || value === "max" || value === "minimal")
-    )
-      continue;
-    if (id === "variant" || Object.values(EFFORT_OPTION_BY_DRIVER).includes(id)) levels.add(value);
+    if (typeof value !== "string" || !(EFFORTS.has(value) || value === "minimal")) continue;
+    if (Object.values(EFFORT_OPTION_BY_DRIVER).includes(id)) levels.add(value);
   }
   return levels.size === 1 ? levels.values().next().value : undefined;
 }
@@ -364,6 +361,12 @@ export function effortOptionsFor(
   if (optionId === undefined) return [];
   const descriptors =
     typeof matchedModel === "string" ? undefined : matchedModel?.capabilities?.optionDescriptors;
+  if (
+    optionId === "variant" &&
+    !descriptors?.some((item) => item.id === optionId && item.type === "select")
+  ) {
+    return [];
+  }
   if (descriptors !== undefined) {
     const descriptor = descriptors.find((candidate) => candidate.id === optionId);
     if (
@@ -406,8 +409,8 @@ export function pickAutoRoute(
           : undefined;
       if (provider.models.length > 0 && matched === undefined) continue;
       const options = effortOptionsFor(provider.driver, effort, matched?.model);
-      // An xhigh selection is benchmarked at that effort. Do not run it at the provider default.
-      if (effort === "xhigh" && options.length === 0) continue;
+      // A measured setting must survive resolution. Never silently run it at default.
+      if ((effort === "xhigh" || effort === "max") && options.length === 0) continue;
       return {
         instanceId: provider.instanceId,
         provider: provider.driver,

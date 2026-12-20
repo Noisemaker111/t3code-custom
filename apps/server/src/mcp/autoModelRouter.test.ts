@@ -249,7 +249,43 @@ describe("resolveAutoModelRoute effort mapping", () => {
     expect(route?.options).toEqual([{ id: "thought_level", value: "high" }]);
   });
 
-  it("omits effort for opencode", async () => {
+  it("preserves a measured variant and falls back when that exact effort is missing", async () => {
+    const pick = (level: string) =>
+      resolveAutoModelRoute({
+        task: "Check the proposal",
+        availableProviders: [
+          provider({
+            instanceId: "opencode",
+            driver: "opencode",
+            models: [
+              {
+                slug: "muse/muse-ember-1.1",
+                capabilities: {
+                  optionDescriptors: [{ id: "variant", type: "select", options: [{ id: level }] }],
+                },
+              },
+            ],
+          }),
+          codex,
+        ],
+        env: {},
+        now: noon,
+        runRouter: async () =>
+          decision({
+            provider: "muse",
+            model: "muse-ember-1.1",
+            effort: "max",
+            fallbackChain: [{ provider: "codex", model: "gpt-6.3-astra", effort: "high" }],
+          }),
+      });
+    expect(await pick("max")).toMatchObject({
+      model: "muse/muse-ember-1.1",
+      options: [{ id: "variant", value: "max" }],
+    });
+    expect(await pick("low")).toMatchObject({ model: "gpt-6.3-astra", effort: "high" });
+  });
+
+  it("omits effort for opencode without a variant descriptor", async () => {
     const route = await resolveAutoModelRoute({
       task: "rename the helper",
       availableProviders: [opencode],
