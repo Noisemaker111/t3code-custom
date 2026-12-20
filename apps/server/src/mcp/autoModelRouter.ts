@@ -2,17 +2,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 
-/**
- * Automatic model routing for `delegate_task`.
- *
- * Delegates provider/model/effort selection to the clock-paced router in
- * `tokens-and-context/tools/model-router.ts`, then maps its decision onto a
- * provider instance actually registered (and advertising the model) in T3.
- *
- * Everything fails open: any error, timeout, malformed decision, or
- * no-live-candidate outcome resolves to `null`, and the caller keeps the
- * inherited provider/model exactly as if auto-routing did not exist.
- */
+// Ettin owns intent. On failure the child inherits its parent selection.
 
 // Only send the bounded lead prompt to the host-local planner. A response selects
 // fixed guidance, never arbitrary text from a service in the provider context.
@@ -434,9 +424,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 }
 
 /**
- * Primary route lookup: POST directly to Ettin's native Rust `POST /route`
- * (`:47842/route`, <5ms Lane A) with zero Bun subprocess spawn. Falls back to
- * `runModelRouterCli` only when Ettin is offline or unreachable.
+ * Request a learned decision from Ettin. Preserve abstention on errors.
  */
 export async function runEttinRouteHttp(
   request: Pick<
@@ -527,12 +515,10 @@ export async function resolveAutoModelRoute(
     const runRouter =
       input.runRouter ??
       (async (req: AutoRouteRequest) => {
-        if (routeLogInTests(env) && !env.T3_ETTIN_ROUTE_URL) return runModelRouterCli(req);
-        try {
-          return await runEttinRouteHttp(req, { env });
-        } catch {
-          return await runModelRouterCli(req);
+        if (routeLogInTests(env) && env.T3_MODEL_ROUTER_PATH && !env.T3_ETTIN_ROUTE_URL) {
+          return runModelRouterCli(req);
         }
+        return runEttinRouteHttp(req, { env });
       });
     const raw = await withTimeout(
       Promise.resolve(

@@ -146,6 +146,24 @@ describe("autoRouteModeFor", () => {
 });
 
 describe("resolveAutoModelRoute effort mapping", () => {
+  it("inherits when Ettin is disabled without consulting a legacy prompt router", async () => {
+    let attemptedCli = false;
+    const result = await resolveAutoModelRoute({
+      task: "Review the plan",
+      availableProviders: [codex],
+      env: {
+        T3_ETTIN_ROUTE_OFF: "1",
+        get T3_MODEL_ROUTER_RUNTIME(): string {
+          attemptedCli = true;
+          throw new Error("Unexpected CLI fallback");
+        },
+      },
+      now: noon,
+    });
+    expect(result).toBeNull();
+    expect(attemptedCli).toBe(false);
+  });
+
   it("preserves xhigh through fallback and skips models that cannot deliver it", async () => {
     const sol = {
       slug: "gpt-6.2-sol",
