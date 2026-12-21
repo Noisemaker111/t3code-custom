@@ -555,6 +555,7 @@ export interface TokenHistoryResponse {
 
 export interface QuotasResponse {
   ok: boolean;
+  error?: string;
   data?: {
     pools?: Array<{
       id: string;

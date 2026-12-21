@@ -209,6 +209,8 @@ const RECOVERY_KIND_SET = {
   "restart-continuations": true,
   "subagent-results": true,
   "delegated-completions": true,
+  "unplanned-delegated-completions": true,
+  "delegated-pipelines": true,
   "unread-steers": true,
 } satisfies Record<ProjectionStore.ProjectionRecoveryKind, true>;
 const RECOVERY_KINDS = Object.keys(

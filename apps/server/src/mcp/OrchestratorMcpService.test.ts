@@ -4113,6 +4113,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                     Ref.get(saved).pipe(Effect.map((item) => ({ tasks: item ? [item] : [] }))),
                   upsert: (input) =>
                     Effect.gen(function* () {
+                      const schedule = input.schedule;
+                      if (schedule.type === "webhook") {
+                        return yield* Effect.die("this fake stores only timed schedules");
+                      }
                       yield* Ref.update(recorded, (items) => [...items, input.gateScript]);
                       const prev = yield* Ref.get(saved);
                       const nextGate =
@@ -4127,7 +4131,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                         title: input.title,
                         prompt: input.prompt,
                         enabled: input.enabled,
-                        schedule: input.schedule,
+                        schedule,
                         projectId: input.projectId,
                         threadId: input.threadId ?? null,
                         sendMode: input.sendMode ?? "queue",
@@ -4139,7 +4143,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                       yield* Ref.set(saved, next);
                       return { task: next };
                     }),
-                  delete: () => Effect.succeed({ deleted: true }),
+                  delete: (input) => Effect.succeed({ id: input.id }),
                 }),
             }),
           ),

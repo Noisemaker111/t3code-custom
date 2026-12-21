@@ -151,9 +151,9 @@ type GanttWindowMin = 5 | 15 | 60;
 interface InspectorPayload {
   title: string;
   meta: string;
-  command?: string;
-  reason?: string;
-  job?: ComputeJob;
+  command?: string | undefined;
+  reason?: string | undefined;
+  job?: ComputeJob | undefined;
 }
 
 interface UnifiedRow {
@@ -167,9 +167,9 @@ interface UnifiedRow {
   color: string;
   running: boolean;
   failed: boolean;
-  costLabel?: string;
-  reason?: string;
-  job?: ComputeJob;
+  costLabel?: string | undefined;
+  reason?: string | undefined;
+  job?: ComputeJob | undefined;
 }
 
 // ── Vivid soft-pastel palette (zero purple/aurora, pops in both light & dark) ──
