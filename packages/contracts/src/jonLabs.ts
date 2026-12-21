@@ -22,6 +22,7 @@ export const JonLabFeatureId = Schema.Literals([
   "mobile-build-updates",
   "cross-project-delegation",
   "worker-secret-cards",
+  "helper-cap",
 ]);
 export type JonLabFeatureId = typeof JonLabFeatureId.Type;
 
@@ -183,6 +184,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "When a delegated worker, at any depth, asks for a secret, its card also shows above the composer of the thread that sent the work, so you can fill it in where you are reading. The value still goes only to the worker that asked.",
     offDescription:
       "A worker's secret card shows only inside the worker's own thread, as in stock T3; the sending thread just marks that a subagent needs input.",
+    defaultEnabled: true,
+  },
+  {
+    id: "helper-cap",
+    title: "2 helpers per chat",
+    description:
+      "A chat runs at most 2 delegated helpers at once (delegate_task and delegate_batch children, here or on a linked machine). A third is refused with an error that names the two running helpers and says to wait for one or stop one with task_cancel. Batch tasks past the cap wait in the batch's queue and start as a slot frees. A provider's own built-in subagents are not counted.",
+    offDescription:
+      "No per-chat limit: every delegate_task child starts at once and a batch runs up to its own maxConcurrent, as in stock T3. Helpers already running are unaffected.",
     defaultEnabled: true,
   },
 ];

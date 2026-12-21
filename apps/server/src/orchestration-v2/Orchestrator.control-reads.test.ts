@@ -44,6 +44,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
+import { helperCapFullDetail } from "./helperCap.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -2231,9 +2232,12 @@ it.effect("wakes on each completion for explicit always delegates, sibling still
   }),
 );
 
+const helperCapOff = { jonLabsEnabled: { "helper-cap": false } };
+
 const waveFlushLayer = (
   name: string,
   offers: Array<ProviderContinuationRequests.ProviderContinuationRequest>,
+  settings?: typeof helperCapOff,
 ) =>
   ProviderReplayHarness.layerWithRegistry(
     { name },
@@ -2241,6 +2245,7 @@ const waveFlushLayer = (
     {
       databaseLayer: layerDatabase,
       runEffectWorker: false,
+      ...(settings === undefined ? {} : { settings }),
       continuationRequests: Layer.succeed(
         ProviderContinuationRequests.ProviderContinuationRequests,
         {
@@ -2288,7 +2293,8 @@ it.effect(
 it.effect("resets the wave quiet clock when a sibling settles inside the window", () =>
   Effect.gen(function* () {
     const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
-    const layerWave = waveFlushLayer("wave-flush-reset", offers);
+    // Three live siblings: past the per-chat helper cap, which this wave test is not about.
+    const layerWave = waveFlushLayer("wave-flush-reset", offers, helperCapOff);
     yield* withWaveFlushMs(
       undefined,
       Effect.gen(function* () {
@@ -2615,6 +2621,156 @@ it.effect("pipeline: onError stop cancels queued tasks but lets running siblings
         assert.equal(tasks.get("b")?.status, "completed", "running sibling finishes");
         assert.equal(tasks.get("c")?.childThreadId, null, "c never admitted");
       }).pipe(Effect.provide(layerWave)),
+    );
+  }),
+);
+
+const setupHelperCap = Effect.fn("test.setupHelperCap")(function* (name: string) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const parentThreadId = ThreadId.make(`thread:${name}-parent`);
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`create-${name}-parent`),
+    threadId: parentThreadId,
+    projectId: ProjectId.make(`project:${name}`),
+    title: "Parent",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make(`start-${name}-parent`),
+    threadId: parentThreadId,
+    messageId: MessageId.make(`message:${name}-parent`),
+    text: "Delegate helpers",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+  const delegate = (key: string, options?: { readonly batch?: true }) =>
+    orchestrator.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make(`delegate-${name}-${key}`),
+      parentThreadId,
+      parentRunId: parentRun.id,
+      parentNodeId: parentRun.rootNodeId!,
+      task: `Task ${key}`,
+      title: `Helper ${key}`,
+      completionWake: "settled_only",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdBy: "agent",
+      creationSource: "mcp",
+      ...(options?.batch === undefined
+        ? {}
+        : {
+            pipelineKey: key,
+            pipelineId: PipelineId.make(`pipeline:${name}`),
+            pipelineDependsOn: [],
+            pipelineMaxConcurrent: PositiveInt.make(4),
+            pipelineWakeOn: "pipeline" as const,
+            pipelineOnError: "continue" as const,
+          }),
+    });
+  const helpers = () =>
+    Effect.map(
+      projections.getThreadRecords(parentThreadId, ["subagents"]),
+      ({ subagents }) => new Map(subagents.map((task) => [task.title ?? "", task] as const)),
+    );
+  const completeChild = (task: OrchestrationV2Subagent) =>
+    Effect.gen(function* () {
+      const completedAt = yield* DateTime.now;
+      const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"]))
+        .runs[0]!;
+      yield* eventSink.write({
+        commandId: CommandId.make(`command:runtime-reconcile:${name}:${task.id}`),
+        events: [
+          {
+            id: EventId.make(`event:${name}:${task.id}:completed`),
+            type: "run.updated",
+            threadId: task.childThreadId!,
+            runId: childRun.id,
+            occurredAt: completedAt,
+            payload: { ...childRun, status: "completed", completedAt },
+          },
+        ],
+      });
+      yield* orchestrator.recoverDelegatedTasks;
+    });
+  // task_cancel disposes the delivery before it stops the child.
+  const cancel = (task: OrchestrationV2Subagent) =>
+    orchestrator.dispatch({
+      type: "delegated_task.completion-delivery.dispose",
+      commandId: CommandId.make(`cancel-${name}-${task.id}`),
+      parentThreadId,
+      taskId: task.id,
+    });
+  return { delegate, helpers, completeChild, cancel };
+});
+
+it.effect(
+  "helper cap: a third live helper is refused while two run, and a freed slot admits the next",
+  () =>
+    Effect.gen(function* () {
+      const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+      yield* withWaveFlushMs(
+        undefined,
+        Effect.gen(function* () {
+          const { delegate, helpers, completeChild, cancel } = yield* setupHelperCap("helper-cap");
+          yield* delegate("a");
+          yield* delegate("b");
+          const refusal = helperCapFullDetail(yield* Effect.flip(delegate("c"))) ?? "";
+          let tasks = yield* helpers();
+          const a = tasks.get("Helper a")!;
+          const b = tasks.get("Helper b")!;
+          assert.include(refusal, `"Helper a" (task ${a.id}, running)`);
+          assert.include(refusal, `"Helper b" (task ${b.id}, running)`);
+          assert.include(refusal, "task_cancel");
+          assert.isFalse(tasks.has("Helper c"), "the refused helper left no task behind");
+          assert.deepEqual([a.status, b.status], ["running", "running"]);
+
+          yield* delegate("p", { batch: true });
+          tasks = yield* helpers();
+          assert.isNull(tasks.get("Helper p")?.childThreadId, "a batch task past the cap waits");
+
+          yield* completeChild(a);
+          tasks = yield* helpers();
+          assert.isNotNull(tasks.get("Helper p")?.childThreadId, "a's slot admits the batch task");
+          assert.equal(tasks.get("Helper p")?.status, "running");
+
+          yield* cancel(b);
+          yield* delegate("c");
+          tasks = yield* helpers();
+          assert.equal(tasks.get("Helper c")?.status, "running", "the same request, once b stops");
+        }).pipe(Effect.provide(waveFlushLayer("helper-cap", offers))),
+      );
+    }),
+);
+
+it.effect("helper cap off: a chat starts every helper it asks for", () =>
+  Effect.gen(function* () {
+    const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+    yield* withWaveFlushMs(
+      undefined,
+      Effect.gen(function* () {
+        const { delegate, helpers } = yield* setupHelperCap("helper-cap-off");
+        for (const key of ["a", "b", "c"]) yield* delegate(key);
+        const tasks = yield* helpers();
+        assert.deepEqual(
+          ["a", "b", "c"].map((key) => tasks.get(`Helper ${key}`)?.status),
+          ["running", "running", "running"],
+        );
+      }).pipe(Effect.provide(waveFlushLayer("helper-cap-off", offers, helperCapOff))),
     );
   }),
 );

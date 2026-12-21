@@ -3259,6 +3259,27 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
     );
 
+    it.effect("refuses a worktree task the helper cap would hold in the queue", () =>
+      Effect.gen(function* () {
+        const { dispatched, layer } = makeBatchHarness();
+        const error = yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service
+            .delegateBatch(scope, {
+              tasks: ["a", "b", "c"].map((key) => ({
+                key,
+                task: `Task ${key}`,
+                isolation: "worktree" as const,
+              })),
+            })
+            .pipe(Effect.flip);
+        }).pipe(Effect.provide(layer));
+        assert.equal(error.code, "invalid_request");
+        assert.include(error.message, 'worktree task "c" would wait in the batch queue');
+        assert.equal(dispatched.length, 0);
+      }),
+    );
+
     it.effect("rejects cycles, unknown keys, duplicates and remote targets before dispatch", () =>
       Effect.gen(function* () {
         const cases = [

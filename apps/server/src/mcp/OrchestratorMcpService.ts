@@ -144,6 +144,14 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import {
+  LIVE_HELPER_CAP,
+  UNSETTLED_SUBAGENT_STATUSES,
+  helperCapEnabled,
+  helperCapFullDetail,
+  helperCapRefusal,
+  isLiveHelper,
+} from "../orchestration-v2/helperCap.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -1900,6 +1908,21 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
 
+  // The orchestrator enforces the cap on each child it creates; these checks only
+  // refuse earlier, where waiting for it would launch work it then has to drop.
+  const liveHelpers = (threadId: ThreadId) =>
+    serverSettings.getSettings.pipe(
+      Effect.map((settings) => helperCapEnabled(settings.jonLabsEnabled)),
+      Effect.orElseSucceed(() => true),
+      Effect.flatMap((capped) =>
+        capped
+          ? loadThreadRecords(threadId, ["subagents"], {
+              subagentStatuses: UNSETTLED_SUBAGENT_STATUSES,
+            }).pipe(Effect.map(({ subagents }) => subagents.filter(isLiveHelper)))
+          : Effect.succeed(null),
+      ),
+    );
+
   /**
    * The thread a child's project, checkout and provider settings come from. A task that names
    * another local project gets the caller as it would look at that project's root, so the child
@@ -3497,6 +3520,14 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        const isRetry =
+          input.clientRequestId !== undefined &&
+          (yield* threadManagement.hasReceipt(
+            RemoteDelegation.remoteDelegateCommandId(scope.requestNamespace, input.clientRequestId),
+          ));
+        const live = isRetry ? null : yield* liveHelpers(scope.thread.threadId);
+        const refusal = live === null ? undefined : helperCapRefusal(live);
+        if (refusal !== undefined) return yield* failure("invalid_request", refusal);
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -3639,14 +3670,17 @@ const make = Effect.gen(function* () {
               completionWake: resolveCompletionWake(input),
             })
             .pipe(
-              Effect.mapError((error) =>
-                error._tag === "ThreadManagementProviderInstanceDisabledError"
+              Effect.mapError((error) => {
+                const helperCapFull = helperCapFullDetail(error);
+                return error._tag === "ThreadManagementProviderInstanceDisabledError"
                   ? threadManagementFailure(error)
-                  : failure(
-                      "orchestration_error",
-                      `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                    ),
-              ),
+                  : helperCapFull !== undefined
+                    ? failure("invalid_request", helperCapFull)
+                    : failure(
+                        "orchestration_error",
+                        `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                      );
+              }),
             );
           const taskEvent = result.storedEvents.find(
             (stored) =>
@@ -3814,6 +3848,26 @@ const make = Effect.gen(function* () {
           return admitted;
         };
         const launchAdmitted = admitsAtLaunch(0);
+        // Tasks past the helper cap wait in the queue, which does not keep worktree
+        // isolation: admitted later, such a task would start in this checkout.
+        if (
+          input.tasks.some((task) => task.isolation === "worktree") &&
+          !(yield* threadManagement.hasReceipt(
+            stableCommandId({ scope, requestKey: perTaskKey(0), operation: "delegate-task" }),
+          ))
+        ) {
+          const live = yield* liveHelpers(scope.thread.threadId);
+          const free = live === null ? launchAdmitted.size : LIVE_HELPER_CAP - live.length;
+          const held = [...launchAdmitted]
+            .slice(Math.max(0, free))
+            .filter((index) => input.tasks[index]!.isolation === "worktree");
+          if (held.length > 0) {
+            return yield* failure(
+              "invalid_request",
+              `This chat runs at most ${LIVE_HELPER_CAP} helpers at once and has ${Math.max(0, free)} free, so worktree task${held.length === 1 ? "" : "s"} ${held.map((index) => `"${keys[index]}"`).join(", ")} would wait in the batch queue, and a queued task does not keep isolation "worktree" yet: it would start in this checkout. Send at most ${Math.max(0, free)} worktree tasks now and the rest as helpers finish (task_cancel stops one).`,
+            );
+          }
+        }
 
         const results: Array<{
           key: string;
