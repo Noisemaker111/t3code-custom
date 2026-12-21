@@ -5620,3 +5620,60 @@ describe("OrchestratorMcpService thread stop", () => {
       }),
   );
 });
+
+describe("nonFableFallbackModel", () => {
+  const claude = ProviderInstanceId.make("claudeAgent");
+  const providers: ReadonlyArray<ServerProvider> = [
+    {
+      instanceId: claude,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+      installed: true,
+      version: "test",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-21T00:00:00.000Z",
+      models: ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"].map((slug) => ({
+        slug,
+        name: slug,
+        isCustom: false,
+        capabilities: null,
+      })),
+      slashCommands: [],
+      skills: [],
+    },
+  ];
+  const fableParent = { instanceId: claude, model: "claude-fable-5-2" };
+
+  it("swaps an inherited Fable model for Opus on the same instance", () => {
+    assert.equal(
+      OrchestratorMcpService.nonFableFallbackModel(fableParent, undefined, providers),
+      "claude-opus-5-5",
+    );
+    assert.equal(
+      OrchestratorMcpService.nonFableFallbackModel(
+        fableParent,
+        { providerInstanceId: claude },
+        providers,
+      ),
+      "claude-opus-5-5",
+    );
+  });
+
+  it("leaves explicit picks and non-Fable parents alone", () => {
+    assert.isUndefined(
+      OrchestratorMcpService.nonFableFallbackModel(
+        fableParent,
+        { model: "claude-fable-5-2" },
+        providers,
+      ),
+    );
+    assert.isUndefined(
+      OrchestratorMcpService.nonFableFallbackModel(
+        { instanceId: claude, model: "claude-sonnet-5-5" },
+        undefined,
+        providers,
+      ),
+    );
+  });
+});

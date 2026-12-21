@@ -485,6 +485,26 @@ const advertisedModel = (provider: ServerProvider, model: string) =>
     candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
   );
 
+const isFableModel = (slug: string) => slug.toLowerCase().includes("fable");
+
+/**
+ * When routing falls back to the parent's model and that model is Fable, the model to use instead:
+ * Opus on the same instance, else its first non-Fable model. Fable runs only when picked on purpose.
+ */
+export function nonFableFallbackModel(
+  inherited: { readonly instanceId: string; readonly model: string },
+  target: OrchestratorMcpTarget | undefined,
+  providers: ReadonlyArray<ServerProvider>,
+): string | undefined {
+  if (target?.model !== undefined || target?.driverKind !== undefined) return undefined;
+  const instanceId = target?.providerInstanceId ?? inherited.instanceId;
+  if (instanceId !== inherited.instanceId || !isFableModel(inherited.model)) return undefined;
+  const models = (providers.find((provider) => provider.instanceId === instanceId)?.models ?? [])
+    .map((model) => model.slug)
+    .filter((slug) => !isFableModel(slug));
+  return models.find((slug) => slug.toLowerCase().includes("opus")) ?? models[0];
+}
+
 /** Antigravity 1.3 IDs append the thinking level (`gemini-3.8-flash-high`); the agent still accepts them. */
 function antigravitySuffixedModel(provider: ServerProvider, model: string) {
   if (provider.driver !== "antigravity" || advertisedModel(provider, model)) return;
@@ -3516,7 +3536,9 @@ const make = Effect.gen(function* () {
       // Fail-open: Ettin off, a null route, or a retry replay strips "auto" and inherits.
       let effectiveTarget = input.target;
       let autoRoute: AutoRouteResult | null = null;
-      if (ettin.routing && shouldAutoRoute({ target: input.target, env: process.env })) {
+      const routingAttempted =
+        ettin.routing && shouldAutoRoute({ target: input.target, env: process.env });
+      if (routingAttempted) {
         const capable = yield* loadOrchestrationCapableInstanceIds();
         const scoped = withWorkspaceModels(providers, cwd).filter(
           (candidate) =>
@@ -3557,6 +3579,15 @@ const make = Effect.gen(function* () {
         const withoutAuto = { ...input.target };
         delete withoutAuto.model;
         effectiveTarget = withoutAuto;
+      }
+      if (autoRoute === null && (routingAttempted || input.target?.model === "auto")) {
+        const fallbackModel = nonFableFallbackModel(
+          parent.thread.modelSelection,
+          effectiveTarget,
+          providers,
+        );
+        if (fallbackModel !== undefined)
+          effectiveTarget = { ...effectiveTarget, model: fallbackModel };
       }
       const target = yield* resolveTargetRechecking({
         parent: home,

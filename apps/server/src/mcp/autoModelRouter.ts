@@ -150,7 +150,9 @@ export interface ResolveAutoModelRouteInput {
 
 export const DEFAULT_AUTO_ROUTER_TIMEOUT_MS = 1_500;
 export const DEFAULT_ETTIN_ROUTE_URL = "http://127.0.0.1:47842/route";
-export const DEFAULT_ETTIN_ROUTE_TIMEOUT_MS = 300;
+// Real delegation briefs measured 84 ms p50, 515 ms p95, 742 ms p99, 898 ms max under load
+// (Ettin route-bench --history, Dec 21). 300 ms dropped 1 in 7 routes to the fallback.
+export const DEFAULT_ETTIN_ROUTE_TIMEOUT_MS = 1_000;
 export const DEFAULT_MODEL_ROUTER_PATH =
   "C:\\Users\\Jk101\\Projects\\tokens-and-context\\tools\\model-router.ts";
 
