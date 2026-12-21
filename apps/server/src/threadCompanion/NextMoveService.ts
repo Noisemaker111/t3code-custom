@@ -1,5 +1,8 @@
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+
+import { fleetEmit } from "../telemetry/FleetEmit.ts";
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -169,6 +172,8 @@ export function fetchNextMoveFromEttin(
 
   return Effect.tryPromise({
     try: async () => {
+      const startedMs = DateTime.toEpochMillis(DateTime.nowUnsafe());
+      const elapsedMs = () => DateTime.toEpochMillis(DateTime.nowUnsafe()) - startedMs;
       const res = await fetchFn(`${base}/next-move`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -177,6 +182,7 @@ export function fetchNextMoveFromEttin(
         cache: "no-store",
       });
       if (!res.ok) {
+        fleetEmit("ettin.nextmove", `status=${res.status} ms=${elapsedMs()}`);
         // If Ettin hasn't shipped /next-move yet or is busy, abstain cleanly instead of fabricating filler.
         return {
           status: res.status === 404 ? 200 : res.status,
@@ -192,6 +198,7 @@ export function fetchNextMoveFromEttin(
       const impressionId = typeof parsed.impressionId === "string" ? parsed.impressionId : "";
       const modelVersion = typeof parsed.modelVersion === "string" ? parsed.modelVersion : "";
       if (!show) {
+        fleetEmit("ettin.nextmove", `abstain pending=${parsed.pending === true} ms=${elapsedMs()}`);
         return {
           status: 200,
           data: {
@@ -205,6 +212,10 @@ export function fetchNextMoveFromEttin(
         };
       }
       const need = readKind(parsed.need);
+      fleetEmit(
+        "ettin.nextmove",
+        `show need=${need ?? "-"} options=${opts.length} ms=${elapsedMs()}`,
+      );
       return {
         status: 200,
         data: {
@@ -277,6 +288,8 @@ export function postNextMoveFeedbackToEttin(
 
   return Effect.tryPromise({
     try: async () => {
+      const startedMs = DateTime.toEpochMillis(DateTime.nowUnsafe());
+      const elapsedMs = () => DateTime.toEpochMillis(DateTime.nowUnsafe()) - startedMs;
       const res = await fetchFn(`${base}/next-move/feedback`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -284,6 +297,10 @@ export function postNextMoveFeedbackToEttin(
         signal: AbortSignal.timeout(timeoutMs),
         cache: "no-store",
       });
+      fleetEmit(
+        "ettin.nextmoveFeedback",
+        `action=${payload.action} status=${res.status} ms=${elapsedMs()}`,
+      );
       if (!res.ok) {
         return {
           status: res.status,

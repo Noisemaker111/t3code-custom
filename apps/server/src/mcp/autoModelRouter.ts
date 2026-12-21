@@ -4,6 +4,8 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { fleetEmit } from "../telemetry/FleetEmit.ts";
+
 // Ettin owns intent. On failure the child inherits its parent selection.
 
 // Only send the bounded lead prompt to the host-local planner. A response selects
@@ -892,6 +894,7 @@ export async function logAutoRouteDecision(
     };
     trackAutoRoute(input.taskId, { startedAt: input.now, decision });
     await postAutoRouteLog(decision, opts);
+    fleetEmit("ettin.dispatch", `stream=${input.stream ?? "delegate_task"}`);
     return decisionId;
   } catch {
     return null;
@@ -941,6 +944,7 @@ export async function recordAutoRouteSettlement(
       if (posted && trackedAutoRoutes.get(input.taskId) === record) {
         trackedAutoRoutes.delete(input.taskId);
       }
+      fleetEmit("ettin.settled", `outcome=${input.outcome} posted=${posted}`);
       return posted;
     } finally {
       record.posting = false;

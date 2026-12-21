@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { fleetEmit } from "../telemetry/FleetEmit.ts";
 import {
   extractHumanAskText,
   listOpenThreadAsks,
@@ -272,6 +273,8 @@ async function fetchEttinRouteDecision(input: {
   readonly snapshotText: string;
   readonly timeoutMs: number;
 }): Promise<{ readonly loaded: boolean; readonly route: string } | null> {
+  const startedMs = DateTime.toEpochMillis(DateTime.nowUnsafe());
+  const elapsedMs = () => DateTime.toEpochMillis(DateTime.nowUnsafe()) - startedMs;
   try {
     const res = await input.fetchImpl(input.endpoint, {
       method: "POST",
@@ -280,18 +283,23 @@ async function fetchEttinRouteDecision(input: {
       signal: AbortSignal.timeout(input.timeoutMs),
     });
     if (!res.ok) {
+      fleetEmit("ettin.route", `status=${res.status} ms=${elapsedMs()}`);
       return null;
     }
     const data = (await res.json()) as unknown;
     if (typeof data !== "object" || data === null) {
+      fleetEmit("ettin.route", `badPayload ms=${elapsedMs()}`);
       return null;
     }
     const record = data as Record<string, unknown>;
+    const route = typeof record.route === "string" ? record.route.trim() : "";
+    fleetEmit("ettin.route", `loaded=${record.loaded === true} route=${route} ms=${elapsedMs()}`);
     return {
       loaded: record.loaded === true,
-      route: typeof record.route === "string" ? record.route.trim() : "",
+      route,
     };
   } catch {
+    fleetEmit("ettin.route", `error ms=${elapsedMs()}`);
     return null;
   }
 }
