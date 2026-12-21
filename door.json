@@ -23,14 +23,14 @@
   "typecheck": [
     {
       "name": "astro check",
-      "when": ["apps/marketing/**", "packages/**"],
+      "when": "apps/marketing/**",
       "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'astro check'"
     }
   ],
   "tests": [
     {
-      "name": "tests beside the changed files, react compiler",
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'test,node --test,react compiler'"
+      "name": "node tests beside the changed files, react compiler",
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --no-browser-tests --only 'test,node --test,react compiler'"
     }
   ],
   "leak": { "public": false },

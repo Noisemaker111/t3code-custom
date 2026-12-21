@@ -337,6 +337,7 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
 // CI's lint and knip also read Astro components' frontmatter.
 const CODE = /\.(?:[cm]?[jt]sx?|astro)$/;
 const TEST = /\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
+const BROWSER_TEST = /\.browser\.test\.[cm]?[jt]sx?$/;
 // CI runs the .github/scripts tests with `node --test`; vitest passes a failing node:test file.
 const NODE_TEST = /^\.github[/\\]scripts[/\\]/;
 export const splitTests = (tests: Iterable<string>) => {
@@ -376,6 +377,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly compact: boolean;
   readonly format: boolean;
   readonly only: Option.Option<string>;
+  readonly noBrowserTests: boolean;
 }) {
   const startedAt = yield* Clock.currentTimeMillis;
   const fs = yield* FileSystem.FileSystem;
@@ -568,7 +570,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
   const selected = splitTests(tests);
-  const vitestTests = selected.vitestTests.filter((file) => !(file in SLOW_TESTS));
+  // A ChatView browser test file costs 10-15 s of Chromium and transform before its first test, so
+  // the 60 s door leaves them to the after-land suite.
+  const skippedBrowserTests = input.noBrowserTests
+    ? selected.vitestTests.filter((file) => BROWSER_TEST.test(file))
+    : [];
+  const vitestTests = selected.vitestTests.filter(
+    (file) => !(file in SLOW_TESTS) && !skippedBrowserTests.includes(file),
+  );
   const slowTests = selected.vitestTests.filter((file) => file in SLOW_TESTS);
   const { nodeTests } = selected;
 
@@ -791,6 +800,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   for (const file of slowTests) {
     summary.push(`  not run here (slow, ${SLOW_TESTS[file]}): vp test run ${file}`);
   }
+  for (const file of skippedBrowserTests) {
+    summary.push(`  not run here (--no-browser-tests): vp test run ${file}`);
+  }
   const ciOnly = Object.entries({
     "full test suites": outputs.test || outputs.test_web || outputs.test_server,
     build: outputs.build,
@@ -864,6 +876,12 @@ export const checkChangedCommand = Command.make(
         "Run only the steps whose names start with one of these comma-separated names (format, check, unused patches, graphql, i18n, astro check, test, node --test, react compiler). Skips the pass cache.",
       ),
       Flag.optional,
+    ),
+    noBrowserTests: Flag.Boolean("no-browser-tests").pipe(
+      Flag.withDescription(
+        "Leave *.browser.test.* files to the full suite and name them in the summary.",
+      ),
+      Flag.withDefault(false),
     ),
   },
   (input) =>

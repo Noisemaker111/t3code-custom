@@ -74,7 +74,7 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 
 ## Checks
 
-- `door` lands a change: it rebases onto trunk, runs `door.json`'s checks of the diff (each stage is a `vp run check:changed --only` call: format, lint and types of changed files, nearby tests, React Compiler coverage) on the Contabo runner in 60 s, then fast-forwards trunk. The full suites, the slow tests, `vp run check`, i18n catalogs (44 s, and never blocking), knip and the build run after landing (`door.json` `after`); a failure opens an issue. There is no other gate: no hooks and no CI on push or PRs.
+- `door` lands a change: it rebases onto trunk, runs `door.json`'s checks of the diff (each stage is a `vp run check:changed --only` call: format, lint and types of changed files, nearby node tests, React Compiler coverage) on the Contabo runner in 60 s, then fast-forwards trunk. The full suites (browser tests included), the slow tests, `vp run check`, i18n catalogs (44 s, and never blocking), knip and the build run after landing (`door.json` `after`); a failure opens an issue. There is no other gate: no hooks and no CI on push or PRs.
 - `vp run check:changed` runs the same checks locally.
 - Focused iteration: `vp test run <files>`, `vp run check <paths>`, `vp run knip:check`, `vp run lint:mobile`.
 - `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`) for DOM/React tests (no jsdom) and Node for `*.test.ts`.
