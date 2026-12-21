@@ -230,12 +230,14 @@ export function HubButton({
   disabled,
   title,
   onClick,
+  className = "",
   children,
 }: {
   variant?: "outline" | "primary";
   disabled?: boolean;
   title?: string;
   onClick?: () => void;
+  className?: string;
   children: ReactNode;
 }) {
   const cls =
@@ -248,7 +250,7 @@ export function HubButton({
       disabled={disabled}
       title={title}
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors disabled:opacity-50 ${cls}`}
+      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors disabled:opacity-50 ${cls} ${className}`}
     >
       {children}
     </button>
