@@ -6241,8 +6241,8 @@
       "count",
       "plural",
       {
-        "one": ["Listed Jon's Labs features ", ["count"], " time"],
-        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+        "one": ["Fonctionnalités Jon's Labs listées ", ["count"], " fois"],
+        "other": ["Fonctionnalités Jon's Labs listées ", ["count"], " fois"]
       }
     ]
   ],
@@ -6251,8 +6251,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+        "one": ["Tentative de lister les fonctionnalités Jon's Labs ", ["count"], " fois"],
+        "other": ["Tentative de lister les fonctionnalités Jon's Labs ", ["count"], " fois"]
       }
     ]
   ],
@@ -6261,8 +6261,8 @@
       "count",
       "plural",
       {
-        "one": ["Changed Jon's Labs features ", ["count"], " time"],
-        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+        "one": ["Fonctionnalités Jon's Labs modifiées ", ["count"], " fois"],
+        "other": ["Fonctionnalités Jon's Labs modifiées ", ["count"], " fois"]
       }
     ]
   ],
@@ -6271,8 +6271,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+        "one": ["Tentative de modifier les fonctionnalités Jon's Labs ", ["count"], " fois"],
+        "other": ["Tentative de modifier les fonctionnalités Jon's Labs ", ["count"], " fois"]
       }
     ]
   ],

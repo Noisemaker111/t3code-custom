@@ -6163,8 +6163,8 @@
       "count",
       "plural",
       {
-        "one": ["Listed Jon's Labs features ", ["count"], " time"],
-        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+        "one": ["Listade funktioner i Jon's Labs ", ["count"], " gång"],
+        "other": ["Listade funktioner i Jon's Labs ", ["count"], " gånger"]
       }
     ]
   ],
@@ -6173,8 +6173,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+        "one": ["Försökte lista funktioner i Jon's Labs ", ["count"], " gång"],
+        "other": ["Försökte lista funktioner i Jon's Labs ", ["count"], " gånger"]
       }
     ]
   ],
@@ -6183,8 +6183,8 @@
       "count",
       "plural",
       {
-        "one": ["Changed Jon's Labs features ", ["count"], " time"],
-        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+        "one": ["Ändrade funktioner i Jon's Labs ", ["count"], " gång"],
+        "other": ["Ändrade funktioner i Jon's Labs ", ["count"], " gånger"]
       }
     ]
   ],
@@ -6193,8 +6193,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+        "one": ["Försökte ändra funktioner i Jon's Labs ", ["count"], " gång"],
+        "other": ["Försökte ändra funktioner i Jon's Labs ", ["count"], " gånger"]
       }
     ]
   ],

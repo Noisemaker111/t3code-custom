@@ -5904,8 +5904,7 @@
       "count",
       "plural",
       {
-        "one": ["Listed Jon's Labs features ", ["count"], " time"],
-        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+        "other": ["Jon's Labs 기능 목록 ", ["count"], "회 조회함"]
       }
     ]
   ],
@@ -5914,8 +5913,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+        "other": ["Jon's Labs 기능 목록 ", ["count"], "회 조회 시도함"]
       }
     ]
   ],
@@ -5924,8 +5922,7 @@
       "count",
       "plural",
       {
-        "one": ["Changed Jon's Labs features ", ["count"], " time"],
-        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+        "other": ["Jon's Labs 기능 ", ["count"], "회 변경함"]
       }
     ]
   ],
@@ -5934,8 +5931,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+        "other": ["Jon's Labs 기능 ", ["count"], "회 변경 시도함"]
       }
     ]
   ],

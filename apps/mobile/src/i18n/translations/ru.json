@@ -6576,8 +6576,10 @@
       "count",
       "plural",
       {
-        "one": ["Listed Jon's Labs features ", ["count"], " time"],
-        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+        "few": ["Список функций Jon's Labs получен ", ["count"], " раза"],
+        "many": ["Список функций Jon's Labs получен ", ["count"], " раз"],
+        "one": ["Список функций Jon's Labs получен ", ["count"], " раз"],
+        "other": ["Список функций Jon's Labs получен ", ["count"], " раза"]
       }
     ]
   ],
@@ -6586,8 +6588,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+        "few": ["Попытка получить список функций Jon's Labs: ", ["count"], " раза"],
+        "many": ["Попытка получить список функций Jon's Labs: ", ["count"], " раз"],
+        "one": ["Попытка получить список функций Jon's Labs: ", ["count"], " раз"],
+        "other": ["Попытка получить список функций Jon's Labs: ", ["count"], " раза"]
       }
     ]
   ],
@@ -6596,8 +6600,10 @@
       "count",
       "plural",
       {
-        "one": ["Changed Jon's Labs features ", ["count"], " time"],
-        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+        "few": ["Функции Jon's Labs изменены ", ["count"], " раза"],
+        "many": ["Функции Jon's Labs изменены ", ["count"], " раз"],
+        "one": ["Функции Jon's Labs изменены ", ["count"], " раз"],
+        "other": ["Функции Jon's Labs изменены ", ["count"], " раза"]
       }
     ]
   ],
@@ -6606,8 +6612,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+        "few": ["Попытка изменить функции Jon's Labs: ", ["count"], " раза"],
+        "many": ["Попытка изменить функции Jon's Labs: ", ["count"], " раз"],
+        "one": ["Попытка изменить функции Jon's Labs: ", ["count"], " раз"],
+        "other": ["Попытка изменить функции Jon's Labs: ", ["count"], " раза"]
       }
     ]
   ],

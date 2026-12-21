@@ -6602,8 +6602,10 @@
       "count",
       "plural",
       {
-        "one": ["Listed Jon's Labs features ", ["count"], " time"],
-        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+        "few": ["Wypisano funkcje Jon's Labs ", ["count"], " razy"],
+        "many": ["Wypisano funkcje Jon's Labs ", ["count"], " razy"],
+        "one": ["Wypisano funkcje Jon's Labs ", ["count"], " raz"],
+        "other": ["Wypisano funkcje Jon's Labs ", ["count"], " razy"]
       }
     ]
   ],
@@ -6612,8 +6614,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+        "few": ["Próbowano wypisać funkcje Jon's Labs ", ["count"], " razy"],
+        "many": ["Próbowano wypisać funkcje Jon's Labs ", ["count"], " razy"],
+        "one": ["Próbowano wypisać funkcje Jon's Labs ", ["count"], " raz"],
+        "other": ["Próbowano wypisać funkcje Jon's Labs ", ["count"], " razy"]
       }
     ]
   ],
@@ -6622,8 +6626,10 @@
       "count",
       "plural",
       {
-        "one": ["Changed Jon's Labs features ", ["count"], " time"],
-        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+        "few": ["Zmieniono funkcje Jon's Labs ", ["count"], " razy"],
+        "many": ["Zmieniono funkcje Jon's Labs ", ["count"], " razy"],
+        "one": ["Zmieniono funkcje Jon's Labs ", ["count"], " raz"],
+        "other": ["Zmieniono funkcje Jon's Labs ", ["count"], " razy"]
       }
     ]
   ],
@@ -6632,8 +6638,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+        "few": ["Próbowano zmienić funkcje Jon's Labs ", ["count"], " razy"],
+        "many": ["Próbowano zmienić funkcje Jon's Labs ", ["count"], " razy"],
+        "one": ["Próbowano zmienić funkcje Jon's Labs ", ["count"], " raz"],
+        "other": ["Próbowano zmienić funkcje Jon's Labs ", ["count"], " razy"]
       }
     ]
   ],

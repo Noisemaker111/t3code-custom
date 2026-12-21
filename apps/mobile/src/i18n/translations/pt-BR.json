@@ -6204,8 +6204,8 @@
       "count",
       "plural",
       {
-        "one": ["Listed Jon's Labs features ", ["count"], " time"],
-        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+        "one": ["Listou recursos do Jon's Labs ", ["count"], " vez"],
+        "other": ["Listou recursos do Jon's Labs ", ["count"], " vezes"]
       }
     ]
   ],
@@ -6214,8 +6214,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+        "one": ["Tentou listar recursos do Jon's Labs ", ["count"], " vez"],
+        "other": ["Tentou listar recursos do Jon's Labs ", ["count"], " vezes"]
       }
     ]
   ],
@@ -6224,8 +6224,8 @@
       "count",
       "plural",
       {
-        "one": ["Changed Jon's Labs features ", ["count"], " time"],
-        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+        "one": ["Alterou recursos do Jon's Labs ", ["count"], " vez"],
+        "other": ["Alterou recursos do Jon's Labs ", ["count"], " vezes"]
       }
     ]
   ],
@@ -6234,8 +6234,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+        "one": ["Tentou alterar recursos do Jon's Labs ", ["count"], " vez"],
+        "other": ["Tentou alterar recursos do Jon's Labs ", ["count"], " vezes"]
       }
     ]
   ],

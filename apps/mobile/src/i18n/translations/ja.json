@@ -5931,8 +5931,7 @@
       "count",
       "plural",
       {
-        "one": ["Listed Jon's Labs features ", ["count"], " time"],
-        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+        "other": ["Jon's Labs の機能を ", ["count"], " 回一覧表示しました"]
       }
     ]
   ],
@@ -5941,8 +5940,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+        "other": ["Jon's Labs の機能を ", ["count"], " 回一覧表示しようとしました"]
       }
     ]
   ],
@@ -5951,8 +5949,7 @@
       "count",
       "plural",
       {
-        "one": ["Changed Jon's Labs features ", ["count"], " time"],
-        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+        "other": ["Jon's Labs の機能を ", ["count"], " 回変更しました"]
       }
     ]
   ],
@@ -5961,8 +5958,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+        "other": ["Jon's Labs の機能を ", ["count"], " 回変更しようとしました"]
       }
     ]
   ],

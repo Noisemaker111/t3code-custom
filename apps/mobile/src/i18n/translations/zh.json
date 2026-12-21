@@ -5744,8 +5744,7 @@
       "count",
       "plural",
       {
-        "one": ["Listed Jon's Labs features ", ["count"], " time"],
-        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+        "other": ["已列出 Jon's Labs 功能 ", ["count"], " 次"]
       }
     ]
   ],
@@ -5754,8 +5753,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+        "other": ["尝试列出 Jon's Labs 功能 ", ["count"], " 次"]
       }
     ]
   ],
@@ -5764,8 +5762,7 @@
       "count",
       "plural",
       {
-        "one": ["Changed Jon's Labs features ", ["count"], " time"],
-        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+        "other": ["已更改 Jon's Labs 功能 ", ["count"], " 次"]
       }
     ]
   ],
@@ -5774,8 +5771,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
-        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+        "other": ["尝试更改 Jon's Labs 功能 ", ["count"], " 次"]
       }
     ]
   ],
