@@ -19922,6 +19922,8 @@
   "8e1654bb770131b4": "jon labs ettin 工作智能体 路由 委派 规划 子智能体",
   "127a4dbbc280188f": "跨项目委派",
   "8b8ba75e969d02bc": "jon labs 委派任务 其他项目 子智能体 hq 编排",
+  "2460033c3b01bbcd": "代理不使用 Claude Fable",
+  "e8450bc0bf2770bb": "jon labs fable 模型 委派 子代理 阻止 拒绝 opus",
   "039c320245104ecc": "在发起会话中显示工作智能体的密钥卡片",
   "4d4fb46b9fc5b5e0": "jon labs 工作智能体 子智能体 密钥 卡片 密码 token hq",
   "5e6d7ccb4e578424": "Token Control page",
