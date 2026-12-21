@@ -2852,6 +2852,129 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       ),
   );
 
+  // A thread that only orchestrates hands work to the project that owns it: the child must be
+  // sent into that project and cut from that project's commit, never the delegating thread's.
+  it.effect.each([true, false])(
+    "sends a task that names another local project into that project (lab on: %s)",
+    (labEnabled) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const otherProjectId = ProjectId.make("project-owning-the-work");
+          const otherRoot = yield* fileSystem.realPath(
+            yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-mcp-delegate-other-" }),
+          );
+          for (const args of [
+            ["init", "-b", "owner-trunk"],
+            ["config", "user.email", "delegate@example.test"],
+            ["config", "user.name", "Delegate"],
+            ["commit", "--allow-empty", "-m", "owner"],
+          ]) {
+            yield* git.execute({ operation: "delegate-other-project-test", cwd: otherRoot, args });
+          }
+          const commands: Array<OrchestrationV2ServerCommand> = [];
+          const task = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            providerInstanceId: codexInstanceId,
+            model: "gpt-5.4",
+            status: "running",
+          });
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const result = yield* service
+              .delegateTask(scope, {
+                task: "Fix the bug in the project that owns it.",
+                target: { projectId: otherProjectId },
+                isolation: "worktree",
+                mode: "async",
+                clientRequestId: `other-project-${labEnabled}`,
+              })
+              .pipe(Effect.result);
+            if (!labEnabled) {
+              assert.isTrue(Result.isFailure(result));
+              assert.include(
+                Result.isFailure(result) ? result.failure.message : "",
+                "Cross-project delegation",
+              );
+              assert.lengthOf(commands, 0);
+              return;
+            }
+            assert.isTrue(
+              Result.isSuccess(result),
+              `refused: ${Result.isFailure(result) ? result.failure.message : ""}`,
+            );
+            const command = commands[0] as {
+              projectId?: ProjectId;
+              workspaceStrategy?: { baseRef?: string };
+            };
+            assert.equal(command.projectId, otherProjectId);
+            assert.equal(command.workspaceStrategy?.baseRef, "owner-trunk");
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                settings: { jonLabsEnabled: { "cross-project-delegation": labEnabled } },
+                providers: [
+                  providerSnapshot({
+                    instanceId: codexInstanceId,
+                    driver: ProviderDriverKind.make("codex"),
+                    model: "gpt-5.4",
+                  }),
+                ],
+                adapterInstanceIds: [codexInstanceId],
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? (() => {
+                              const parent = parentProjection(commands.length > 0 ? [task] : []);
+                              return {
+                                ...parent,
+                                thread: {
+                                  ...parent.thread,
+                                  worktreePath: "/work/hq/worktree",
+                                  branch: "hq-branch",
+                                },
+                              };
+                            })()
+                          : childProjection,
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        commands.push(command);
+                        return {
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, task)],
+                        };
+                      }),
+                  }),
+                wrapProjects: (real) =>
+                  ProjectService.ProjectService.of({
+                    ...real,
+                    getById: (id) =>
+                      Effect.succeedSome(
+                        id === otherProjectId
+                          ? makeProject({ id, title: "owner", workspaceRoot: otherRoot })
+                          : makeProject({ id: projectId, title: "hq", workspaceRoot: "/work/hq" }),
+                      ),
+                  }),
+                wrapThreadLaunch: (real) =>
+                  ThreadLaunchService.ThreadLaunchService.of({
+                    ...real,
+                    isNonGitProject: () => Effect.succeed(false),
+                  }),
+              }),
+            ),
+          );
+        }),
+      ),
+  );
+
   it.effect("driver-only delegation skips an instance the project turned off", () =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");

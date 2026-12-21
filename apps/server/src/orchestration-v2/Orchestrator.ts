@@ -2524,6 +2524,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection: task.modelSelection,
       runtimeMode: task.pipeline.runtimeMode ?? "full-access",
       interactionMode: task.pipeline.interactionMode ?? "default",
+      ...(task.pipeline.projectId === undefined ? {} : { projectId: task.pipeline.projectId }),
       completionWake: task.completionWake ?? "wave_default",
       pipelineKey: task.pipeline.key,
       pipelineId: task.pipeline.pipelineId,
@@ -11577,6 +11578,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        // Another project's child starts in that project's own checkout, so nothing tied to
+        // the parent's repository carries over.
+        ...(command.projectId === undefined ||
+        command.projectId === parentProjection.thread.projectId
+          ? {}
+          : {
+              projectId: command.projectId,
+              branch: null,
+              worktreePath: null,
+              branchPullRequest: null,
+              issues: [],
+            }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
@@ -11857,6 +11870,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           pipelineCommandId: command.commandId,
           runtimeMode: command.runtimeMode,
           interactionMode: command.interactionMode,
+          ...(command.projectId === undefined ? {} : { projectId: command.projectId }),
         },
         // `pending`: the subagent status union has no `queued`; the pipeline state
         // record above is what marks this task as not yet admitted.

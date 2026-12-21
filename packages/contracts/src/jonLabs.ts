@@ -19,6 +19,7 @@ export const JonLabFeatureId = Schema.Literals([
   "ettin-planning",
   "run-supervisor",
   "mobile-build-updates",
+  "cross-project-delegation",
 ]);
 export type JonLabFeatureId = typeof JonLabFeatureId.Type;
 
@@ -153,6 +154,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     description:
       "Check for a new web build on resume and every minute. Reload idle mobile and installed clients with state restoration.",
     offDescription: "Keep the current build until the app reloads manually.",
+    defaultEnabled: true,
+  },
+  {
+    id: "cross-project-delegation",
+    title: "Cross-project delegation",
+    description:
+      "A thread can delegate a task into any other project on this machine with `delegate_task` or `delegate_batch` and `target.projectId`. The child runs in that project's folder (or a worktree of it) under that project's instructions, and stays a child of the delegating thread: routing, status, cancel, the robot dock and completion wakes work as for a same-project child.",
+    offDescription:
+      "A delegated task with another local project's `target.projectId` is refused, as in stock T3. Same-project tasks and tasks on linked machines are unaffected; children already running in other projects keep running.",
     defaultEnabled: true,
   },
 ];
