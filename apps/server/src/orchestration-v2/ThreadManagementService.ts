@@ -111,11 +111,15 @@ export function withCreationProvenance(
       } = command;
       return { ...rest, ...provenance };
     }
+    case "delegated_task.request": {
+      // Access to the parent thread does not cover other projects; only the server names one.
+      const { projectId: _projectId, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
     case "message.dispatch":
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":
-    case "delegated_task.request":
       return { ...command, ...provenance };
     default:
       return command;
@@ -876,7 +880,7 @@ const make = Effect.gen(function* () {
         return orchestrator.getThreadRecords(command.parentThreadId, []).pipe(
           Effect.flatMap((parent) =>
             assertProviderInstanceEnabled({
-              projectId: parent.thread.projectId,
+              projectId: command.projectId ?? parent.thread.projectId,
               commandId: command.commandId,
               instanceId: command.modelSelection.instanceId,
             }),

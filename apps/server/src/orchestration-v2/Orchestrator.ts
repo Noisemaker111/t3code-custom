@@ -1791,9 +1791,7 @@ function conversationProviderThread(
   // conversation run continues that session, it becomes the thread's conversation so later ticks
   // do not wipe the user's context.
   const startedByScheduledFreshRun = (providerThread: OrchestrationV2ProviderThread) => {
-    const firstRun = projection.runs.find(
-      (run) => run.ordinal === providerThread.firstRunOrdinal,
-    );
+    const firstRun = projection.runs.find((run) => run.ordinal === providerThread.firstRunOrdinal);
     if (firstRun === undefined) return false;
     const startedBySchedule =
       isScheduledFreshRun(firstRun, projection.turnItems) ||
@@ -1808,9 +1806,7 @@ function conversationProviderThread(
         !cancelledBeforeStart(run) &&
         scheduledRunTaskId(run, projection.turnItems) === undefined &&
         run.delegatedCompletion === undefined &&
-        !projection.turnItems.some(
-          (item) => item.runId === run.id && item.type === "notification",
-        ),
+        !projection.turnItems.some((item) => item.runId === run.id && item.type === "notification"),
     );
     return !continuedByConversation;
   };
@@ -2528,6 +2524,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection: task.modelSelection,
       runtimeMode: task.pipeline.runtimeMode ?? "full-access",
       interactionMode: task.pipeline.interactionMode ?? "default",
+      ...(task.pipeline.projectId === undefined ? {} : { projectId: task.pipeline.projectId }),
       completionWake: task.completionWake ?? "wave_default",
       pipelineKey: task.pipeline.key,
       pipelineId: task.pipeline.pipelineId,
@@ -11581,6 +11578,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        // Another project's child starts in that project's own checkout, so nothing tied to
+        // the parent's repository carries over.
+        ...(command.projectId === undefined ||
+        command.projectId === parentProjection.thread.projectId
+          ? {}
+          : {
+              projectId: command.projectId,
+              branch: null,
+              worktreePath: null,
+              branchPullRequest: null,
+              issues: [],
+            }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
@@ -11861,6 +11870,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           pipelineCommandId: command.commandId,
           runtimeMode: command.runtimeMode,
           interactionMode: command.interactionMode,
+          ...(command.projectId === undefined ? {} : { projectId: command.projectId }),
         },
         // `pending`: the subagent status union has no `queued`; the pipeline state
         // record above is what marks this task as not yet admitted.
@@ -20405,7 +20415,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     yield* projectionStore.getRecoveryThreadIds("unplanned-delegated-completions").pipe(
       Effect.tap((threadIds) =>
-        Effect.annotateCurrentSpan("recovery.unplannedDelegatedCompletionThreads", threadIds.length),
+        Effect.annotateCurrentSpan(
+          "recovery.unplannedDelegatedCompletionThreads",
+          threadIds.length,
+        ),
       ),
       Effect.flatMap((threadIds) =>
         Effect.forEach(
