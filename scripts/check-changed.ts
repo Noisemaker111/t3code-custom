@@ -65,6 +65,7 @@ export const SLOW_TESTS: Record<string, string> = {
   "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts": "32s on the runner, 220 tests",
   "apps/server/src/mcp/toolkits/project/handlers.test.ts": "35s on the runner, 16 tests",
   "apps/server/src/mcp/OrchestratorMcpService.test.ts": "26s on the runner, 73 tests",
+  "apps/server/src/mcp/McpHttpServer.test.ts": "37s on the runner at load 46",
   "apps/server/src/peer/RemoteDelegation.test.ts": "105s, 43 tests",
   // Editing check-changed.ts selects it; it took 146 s on a loaded runner, 58% of it transform.
   "scripts/check-changed.test.ts": "36s of tests that build temp git repos, 146s overall",
