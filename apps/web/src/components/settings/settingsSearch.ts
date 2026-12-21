@@ -752,6 +752,15 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "jon-lab-helper-cap",
+    title: msg("2 helpers per chat"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("jon labs helper cap limit subagents delegate task batch concurrent two max"),
+    ],
+  },
+  {
     id: "jon-lab-token-control-page",
     title: msg("Token Control page"),
     to: "/settings/labs",
