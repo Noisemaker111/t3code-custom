@@ -66,6 +66,8 @@ export const SLOW_TESTS: Record<string, string> = {
   "apps/server/src/mcp/toolkits/project/handlers.test.ts": "35s on the runner, 16 tests",
   "apps/server/src/mcp/OrchestratorMcpService.test.ts": "26s on the runner, 73 tests",
   "apps/server/src/peer/RemoteDelegation.test.ts": "105s, 43 tests",
+  // Editing check-changed.ts selects it; it took 146 s on a loaded runner, 58% of it transform.
+  "scripts/check-changed.test.ts": "36s of tests that build temp git repos, 146s overall",
   // Every story imports the story testkit, so a testkit change selects all of them (430-700 s).
   "apps/server/stories/Checkpointing.story.ts": "28s on the runner",
   "apps/server/stories/DelegatedTasks.story.ts": "85s on the runner",
