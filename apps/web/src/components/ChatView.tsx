@@ -168,6 +168,8 @@ import {
   useState,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
+import { extractNextMoveFacts, type NextMoveOption } from "./chat/NextMoveApi";
+import { NextMoveDialogueBar } from "./chat/NextMoveDialogueBar";
 import { QuickAnswerCards } from "./chat/QuickAnswerCards";
 import {
   buildPromotedQuickAnswerPrompt,
@@ -176,6 +178,7 @@ import {
   type ThreadUnresolvedAsk,
 } from "./chat/ThreadCompanionApi";
 import { ThreadOpenAsksBar } from "./chat/ThreadOpenAsksBar";
+import { useNextMoveDialogue } from "./chat/useNextMoveDialogue";
 import { useThreadCompanion } from "./chat/useThreadCompanion";
 import { useJonLabEnabled } from "../hooks/useJonLabs";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
@@ -3609,10 +3612,92 @@ export default function ChatView(props: ChatViewProps) {
   };
   const threadCompanionEnabled = useJonLabEnabled("thread-companion");
   const openAsksEnabled = useJonLabEnabled("open-asks-bar");
+  const nextMoveDialogueEnabled = useJonLabEnabled("next-move-dialogue");
   const subagentRobotDockEnabled = useJonLabEnabled("subagent-robot-dock");
   const companionThreadId =
     isServerThread && (threadCompanionEnabled || openAsksEnabled) ? activeThreadId : null;
   const threadCompanion = useThreadCompanion(companionThreadId);
+
+  const nextMoveRunId =
+    nextMoveDialogueEnabled &&
+    isServerThread &&
+    serverProjection !== null &&
+    !isDraftHeroState &&
+    !isWorking &&
+    phase !== "running" &&
+    pendingApprovals.length === 0 &&
+    !activePendingUserInput &&
+    activeLatestRun !== null &&
+    (activeLatestRun.status === "completed" ||
+      activeLatestRun.status === "failed" ||
+      activeLatestRun.status === "interrupted")
+      ? activeLatestRun.runId
+      : null;
+
+  const nextMoveContext =
+    nextMoveRunId !== null && serverProjection !== null
+      ? extractNextMoveFacts({
+          runId: nextMoveRunId,
+          runs: serverProjection.runs,
+          messages: serverProjection.messages,
+          turnItems: serverProjection.turnItems.map((entry) => ({
+            type: entry.type,
+            status: entry.status,
+            runId: entry.runId,
+            ...(entry.type === "command_execution"
+              ? {
+                  input: entry.input,
+                  ...(entry.exitCode !== undefined ? { exitCode: entry.exitCode } : {}),
+                  ...(entry.outputIndicatesFailure !== undefined
+                    ? { outputIndicatesFailure: entry.outputIndicatesFailure }
+                    : {}),
+                }
+              : {}),
+          })),
+          bgWorkRunning: pendingBackgroundTasks.length > 0,
+        })
+      : {
+          lastAssistantText: "",
+          facts: {
+            bgWorkRunning: false,
+            lastExitCode: null,
+            checkPassed: null,
+            failStreak: 0,
+            openIncidents: 0,
+            unverifiedClaim: false,
+          },
+        };
+
+  const nextMove = useNextMoveDialogue({
+    enabled: nextMoveDialogueEnabled && nextMoveRunId !== null,
+    threadId: isServerThread ? activeThreadId : null,
+    completedRunId: nextMoveRunId,
+    project: activeProject?.title ?? null,
+    lastAssistantText: nextMoveContext.lastAssistantText,
+    facts: nextMoveContext.facts,
+  });
+
+  const onAcceptNextMoveStable = useStableCallback((option: NextMoveOption) => {
+    const sendContext = composerRef.current?.getSendContext();
+    if (!sendContext) return;
+    nextMove.acceptOption(option);
+    void onSend(undefined, "auto", "foreground", undefined, {
+      prompt: option.text,
+      sendContext,
+    });
+  });
+
+  const onEditNextMoveStable = useStableCallback((option: NextMoveOption) => {
+    nextMove.beginEditOption(option);
+    useComposerDraftStore.getState().setPrompt(composerDraftTarget, option.text);
+    promptRef.current = option.text;
+    focusComposerStable();
+  });
+
+  const onTypeOwnNextMoveStable = useStableCallback(() => {
+    nextMove.beginTypeOwn();
+    focusComposerStable();
+  });
 
   const onComposerSendWithCompanion: typeof onSend = async (
     e,
@@ -3623,6 +3708,9 @@ export default function ChatView(props: ChatViewProps) {
   ) => {
     const promptText = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const trimmedPrompt = promptText.trim();
+    if (!detachedOverride && !directAnnotation && trimmedPrompt.length > 0) {
+      nextMove.notifyFreeTextSend(promptText);
+    }
     const canRouteQuickAsk =
       threadCompanionEnabled &&
       companionThreadId !== null &&
@@ -4477,6 +4565,16 @@ export default function ChatView(props: ChatViewProps) {
                           turnItems={serverProjection?.turnItems ?? EMPTY_TURN_ITEMS}
                           reopenedRemoteTasks={reopenedRemoteTasks}
                           subagentRequests={subagentRequests}
+                        />
+                      ) : null}
+                      {nextMove.visible && !isDraftHeroState ? (
+                        <NextMoveDialogueBar
+                          options={nextMove.options}
+                          onAccept={onAcceptNextMoveStable}
+                          onEdit={onEditNextMoveStable}
+                          onCancelConfirm={nextMove.logCancelConfirm}
+                          onDismiss={nextMove.dismiss}
+                          onTypeOwn={onTypeOwnNextMoveStable}
                         />
                       ) : null}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>

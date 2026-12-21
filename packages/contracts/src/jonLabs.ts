@@ -17,6 +17,7 @@ export const JonLabFeatureId = Schema.Literals([
   "subagent-robot-dock",
   "chat-swipe-sidebar",
   "ettin-planning",
+  "next-move-dialogue",
   "run-supervisor",
   "mobile-build-updates",
 ]);
@@ -137,6 +138,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     offDescription:
       "Skip planning hints and scope checks. Routing still follows explicit auto requests and server environment settings.",
     defaultEnabled: true,
+  },
+  {
+    id: "next-move-dialogue",
+    title: "Next-move dialogue bar",
+    description:
+      "After a turn completes, show up to 4 short prompts from the local Ettin bandit in a blind shuffled 4-choice layout above the composer (zero extra LLM calls). Two-click confirm with a 350 ms debounce prevents accidental sends, and feedback logs back to Ettin.",
+    offDescription:
+      "No dialogue options appear after turns and no /next-move calls or feedback requests are sent to Ettin.",
+    defaultEnabled: false,
   },
   {
     id: "run-supervisor",
