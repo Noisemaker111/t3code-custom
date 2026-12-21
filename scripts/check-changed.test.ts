@@ -3,16 +3,19 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect } from "vite-plus/test";
 import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
   changedInputCategories,
   compactStepOutput,
+  comparisonBase,
   runSteps,
   type InputCategoryDigests,
   type Step,
@@ -441,3 +444,46 @@ it("reports which input category changed when files mutate during a passing run"
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
 });
+
+it.effect("compares against a configured trunk when it is closer than every remote main", () =>
+  Effect.gen(function* () {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-changed-base-"));
+    const git = (...args: Array<string>) =>
+      NodeChildProcess.execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    const commit = (message: string) => {
+      git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=",
+        "commit",
+        "--allow-empty",
+        "-m",
+        message,
+      );
+      return git("rev-parse", "HEAD");
+    };
+    git("init");
+    git("remote", "add", "origin", "https://example.invalid/fork.git");
+    git("update-ref", "refs/remotes/origin/main", commit("main"));
+    commit("fork work");
+    const trunk = commit("more fork work");
+    git("update-ref", "refs/remotes/origin/trunk", trunk);
+    commit("worker change");
+
+    const withoutConfig = yield* comparisonBase(root, Option.none());
+    git("config", "--add", "checkChanged.base", "origin/trunk");
+    const withConfig = yield* comparisonBase(root, Option.none());
+    NodeFS.rmSync(root, { recursive: true, force: true });
+
+    assert.strictEqual(withoutConfig.ref, "origin/main");
+    assert.deepStrictEqual(
+      { ref: withConfig.ref, base: withConfig.base, ahead: withConfig.ahead },
+      { ref: "origin/trunk", base: trunk, ahead: 1 },
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

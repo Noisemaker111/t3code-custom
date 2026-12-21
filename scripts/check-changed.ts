@@ -8,6 +8,7 @@
 // runs the full test suites and the jobs listed in the summary.
 //
 //   vp run check:changed                  compare against the closest merge base with any remote main
+//                                         or any ref in `git config checkChanged.base`
 //   vp run check:changed <ref>            compare against the merge base with <ref>
 //   vp run check:changed --compact        only print failing/timed-out step output plus summary
 //   vp run check:changed --format         format changed files before running checks (opt-in)
@@ -266,12 +267,20 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
   root: string,
   explicitRef: Option.Option<string>,
 ) {
+  // A fork whose integration branch is not main lists it in `git config --add checkChanged.base`,
+  // or every branch off it would diff its whole divergence from main.
+  const configured = yield* gitLines(root, ["config", "--get-all", "checkChanged.base"]).pipe(
+    Effect.orElseSucceed((): ReadonlyArray<string> => []),
+  );
   const candidates = Option.isSome(explicitRef)
     ? [{ ref: explicitRef.value, rev: explicitRef.value }]
-    : (yield* gitLines(root, ["remote"])).map((name) => ({
-        ref: name + "/main",
-        rev: "refs/remotes/" + name + "/main",
-      }));
+    : [
+        ...(yield* gitLines(root, ["remote"])).map((name) => ({
+          ref: name + "/main",
+          rev: "refs/remotes/" + name + "/main",
+        })),
+        ...configured.map((ref) => ({ ref, rev: ref })),
+      ];
   let closest: { ref: string; base: string; ahead: number } | undefined;
   for (const { ref, rev } of candidates) {
     const base = yield* git(root, ["merge-base", "HEAD", rev]).pipe(
