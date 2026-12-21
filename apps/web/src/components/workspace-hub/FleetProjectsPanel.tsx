@@ -244,7 +244,10 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
   }, [refreshKey]);
 
   const all = data?.projects ?? [];
-  const measured = all.filter((p) => p.latency.length);
+  // Three timed samples in some window, the same bar the coverage check holds.
+  const measured = all.filter((p) =>
+    p.latency.some((op) => Object.values(op.windows).some((stats) => stats.n >= 3)),
+  );
   const watched = all.filter((p) => p.uptime);
   const down = watched.filter(isDown);
   const openOutages = watched.flatMap((p) => p.uptime!.outages.filter((o) => o.end === null));
