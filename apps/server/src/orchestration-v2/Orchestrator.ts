@@ -256,6 +256,15 @@ import { newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  HelperCapFullError,
+  LIVE_HELPER_CAP,
+  UNSETTLED_SUBAGENT_STATUSES,
+  helperCapEnabled,
+  helperCapFullDetail,
+  helperCapRefusal,
+  isLiveHelper,
+} from "./helperCap.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -2655,7 +2664,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (task.pipeline?.pipelineId === pipelineId && isLive(task)) live += 1;
     }
     // Include tasks admitted in this pass so the cap is never overshot.
-    const slots = pipeline.maxConcurrent - live;
+    const pipelineSlots = pipeline.maxConcurrent - live;
+    const slots = helperCapEnabled(
+      (yield* serverSettings.getSettings.pipe(Effect.orDie)).jonLabsEnabled,
+    )
+      ? Math.min(pipelineSlots, LIVE_HELPER_CAP - projection.subagents.filter(isLiveHelper).length)
+      : pipelineSlots;
     if (slots <= 0) return;
 
     const ready = pipelineTasks.filter((task) => {
@@ -2687,6 +2701,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
   });
+
+  const helperCapRefusalFor = Effect.fn("Orchestrator.helperCapRefusalFor")(function* (
+    parentThreadId: ThreadId,
+  ) {
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    if (!helperCapEnabled(settings.jonLabsEnabled)) return undefined;
+    const { subagents } = yield* projectionStore
+      .getThreadRecords(parentThreadId, ["subagents"], {
+        subagentStatuses: UNSETTLED_SUBAGENT_STATUSES,
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: parentThreadId, cause }),
+        ),
+      );
+    return helperCapRefusal(subagents);
+  });
+
+  /** A slot freed outside a batch can admit any batch of the chat; callers hold the parent lock. */
+  const admitPipelinesWaitingOnHelpers = Effect.fn("Orchestrator.admitPipelinesWaitingOnHelpers")(
+    function* (parentThreadId: ThreadId, except?: PipelineId) {
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      if (!helperCapEnabled(settings.jonLabsEnabled)) return;
+      const { subagents } = yield* projectionStore.getThreadRecords(parentThreadId, ["subagents"], {
+        subagentStatuses: ["pending"],
+      });
+      const waiting = new Set<PipelineId>();
+      for (const task of subagents) {
+        if (task.pipeline !== undefined && task.childThreadId === null) {
+          waiting.add(task.pipeline.pipelineId);
+        }
+      }
+      if (except !== undefined) waiting.delete(except);
+      for (const pipelineId of waiting) yield* admitPipelineTasks(parentThreadId, pipelineId);
+    },
+  );
 
   // Returns the remaining quiet-window milliseconds when a wave delivery stays held
   // (`>= 0`, for the flush timer to retry after), or -1 when nothing is left to flush.
@@ -11562,6 +11612,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           targetAdapter,
         );
       }
+      const helperCapFull = yield* helperCapRefusalFor(command.parentThreadId);
+      if (helperCapFull !== undefined) {
+        // A batch's own launch waits in its queue; admitting a queued task is refused and retried.
+        const launchesBatchTask =
+          command.pipelineId !== undefined &&
+          command.pipelineKey !== undefined &&
+          !(
+            parentRun.delegatedPipeline?.pipelineId === command.pipelineId &&
+            parentRun.delegatedPipeline.tasks.some(
+              (task) => task.key === command.pipelineKey && task.state === "queued",
+            )
+          );
+        if (launchesBatchTask) {
+          return yield* dispatchQueuedPipelineTask(
+            command,
+            events,
+            effects,
+            parentRun,
+            targetAdapter,
+          );
+        }
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: new HelperCapFullError({ detail: helperCapFull }),
+        });
+      }
 
       const now = command.createdAt ?? (yield* DateTime.now);
       const taskNodeId = idAllocator.derive.delegatedTaskNode({
@@ -18162,6 +18239,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         );
       }
+      yield* admitPipelinesWaitingOnHelpers(parentThreadId, task.pipeline?.pipelineId).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to admit batch tasks into a freed helper slot", {
+            parentThreadId,
+            cause,
+          }),
+        ),
+      );
 
       if (completionPlan.offer && completionPlan.parentRun !== undefined) {
         yield* offerDelegatedCompletionDelivery(parentThreadId, completionPlan.parentRun.id);
@@ -19542,12 +19627,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {
-          // Refusals depend on modes or an open question the user can change; a recorded rejection
-          // would block the retry.
+          // Refusals depend on modes, an open question or a busy helper slot, all of which change;
+          // a recorded rejection would block the retry.
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
-            cause._tag === "OrchestratorSteerBlockedByQuestionError"
+            cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
+            helperCapFullDetail(cause) !== undefined
           ) {
             return yield* cause;
           }
@@ -19843,7 +19929,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
-      dispatchWithReceiptEffect(command),
+      command.type === "delegated_task.remote.complete" ||
+        command.type === "delegated_task.remote.stop"
+        ? dispatchWithReceiptEffect(command).pipe(
+            Effect.tap((result) =>
+              result.replayed
+                ? Effect.void
+                : admitPipelinesWaitingOnHelpers(command.parentThreadId).pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning("Failed to admit batch tasks into a freed helper slot", {
+                        parentThreadId: command.parentThreadId,
+                        cause,
+                      }),
+                    ),
+                  ),
+            ),
+          )
+        : dispatchWithReceiptEffect(command),
     );
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.
