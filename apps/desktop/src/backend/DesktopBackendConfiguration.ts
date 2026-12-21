@@ -585,7 +585,12 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
     const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
     const backendExposure = yield* serverExposure.backendConfig;
 
-    const customServerDirectory = (yield* appSettings.get).customServer?.directory;
+    const savedAppSettings = yield* appSettings.get;
+    const customServerDirectory = savedAppSettings.customServer?.directory;
+    const customFrontendDirectory =
+      savedAppSettings.customFrontend && "directory" in savedAppSettings.customFrontend
+        ? savedAppSettings.customFrontend.directory
+        : undefined;
     const customEntryPath =
       customServerDirectory === undefined
         ? undefined
@@ -637,6 +642,9 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         ELECTRON_RUN_AS_NODE: "1",
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
+        ...(customFrontendDirectory !== undefined
+          ? { T3CODE_STATIC_DIR: customFrontendDirectory }
+          : {}),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
       },
       extendEnv: true,
