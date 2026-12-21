@@ -287,6 +287,8 @@ interface ExecuteGitOptions {
   timeoutMs?: number | null | undefined;
   allowNonZeroExit?: boolean | undefined;
   fallbackErrorDetail?: string | undefined;
+  /** Names the failure from stderr; wins over `fallbackErrorDetail`. */
+  failureDetail?: ((stderr: string) => string) | undefined;
   env?: NodeJS.ProcessEnv | undefined;
   maxOutputBytes?: number | undefined;
   appendTruncationMarker?: boolean | undefined;
@@ -1065,6 +1067,28 @@ function parseGitCheckoutProgressLine(
     return null;
   }
   return { percent: Math.max(0, Math.min(100, percent)), completed, total };
+}
+
+/**
+ * Git exits `worktree add` with its post-checkout hook's status after a complete checkout and
+ * prints no diagnostic of its own. Saying so, with the hook's last line, keeps that from reading
+ * as a checkout that broke or ran out of time.
+ */
+function worktreeAddFailureDetail(stderr: string): string {
+  const lines = stderr
+    .split(/[\r\n]+/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  if (lines.some((line) => GIT_DIAGNOSTIC_LINE_PATTERN.test(line))) {
+    return "git worktree add failed";
+  }
+  const said = lines.findLast(
+    (line) =>
+      parseGitCheckoutProgressLine(line) === null &&
+      !/^(?:Preparing worktree|HEAD is now at)\b/.test(line),
+  );
+  const hookFailed = "git worktree add failed: the post-checkout hook failed";
+  return said === undefined ? hookFailed : `${hookFailed} (${said.slice(0, 300)})`;
 }
 
 const OUTPUT_LINE_SEPARATOR = /\r\n|\r|\n/;
@@ -1873,7 +1897,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           new GitCommandError({
             ...gitCommandContext({ operation, cwd, args }),
             ...(reason === null ? {} : { reason }),
-            detail: options.fallbackErrorDetail ?? gitFailureDetail(reason),
+            detail:
+              options.failureDetail?.(result.stderr) ??
+              options.fallbackErrorDetail ??
+              gitFailureDetail(reason),
             ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
             stdoutLength: result.stdout.length,
             stderrLength: result.stderr.length,
@@ -9294,7 +9321,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             checkoutRef,
           ],
           {
-            fallbackErrorDetail: "git worktree add failed",
+            failureDetail: worktreeAddFailureDetail,
             // Large checkouts and post-checkout hooks can legitimately run for many
             // minutes; a fixed deadline kills them and leaves an orphaned worktree.
             timeoutMs: null,

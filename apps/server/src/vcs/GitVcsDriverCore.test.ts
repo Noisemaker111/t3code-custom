@@ -7384,6 +7384,29 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           newRefName: "feature/hook-locked",
         });
         assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), "locked user-kept");
+
+        // Git exits with the hook's status after a complete checkout; the failure has to say a
+        // hook did it, or a whole worktree reads as a checkout that broke or timed out.
+        yield* writeTextFile(
+          cwd,
+          ".git/hooks/post-checkout",
+          "#!/bin/sh\necho 'deps hook: install failed in fixtures/bun' >&2\nexit 1\n",
+        );
+        const hookFailedPath = path.join(yield* makeTmpDir("git-worktrees-"), "hook-failed");
+        const hookFailure = yield* Effect.flip(
+          driver.createWorktree({
+            cwd,
+            path: hookFailedPath,
+            refName: initialBranch,
+            newRefName: "feature/hook-failed",
+          }),
+        );
+        assert.include(hookFailure.detail, "the post-checkout hook failed");
+        assert.include(hookFailure.detail, "deps hook: install failed in fixtures/bun");
+        assert.equal(
+          yield* git(hookFailedPath, ["rev-parse", "HEAD"]),
+          yield* git(cwd, ["rev-parse", "HEAD"]),
+        );
       }),
     );
     // regression: #25367 a checkout that writes over 1 MB to stderr failed on the output cap
