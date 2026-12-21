@@ -36,7 +36,7 @@
   },
   "after": [
     {
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run -r test",
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/test-after.ts",
       "maxMinutes": 45
     },
     {
