@@ -2,6 +2,7 @@ import {
   CommandId,
   type EnvironmentId,
   GitRefName,
+  isJonLabEnabled,
   linkOriginIsFenced,
   MessageId,
   type ModelSelection,
@@ -9,6 +10,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
+  ProviderInstanceId,
   type TaskFolderError,
   type Project as ProjectRecord,
   type RunId,
@@ -16,7 +18,6 @@ import {
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import type { Tool } from "effect/ai";
-import * as path from "node:path";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -58,6 +59,8 @@ import {
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
+import { fableReplacement, fableRefusal, isFableModel, noFableEnabled } from "../../noFable.ts";
+import { consultEttin, shouldAutoRoute } from "../../autoModelRouter.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import { runProjectAsk, type ProjectAskThreadContext } from "../../projectAsk.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
@@ -479,6 +482,22 @@ const launchesThread = McpToolAccess.startsThreads(
       } else {
         workspaceStrategy = input.workspaceStrategy;
       }
+      const banFable =
+        !replaying &&
+        (yield* ServerSettings.ServerSettingsService.pipe(
+          Effect.flatMap((settings) => settings.getSettings),
+          Effect.map((settings) => noFableEnabled(settings.jonLabsEnabled)),
+          Effect.orElseSucceed(() => true),
+        ));
+      if (
+        banFable &&
+        input.modelSelection !== undefined &&
+        isFableModel(input.modelSelection.model)
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: fableRefusal(input.modelSelection.model),
+        });
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
         const requestedSelection = input.modelSelection;
@@ -591,9 +610,61 @@ const launchesThread = McpToolAccess.startsThreads(
       // project's effective defaults, as the composer does. Its mode stays
       // within the ceiling it was approved with.
       const projectDefaults = caller === undefined ? projectSettings : undefined;
-      const modelSelection =
+      // An agent that names no model gets Ettin's pick for its message; a failed route refuses
+      // rather than start the thread on the caller's model.
+      const serverSettingsNow =
+        replaying || caller === undefined || input.modelSelection !== undefined
+          ? undefined
+          : yield* ServerSettings.ServerSettingsService.pipe(
+              Effect.flatMap((settings) => settings.getSettings),
+              Effect.orElseSucceed(() => undefined),
+            );
+      const message = input.message?.trim() ?? "";
+      const routesLaunch =
+        serverSettingsNow !== undefined &&
+        message.length > 0 &&
+        isJonLabEnabled(serverSettingsNow.jonLabsEnabled, "ettin") &&
+        shouldAutoRoute({ target: undefined, env: process.env });
+      const availableProviders = routesLaunch
+        ? OrchestrationMcp.routableCatalog({
+            providers: yield* ProviderRegistry.ProviderRegistry.pipe(
+              Effect.flatMap((registry) => registry.getProviders),
+            ),
+            cwd: project?.workspaceRoot,
+            projectId,
+            target: undefined,
+            capable: undefined,
+            settings: serverSettingsNow,
+          })
+        : undefined;
+      const consulted =
+        availableProviders === undefined
+          ? undefined
+          : yield* Effect.promise(() =>
+              consultEttin({
+                task: message,
+                cwd: project?.workspaceRoot,
+                stream: "t3_thread_launch",
+                availableProviders,
+                env: process.env,
+              }),
+            );
+      if (consulted?.kind === "failed")
+        return yield* new OrchestratorMcpFailure({
+          code: "model_unavailable",
+          message: OrchestrationMcp.launchRouteRefusal(consulted.reason),
+        });
+      const route = consulted?.kind === "routed" ? consulted.route : undefined;
+      const startingSelection =
         launchedModel ??
         validatedModelSelection ??
+        (route === undefined
+          ? undefined
+          : {
+              instanceId: ProviderInstanceId.make(route.instanceId),
+              model: route.model,
+              ...(route.options.length === 0 ? {} : { options: [...route.options] }),
+            }) ??
         caller?.modelSelection ??
         (projectDefaults
           ? resolveNewThreadModelSelection({
@@ -608,12 +679,30 @@ const launchesThread = McpToolAccess.startsThreads(
             }).selection
           : null) ??
         undefined;
-      if (modelSelection === undefined)
+      if (startingSelection === undefined)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message:
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
+      // A caller or project default on Fable starts the new thread on Opus instead.
+      const swapsFable = banFable && isFableModel(startingSelection.model);
+      const replacement = swapsFable
+        ? fableReplacement(
+            (yield* ProviderRegistry.ProviderRegistry.pipe(
+              Effect.flatMap((registry) => registry.getProviders),
+            )).find((provider) => provider.instanceId === startingSelection.instanceId),
+          )
+        : undefined;
+      if (swapsFable && replacement === undefined)
+        return yield* new OrchestratorMcpFailure({
+          code: "model_unavailable",
+          message: fableRefusal(startingSelection.model),
+        });
+      const modelSelection =
+        replacement === undefined
+          ? startingSelection
+          : { instanceId: startingSelection.instanceId, model: replacement };
       let startedRuntimeMode =
         projectDefaults !== undefined && input.runtimeMode === undefined
           ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
@@ -688,6 +777,15 @@ const launchesThread = McpToolAccess.startsThreads(
         }),
       );
       const thread = result.projection.thread;
+      if (route !== undefined && !result.resumed)
+        void OrchestrationMcp.logLaunchRoute(route, {
+          id: thread.id,
+          stream: "t3_thread_launch",
+          projectId: thread.projectId,
+          prompt: message,
+          callerThreadId: caller?.id,
+          now: DateTime.toEpochMillis(yield* DateTime.now),
+        });
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
       // A retry leaves the thread's group to the user. One that raced the first call only
       // shows as resumed.
@@ -716,6 +814,13 @@ const launchesThread = McpToolAccess.startsThreads(
   // The launched thread carries the caller's link, if it has one.
   "stamped",
 );
+
+/** A stored workspace root's last segment, for either separator. */
+const folderName = (root: string) =>
+  root
+    .replace(/[\\/]+$/, "")
+    .split(/[\\/]/)
+    .at(-1) ?? "";
 
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_thread_launch: McpToolAccess.afterForwarding(
@@ -902,12 +1007,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         page.projects.find(
           (p) =>
             p.title.toLowerCase() === needle ||
-            path.basename(p.workspaceRoot).toLowerCase() === needle,
+            folderName(p.workspaceRoot).toLowerCase() === needle,
         ) ??
         page.projects.find(
           (p) =>
             p.title.toLowerCase().includes(needle) ||
-            path.basename(p.workspaceRoot).toLowerCase().includes(needle),
+            folderName(p.workspaceRoot).toLowerCase().includes(needle),
         );
       if (!matched) {
         return yield* new OrchestratorMcpFailure({

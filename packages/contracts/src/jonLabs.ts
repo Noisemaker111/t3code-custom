@@ -22,6 +22,7 @@ export const JonLabFeatureId = Schema.Literals([
   "run-supervisor",
   "mobile-build-updates",
   "cross-project-delegation",
+  "no-fable-agents",
   "worker-secret-cards",
 ]);
 export type JonLabFeatureId = typeof JonLabFeatureId.Type;
@@ -137,9 +138,18 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "ettin",
     title: "Ettin",
     description:
-      "Ettin, the local routing brain (ettin-serve), picks the model, provider and effort for delegated workers, sorts quick asks from main-chat turns, and, with planning on, adds planning hints. Takes effect on the next delegation or prompt.",
+      "Ettin, the local routing brain (ettin-serve), picks the model, provider and effort for delegated workers and for threads an agent starts without naming a model (t3_thread_launch, create_threads, and schedule_task runs in new threads), sorts quick asks from main-chat turns, and, with planning on, adds planning hints. When Ettin cannot pick for a new thread, the launch is refused rather than started on the agent's own model. Takes effect on the next delegation or prompt.",
     offDescription:
-      "Delegated workers inherit their parent's model and settings, no planning hints or scope checks are added, and T3 sends nothing to ettin-serve to route (quick asks fall back to their own router).",
+      "Delegated workers and agent-started threads inherit their parent's model and settings, no planning hints or scope checks are added, and T3 sends nothing to ettin-serve to route (quick asks fall back to their own router).",
+    defaultEnabled: true,
+  },
+  {
+    id: "no-fable-agents",
+    title: "No Claude Fable for agents",
+    description:
+      "Agents never start Claude Fable: delegate_task, delegate_batch, create_threads, t3_thread_launch and schedule_task refuse a Fable model, orchestrator_capabilities and Ettin never see one, and work from a chat running Fable starts on Opus instead. Your own model picker is unaffected.",
+    offDescription:
+      "Agents can list, pick and inherit Fable again, as in stock T3. Ettin still never routes to it.",
     defaultEnabled: true,
   },
   {

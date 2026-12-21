@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- a promise client of the local router, run through Effect.promise with no Effect context of its own.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -118,6 +119,8 @@ export interface AutoRouteRequest {
   readonly explicitUserSubagent?: boolean;
   readonly environmentId?: string | undefined;
   readonly availableProviders?: ReadonlyArray<AutoRouteAvailableProvider> | undefined;
+  /** The tool asking, such as `create_threads`; Ettin logs its decision under it. */
+  readonly stream?: string | undefined;
 }
 
 export type RunAutoRouter = (request: AutoRouteRequest) => Promise<unknown>;
@@ -140,6 +143,7 @@ export interface ResolveAutoModelRouteInput {
   readonly explicitUserSubagent?: boolean;
   readonly environmentId?: string | undefined;
   readonly availableProviders: ReadonlyArray<AutoRouteAvailableProvider>;
+  readonly stream?: string | undefined;
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Injectable clock for the overnight window; defaults to `new Date()`. */
   readonly now?: Date | undefined;
@@ -157,14 +161,8 @@ export const DEFAULT_MODEL_ROUTER_PATH =
   "C:\\Users\\Jk101\\Projects\\tokens-and-context\\tools\\model-router.ts";
 
 /**
- * Router provider names that name a differently-drivered T3 provider.
- *
- * On this machine the `ember-router` and `hydrogen-command` models are
- * hosted by the enabled `opencode` provider instance (live capabilities:
- * `opencode` advertises `ember-router/muse-ember-1.1` and
- * `hydrogen-command/hydrogen-command`), while the `muse` driver instance
- * is disabled. Routing must therefore land on `opencode`, never on the
- * disabled `muse` instance.
+ * Router provider names hosted by a differently-drivered T3 provider: `opencode` serves the
+ * `ember-router` and `hydrogen-command` models while the `muse` instance is disabled.
  */
 const ROUTER_PROVIDER_DRIVER_ALIASES: Readonly<Record<string, ReadonlyArray<string>>> = {
   muse: ["opencode", "muse"],
@@ -481,7 +479,7 @@ function isDecision(value: unknown): value is AutoRouteDecision {
 export function runModelRouterCli(request: AutoRouteRequest): Promise<unknown> {
   const runtime = process.env.T3_MODEL_ROUTER_RUNTIME ?? "bun";
   return new Promise((resolve, reject) => {
-    const child = spawn(
+    const child = NodeChildProcess.spawn(
       runtime,
       [request.routerPath, "--prompt", request.prompt, "--mode", request.mode, "--json"],
       { windowsHide: true },
@@ -556,6 +554,7 @@ export async function runEttinRouteHttp(
     | "availableProviders"
     | "explicitUserSubagent"
     | "isBatch"
+    | "stream"
   >,
   opts: {
     readonly url?: string | undefined;
@@ -576,7 +575,7 @@ export async function runEttinRouteHttp(
     const payload: Record<string, unknown> = {
       prompt: request.prompt,
       mode: request.mode,
-      stream: "delegate_task",
+      stream: request.stream ?? "delegate_task",
       ...(request.isBatch ? { isBatch: true } : {}),
       ...(request.explicitUserSubagent ? { explicitUserSubagent: true } : {}),
     };
@@ -621,21 +620,23 @@ export async function runEttinRouteHttp(
   }
 }
 
-/**
- * Resolves an auto route for a task, or `null` to inherit. Never rejects.
- */
-export async function resolveAutoModelRoute(
-  input: ResolveAutoModelRouteInput,
-): Promise<AutoRouteResult | null> {
+/** Ettin's answer: a live route, a failure worth reporting, or no attempt (routing off, or tests with no router). */
+export type EttinConsult =
+  | { readonly kind: "routed"; readonly route: AutoRouteResult }
+  | { readonly kind: "failed"; readonly reason: string }
+  | { readonly kind: "skipped" };
+
+/** Asks Ettin for a route. Never rejects. */
+export async function consultEttin(input: ResolveAutoModelRouteInput): Promise<EttinConsult> {
   const env = input.env ?? process.env;
-  if (env.T3_AUTO_ROUTE_OFF === "1") return null;
+  if (env.T3_AUTO_ROUTE_OFF === "1") return { kind: "skipped" };
   if (
     routeLogInTests(env) &&
     !input.runRouter &&
     !env.T3_ETTIN_ROUTE_URL &&
     !env.T3_MODEL_ROUTER_PATH
   )
-    return null;
+    return { kind: "skipped" };
   const timeoutMs = input.timeoutMs ?? DEFAULT_AUTO_ROUTER_TIMEOUT_MS;
   const routerPath = env.T3_MODEL_ROUTER_PATH ?? DEFAULT_MODEL_ROUTER_PATH;
   try {
@@ -658,18 +659,34 @@ export async function resolveAutoModelRoute(
           timeoutMs,
           ...(input.isBatch ? { isBatch: true } : {}),
           ...(input.explicitUserSubagent ? { explicitUserSubagent: true } : {}),
+          ...(input.stream === undefined ? {} : { stream: input.stream }),
           environmentId: input.environmentId,
           availableProviders: input.availableProviders,
         }),
       ),
       timeoutMs,
     );
-    if (!isDecision(raw)) return null;
+    if (!isDecision(raw)) return { kind: "failed", reason: "Ettin returned no decision" };
     const picked = pickAutoRoute(raw, input.availableProviders);
-    return picked === null ? null : { ...picked, decision: raw };
-  } catch {
-    return null;
+    return picked === null
+      ? {
+          kind: "failed",
+          reason: `Ettin picked ${raw.provider}/${raw.model}, which no usable provider here offers`,
+        }
+      : { kind: "routed", route: { ...picked, decision: raw } };
+  } catch (error) {
+    return { kind: "failed", reason: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * Resolves an auto route for a task, or `null` to inherit. Never rejects.
+ */
+export async function resolveAutoModelRoute(
+  input: ResolveAutoModelRouteInput,
+): Promise<AutoRouteResult | null> {
+  const consulted = await consultEttin(input);
+  return consulted.kind === "routed" ? consulted.route : null;
 }
 
 // Send the full decision on settlement so a missed dispatch post loses no fields.

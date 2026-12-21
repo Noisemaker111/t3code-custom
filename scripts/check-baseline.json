@@ -13,23 +13,8 @@
     "effecttsgo(global-date)": 1,
     "effecttsgo(global-date-in-effect)": 1
   },
-  "apps/server/src/mcp/OrchestratorMcpService.test.ts": {
-    "effecttsgo(node-builtin-import)": 2,
-    "effecttsgo(process-env-in-effect)": 6,
-    "t3code(namespace-node-imports)": 2
-  },
-  "apps/server/src/mcp/OrchestratorMcpService.ts": {
-    "t3code(prefer-effect-fn)": 1
-  },
   "apps/server/src/mcp/autoModelRouter.test.ts": {
     "effecttsgo(global-date)": 5
-  },
-  "apps/server/src/mcp/autoModelRouter.ts": {
-    "effecttsgo(global-date)": 1,
-    "effecttsgo(global-timers)": 3,
-    "effecttsgo(node-builtin-import)": 3,
-    "t3code(namespace-node-imports)": 1,
-    "t3code(no-low-value-comments)": 1
   },
   "apps/server/src/mcp/coldCompactHandoff.ts": {
     "effecttsgo(global-date)": 1,
@@ -50,10 +35,6 @@
   },
   "apps/server/src/mcp/resolveAgentTools.ts": {
     "t3code(no-low-value-comments)": 2
-  },
-  "apps/server/src/mcp/toolkits/project/handlers.ts": {
-    "effecttsgo(node-builtin-import)": 1,
-    "t3code(namespace-node-imports)": 1
   },
   "apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts": {
     "effecttsgo(process-env-in-effect)": 5,

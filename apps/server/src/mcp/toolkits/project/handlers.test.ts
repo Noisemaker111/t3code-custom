@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- a directory junction needs no privilege on Windows.
+// oxlint-disable effecttsgo/process-env-in-effect -- the routing case points T3 at a stand-in router through its env switches.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -503,6 +504,153 @@ it.effect("a worker launched by a thread starts with that thread's tool override
       expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
     }),
   ),
+);
+
+it.effect("an agent's launch never starts Claude Fable", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const claude = ProviderInstanceId.make("claudeAgent");
+      const { projectId, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        providers: [
+          {
+            instanceId: claude,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+            installed: true,
+            status: "ready",
+            version: null,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-01-01T00:00:00Z",
+            models: ["claude-fable-5-2", "claude-opus-5-5"].map((slug) => ({
+              slug,
+              name: slug,
+              ...(slug.includes("fable") ? { aliases: ["fable"] } : {}),
+              isCustom: false,
+              capabilities: null,
+            })),
+            slashCommands: [],
+            skills: [],
+          },
+        ],
+        callerThread: {
+          ...liveThreadShell(ThreadId.make("thread:fable-caller"), {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            activeRunId: RunId.make("run:fable-caller"),
+          }),
+          projectId: ProjectId.make("project:client-target"),
+          providerInstanceId: claude,
+          modelSelection: { instanceId: claude, model: "claude-fable-5-2" },
+        },
+      });
+      const launch = (model?: string) =>
+        call("t3_thread_launch", {
+          projectId,
+          title: "Worker",
+          ...(model === undefined ? {} : { modelSelection: { instanceId: claude, model } }),
+        }).pipe(Effect.map((result) => result.at(-1)?.result));
+
+      for (const model of ["claude-fable-5-2", "fable"]) {
+        expect(yield* launch(model)).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining("is Claude Fable"),
+        });
+      }
+      expect(launched).toHaveLength(0);
+      yield* launch();
+      expect(launched.map((launch) => launch.modelSelection?.model)).toEqual(["claude-opus-5-5"]);
+    }),
+  ),
+);
+
+it.effect(
+  "an agent's launch with no model starts on Ettin's pick, and refuses when Ettin fails",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const paths = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-launch-router-" });
+        const previous = {
+          path: process.env.T3_MODEL_ROUTER_PATH,
+          runtime: process.env.T3_MODEL_ROUTER_RUNTIME,
+        };
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            for (const [key, value] of [
+              ["T3_MODEL_ROUTER_PATH", previous.path],
+              ["T3_MODEL_ROUTER_RUNTIME", previous.runtime],
+            ] as const) {
+              if (value === undefined) delete process.env[key];
+              else process.env[key] = value;
+            }
+          }),
+        );
+        process.env.T3_MODEL_ROUTER_RUNTIME = process.execPath;
+        const launchWith = Effect.fn("test.launchWithRouter")(function* (routerSource: string) {
+          const script = paths.join(dir, `router-${routerSource.length}.mjs`);
+          yield* fs.writeFileString(script, routerSource);
+          process.env.T3_MODEL_ROUTER_PATH = script;
+          const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+          const claude = ProviderInstanceId.make("claudeAgent");
+          const { projectId, call } = yield* clientLaunchHarness({
+            runtimeModeCeiling: "full-access",
+            launched,
+            providers: [
+              {
+                instanceId: claude,
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                installed: true,
+                status: "ready",
+                version: null,
+                auth: { status: "authenticated" },
+                checkedAt: "2026-01-01T00:00:00Z",
+                models: ["claude-opus", "claude-sonnet"].map((slug) => ({
+                  slug,
+                  name: slug,
+                  isCustom: false,
+                  capabilities: null,
+                })),
+                slashCommands: [],
+                skills: [],
+              },
+            ],
+            callerThread: {
+              ...liveThreadShell(ThreadId.make("thread:routing-caller"), {
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                activeRunId: RunId.make("run:routing-caller"),
+              }),
+              projectId: ProjectId.make("project:client-target"),
+              providerInstanceId: claude,
+              modelSelection: { instanceId: claude, model: "claude-opus" },
+            },
+          });
+          const result = yield* call("t3_thread_launch", {
+            projectId,
+            title: "Worker",
+            message: "Port the parser to the new grammar.",
+          }).pipe(Effect.map((items) => items.at(-1)?.result));
+          return { result, models: launched.map((launch) => launch.modelSelection?.model) };
+        });
+
+        const routed = yield* launchWith(
+          `console.log(${JSON.stringify(JSON.stringify({ provider: "claudeAgent", model: "claude-sonnet", effort: "low" }))});\n`,
+        );
+        expect(routed.models).toEqual(["claude-sonnet"]);
+
+        const failed = yield* launchWith("throw new Error('router unavailable');\n");
+        expect(failed.result).toMatchObject({
+          code: "model_unavailable",
+          message: expect.stringContaining("Ettin could not pick a model"),
+        });
+        expect(failed.models).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("a launch with a model its provider does not advertise creates no thread", () =>
