@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "project": "t3code-custom",
+  "kind": "desktop-app",
+  "emitter": "tools/telemetry-emit.mjs",
+  "signals": ["git", "door", "events", "activity"],
+  "healthPath": null,
+  "generatedBy": "tokens-and-context tools/telemetry/add.ts (fleet-telemetry v1)"
+}
