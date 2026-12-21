@@ -4993,6 +4993,134 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     }),
   );
 
+  it.effect("no launch path starts Fable unless the caller picks it", () =>
+    Effect.gen(function* () {
+      const claudeId = ProviderInstanceId.make("claudeAgent");
+      const fable = { instanceId: claudeId, model: "claude-fable-5-2" };
+      const providers: ReadonlyArray<ServerProvider> = [
+        {
+          ...providerSnapshot({ instanceId: claudeId, driver: ProviderDriverKind.make("claudeAgent") }),
+          models: ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"].map((slug) => ({
+            slug,
+            name: slug,
+            isCustom: false,
+            capabilities: null,
+          })),
+        },
+      ];
+      const launchedModel = (
+        run: (
+          service: OrchestratorMcpService.OrchestratorMcpService["Service"],
+        ) => Effect.Effect<unknown, unknown>,
+        settings: TestServerSettingsInput = {},
+      ) => {
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        const scheduled: Array<ScheduledTaskUpsertInput> = [];
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          childThreadId,
+          providerInstanceId: claudeId,
+          model: "claude-opus-5-5",
+          status: "running",
+        });
+        return Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* Effect.exit(run(service));
+          const launched = commands.find(
+            (command) => command.type === "delegated_task.request" || command.type === "thread.create",
+          ) as { modelSelection: ModelSelection } | undefined;
+          return launched?.modelSelection.model ?? scheduled[0]?.modelSelection.model;
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              settings,
+              providers,
+              adapterInstanceIds: [codexInstanceId, claudeId],
+              wrapProjects: (real) =>
+                ProjectService.ProjectService.of({
+                  ...real,
+                  getById: (id) =>
+                    Effect.succeedSome(makeProject({ id, workspaceRoot: "/repo/no-fable" })),
+                }),
+              wrapScheduledTasks: (real) =>
+                ScheduledTaskService.ScheduledTaskService.of({
+                  ...real,
+                  list: () => Effect.succeed({ tasks: [] }),
+                  upsert: (input) =>
+                    Effect.sync(() => {
+                      scheduled.push(input);
+                    }).pipe(Effect.andThen(Effect.die("captured"))),
+                }),
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  hasReceipt: () => Effect.succeed(false),
+                  assertProviderInstanceEnabled: () => Effect.void,
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(
+                      threadId === parentThreadId
+                        ? parentProjection(commands.length > 0 ? [task] : [], fable)
+                        : childProjection,
+                    ),
+                  dispatch: (command) =>
+                    Effect.sync(() => {
+                      commands.push(command);
+                      return { sequence: 1, storedEvents: [subagentUpdatedEvent(1, task)] };
+                    }),
+                }),
+            }),
+          ),
+        );
+      };
+      const delegate = (target?: Parameters<typeof decodeTarget>[0]) =>
+        launchedModel((service) =>
+          Effect.gen(function* () {
+            yield* service.delegateTask(scope, {
+              task: "Review the change.",
+              ...(target === undefined ? {} : { target: yield* decodeTarget(target) }),
+              mode: "async",
+              clientRequestId: `no-fable-${JSON.stringify(target ?? null)}`,
+            });
+          }),
+        );
+      const createThread = (target?: Parameters<typeof decodeTarget>[0]) =>
+        launchedModel((service) =>
+          Effect.gen(function* () {
+            yield* service.createThreads(scope, {
+              threads: [target === undefined ? {} : { target: yield* decodeTarget(target) }],
+            });
+          }),
+        );
+
+      assert.equal(yield* delegate({ providerInstanceId: claudeId }), "claude-opus-5-5");
+      assert.equal(
+        yield* launchedModel(
+          (service) =>
+            service.delegateTask(scope, { task: "Review the change.", mode: "async" }),
+          { jonLabsEnabled: { ettin: false } },
+        ),
+        "claude-opus-5-5",
+      );
+      assert.equal(yield* createThread(), "claude-opus-5-5");
+      assert.equal(
+        yield* launchedModel((service) =>
+          service.scheduleTask(scope, {
+            prompt: "Summarize the night's failures.",
+            schedule: { type: "webhook" },
+          }),
+        ),
+        "auto",
+      );
+      // A caller that names Fable still gets it.
+      assert.equal(yield* delegate({ model: "claude-fable-5-2" }), "claude-fable-5-2");
+      assert.equal(
+        yield* createThread({ providerInstanceId: claudeId, model: "claude-fable-5-2" }),
+        "claude-fable-5-2",
+      );
+    }),
+  );
+
   describe("resolveRuntimeMode", () => {
     const muse = {
       modelSelection: { instanceId: ProviderInstanceId.make("muse"), model: "muse-model" },
