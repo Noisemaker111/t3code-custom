@@ -20,6 +20,7 @@ export const JonLabFeatureId = Schema.Literals([
   "run-supervisor",
   "mobile-build-updates",
   "cross-project-delegation",
+  "worker-secret-cards",
 ]);
 export type JonLabFeatureId = typeof JonLabFeatureId.Type;
 
@@ -163,6 +164,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "A thread can delegate a task into any other project on this machine with `delegate_task` or `delegate_batch` and `target.projectId`. The child runs in that project's folder (or a worktree of it) under that project's instructions, and stays a child of the delegating thread: routing, status, cancel, the robot dock and completion wakes work as for a same-project child.",
     offDescription:
       "A delegated task with another local project's `target.projectId` is refused, as in stock T3. Same-project tasks and tasks on linked machines are unaffected; children already running in other projects keep running.",
+    defaultEnabled: true,
+  },
+  {
+    id: "worker-secret-cards",
+    title: "Worker secret cards in the sending thread",
+    description:
+      "When a delegated worker, at any depth, asks for a secret, its card also shows above the composer of the thread that sent the work, so you can fill it in where you are reading. The value still goes only to the worker that asked.",
+    offDescription:
+      "A worker's secret card shows only inside the worker's own thread, as in stock T3; the sending thread just marks that a subagent needs input.",
     defaultEnabled: true,
   },
 ];

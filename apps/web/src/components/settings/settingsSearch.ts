@@ -720,6 +720,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs delegate task another project subagents hq orchestrate")],
   },
   {
+    id: "jon-lab-worker-secret-cards",
+    title: msg("Worker secret cards in the sending thread"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("jon labs worker subagent secret card password token hq")],
+  },
+  {
     id: "jon-lab-token-control-page",
     title: msg("Token Control page"),
     to: "/settings/labs",
