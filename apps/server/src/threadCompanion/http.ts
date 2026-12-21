@@ -1,4 +1,8 @@
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  isJonLabEnabled,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import {
@@ -11,6 +15,7 @@ import {
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { authenticateRawRouteWithScope } from "../http.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   askQuickAnswer,
   dismissQuickAnswer,
@@ -216,7 +221,17 @@ const postRoutePromptRoute = HttpRouter.add(
       const prompt = typeof body?.prompt === "string" ? body.prompt : "";
       if (!threadId || !prompt.trim()) return badRequest("threadId and prompt are required");
       const sql = yield* SqlClient.SqlClient;
-      const result = yield* routePromptWithContext(sql, { threadId, prompt });
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const ettinOn = yield* settings.getSettings.pipe(
+        Effect.map((current) => isJonLabEnabled(current.jonLabsEnabled, "ettin")),
+        Effect.orElseSucceed(() => true),
+      );
+      // An empty URL skips the Ettin classifier and falls back to the quick-ask router.
+      const result = yield* routePromptWithContext(
+        sql,
+        { threadId, prompt },
+        ettinOn ? {} : { ettinRouteUrl: "" },
+      );
       return jsonOk(result);
     }),
   ),

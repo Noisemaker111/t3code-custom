@@ -1,4 +1,5 @@
 import {
+  isEttinPlanningEnabled,
   isJonLabEnabled,
   CommandId,
   ProviderDriverKind,
@@ -1590,9 +1591,13 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const delegationPlanning = serverSettings.getSettings.pipe(
-    Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "ettin-planning")),
-    Effect.orElseSucceed(() => false),
+  // Read per delegation so the Ettin switch on the Ettin page applies without a restart.
+  const ettinDelegation = serverSettings.getSettings.pipe(
+    Effect.map((settings) => ({
+      routing: isJonLabEnabled(settings.jonLabsEnabled, "ettin"),
+      planning: isEttinPlanningEnabled(settings.jonLabsEnabled),
+    })),
+    Effect.orElseSucceed(() => ({ routing: true, planning: false })),
   );
 
   const projectDefaultModelSelection = Effect.fn(
@@ -3410,12 +3415,12 @@ const make = Effect.gen(function* () {
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const cwd = yield* parentWorkspaceCwd(parent);
-      const planning = yield* delegationPlanning;
-      // Fail-open: a null route (or a
-      // retry replay) strips "auto" and inherits exactly as before.
+      const ettin = yield* ettinDelegation;
+      const planning = ettin.planning;
+      // Fail-open: Ettin off, a null route, or a retry replay strips "auto" and inherits.
       let effectiveTarget = input.target;
       let autoRoute: AutoRouteResult | null = null;
-      if (shouldAutoRoute({ target: input.target, env: process.env })) {
+      if (ettin.routing && shouldAutoRoute({ target: input.target, env: process.env })) {
         const capable = yield* loadOrchestrationCapableInstanceIds();
         const scoped = withWorkspaceModels(providers, cwd).filter(
           (candidate) =>
@@ -3450,11 +3455,12 @@ const make = Effect.gen(function* () {
             model: route.model,
             ...(options.length === 0 ? {} : { options }),
           };
-        } else if (input.target?.model === "auto") {
-          const withoutAuto = { ...input.target };
-          delete withoutAuto.model;
-          effectiveTarget = withoutAuto;
         }
+      }
+      if (autoRoute === null && input.target?.model === "auto") {
+        const withoutAuto = { ...input.target };
+        delete withoutAuto.model;
+        effectiveTarget = withoutAuto;
       }
       const target = yield* resolveTargetRechecking({
         parent,
@@ -3716,7 +3722,8 @@ const make = Effect.gen(function* () {
           );
         }
         const providers = yield* loadProviders;
-        const planning = yield* delegationPlanning;
+        const ettin = yield* ettinDelegation;
+        const planning = ettin.planning;
         const batchKey = yield* requestKey(input.clientRequestId);
         const pipelineId = PipelineId.make(
           stableCommandId({
@@ -3776,7 +3783,7 @@ const make = Effect.gen(function* () {
           const cwd = yield* parentWorkspaceCwd(parent);
           let autoRoute: AutoRouteResult | null = null;
           let effectiveTarget = taskInput.target;
-          if (shouldAutoRoute({ target: taskInput.target, env: process.env })) {
+          if (ettin.routing && shouldAutoRoute({ target: taskInput.target, env: process.env })) {
             const capable = yield* loadOrchestrationCapableInstanceIds();
             const scoped = withWorkspaceModels(providers, cwd).filter(
               (candidate) =>
@@ -3810,11 +3817,12 @@ const make = Effect.gen(function* () {
                 model: route.model,
                 ...(options.length === 0 ? {} : { options }),
               };
-            } else if (taskInput.target?.model === "auto") {
-              const withoutAuto = { ...taskInput.target };
-              delete withoutAuto.model;
-              effectiveTarget = withoutAuto;
             }
+          }
+          if (autoRoute === null && taskInput.target?.model === "auto") {
+            const withoutAuto = { ...taskInput.target };
+            delete withoutAuto.model;
+            effectiveTarget = withoutAuto;
           }
           const target = yield* resolveTargetRechecking({
             parent,
