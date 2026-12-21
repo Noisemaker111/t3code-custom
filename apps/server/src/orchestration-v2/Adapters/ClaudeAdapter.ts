@@ -2854,7 +2854,7 @@ const BACKGROUND_OUTPUT_LINE_MAX_CHARS = 200;
 const FINISHED_BACKGROUND_OUTPUT_MAX_CHARS = 4000;
 
 /** The last line a command left on screen, without colours or redrawn progress frames. */
-export function claudeBackgroundOutputLine(output: string): string | undefined {
+function claudeBackgroundOutputLine(output: string): string | undefined {
   const lines = terminalOutputPlainText(terminalOutputCollapseRedraws(output)).split("\n");
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const line = lines[index]!.replace(/\s+/gu, " ").trim();

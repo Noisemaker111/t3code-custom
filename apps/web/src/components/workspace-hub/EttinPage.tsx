@@ -61,7 +61,10 @@ const HEADS = [
   { key: "sideLaneLoaded", label: msg("Quick-ask sorting") },
   { key: "rerankerLoaded", label: msg("Context ranking") },
   { key: "unifiedProfilerLoaded", label: msg("Prompt profiling") },
-] as const satisfies ReadonlyArray<{ key: keyof EttinStatusResponse["health"]["heads"]; label: string }>;
+] as const satisfies ReadonlyArray<{
+  key: keyof EttinStatusResponse["health"]["heads"];
+  label: string;
+}>;
 
 const OUTCOME: Record<string, { label: string; tone: HubTone }> = {
   completed: { label: msg("Done"), tone: "ok" },

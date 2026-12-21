@@ -13,6 +13,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ThreadCompanionHttp from "./http.ts";
 import {
   extractHumanAskText,
@@ -59,6 +60,7 @@ describe("drain-for-update", () => {
         const routes = ThreadCompanionHttp.layer.pipe(
           Layer.provideMerge(Layer.succeed(SqlClient.SqlClient, sql)),
           Layer.provideMerge(Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth)),
+          Layer.provideMerge(ServerSettings.layerTest()),
         );
         const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
         yield* Effect.addFinalizer(() => Effect.promise(dispose));
