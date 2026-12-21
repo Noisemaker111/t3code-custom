@@ -51,13 +51,23 @@ it("rejects invalid setup credentials before installing anything and never print
   }
 });
 
+// The outer shell's startup and CI wiring would leak into what each step writes and sources.
+// Under SSH_CLIENT, Debian's bash -c reads ~/.bashrc instead of BASH_ENV.
+const hermeticEnv = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([key]) =>
+      !["BASH_ENV", "ENV", "NODE_OPTIONS"].includes(key) &&
+      !/^(BASH_FUNC_|GITHUB_|RUNNER_|SSH_|SSH2_)/.test(key),
+  ),
+);
+
 it("installs without masking .profile and configures CI through bash", async () => {
   const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "task-cache-login-"));
   const server = NodeHttp.createServer((_request, response) => response.writeHead(204).end());
   const run = (args: string[], env: NodeJS.ProcessEnv) =>
     new Promise<string>((resolve, reject) => {
       const child = NodeChildProcess.spawn(args[0]!, args.slice(1), {
-        env: { ...process.env, ...env, HOME: home, NODE_OPTIONS: "" },
+        env: { ...hermeticEnv, ...env, HOME: home, NODE_OPTIONS: "" },
         stdio: ["ignore", "pipe", "pipe"],
       });
       let output = "";
