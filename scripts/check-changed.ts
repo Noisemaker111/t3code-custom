@@ -390,6 +390,23 @@ export const docReaderTests = (files: ReadonlyArray<string>) =>
     ? ["apps/server/src/cloud/ConnectReachability.test.ts"]
     : [];
 
+// The agent context budget test reads every MCP tool and both providers' instructions, so no
+// file beside it selects it. It boots the whole server (about 12 s on the door's runner), so the
+// door runs it only for the paths that hold that text; the after-land suite covers the rest.
+const AGENT_CONTEXT_INPUTS = [
+  "apps/server/src/mcp/",
+  "apps/server/src/peer/",
+  "apps/server/src/provider/",
+  "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+  "packages/contracts/",
+  "packages/provider-core/",
+  "packages/shared/src/FeatureFlags",
+];
+export const agentContextTests = (files: ReadonlyArray<string>) =>
+  files.some((file) => AGENT_CONTEXT_INPUTS.some((input) => file.startsWith(input)))
+    ? ["apps/server/src/provider/AgentContextBudget.test.ts"]
+    : [];
+
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
@@ -586,9 +603,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       }
     }
   }
-  for (const test of docReaderTests(files)) tests.add(test);
-  // It reads files other than the ones beside it, so no changed file selects it.
-  if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
+  for (const test of [...docReaderTests(files), ...agentContextTests(files)]) tests.add(test);
   const selected = splitTests(tests);
   // A ChatView browser test file costs 10-15 s of Chromium and transform before its first test, so
   // the 60 s door leaves them to the after-land suite.

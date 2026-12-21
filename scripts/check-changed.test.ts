@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
+  agentContextTests,
   changedInputCategories,
   compactStepOutput,
   comparisonBase,
@@ -395,6 +396,15 @@ it("names changed cache categories", () => {
     "generated files",
     "declarations",
   ]);
+});
+
+it("runs the agent context budget test only for changes to model-facing text", () => {
+  const budget = ["apps/server/src/provider/AgentContextBudget.test.ts"];
+  expect(agentContextTests(["apps/server/src/threadCompanion/NextMoveService.ts"])).toEqual([]);
+  expect(agentContextTests(["apps/web/src/components/chat/NextMoveApi.ts"])).toEqual([]);
+  expect(agentContextTests(["apps/server/src/mcp/toolkits/thread/handlers.ts"])).toEqual(budget);
+  expect(agentContextTests(["apps/server/src/provider/agentContextBudget.json"])).toEqual(budget);
+  expect(agentContextTests(["packages/contracts/src/jonLabs.ts"])).toEqual(budget);
 });
 
 it("--compact omits passing step output, shows failing diagnostics, preserves exit code, and reports cache status", () => {
