@@ -201,9 +201,14 @@ export function extractNextMoveFacts(input: {
 export function normalizeNextMoveResponse(
   data: Partial<NextMoveResponse> | null | undefined,
 ): NextMoveResponse {
-  if (!data || !data.ok || !data.show || !Array.isArray(data.options)) {
-    return ABSTAIN_RESPONSE;
-  }
+  if (!data || !data.ok) return ABSTAIN_RESPONSE;
+  // An abstained decision keeps its id: what Jon sends next still trains Ettin.
+  const hiddenDecision: NextMoveResponse = {
+    ...ABSTAIN_RESPONSE,
+    impressionId: typeof data.impressionId === "string" ? data.impressionId : "",
+    modelVersion: typeof data.modelVersion === "string" ? data.modelVersion : "",
+  };
+  if (!data.show || !Array.isArray(data.options)) return hiddenDecision;
   // Strictly preserve Ettin's blind-shuffled order verbatim; never sort or rank.
   const options: Array<NextMoveOption> = [];
   for (let i = 0; i < data.options.length; i += 1) {
@@ -218,7 +223,7 @@ export function normalizeNextMoveResponse(
       text,
     });
   }
-  if (options.length === 0) return ABSTAIN_RESPONSE;
+  if (options.length === 0) return hiddenDecision;
   return {
     ok: true,
     show: true,

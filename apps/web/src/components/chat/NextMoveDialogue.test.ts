@@ -85,15 +85,15 @@ describe("NextMoveApi", () => {
     const abstain = normalizeNextMoveResponse({
       ok: true,
       show: false,
-      impressionId: "",
-      modelVersion: "",
+      impressionId: "imp-2",
+      modelVersion: "bandit-v1",
       options: [],
     });
     expect(abstain).toEqual({
       ok: true,
       show: false,
-      impressionId: "",
-      modelVersion: "",
+      impressionId: "imp-2",
+      modelVersion: "bandit-v1",
       options: [],
     });
 
