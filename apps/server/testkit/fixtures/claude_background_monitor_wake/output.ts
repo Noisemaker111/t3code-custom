@@ -1,4 +1,5 @@
 import { assert } from "@effect/vitest";
+import { DateTime } from "effect";
 import type { ProviderReplayTranscript } from "@t3tools/contracts";
 
 import type { OrchestratorV2ScenarioResult } from "../../OrchestratorScenario.ts";
@@ -39,7 +40,12 @@ export function assertClaudeBackgroundMonitorWakeOutput(
     .filter((task) => task.taskId === MONITOR_TASK_ID);
   // The first roster precedes task_started linking the Monitor call, so that entry reads command.
   assert.isAbove(rosterTasks.length, 1);
-  for (const { runId, ...task } of rosterTasks.slice(1)) {
+  assert.isNotNull(monitorItem?.startedAt);
+  // Once the Monitor ends, the roster keeps it only as an owed wake until the wake run starts.
+  const owedFrom = rosterTasks.findIndex((task) => task.wakeOwed === true);
+  assert.isAbove(owedFrom, 0);
+  assert.isTrue(rosterTasks.slice(owedFrom).every((task) => task.wakeOwed === true));
+  for (const { runId, wakeOwed: _owed, ...task } of rosterTasks.slice(1)) {
     // Adapter rosters carry no run; server rewrites of the stored thread carry the projection's stamp.
     if (runId !== undefined) assert.equal(runId, monitorItem?.runId);
     assert.deepEqual(task, {
@@ -49,6 +55,8 @@ export function assertClaudeBackgroundMonitorWakeOutput(
       awaited: true,
       nativeItemId: "toolu_019b4EUbhEcYP4TS7vZn27N1",
       command: "sleep 8 && echo MONITOR_DONE",
+      // The roster's start is the launching Monitor call's, so the elapsed clock counts from it.
+      startedAt: monitorItem?.startedAt ? DateTime.formatIso(monitorItem.startedAt) : undefined,
       itemId: monitorItem?.id,
       sourceThreadId: monitorItem?.threadId,
     });
