@@ -2,11 +2,15 @@ import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { Effect } from "effect";
 
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_LOCAL_EMBER_URL = "http://127.0.0.1:8319/v1/chat/completions";
 export const DEFAULT_LOCAL_EMBER_MODEL = "muse-ember-1.1";
+
+const DEFAULT_ASK_TIMEOUT_MS = 25_000;
+const MAX_ASK_ATTEMPTS = 2;
 
 export interface ProjectAskThreadMessage {
   readonly role: "user" | "assistant";
@@ -45,7 +49,7 @@ export interface ProjectAskResult {
   /** Old names of `needsWorker` and `suggestedWorkerTask`, kept for earlier callers. */
   readonly needsMainChat: boolean;
   readonly suggestedMainPrompt: string | null;
-  readonly mode: "ember" | "packet-only";
+  readonly mode: "ember" | "unavailable";
   readonly threadsChecked: number;
 }
 
@@ -189,52 +193,80 @@ export async function runProjectAsk(input: ProjectAskInput): Promise<ProjectAskR
   const url = input.emberUrl ?? process.env.T3_LOCAL_EMBER_URL ?? DEFAULT_LOCAL_EMBER_URL;
   const model = input.model ?? DEFAULT_LOCAL_EMBER_MODEL;
   const fetchFn = input.fetchImpl ?? fetch;
+  const timeoutMs = input.timeoutMs ?? DEFAULT_ASK_TIMEOUT_MS;
+  const requestBody = JSON.stringify({
+    model,
+    temperature: 0.2,
+    max_tokens: 2400,
+    messages: [
+      {
+        role: "system",
+        content:
+          "You are a fast, read-only $0 project briefer inside T3 Code. Answer the question accurately from the provided repo + recent-thread snapshot in <=180 words of plain English. Never echo or dump raw snapshot headers or AGENTS.md. Never invent facts not in the snapshot; state gaps plainly. End with one final line: `Worker needed: no` when the answer is enough, or `Worker needed: yes: <1-2 line task for a worker sent into that project>` when the question needs work done there.",
+      },
+      {
+        role: "user",
+        content: `Question: ${input.question}\n\n${packet}`,
+      },
+    ],
+  });
 
-  try {
-    const response = await fetchFn(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(input.timeoutMs ?? 20_000),
-      body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        max_tokens: 2400,
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are a fast, read-only $0 project briefer inside T3 Code. Answer the question accurately from the provided repo + recent-thread snapshot in <=180 words of plain English. Never invent facts not in the snapshot; state gaps plainly. End with one final line: `Worker needed: no` when the answer is enough, or `Worker needed: yes: <1-2 line task for a worker sent into that project>` when the question needs work done there.",
-          },
-          {
-            role: "user",
-            content: `Question: ${input.question}\n\n${packet}`,
-          },
-        ],
-      }),
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const payload = (await response.json()) as {
-      choices?: ReadonlyArray<{ message?: { content?: string | null } }>;
-    };
-    const content = String(payload.choices?.[0]?.message?.content ?? "").trim();
-    if (!content) throw new Error("empty response");
-    const parsed = parseWorkerDirective(content);
-    return {
-      projectId: input.projectId,
-      projectTitle: input.projectTitle,
-      answer: parsed.answer,
-      ...withOldNames(parsed.needsWorker, parsed.suggestedWorkerTask),
-      mode: "ember",
-      threadsChecked: input.threads.length,
-    };
-  } catch {
-    return {
-      projectId: input.projectId,
-      projectTitle: input.projectTitle,
-      answer: packet.length > 6000 ? `${packet.slice(0, 6000)}\n...[truncated]` : packet,
-      ...withOldNames(false, null),
-      mode: "packet-only",
-      threadsChecked: input.threads.length,
-    };
+  let lastError = "Ember did not respond";
+  for (let attempt = 1; attempt <= MAX_ASK_ATTEMPTS; attempt++) {
+    try {
+      const response = await fetchFn(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(timeoutMs),
+        body: requestBody,
+      });
+      if (!response.ok) {
+        lastError = `HTTP ${response.status}`;
+        if ((response.status === 429 || response.status >= 500) && attempt < MAX_ASK_ATTEMPTS) {
+          await Effect.runPromise(Effect.sleep(`${600 * attempt} millis`));
+          continue;
+        }
+        break;
+      }
+      const payload = (await response.json()) as {
+        choices?: ReadonlyArray<{ message?: { content?: string | null } }>;
+      };
+      const content = String(payload.choices?.[0]?.message?.content ?? "").trim();
+      if (!content) {
+        lastError = "empty response";
+        if (attempt < MAX_ASK_ATTEMPTS) continue;
+        break;
+      }
+      if (content.startsWith("# Project:") && content.includes("\n## AGENTS.md\n")) {
+        lastError = "model echoed raw project packet";
+        if (attempt < MAX_ASK_ATTEMPTS) continue;
+        break;
+      }
+      const parsed = parseWorkerDirective(content);
+      return {
+        projectId: input.projectId,
+        projectTitle: input.projectTitle,
+        answer: parsed.answer,
+        ...withOldNames(parsed.needsWorker, parsed.suggestedWorkerTask),
+        mode: "ember",
+        threadsChecked: input.threads.length,
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt < MAX_ASK_ATTEMPTS) {
+        await Effect.runPromise(Effect.sleep(`${400 * attempt} millis`));
+        continue;
+      }
+    }
   }
+
+  const latestCommit = commits[0] ? ` Latest commit: ${commits[0]}.` : "";
+  return {
+    projectId: input.projectId,
+    projectTitle: input.projectTitle,
+    answer: `Quick ask (${model}) could not summarize ${input.projectTitle} right now (${lastError}).${latestCommit} Retry in a moment or inspect the project directly.`,
+    ...withOldNames(false, null),
+    mode: "unavailable",
+    threadsChecked: input.threads.length,
+  };
 }

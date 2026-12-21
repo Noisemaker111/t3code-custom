@@ -27,6 +27,33 @@ interface EttinRoute {
   why?: string[] | null;
 }
 
+interface EttinModelTierEntry {
+  model: string;
+  displayName: string;
+  provider: string;
+  slug: string;
+  tier: string;
+  job: string;
+  account: string;
+  limitStatus: string;
+  remainingPct: number | null;
+  usedPct: number | null;
+  creditsRemainingUsd: number | null;
+  resetsAt: string | null;
+  observedAt: string | null;
+  ageSec: number | null;
+  source: string;
+  todayTurns: number;
+  todaySharePct: number;
+}
+
+interface EttinModelTiersSnapshot {
+  available: boolean;
+  generatedAt: string | null;
+  todayTotalTurns: number;
+  tiers: EttinModelTierEntry[];
+}
+
 interface EttinStatusResponse {
   fetchedAt: string;
   health: {
@@ -56,6 +83,7 @@ interface EttinStatusResponse {
     complexityCounts: Array<{ level: string; count: number }>;
     recentRoutes: EttinRoute[];
   };
+  modelTiers?: EttinModelTiersSnapshot;
 }
 
 type Gt = ReturnType<typeof useGT>;
@@ -170,6 +198,36 @@ async function fetchEttinStatus(force: boolean): Promise<EttinStatusResponse | n
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+function fmtAgeSec(ageSec: number | null, gt: Gt): string | null {
+  if (ageSec == null || !Number.isFinite(ageSec)) return null;
+  if (ageSec < 90) return gt`live`;
+  const mins = Math.round(ageSec / 60);
+  if (mins < 60) return gt`${{ minutes: mins }}m old`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 48) return gt`${{ hours: hrs }}h old`;
+  const days = Math.round(hrs / 24);
+  return gt`${{ days }}d old`;
+}
+
+function tierLimitBadge(tier: EttinModelTierEntry, gt: Gt): { label: string; tone: HubTone } {
+  if (tier.limitStatus === "limited") {
+    return { label: gt`Drained · 0% left`, tone: "err" };
+  }
+  if (tier.limitStatus === "stale") {
+    return { label: gt`Unknown (stale)`, tone: "warn" };
+  }
+  if (tier.limitStatus !== "ok" || tier.remainingPct == null) {
+    return { label: gt`Unknown`, tone: "warn" };
+  }
+  const pct = `${Math.round(tier.remainingPct)}%`;
+  const label =
+    tier.creditsRemainingUsd != null
+      ? gt`${{ pct }} left ($${{ usd: tier.creditsRemainingUsd.toFixed(0) }})`
+      : gt`${{ pct }} left`;
+  const tone: HubTone = tier.remainingPct <= 10 ? "err" : tier.remainingPct <= 25 ? "warn" : "ok";
+  return { label, tone };
 }
 
 export function EttinPage() {
@@ -419,6 +477,65 @@ export function EttinPage() {
             />
           </div>
         </div>
+
+        {status?.modelTiers?.available && status.modelTiers.tiers.length > 0 ? (
+          <HubPanel
+            title={gt`Model tiers & limits`}
+            subtitle={
+              status.modelTiers.todayTotalTurns > 0
+                ? gt`${{ turns: status.modelTiers.todayTotalTurns }} turns today · Opus stays on HQ unless you ask for it`
+                : gt`Each model, what it is for, limit left, reset time, and today's share`
+            }
+          >
+            <ul className="-mx-1 flex flex-col divide-y divide-border/60">
+              {status.modelTiers.tiers.map((tier) => {
+                const limit = tierLimitBadge(tier, gt);
+                const age = fmtAgeSec(tier.ageSec, gt);
+                const resetLabel = tier.resetsAt
+                  ? gt`Resets ${{ when: fmtDetroit(tier.resetsAt) }}`
+                  : tier.creditsRemainingUsd != null
+                    ? gt`GCP credits`
+                    : gt`Reset unknown`;
+                const shareWidth =
+                  tier.todayTurns > 0
+                    ? Math.max(4, Math.min(100, Math.round(tier.todaySharePct)))
+                    : 0;
+                return (
+                  <li key={tier.model} className="flex flex-col gap-1.5 px-1 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-foreground">
+                          {tier.displayName}
+                        </span>
+                        <HubBadge tone={tier.tier === "hq_only" ? "info" : "neutral"}>
+                          {tier.job}
+                        </HubBadge>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <HubBadge tone={limit.tone}>{limit.label}</HubBadge>
+                        {age ? (
+                          <span className="text-2xs tabular-nums text-muted-foreground">{age}</span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span>{resetLabel}</span>
+                      <span className="tabular-nums">
+                        {gt`${{ pct: tier.todaySharePct.toFixed(1) }}% today (${{ turns: tier.todayTurns }} turns)`}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                      <div
+                        className={`h-full rounded-full ${tier.tier === "hq_only" ? "bg-info/70" : "bg-primary/70"}`}
+                        style={{ width: `${shareWidth}%` }}
+                      />
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </HubPanel>
+        ) : null}
 
         <HubPanel title={gt`Where work went`} subtitle={mixSubtitle}>
           {mix.length === 0 ? (

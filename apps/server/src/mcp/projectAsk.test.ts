@@ -74,6 +74,54 @@ describe("projectAsk & coldCompactHandoff", () => {
     }
   });
 
+  it("retries transient 429 and never dumps raw project text when Ember is unavailable", async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "t3-project-ask-fail-"));
+    try {
+      writeFileSync(path.join(tmp, "AGENTS.md"), "# Secret Project\nRaw agents instructions.");
+
+      let calls = 0;
+      const recovered = await runProjectAsk({
+        projectId: "proj-2",
+        projectTitle: "Secret",
+        workspaceRoot: tmp,
+        question: "What is this?",
+        threads: [],
+        timeoutMs: 1_000,
+        fetchImpl: (async () => {
+          calls += 1;
+          if (calls === 1) return new Response("rate limited", { status: 429 });
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { content: "Short answer.\nWorker needed: no" } }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }) as typeof fetch,
+      });
+      expect(calls).toBe(2);
+      expect(recovered.mode).toBe("ember");
+      expect(recovered.answer).toBe("Short answer.");
+
+      const failed = await runProjectAsk({
+        projectId: "proj-2",
+        projectTitle: "Secret",
+        workspaceRoot: tmp,
+        question: "What is this?",
+        threads: [],
+        timeoutMs: 200,
+        fetchImpl: (async () => {
+          throw new Error("timeout");
+        }) as typeof fetch,
+      });
+      expect(failed.mode).toBe("unavailable");
+      expect(failed.answer).not.toContain("## AGENTS.md");
+      expect(failed.answer).not.toContain("# Project:");
+      expect(failed.answer).toContain("could not summarize");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("writes reversible archive and anchored summary for cold-cache handoff", async () => {
     const tmp = mkdtempSync(path.join(os.tmpdir(), "t3-cold-handoff-"));
     try {
