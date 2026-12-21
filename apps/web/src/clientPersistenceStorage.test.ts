@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { readBrowserClientSettings } from "./clientPersistenceStorage";
+
 function createLocalStorageStub(): Storage {
   const store = new Map<string, string>();
   return {
@@ -31,7 +33,6 @@ function getTestWindow(): Window & typeof globalThis {
 }
 
 afterEach(() => {
-  vi.resetModules();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -39,10 +40,9 @@ afterEach(() => {
 describe("clientPersistenceStorage", () => {
   it.each(['{"wordWrap":"invalid"}'])(
     "does not treat invalid saved settings as absent: %s",
-    async (value) => {
+    (value) => {
       const testWindow = getTestWindow();
       testWindow.localStorage.setItem("t3code:client-settings:v1", value);
-      const { readBrowserClientSettings } = await import("./clientPersistenceStorage");
 
       expect(() => readBrowserClientSettings()).toThrow(
         expect.objectContaining({
