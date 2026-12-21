@@ -1597,6 +1597,46 @@
       }
     ]
   ],
+  "02bb5943e0efda13": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed Jon's Labs features ", ["count"], " time"],
+        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "cf15e27bffe87b3f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a70569c63ab29c64": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Changed Jon's Labs features ", ["count"], " time"],
+        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "f19d75a723bc946d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
   "aef5df95b3f3c660": [
     [
       "count",
@@ -8931,6 +8971,7 @@
   "014fa4b777e09303": "待機中",
   "d3287679a6193a80": "実行中",
   "2188eee8f81b0f51": "サブエージェントを開く",
+  "f80c44f8c8ec9632": "Open subagents panel",
   "b90e87f4b7125237": "詳細",
   "16dc67f5429d8bae": "バックグラウンドの作業",
   "cd4d7b3556bc9fdf": "貼り付けた画像のコピーがまだ完了していません。少し待ってからもう一度貼り付けてください。",
@@ -9693,6 +9734,10 @@
   "893bb44a7b9c9094": "更新",
   "9c1ae7fa9c9b2d0d": "以前のステップは表示されていません。",
   "19074843c7d134dc": "トランスクリプトはまだありません。",
+  "654d7b485b105326": "次の一手の選択肢",
+  "c75cd41ae773a5c3": "次の一手の選択肢を閉じる",
+  "8a746a58eb083ad5": "もう一度クリックで送信、Esc でキャンセル",
+  "74b7dc84231ed830": "次の一手",
   "fa0f26ad5ff3153c": "開く",
   "e305f798ec528d2f": [["environment"], " への SSH ルートがありません"],
   "9ca43e8bca70373f": "このマシンへの SSH ルートがありません",
@@ -9857,6 +9902,18 @@
   "de5c52c3f47ff209": "T3 Code から送信",
   "ded43a280aed9f20": "スレッドを開く",
   "7635dd64bbbe10ec": "自動化を開く",
+  "29546683b5f05f8f": "Quick answer",
+  "7c39a4d4406afd29": "Dismiss quick answer",
+  "075ed5ba0d9e142e": "Ask a quick follow-up...",
+  "110d25ca2dcca135": ["Checking \"", ["_gt_1"], "\"..."],
+  "bb1e0a0cb5ae1212": "Quick answer",
+  "abf09e3c4fc82464": "Follow up",
+  "c7543817fe6ace6d": "Sent to main chat",
+  "e971a2ea24bb9c36": "Send to main chat",
+  "414d42d99481b463": "Ask",
+  "d168481a8d38eff2": "Quick ask on for next send",
+  "320e54c3ad8af95b": "Quick ask",
+  "dad4c9aebb664efa": "Answered on the side without pausing the main thread",
   "6f0e108a57a89d78": "プルリクエストを利用できません",
   "41a63028636d3638": "プルリクエストを参照するには、この環境の T3 Code サーバーを更新してください。",
   "9d4dd7d1d3c2c1bf": "Issue を利用できません",
@@ -9890,6 +9947,9 @@
   "c048b6296e3ff6f9": "待機中",
   "3c2aefa4cde218b7": "完了",
   "bfec903268f98568": "失敗",
+  "234b477e1f4035bb": "done",
+  "05067e246fb1c71e": [["title"], " (", ["status"], ")"],
+  "ebc2873ccf2d4a5a": ["Show ", ["count"], " more subagents"],
   "f89100d54ae622a7": "キャンセル済み",
   "80c1884a08d542b2": "中断",
   "a004925201ea5f96": ["ターミナルの抜粋、", ["label"]],
@@ -9932,6 +9992,7 @@
     }
   ],
   "58ac05b9fbce58ce": "停止しています...",
+  "256113c2e36333ab": "Stop",
   "4bf9327818b58241": "停止",
   "b39e709c216e32ce": [
     "このスレッドの前回の実行は ",
@@ -10289,6 +10350,10 @@
   "70821a606b7a7b4f": "ワークフロー全体を停止",
   "14172f88d51d8511": "失敗",
   "2a61b633ec5035a5": "エージェントはまだいません",
+  "18da30b4000a66b2": "1 open ask",
+  "7dc05154e2384162": [["_gt_1"], " open asks"],
+  "7bf1f886437b0f83": "Remove ask",
+  "b04ed2406b46b9a8": "Paste",
   "46a1f59b084a6fbe": "開始中",
   "9d5919ee08628e3e": "実行中",
   "e5a415ec6e6134ad": "キュー内",
@@ -13021,9 +13086,15 @@
   "3e42814d5a07cf27": "リンク",
   "2fa87a620c5db1e0": "プルリクエストをリンク",
   "d623762e04508b76": [
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " が ",
-    { "i": 2, "v": "v" },
+    {
+      "i": 2,
+      "v": "v"
+    },
     " へのマージを希望しています"
   ],
   "0c29d9cc83d6b7a4": "メンテナーのアクセス設定を保存できませんでした",
@@ -14477,7 +14548,14 @@
   "90084d8fffa782d8": "あなたがリンク",
   "d7ed527e069220cf": "このスレッドから作成",
   "8f6d43742110dd63": "エージェントがリンク",
-  "a3d03da7c8b9912e": [{ "i": 1, "v": "v" }, " ", "にリンク"],
+  "a3d03da7c8b9912e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "にリンク"
+  ],
   "3b86a20ad2f01d95": "スタックで検出",
   "edd5611a96a67013": "除外済み",
   "3d6039f3e56f6448": "ホストの状態を待っています",
@@ -14509,8 +14587,24 @@
   "4b45e056cfaefaf6": "スレッドから除外",
   "5f029a6440de2840": "リンクされた項目を利用できません",
   "f4c3f09d10b451b3": "スレッドの環境を利用できません。",
-  "d2645d42c8609ac7": [["count", "plural", { "other": [["count"], " 件リンク済み"] }]],
-  "5b244ccb8a5d771e": [["count", "plural", { "other": [["count"], " 件オープン"] }]],
+  "d2645d42c8609ac7": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 件リンク済み"]
+      }
+    ]
+  ],
+  "5b244ccb8a5d771e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 件オープン"]
+      }
+    ]
+  ],
   "106c1bf3308a8c33": "監視中: チェックの完了、コメントの追加、ブランチの競合が発生するとエージェントが起動します",
   "15a560968264b0ed": "開く",
   "a4e0e1e0bad3dcd8": "リンクされたプルリクエストはありません",
@@ -15160,7 +15254,15 @@
   "e05df18a60c4310e": "共有ポリシー",
   "1a242d5421628927": "購読した間隔が経過した後に、バックグラウンド作業を実行してよいかを制御します。",
   "77fdf9a4e5c0285d": "リモートブランチの状態をバックグラウンドで更新します。",
-  "f611fca39aa67e8f": [["count", "plural", { "other": "秒" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": "秒"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "プロバイダーの状態確認の間隔",
   "bae66b38e31db722": "プロバイダーの利用可否、バージョン、認証状態を更新します。モデルカタログの更新はプロバイダーの更新確認に従います。",
   "4105164e21ea3baf": "ホストの電源モニター",
@@ -15905,6 +16007,7 @@
   "d12a179efc5bf053": [["platform"], " は利用不可"],
   "66d57dda38bd60f6": "このマシンでは未設定です。",
   "f5b66c481aa3e4df": "編集",
+  "3a1eb52c8d39367f": "自分で入力",
   "3b20ef0670ae4b0b": "SSH 経由のマシン",
   "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Simlock プール (アルファ版)",
@@ -16652,6 +16755,7 @@
   "a5660eb857f3a3e2": "依頼すると、エージェントが T3 Code についての短いレポートを表示し、承認した場合に T3 チームへ送信します。",
   "f3bab99c3035d8e4": "エージェントが自ら遭遇した T3 Code の問題も報告します。たとえば、T3 ツールの失敗などです。",
   "9d32746c0e493ffb": "ベータ",
+  "0f761580e5855361": "Jon's Labs",
   "305873990baf4738": "サイドバーのスレッドをプロジェクトフォルダーにまとめます。ピン留めしたスレッドは上部に残り、スヌーズ中と対応済みはフォルダーの下に表示されます。",
   "36cb362e5532a52c": "シンプルなサイドバーをオフにする",
   "2538540e3b2f58ed": "シンプルなサイドバーをオンにする",
@@ -20287,6 +20391,36 @@
   "68cb5aca87d53d1d": "ベータ mcp サーバー ゲートウェイ サインイン oauth トークン claude codex コネクタ プロキシ",
   "6c09c8eca7fa5da8": "Simlock デバイスホスト (アルファ版)",
   "f64cfb78d6194173": "ベータ アルファ simlock callstack シミュレーター エミュレーター iOS Android プール リース ゲートウェイ simulator",
+  "06a7866dc60c05a0": "Mobile frontend updates",
+  "efa4dd9a2a5d2b60": "jon labs custom fork mobile build updates",
+  "9be866ffb1faac8e": "Upgrade buttons",
+  "790a17355f9f72f6": "jon labs custom fork upgrade backend frontend nightly providers rebuild restart",
+  "69e1ede882a8844a": "Ettin page",
+  "d5396be6ba4bd9f0": "jon labs custom fork ettin brain routing dashboard benchmarks tab",
+  "d6d43a60a0615647": "Compute page",
+  "c6f45e669287977e": "jon labs custom fork compute cpu gpu ram pool tab",
+  "211c5c925d456b91": "Ettin delegation planning",
+  "8e1654bb770131b4": "jon labs ettin worker routing delegation planning subagents",
+  "d9eb5462b403f5a1": "次の一手ダイアログバー",
+  "bdab13f4c7916a0a": "jon labs fallout dialogue wheel quick reply next move suggestions ettin composer",
+  "5e6d7ccb4e578424": "Token Control page",
+  "7baaab2a42772ee2": "jon labs custom fork token control agents quotas ettin telemetry tab",
+  "8c2519faf5c54811": "Design page",
+  "f076e076ceef9db4": "jon labs custom fork design canvas quilt paper mcp projects tab",
+  "500df68a3fbc2252": "Thread companion (quick-ask)",
+  "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
+  "3b6c1df1569373b6": "Subagent robot dock",
+  "48aa2199ae8f4d35": "jon labs custom fork robot dock subagents composer animation",
+  "dc1a7cdc045b1f5c": "Run supervisor",
+  "2a652d5fdbb5bece": "jon labs custom fork run supervisor steer hung polling identical failure",
+  "a244c40aeaa3ae56": "Sidebar tabs",
+  "13ed8fd0ca9b2f19": "jon labs custom fork sidebar tabs dashboard ettin telemetry analytics token control design",
+  "b389fe56e68c859a": "Festive (custom published) themes",
+  "dd42c71edf16b56e": "jon labs custom fork festive themes custom published appearance seasonal",
+  "c57f8e9d71fbd9e0": "Open-ask strips",
+  "f649a7b0740ade39": "jon labs custom fork open asks strips composer recorded paste send remove",
+  "264fc2949528f40b": "Swipe to sidebar",
+  "fb5e9bbf68a63496": "jon labs custom fork swipe left touch gesture chat open sidebar drawer mobile",
   "53893f6abff70b43": "ベータ 高速 ワークツリー チェックアウト クローン APFS コピーオンライト キャッシュ macOS 速度 fast worktree",
   "7980d0b2268783f3": "送信 マイク 音声 音声入力 送信先 発話 STT 文字起こし 環境 マシン 同意 プライバシー クラウド OpenAI Grok OpenRouter dictation",
   "3645943f4c91d7ff": "マイク 入力 オーディオ デバイス 順序 優先 優先度 mic",
@@ -20499,7 +20633,6 @@
   "5d79960ab601b701": "ショートカットを選択",
   "2fbd421139ce3c29": "戻る",
   "c4828c33d09ed09c": "進む",
-  "18600b36873c0a35": "T3 Code ホーム",
   "aba2fe3ecdb4e1ed": [
     [
       "count",
@@ -20737,6 +20870,28 @@
     },
     " の変更内容"
   ],
+  "13184579afab96e7": "Backend installed",
+  "7da6928881472d56": "T3 restarts in a few seconds.",
+  "e721d46d843f401a": "Frontend upgrade failed",
+  "0d045e06c7db0941": "Backend upgrade failed",
+  "1c66a7f5af1e5baf": "Build and install the newest backend, then restart T3? Running threads stop for the restart and pick up again after it.",
+  "072d9dd29b6bef1f": "Another upgrade is running",
+  "2fdaedd852502f2c": "Customize hub unreachable",
+  "895ca50d9d89c9d6": "Could not start the nightly merge",
+  "190a3ed344aa538b": "No thread was created.",
+  "e188b4459dc5bbf3": "Merging the T3 nightly",
+  "c391c9e59daada74": "An agent is bringing upstream's latest changes into your fork.",
+  "6679e8ca820ed9a0": "Checked for provider updates",
+  "f7898b3a9b38a259": "If any were found, the Providers button shows a dot. Click it again to install them.",
+  "c7f2613b392fad5a": "Upgrade backend",
+  "79eda6b6c9d929ca": "Upgrading backend…",
+  "5c5fd6c7b2079dc1": "Upgrade frontend",
+  "49270d6e83bb9c6a": "Upgrading frontend…",
+  "1b6ce9181c630f4b": "Merge the latest T3 nightly into your fork",
+  "82f33b07f9849a9c": "Starting the nightly merge…",
+  "79691421d140d4a2": ["Update providers (", ["count"], " available)"],
+  "46e03c42bf02dd4b": "Update Codex, Claude and OpenCode",
+  "be80aacd1d4e6566": "Updating providers…",
   "bd552766bcbbe3b3": "デスクトップアプリ",
   "d34613bf880c6c24": "更新する項目はありません",
   "9f1635a2f4fa4dad": [
@@ -21773,6 +21928,8 @@
   "5b89593fcd070edf": "停止している可能性あり",
   "16f1a3f1b6ae2035": "このスレッドはもう存在しません。",
   "4963c6955bddfb92": "スレッドを読み込んでいます…",
+  "48a40806623cf47c": [["_gt_1"], " is turned off"],
+  "765db094ded65957": "Settings → Labs → Jon's Labs",
   "11dd359b78813cb2": "ワークフローのパンくずリスト",
   "6dee991a67aeabcf": "環境",
   "1cc2901cea59419c": "ワークフローの表示方法",
@@ -22468,10 +22625,22 @@
   "99787fcc8906b220": "絵文字",
   "9f218771174cc38d": "モノグラム",
   "d181b3bad4079daa": [
-    ["count", "plural", { "other": [["count"], " 件の T3 フィードバックを作成しました"] }]
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 件の T3 フィードバックを作成しました"]
+      }
+    ]
   ],
   "e7c9da1231bedb7a": [
-    ["count", "plural", { "other": [["count"], " 件の T3 フィードバックの作成を試みました"] }]
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 件の T3 フィードバックの作成を試みました"]
+      }
+    ]
   ],
   "99d5c1ebf7b55fa5": [
     [
@@ -22488,10 +22657,22 @@
     ]
   ],
   "7691b8f075264bbf": [
-    ["count", "plural", { "other": ["T3 ツールを ", ["count"], " 回検索しました"] }]
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 ツールを ", ["count"], " 回検索しました"]
+      }
+    ]
   ],
   "8da6d26f2524bdc3": [
-    ["count", "plural", { "other": ["T3 ツールの検索を ", ["count"], " 回試みました"] }]
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 ツールの検索を ", ["count"], " 回試みました"]
+      }
+    ]
   ],
   "0bbbf11cb77ddc50": [
     [

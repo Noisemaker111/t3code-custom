@@ -1,11 +1,15 @@
 {
   "06a7866dc60c05a0": "Mobile frontend updates",
   "efa4dd9a2a5d2b60": "jon labs custom fork mobile build updates",
+  "9be866ffb1faac8e": "Upgrade buttons",
+  "790a17355f9f72f6": "jon labs custom fork upgrade backend frontend nightly providers rebuild restart",
+  "69e1ede882a8844a": "Ettin page",
+  "d5396be6ba4bd9f0": "jon labs custom fork ettin brain routing dashboard benchmarks tab",
   "264fc2949528f40b": "Swipe to sidebar",
   "fb5e9bbf68a63496": "jon labs custom fork swipe left touch gesture chat open sidebar drawer mobile",
   "500df68a3fbc2252": "Thread companion (quick-ask)",
   "a244c40aeaa3ae56": "Sidebar tabs",
-  "0657ad65f1759116": "jon labs custom fork sidebar tabs dashboard compute telemetry analytics token whiteboard",
+  "13ed8fd0ca9b2f19": "jon labs custom fork sidebar tabs dashboard ettin telemetry analytics token control design",
   "b389fe56e68c859a": "Festive (custom published) themes",
   "dd42c71edf16b56e": "jon labs custom fork festive themes custom published appearance seasonal",
   "c57f8e9d71fbd9e0": "Open-ask strips",
@@ -51,15 +55,16 @@
     ]
   ],
   "0f761580e5855361": "Jon's Labs",
-  "5383b06f613283d3": "Wordmark menu",
-  "0ec9602548f5ffca": "jon labs custom fork wordmark dropdown rebuild frontend restart backend",
   "d6d43a60a0615647": "Compute page",
   "c6f45e669287977e": "jon labs custom fork compute cpu gpu ram pool tab",
+  "211c5c925d456b91": "Ettin delegation planning",
+  "8e1654bb770131b4": "jon labs ettin worker routing delegation planning subagents",
+  "d9eb5462b403f5a1": "Next-move dialogue bar",
+  "bdab13f4c7916a0a": "jon labs fallout dialogue wheel quick reply next move suggestions ettin composer",
   "5e6d7ccb4e578424": "Token Control page",
-  "1331d8f94e443680": "jon labs custom fork token control ettin telemetry tab",
-  "d96edc6e2f98ea21": "Whiteboard page",
-  "53a6790bc7279058": "jon labs custom fork whiteboard canvas draw tab",
-  "14007c40be7b9535": "Thread companion (quick-ask and open asks)",
+  "7baaab2a42772ee2": "jon labs custom fork token control agents quotas ettin telemetry tab",
+  "8c2519faf5c54811": "Design page",
+  "f076e076ceef9db4": "jon labs custom fork design canvas quilt paper mcp projects tab",
   "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
   "3b6c1df1569373b6": "Subagent robot dock",
   "48aa2199ae8f4d35": "jon labs custom fork robot dock subagents composer animation",
@@ -8310,7 +8315,11 @@
           [
             "term",
             "select",
-            { "cr": "change request", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "change request",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8319,7 +8328,11 @@
           [
             "term",
             "select",
-            { "cr": "change requests", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "change requests",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -9345,6 +9358,7 @@
   "014fa4b777e09303": "Waiting",
   "d3287679a6193a80": "Running",
   "2188eee8f81b0f51": "Open subagent",
+  "f80c44f8c8ec9632": "Open subagents panel",
   "b90e87f4b7125237": "Details",
   "16dc67f5429d8bae": "Background work",
   "cd4d7b3556bc9fdf": "The pasted image has not finished copying. Paste again in a moment.",
@@ -10109,6 +10123,10 @@
   "893bb44a7b9c9094": "Refresh",
   "9c1ae7fa9c9b2d0d": "Earlier steps are not shown.",
   "19074843c7d134dc": "No transcript yet.",
+  "654d7b485b105326": "Next move options",
+  "c75cd41ae773a5c3": "Dismiss next move options",
+  "8a746a58eb083ad5": "Click again to send, or press Esc to cancel",
+  "74b7dc84231ed830": "Next move",
   "fa0f26ad5ff3153c": "Open",
   "e305f798ec528d2f": ["No SSH route to ", ["environment"]],
   "9ca43e8bca70373f": "No SSH route to this machine",
@@ -10275,6 +10293,18 @@
   "de5c52c3f47ff209": "Sent by T3 Code",
   "ded43a280aed9f20": "Open thread",
   "7635dd64bbbe10ec": "Open automation",
+  "29546683b5f05f8f": "Quick answer",
+  "7c39a4d4406afd29": "Dismiss quick answer",
+  "075ed5ba0d9e142e": "Ask a quick follow-up...",
+  "110d25ca2dcca135": ["Checking \"", ["_gt_1"], "\"..."],
+  "bb1e0a0cb5ae1212": "Quick answer",
+  "abf09e3c4fc82464": "Follow up",
+  "c7543817fe6ace6d": "Sent to main chat",
+  "e971a2ea24bb9c36": "Send to main chat",
+  "414d42d99481b463": "Ask",
+  "d168481a8d38eff2": "Quick ask on for next send",
+  "320e54c3ad8af95b": "Quick ask",
+  "dad4c9aebb664efa": "Answered on the side without pausing the main thread",
   "6f0e108a57a89d78": "Pull requests unavailable",
   "41a63028636d3638": "Update this environment's T3 Code server to browse pull requests.",
   "9d4dd7d1d3c2c1bf": "Issues unavailable",
@@ -10308,6 +10338,9 @@
   "c048b6296e3ff6f9": "waiting",
   "3c2aefa4cde218b7": "completed",
   "bfec903268f98568": "failed",
+  "234b477e1f4035bb": "done",
+  "05067e246fb1c71e": [["title"], " (", ["status"], ")"],
+  "ebc2873ccf2d4a5a": ["Show ", ["count"], " more subagents"],
   "f89100d54ae622a7": "cancelled",
   "80c1884a08d542b2": "interrupted",
   "a004925201ea5f96": ["Terminal excerpt, ", ["label"]],
@@ -10350,6 +10383,7 @@
     }
   ],
   "58ac05b9fbce58ce": "Stopping...",
+  "256113c2e36333ab": "Stop",
   "4bf9327818b58241": "Stop",
   "b39e709c216e32ce": [
     "This thread last ran on ",
@@ -10695,6 +10729,10 @@
   "70821a606b7a7b4f": "Stop entire workflow",
   "14172f88d51d8511": "Failed",
   "2a61b633ec5035a5": "No agents yet",
+  "18da30b4000a66b2": "1 open ask",
+  "7dc05154e2384162": [["_gt_1"], " open asks"],
+  "7bf1f886437b0f83": "Remove ask",
+  "b04ed2406b46b9a8": "Paste",
   "46a1f59b084a6fbe": "Starting",
   "9d5919ee08628e3e": "Running",
   "e5a415ec6e6134ad": "Queued",
@@ -13446,7 +13484,17 @@
   "ec4bf0bce12d6b9c": "Linking...",
   "3e42814d5a07cf27": "Link",
   "2fa87a620c5db1e0": "Link pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " wants to merge into ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wants to merge into ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Could not save maintainer access",
   "0132728080519974": [
     "Failed to copy ",
@@ -15119,7 +15167,14 @@
   "90084d8fffa782d8": "Linked by you",
   "d7ed527e069220cf": "Created from this thread",
   "8f6d43742110dd63": "Linked by the agent",
-  "a3d03da7c8b9912e": ["linked", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "linked",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Found in the stack",
   "edd5611a96a67013": "Dismissed",
   "3d6039f3e56f6448": "Waiting for host state",
@@ -15151,10 +15206,24 @@
   "5f029a6440de2840": "Linked items unavailable",
   "f4c3f09d10b451b3": "The thread's environment is not available.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " linked"], "other": [["count"], " linked"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " linked"],
+        "other": [["count"], " linked"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " open"], "other": [["count"], " open"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open"],
+        "other": [["count"], " open"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts",
   "15a560968264b0ed": "Open",
@@ -15841,7 +15910,16 @@
   "e05df18a60c4310e": "Shared policy",
   "1a242d5421628927": "Controls whether background work may run after a subscribed interval fires.",
   "77fdf9a4e5c0285d": "Refresh remote branch status in the background.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "second", "other": "seconds" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "second",
+        "other": "seconds"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Provider health interval",
   "bae66b38e31db722": "Refresh provider availability, versions, and auth state. Model catalog updates follow Provider update checks.",
   "4105164e21ea3baf": "Host power monitor",
@@ -16604,6 +16682,7 @@
   "d12a179efc5bf053": [["platform"], " not available"],
   "66d57dda38bd60f6": "Not set up on this machine.",
   "f5b66c481aa3e4df": "Edit",
+  "3a1eb52c8d39367f": "Type your own",
   "3b20ef0670ae4b0b": "Machine over SSH",
   "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Simlock pool (alpha)",
@@ -21201,7 +21280,6 @@
   "5d79960ab601b701": "Choose shortcut",
   "2fbd421139ce3c29": "Go back",
   "c4828c33d09ed09c": "Go forward",
-  "18600b36873c0a35": "T3 Code home",
   "aba2fe3ecdb4e1ed": [
     [
       "count",
@@ -21453,6 +21531,28 @@
       "v": "v"
     }
   ],
+  "13184579afab96e7": "Backend installed",
+  "7da6928881472d56": "T3 restarts in a few seconds.",
+  "e721d46d843f401a": "Frontend upgrade failed",
+  "0d045e06c7db0941": "Backend upgrade failed",
+  "1c66a7f5af1e5baf": "Build and install the newest backend, then restart T3? Running threads stop for the restart and pick up again after it.",
+  "072d9dd29b6bef1f": "Another upgrade is running",
+  "2fdaedd852502f2c": "Customize hub unreachable",
+  "895ca50d9d89c9d6": "Could not start the nightly merge",
+  "190a3ed344aa538b": "No thread was created.",
+  "e188b4459dc5bbf3": "Merging the T3 nightly",
+  "c391c9e59daada74": "An agent is bringing upstream's latest changes into your fork.",
+  "6679e8ca820ed9a0": "Checked for provider updates",
+  "f7898b3a9b38a259": "If any were found, the Providers button shows a dot. Click it again to install them.",
+  "c7f2613b392fad5a": "Upgrade backend",
+  "79eda6b6c9d929ca": "Upgrading backend…",
+  "5c5fd6c7b2079dc1": "Upgrade frontend",
+  "49270d6e83bb9c6a": "Upgrading frontend…",
+  "1b6ce9181c630f4b": "Merge the latest T3 nightly into your fork",
+  "82f33b07f9849a9c": "Starting the nightly merge…",
+  "79691421d140d4a2": ["Update providers (", ["count"], " available)"],
+  "46e03c42bf02dd4b": "Update Codex, Claude and OpenCode",
+  "be80aacd1d4e6566": "Updating providers…",
   "bd552766bcbbe3b3": "Desktop app",
   "d34613bf880c6c24": "Nothing to update",
   "9f1635a2f4fa4dad": [
