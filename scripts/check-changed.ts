@@ -66,6 +66,20 @@ export const SLOW_TESTS: Record<string, string> = {
   "apps/server/src/mcp/toolkits/project/handlers.test.ts": "35s on the runner, 16 tests",
   "apps/server/src/mcp/OrchestratorMcpService.test.ts": "26s on the runner, 73 tests",
   "apps/server/src/peer/RemoteDelegation.test.ts": "105s, 43 tests",
+  // Every story imports the story testkit, so a testkit change selects all of them (430-700 s).
+  "apps/server/stories/Checkpointing.story.ts": "28s on the runner",
+  "apps/server/stories/DelegatedTasks.story.ts": "85s on the runner",
+  "apps/server/stories/ProviderEventIngestor.story.ts": "45s on the runner",
+  "apps/server/stories/ProviderSessions.story.ts": "16s on the runner",
+  "apps/server/stories/ProviderSwitch.story.ts": "27s on the runner",
+  "apps/server/stories/ProviderTurnStart.story.ts": "47s on the runner",
+  "apps/server/stories/QueueAndHolds.story.ts": "51s on the runner",
+  "apps/server/stories/RestartAndRecovery.story.ts": "30s on the runner",
+  "apps/server/stories/RunExecution.story.ts": "47s on the runner",
+  "apps/server/stories/SelectionRestart.story.ts": "34s on the runner",
+  "apps/server/stories/SteeringAndStop.story.ts": "105s on the runner",
+  "apps/server/stories/ThreadFork.story.ts": "37s on the runner",
+  "apps/server/stories/ThreadLifecycle.story.ts": "27s on the runner",
 };
 
 export type Outcome = "pass" | "warn" | "FAIL" | "TIMEOUT" | "skipped";
