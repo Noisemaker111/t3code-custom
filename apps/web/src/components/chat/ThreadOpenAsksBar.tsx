@@ -32,14 +32,15 @@ export function ThreadOpenAsksBar(props: {
     >
       {sorted.map((ask, index) => {
         const busy = props.busyAskId === ask.askId;
-        // Older asks sit higher in the pile and overlap the strip above them.
+        // Older asks sit higher in the pile and overlap the strip above them. Touch screens cannot
+        // hover, so there every strip lies flat and unfolded, its remove button shown.
         const lift = Math.min(10, (count - 1 - index) * 2) + (hoveredAskId === ask.askId ? 4 : 0);
         const age = formatRelativeTimeLabel(ask.createdAt, nowMs, m);
         return (
           <div
             key={ask.askId}
             data-open-ask={ask.askId}
-            className="group relative rounded-sm bg-muted/70 px-2.5 py-1.25 transition-transform duration-200 focus-within:z-30 hover:z-30"
+            className="group relative rounded-sm bg-muted/70 px-2.5 py-1.25 transition-transform duration-200 focus-within:z-30 hover:z-30 pointer-coarse:transform-none!"
             style={{ transform: `translateY(-${lift}px)`, zIndex: count - index }}
             onMouseEnter={() => setHoveredAskId(ask.askId)}
           >
@@ -48,7 +49,7 @@ export function ThreadOpenAsksBar(props: {
                 {ask.sourceQuote}
               </p>
               <span className="relative shrink-0 text-right">
-                <span className="text-2xs text-muted-foreground tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
+                <span className="text-2xs text-muted-foreground tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 pointer-coarse:opacity-0">
                   {age}
                 </span>
                 <button
@@ -56,13 +57,13 @@ export function ThreadOpenAsksBar(props: {
                   disabled={busy}
                   onClick={() => props.onDismiss(ask.askId)}
                   aria-label={gt`Remove ask`}
-                  className="absolute -top-[13px] right-[-5px] p-0.5 text-destructive opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:scale-125 focus-visible:opacity-100 disabled:pointer-events-none"
+                  className="absolute -top-[13px] right-[-5px] p-0.5 text-destructive opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:scale-125 focus-visible:opacity-100 disabled:pointer-events-none pointer-coarse:opacity-100"
                 >
                   <XIcon className="size-3.5" />
                 </button>
               </span>
             </div>
-            <div className="grid transition-[grid-template-rows] duration-200 [grid-template-rows:0fr] group-focus-within:[grid-template-rows:1fr] group-hover:[grid-template-rows:1fr]">
+            <div className="grid transition-[grid-template-rows] duration-200 [grid-template-rows:0fr] group-focus-within:[grid-template-rows:1fr] group-hover:[grid-template-rows:1fr] pointer-coarse:[grid-template-rows:1fr]">
               <div className="min-h-0 overflow-hidden">
                 {ask.fullSourceText === ask.sourceQuote ? null : (
                   <p className="mt-1 line-clamp-2 text-2xs leading-snug text-muted-foreground">
