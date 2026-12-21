@@ -176,17 +176,9 @@ export function batchCompletionWake(
 }
 
 /**
- * The task as its child receives it, with the role the caller asked for.
- * Warm teammate framing, not a drill-sergeant order: a task that already
- * opens conversationally (or is a short pointer to a brief file) is left
- * exactly as the caller wrote it; anything else gets a one-line warm opener
- * that still names the role side the child is jumping in on.
+ * Pass the caller's delegated task prompt verbatim. T3 never rewrites prompts
+ * with regex or length heuristics; structured role metadata lives on the task record.
  */
 export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
-  if (input.role === undefined || input.role === "general") return input.task;
-  const task = input.task;
-  const conversational = /^\s*(?:hey\b|hi\b|hello\b|you're jumping in\b|please\b|can you\b|take a look\b)/i.test(task);
-  const briefPointer = task.length <= 300 && /\.md\b/i.test(task);
-  if (conversational || briefPointer) return task;
-  return `You're jumping in on the ${input.role} side for this one:\n\n${task}`;
+  return input.task;
 }

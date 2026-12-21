@@ -5,8 +5,8 @@ import {
 } from "@t3tools/client-runtime/contract-labels";
 import { useAuth } from "@clerk/react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
-import { FlaskConicalIcon } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangleIcon, FlaskConicalIcon, ShieldCheckIcon } from "lucide-react";
+import { useEffect, useState } from "react";
 import {
   AgentFeedbackMode,
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
@@ -50,6 +50,7 @@ import {
 } from "./SettingsScopeContext";
 import { firstManagedDenial, usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { threadPopoutsSupported } from "~/threadPopoutStore";
+import { hubGet, type OwnershipReportResponse } from "../workspace-hub/hubApi";
 
 /** Features still settling in. */
 export function LabsSettingsPanel() {
@@ -143,12 +144,140 @@ function LabsSettings() {
       {/* The feature gates follow the primary environment, regardless of the page picker. */}
       <SettingsScopeProvider search={{}} onChange={() => {}}>
         <SettingsSection id="jon-labs" title={gt`Jon's Labs`} description={gt`All environments`}>
+          <OwnershipFlagBanner />
           {JON_LAB_FEATURES.map((feature) => (
             <JonLabRow key={feature.id} feature={feature} />
           ))}
         </SettingsSection>
       </SettingsScopeProvider>
+      <SettingsSection
+        id="background-text-generation"
+        title={gt`Background AI plumbing`}
+        description={gt`Read-only list of built-in background textGeneration calls (owned by T3 plumbing, not Ettin).`}
+      >
+        <BackgroundTextGenRow
+          id="generateThreadTitle"
+          label="generateThreadTitle"
+          detail={gt`Generates or regenerates thread titles outside the main conversation.`}
+          kind={gt`plumbing`}
+        />
+        <BackgroundTextGenRow
+          id="generateBranchName"
+          label="generateBranchName"
+          detail={gt`Suggests git branch names when creating a branch or worktree.`}
+          kind={gt`plumbing`}
+        />
+        <BackgroundTextGenRow
+          id="generateCommitMessage"
+          label="generateCommitMessage"
+          detail={gt`Drafts commit messages from staged diffs when triggered from Git actions.`}
+          kind={gt`plumbing`}
+        />
+        <BackgroundTextGenRow
+          id="generatePrContent"
+          label="generatePrContent"
+          detail={gt`Drafts pull request titles and descriptions during PR creation.`}
+          kind={gt`plumbing`}
+        />
+        <BackgroundTextGenRow
+          id="generateReviewGuide"
+          label="generateReviewGuide"
+          detail={gt`Builds structured review guides across changed files when requested.`}
+          kind={gt`plumbing`}
+        />
+        <BackgroundTextGenRow
+          id="backgroundCompaction"
+          label="backgroundCompaction"
+          detail={gt`Runs async context compaction in the background; toggleable under Beta above.`}
+          kind={gt`Beta toggle`}
+        />
+      </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function BackgroundTextGenRow({
+  id,
+  label,
+  detail,
+  kind,
+}: {
+  readonly id: string;
+  readonly label: string;
+  readonly detail: string;
+  readonly kind: string;
+}) {
+  return (
+    <SettingsRow
+      id={`bg-textgen-${id}`}
+      title={label}
+      description={detail}
+      control={
+        <span className="rounded-md border border-border/80 bg-muted/60 px-2 py-0.5 font-mono text-2xs text-muted-foreground">
+          {kind}
+        </span>
+      }
+    />
+  );
+}
+
+function OwnershipFlagBanner() {
+  const gt = useGT();
+  const [report, setReport] = useState<OwnershipReportResponse | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches read-only ownership report from local Customize Hub on mount and ignores offline errors
+  useEffect(() => {
+    let active = true;
+    void hubGet<OwnershipReportResponse>("/api/ownership/report")
+      .then((data) => {
+        if (active && data && data.schemaVersion === 1) setReport(data);
+      })
+      .catch(() => {
+        // Fail silently when the local Customize Hub is offline.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (!report) return null;
+
+  const hasFlags = report.summary.total > 0;
+  const hasCritical = report.summary.critical > 0;
+
+  return (
+    <div
+      className={`mx-4 my-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+        hasCritical
+          ? "border-destructive/40 bg-destructive/10 text-foreground"
+          : hasFlags
+            ? "border-warning/40 bg-warning-surface text-foreground"
+            : "border-success/30 bg-success/10 text-foreground"
+      }`}
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        {hasFlags ? (
+          <AlertTriangleIcon
+            className={`size-4 shrink-0 ${hasCritical ? "text-destructive" : "text-warning"}`}
+            aria-hidden
+          />
+        ) : (
+          <ShieldCheckIcon className="size-4 shrink-0 text-success" aria-hidden />
+        )}
+        <div className="min-w-0">
+          <div className="font-medium">{report.headline}</div>
+          <div className="text-2xs text-muted-foreground">
+            {gt`${report.summary.critical} critical · ${report.summary.warn} migrate · ${report.summary.debt} ettin-debt · ${report.manifestEntries} manifest entries`}
+          </div>
+        </div>
+      </div>
+      <Link
+        to="/token-control"
+        className="shrink-0 rounded-md border border-border/80 bg-background/80 px-2 py-1 text-2xs font-medium hover:bg-muted"
+      >
+        <T>Inspect in Token Control</T>
+      </Link>
+    </div>
   );
 }
 

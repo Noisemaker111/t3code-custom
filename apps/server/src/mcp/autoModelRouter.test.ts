@@ -92,21 +92,17 @@ describe("shouldAutoRoute", () => {
     expect(shouldAutoRoute({ target: undefined, env: {} })).toBe(true);
     expect(shouldAutoRoute({ target: { model: "pinned" }, env: {} })).toBe(false);
     expect(shouldAutoRoute({ target: undefined, env: { T3_AUTO_ROUTE: "0" } })).toBe(false);
-    expect(scopeCorrection(decision({ executionMode: "inline", allowSubagent: false }))).toContain(
-      "inline",
-    );
-    expect(scopeCorrection(decision({ executionMode: "split", allowSubagent: false }))).toContain(
-      "Stop:",
-    );
+    expect(scopeCorrection(decision({ executionMode: "inline", allowSubagent: false }))).toBeUndefined();
+    expect(scopeCorrection(decision({ executionMode: "split", allowSubagent: false }))).toBeUndefined();
     expect(scopeCorrection(decision())).toBeUndefined();
   });
-  it("uses only known planning hints and fails open", async () => {
+  it("never injects hardcoded planning boilerplate", async () => {
     const hint = (flow: string) =>
       leadPlanningHint("continue parity", "OpenARK", async () =>
         Response.json({ flow, intent: "implementation" }),
       );
-    expect(await hint("api")).toContain("stock API");
-    expect(await hint("replay")).toContain("replay");
+    expect(await hint("api")).toBe("");
+    expect(await hint("replay")).toBe("");
     expect(await hint("inline")).toBe("");
     expect(await hint("unexpected")).toBe("");
     expect(
@@ -174,9 +170,9 @@ it("reports provider outages and authentication failures without forwarding erro
 });
 
 describe("autoRouteModeFor", () => {
-  it("routes overnight between midnight and 08:00 local", () => {
-    expect(autoRouteModeFor(new Date("2026-12-15T00:30:00"))).toBe("overnight");
-    expect(autoRouteModeFor(new Date("2026-12-15T07:59:00"))).toBe("overnight");
+  it("leaves time-of-day routing policy to Ettin instead of hardcoding 00:00–08:00", () => {
+    expect(autoRouteModeFor(new Date("2026-12-15T00:30:00"))).toBe("normal");
+    expect(autoRouteModeFor(new Date("2026-12-15T07:59:00"))).toBe("normal");
     expect(autoRouteModeFor(new Date("2026-12-15T08:00:00"))).toBe("normal");
     expect(autoRouteModeFor(new Date("2026-12-15T23:30:00"))).toBe("normal");
   });

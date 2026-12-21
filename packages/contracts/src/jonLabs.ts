@@ -150,12 +150,12 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
   },
   {
     id: "run-supervisor",
-    title: "Run supervisor",
+    title: "Run supervisor (observation only)",
     description:
-      "A server reactor that steers threads out of ruts: it interrupts repeated polling, repeated identical failures with no new hypothesis, stale-baseline debugging, and commands silent for minutes, and escalates to the parent thread when a delegate keeps spinning.",
+      "Logs deterministic observation facts (repeated tool polls, repeated identical command failures with no intervening edit, and long-silent commands) without steering or messaging threads. Off by default; Ettin owns all judgment and intervention.",
     offDescription:
-      "The reactor ignores every turn item and stops its silent-command sweep. Threads run unsupervised, exactly as stock; the moves it would have made simply never happen.",
-    defaultEnabled: true,
+      "Run supervisor ignores every turn item and stops its silent-command observation sweep.",
+    defaultEnabled: false,
   },
   {
     id: "mobile-build-updates",

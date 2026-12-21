@@ -699,3 +699,39 @@ export interface WhiteboardDoc {
   edges?: Array<{ id: string; from: string; to: string; label?: string }>;
   strokes?: Array<{ id: string; color: string; width: number; points: Array<[number, number]> }>;
 }
+
+export interface OwnershipReportViolation {
+  id: string;
+  severity: "critical" | "warn" | "debt";
+  repo: string;
+  file: string;
+  line: number;
+  matchCount: number;
+  rule: string;
+  summary: string;
+  ownerShouldBe: string;
+  suggestedAction: string;
+  manifestId?: string;
+  killSwitch?: string;
+  status: string;
+}
+
+export interface OwnershipReportResponse {
+  schemaVersion: 1;
+  generatedAt: string;
+  manifestPath: string;
+  manifestEntries: number;
+  reposScanned: string[];
+  elapsedMs: number;
+  summary: {
+    total: number;
+    critical: number;
+    warn: number;
+    debt: number;
+    unregistered: number;
+    byRepo: Record<string, number>;
+    byRule: Record<string, number>;
+  };
+  headline: string;
+  violations: OwnershipReportViolation[];
+}

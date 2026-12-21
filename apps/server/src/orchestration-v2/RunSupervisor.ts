@@ -1,7 +1,5 @@
 import {
-  CommandId,
   isJonLabEnabled,
-  MessageId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
   type RunId,
@@ -25,14 +23,17 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import {
   createSupervisorRunState,
-  evaluateSilentCommandHang,
+  evaluateSilentCommandDuration,
   evaluateSupervisorEvent,
-  extractParentFixReceipts,
-  type ParentFixReceipt,
-  type SupervisorAction,
+  type SupervisorObservation,
   type SupervisorRunState,
 } from "./runSupervisorPolicy.ts";
 
+/**
+ * Observation-only reactor for deterministic run facts (poll counts, repeated
+ * failing commands with no intervening edit, and silent command durations).
+ * Never injects messages, steers threads, or escalates to parent threads.
+ */
 export class RunSupervisor extends Context.Service<
   RunSupervisor,
   {
@@ -42,26 +43,20 @@ export class RunSupervisor extends Context.Service<
 >()("t3/orchestration-v2/RunSupervisor") {}
 
 const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "interrupted", "cancelled"]);
-const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
-const PARENT_RECEIPT_TTL_MS = 15_000;
 const SILENT_COMMAND_SWEEP_INTERVAL = Duration.seconds(60);
 const MAX_TRACKED_THREADS = 256;
 
 const envFlag = (name: string): boolean => process.env[name] === "1";
-const markSupervisorActive = (): void => {
-  process.env.T3CODE_RUN_SUPERVISOR_ACTIVE = "1";
-};
 
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  // Optional so test layers without settings keep the default (enabled) behavior.
   const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
 
   const labEnabled = Effect.fnUntraced(function* () {
-    if (settingsOption._tag === "None") return true;
+    if (settingsOption._tag === "None") return false;
     const settings = yield* settingsOption.value.getSettings.pipe(Effect.orElseSucceed(() => null));
-    return settings === null ? true : isJonLabEnabled(settings.jonLabsEnabled, "run-supervisor");
+    return settings === null ? false : isJonLabEnabled(settings.jonLabsEnabled, "run-supervisor");
   });
 
   const statesByThread = new Map<ThreadId, SupervisorRunState>();
@@ -78,13 +73,8 @@ const make = Effect.gen(function* () {
       }
     >
   >();
-  const parentReceiptCache = new Map<
-    ThreadId,
-    { readonly fetchedAtMs: number; readonly receipts: ReadonlyArray<ParentFixReceipt> }
-  >();
 
   const isDisabled = () => envFlag("T3CODE_RUN_SUPERVISOR_OFF");
-  const isShadowMode = () => envFlag("T3CODE_RUN_SUPERVISOR_SHADOW");
 
   const evictIfOversized = () => {
     while (statesByThread.size > MAX_TRACKED_THREADS) {
@@ -95,29 +85,6 @@ const make = Effect.gen(function* () {
       activeCommandsByThread.delete(oldest);
     }
   };
-
-  const loadParentReceipts = Effect.fnUntraced(function* (parentThreadId: ThreadId | null) {
-    if (parentThreadId === null) return [] as ReadonlyArray<ParentFixReceipt>;
-    const nowMs = yield* Clock.currentTimeMillis;
-    const cached = parentReceiptCache.get(parentThreadId);
-    if (cached !== undefined && nowMs - cached.fetchedAtMs < PARENT_RECEIPT_TTL_MS) {
-      return cached.receipts;
-    }
-    const records = yield* projections
-      .getThreadRecords(parentThreadId, ["messages"], { messageRoles: ["assistant"] })
-      .pipe(Effect.orElseSucceed(() => null));
-    const receipts =
-      records === null
-        ? []
-        : extractParentFixReceipts(
-            records.messages.slice(-40).map((m) => ({
-              occurredAt: DateTime.formatIso(m.createdAt),
-              text: m.text,
-            })),
-          );
-    parentReceiptCache.set(parentThreadId, { fetchedAtMs: nowMs, receipts });
-    return receipts;
-  });
 
   const ensureState = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId | null) {
     const existing = statesByThread.get(threadId);
@@ -133,132 +100,33 @@ const make = Effect.gen(function* () {
       threadId.startsWith("thread:delegated-task:") ||
       thread.lineage.relationshipToParent === "subagent";
 
-    // Pull initial brief/prompt lazily once per tracked thread so DO-NOT-EDIT scope is known.
-    let initialPrompt = "";
-    if (isDelegate) {
-      const firstUsers = yield* projections
-        .getThreadRecords(threadId, ["messages"], { messageRoles: ["user"] })
-        .pipe(Effect.orElseSucceed(() => null));
-      initialPrompt = firstUsers?.messages[0]?.text ?? "";
-    }
-
     const created = createSupervisorRunState({
       threadId,
       runId,
       isDelegate,
       parentThreadId,
-      promptText: initialPrompt,
     });
     statesByThread.set(threadId, created);
     evictIfOversized();
     return created;
   });
 
-  const dispatchAction = Effect.fnUntraced(function* (
+  const recordObservation = Effect.fnUntraced(function* (
     state: SupervisorRunState,
-    action: SupervisorAction,
-    activeRunId: RunId | null,
+    observation: SupervisorObservation,
   ) {
-    if (isShadowMode()) {
-      yield* Effect.logInfo("RunSupervisor shadow decision", {
-        threadId: state.threadId,
-        kind: action.kind,
-        reasonCode: action.reasonCode,
-        evidence: action.evidence,
-      });
-      return;
-    }
-
-    const records = yield* projections
-      .getThreadRecords(state.threadId as ThreadId, ["runs"])
-      .pipe(Effect.orElseSucceed(() => null));
-    if (
-      records === null ||
-      records.thread.archivedAt !== null ||
-      records.thread.deletedAt !== null
-    ) {
-      return;
-    }
-
-    const activeRun = records.runs
-      .filter((r) => ACTIVE_RUN_STATUSES.has(r.status))
-      .toSorted((a, b) => b.ordinal - a.ordinal)[0];
-    const targetRunId = activeRun?.id ?? activeRunId;
-    const receiptSuffix = `${targetRunId ?? "run"}:${action.dedupeKey.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64)}`;
-
-    if (action.kind === "steer_thread") {
-      if (targetRunId === null) return;
-      yield* engine
-        .dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(
-            `server:run-supervisor-steer:${state.threadId}:${receiptSuffix}`,
-          ),
-          threadId: state.threadId as ThreadId,
-          messageId: MessageId.make(
-            `message:run-supervisor-steer:${state.threadId}:${receiptSuffix}`,
-          ),
-          text: action.message,
-          attachments: [],
-          dispatchMode: { type: "steer_active", targetRunId },
-          deliveryIntent: "auto",
-          createdBy: "agent",
-          creationSource: "server",
-        })
-        .pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("RunSupervisor steer dispatch failed", {
-              threadId: state.threadId,
-              reasonCode: action.reasonCode,
-              cause,
-            }),
-          ),
-        );
-      return;
-    }
-
-    if (action.kind === "escalate_parent" && state.parentThreadId !== null) {
-      const parentThreadId = state.parentThreadId as ThreadId;
-      const parent = yield* projections
-        .getThread(parentThreadId)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (parent === null || parent.archivedAt !== null || parent.deletedAt !== null) return;
-
-      yield* engine
-        .dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(
-            `server:run-supervisor-escalate:${parentThreadId}:${receiptSuffix}`,
-          ),
-          threadId: parentThreadId,
-          messageId: MessageId.make(
-            `message:run-supervisor-escalate:${parentThreadId}:${receiptSuffix}`,
-          ),
-          text: action.message,
-          notification: {
-            source: {
-              kind: "delegated_task",
-              taskIds: [],
-              childThreadId: state.threadId as ThreadId,
-            },
-            outcome: "updated",
-            summary: `Delegated child stuck repeating ${action.evidence.slice(0, 80)}`,
-          },
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "agent",
-          creationSource: "server",
-        })
-        .pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("RunSupervisor parent escalation failed", {
-              parentThreadId,
-              childThreadId: state.threadId,
-              cause,
-            }),
-          ),
-        );
-    }
+    yield* Effect.logInfo("RunSupervisor observation", {
+      threadId: state.threadId,
+      parentThreadId: state.parentThreadId,
+      isDelegate: state.isDelegate,
+      factCode: observation.factCode,
+      count: observation.count,
+      ownedEditEpoch: observation.ownedEditEpoch,
+      editedFileCount: observation.editedFileCount,
+      ...(observation.silentMs === undefined ? {} : { silentMs: observation.silentMs }),
+      ...(observation.exitCode === undefined ? {} : { exitCode: observation.exitCode }),
+      evidence: observation.evidence,
+    });
   });
 
   const handleTurnItem = Effect.fnUntraced(function* (
@@ -266,10 +134,6 @@ const make = Effect.gen(function* () {
     item: OrchestrationV2TurnItem,
     occurredAtIso: string,
   ) {
-    // Ignore streaming partial deltas; act once each item settles so outputs/text are complete.
-    if ((item.type === "assistant_message" || item.type === "reasoning") && item.streaming) {
-      return;
-    }
     if (item.type === "command_execution") {
       const nowMs = yield* Clock.currentTimeMillis;
       if (item.status !== "completed" && item.status !== "failed") {
@@ -307,13 +171,7 @@ const make = Effect.gen(function* () {
     if (state === null) return;
 
     if (item.type === "user_message") {
-      // Never treat our own supervisor steers as resetting failure state.
-      if (item.messageId.startsWith("message:run-supervisor-")) return;
-      if (state.scope.excludedPaths.length === 0 && state.scope.ownedPaths.length === 0) {
-        evaluateSupervisorEvent(state, { type: "init_scope", promptText: item.text });
-      } else {
-        evaluateSupervisorEvent(state, { type: "new_turn", runId: item.runId });
-      }
+      evaluateSupervisorEvent(state, { type: "new_turn", runId: item.runId });
       return;
     }
 
@@ -323,59 +181,31 @@ const make = Effect.gen(function* () {
     }
 
     if (item.type === "dynamic_tool") {
-      const action = evaluateSupervisorEvent(state, {
+      const observation = evaluateSupervisorEvent(state, {
         type: "dynamic_tool",
         toolName: item.toolName ?? "",
         input: item.input,
         occurredAt: occurredAtIso,
       });
-      if (action !== null) {
-        yield* dispatchAction(state, action, item.runId);
-      }
-      return;
-    }
-
-    if (item.type === "assistant_message" || item.type === "reasoning") {
-      const action = evaluateSupervisorEvent(state, {
-        type: "agent_text",
-        text: item.text,
-        occurredAt: occurredAtIso,
-      });
-      if (action !== null) {
-        yield* dispatchAction(state, action, item.runId);
+      if (observation !== null) {
+        yield* recordObservation(state, observation);
       }
       return;
     }
 
     if (item.type === "command_execution") {
-      let output = item.output ?? "";
-      if (item.outputOmitted === true) {
-        const full = yield* projections
-          .getTurnItem({ threadId, itemId: item.id })
-          .pipe(Effect.orElseSucceed(() => null));
-        if (full !== null && full.type === "command_execution") {
-          output = full.output ?? output;
-        }
-      }
-      const parentReceipts = state.isDelegate
-        ? yield* loadParentReceipts(state.parentThreadId as ThreadId | null)
-        : [];
-      const action = evaluateSupervisorEvent(
-        state,
-        {
-          type: "command_execution",
-          input: item.input,
-          output,
-          exitCode: item.exitCode ?? null,
-          ...(item.outputIndicatesFailure === undefined
-            ? {}
-            : { outputIndicatesFailure: item.outputIndicatesFailure }),
-          occurredAt: occurredAtIso,
-        },
-        parentReceipts,
-      );
-      if (action !== null) {
-        yield* dispatchAction(state, action, item.runId);
+      const observation = evaluateSupervisorEvent(state, {
+        type: "command_execution",
+        input: item.input,
+        output: item.output ?? "",
+        exitCode: item.exitCode ?? null,
+        ...(item.outputIndicatesFailure === undefined
+          ? {}
+          : { outputIndicatesFailure: item.outputIndicatesFailure }),
+        occurredAt: occurredAtIso,
+      });
+      if (observation !== null) {
+        yield* recordObservation(state, observation);
       }
     }
   });
@@ -386,7 +216,6 @@ const make = Effect.gen(function* () {
     if (event.type === "run.updated") {
       if (TERMINAL_RUN_STATUSES.has(event.payload.status)) {
         activeCommandsByThread.delete(event.threadId);
-        // Evict state for finished delegated threads; keep main threads lightweight across turns.
         const existing = statesByThread.get(event.threadId);
         if (existing?.isDelegate) {
           statesByThread.delete(event.threadId);
@@ -402,16 +231,13 @@ const make = Effect.gen(function* () {
   });
 
   const start: RunSupervisor["Service"]["start"] = Effect.fn("RunSupervisor.start")(function* () {
-    if (!isDisabled()) {
-      markSupervisorActive();
-    }
     const perThread = yield* KeyedLock.makeRunner<ThreadId>();
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) =>
         event.type === "turn-item.updated" || event.type === "run.updated"
           ? perThread.run(event.threadId, handle(event)).pipe(
               Effect.catchCause((cause) =>
-                Effect.logWarning("RunSupervisor failed to handle domain event", {
+                Effect.logWarning("RunSupervisor failed to observe domain event", {
                   threadId: event.threadId,
                   eventType: event.type,
                   cause,
@@ -432,19 +258,19 @@ const make = Effect.gen(function* () {
         const state = statesByThread.get(threadId);
         if (state === undefined) continue;
         for (const cmd of cmds.values()) {
-          const action = evaluateSilentCommandHang(state, {
+          const observation = evaluateSilentCommandDuration(state, {
             itemId: cmd.itemId,
             input: cmd.input,
             silentMs: nowMs - cmd.lastUpdatedMs,
           });
-          if (action !== null) {
-            yield* perThread.run(threadId, dispatchAction(state, action, cmd.runId));
+          if (observation !== null) {
+            yield* recordObservation(state, observation);
           }
         }
       }
     }).pipe(
       Effect.catchCause((cause) =>
-        Effect.logWarning("RunSupervisor silent-command sweep failed", { cause }),
+        Effect.logWarning("RunSupervisor silent-command observation sweep failed", { cause }),
       ),
     );
     yield* forkParked(

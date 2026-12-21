@@ -11,7 +11,6 @@ import {
   HubPanel,
   HubQuotaSegments,
   HubSegmented,
-  type HubTone,
 } from "./ui";
 import {
   fmtCompact,
@@ -22,6 +21,7 @@ import {
   type EttinStatusResponse,
   type GcpCreditsQuotaResponse,
   type InsightsReport,
+  type OwnershipReportResponse,
   type QuotasResponse,
   type TokenHistoryResponse,
 } from "./hubApi";
@@ -99,6 +99,10 @@ export function TokenControlPage() {
   const [ettinStatus, setEttinStatus] = useState<EttinStatusResponse | null>(() =>
     hubPeek("/api/ettin/status"),
   );
+  const [ownership, setOwnership] = useState<OwnershipReportResponse | null>(() =>
+    hubPeek("/api/ownership/report"),
+  );
+  const [ownershipExpanded, setOwnershipExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(
@@ -107,7 +111,7 @@ export function TokenControlPage() {
       const q = force ? "&refresh=1" : "";
       const q1 = force ? "?refresh=1" : "";
       try {
-        const [qRes, gRes, hRes, iRes, rRes, eRes] = await Promise.allSettled([
+        const [qRes, gRes, hRes, iRes, rRes, eRes, oRes] = await Promise.allSettled([
           hubGet<QuotasResponse>(`/api/tokens/quotas${q1}`, { force }),
           hubGet<GcpCreditsQuotaResponse>("/api/usage/gcp-credits", { force }),
           hubGet<TokenHistoryResponse>(`/api/tokens/history?days=${Math.max(days, 14)}${q}`, {
@@ -116,6 +120,7 @@ export function TokenControlPage() {
           hubGet<InsightsReport>(`/api/tokens/insights?days=${days}${q}`, { force }),
           hubGet<RoutingTelemetry>(`/api/tokens/routing${q1}`, { force }),
           hubGet<EttinStatusResponse>(`/api/ettin/status${q1}`, { force }),
+          hubGet<OwnershipReportResponse>("/api/ownership/report", { force }),
         ]);
         if (qRes.status === "fulfilled") setQuotas(qRes.value);
         if (gRes.status === "fulfilled") setGcpCredits(gRes.value);
@@ -123,6 +128,9 @@ export function TokenControlPage() {
         if (iRes.status === "fulfilled") setInsights(iRes.value);
         if (rRes.status === "fulfilled") setRouting(rRes.value);
         if (eRes.status === "fulfilled") setEttinStatus(eRes.value);
+        if (oRes.status === "fulfilled" && oRes.value?.schemaVersion === 1) {
+          setOwnership(oRes.value);
+        }
       } finally {
         setLoading(false);
       }
@@ -323,6 +331,78 @@ export function TokenControlPage() {
           onClick={() => setTab("ettin")}
         />
       </section>
+
+      {ownership ? (
+        <HubPanel
+          title="Automation ownership audit"
+          subtitle={`${ownership.headline} · Scanned ${fmtDetroit(ownership.generatedAt)} · ${ownership.manifestEntries} manifest entries`}
+          right={
+            <div className="flex flex-wrap items-center gap-1.5">
+              <HubBadge tone={ownership.summary.critical > 0 ? "err" : "ok"}>
+                {ownership.summary.critical} critical
+              </HubBadge>
+              <HubBadge tone={ownership.summary.warn > 0 ? "warn" : "neutral"}>
+                {ownership.summary.warn} migrate
+              </HubBadge>
+              <HubBadge tone="neutral">{ownership.summary.debt} ettin-debt</HubBadge>
+              {ownership.violations.length > 0 ? (
+                <HubButton onClick={() => setOwnershipExpanded((v) => !v)}>
+                  {ownershipExpanded
+                    ? "Hide flags"
+                    : `Show ${ownership.violations.length} flags`}
+                </HubButton>
+              ) : null}
+            </div>
+          }
+        >
+          {ownershipExpanded && ownership.violations.length > 0 ? (
+            <div className="max-h-96 overflow-auto rounded-lg border border-border/70">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 bg-card">
+                  <tr className="border-b border-border/80 text-2xs font-medium text-muted-foreground">
+                    <th className="py-1.5 px-2">Severity</th>
+                    <th className="py-1.5 px-2">Repo / Location</th>
+                    <th className="py-1.5 px-2">Rule / Owner</th>
+                    <th className="py-1.5 px-2">Summary</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/50 align-top">
+                  {ownership.violations.map((v) => (
+                    <tr key={v.id} className="hover:bg-muted/40">
+                      <td className="whitespace-nowrap py-1.5 px-2">
+                        <HubBadge
+                          tone={
+                            v.severity === "critical"
+                              ? "err"
+                              : v.severity === "warn"
+                                ? "warn"
+                                : "neutral"
+                          }
+                        >
+                          {v.severity}
+                        </HubBadge>
+                      </td>
+                      <td className="py-1.5 px-2 font-mono text-2xs">
+                        <div className="font-medium text-foreground">{v.repo}</div>
+                        <div className="text-muted-foreground">
+                          {v.file}:{v.line}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap py-1.5 px-2 text-2xs">
+                        <div className="font-medium text-foreground">{v.rule}</div>
+                        <div className="text-muted-foreground">
+                          → {v.ownerShouldBe} ({v.status})
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-2 text-muted-foreground">{v.summary}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </HubPanel>
+      ) : null}
 
       {tab === "quotas" ? (
         <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">

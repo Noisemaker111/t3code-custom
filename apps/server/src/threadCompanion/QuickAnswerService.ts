@@ -200,70 +200,10 @@ async function fetchQuickAnswerText(input: {
   return content;
 }
 
-async function fetchPromptRouteDecision(input: {
-  readonly fetchImpl: typeof fetch;
-  readonly endpoint: string;
-  readonly model: string;
-  readonly snapshotText: string;
-  readonly prompt: string;
-  readonly timeoutMs: number;
-}): Promise<{ readonly route: string; readonly reason: string; readonly answer: string }> {
-  const res = await input.fetchImpl(input.endpoint, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: "Bearer ember-router-local",
-    },
-    body: JSON.stringify({
-      model: input.model,
-      temperature: 0,
-      reasoning_effort: "minimal",
-      max_tokens: 1024,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content:
-            "You route a new prompt in a coding chat using the live thread snapshot. " +
-            'Reply with strict JSON only: {"route":"side_lane"|"main_chat","reason":"short","answer":"2-3 plain sentences ONLY when route is side_lane, else empty string"}. ' +
-            "Use side_lane ONLY for a pure status check, progress lookup, or quick explanation answerable strictly from the live snapshot below without doing new work or changing direction. " +
-            "Use main_chat for any instruction, correction, complaint, approval, decision, or task requiring code, tools, or investigation. " +
-            "If the snapshot does not contain enough evidence, use main_chat. Never guess or invent status.",
-        },
-        {
-          role: "user",
-          content: `${input.snapshotText}\n\nNew prompt: ${input.prompt.trim()}`,
-        },
-      ],
-    }),
-    signal: AbortSignal.timeout(input.timeoutMs),
-  });
-  if (!res.ok) {
-    return Promise.reject(new Error(`Prompt-route backend returned HTTP ${res.status}`));
-  }
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = data?.choices?.[0]?.message?.content?.trim();
-  if (!content) {
-    return Promise.reject(new Error("Prompt-route backend returned an empty reply"));
-  }
-  const parsed = JSON.parse(content) as unknown;
-  if (typeof parsed !== "object" || parsed === null) {
-    return Promise.reject(new Error("Prompt-route backend returned invalid JSON"));
-  }
-  const record = parsed as Record<string, unknown>;
-  return {
-    route: typeof record.route === "string" ? record.route.trim() : "",
-    reason: typeof record.reason === "string" ? record.reason.trim() : "",
-    answer: typeof record.answer === "string" ? record.answer.trim() : "",
-  };
-}
-
 /**
  * Local Ettin classifier check. Fail-open by contract: any error, non-2xx,
- * timeout, or malformed payload returns null so routing falls through to the
- * Ember context router below.
+ * timeout, abstention, or malformed payload returns null so routing fails open
+ * straight to `main_chat` with zero hidden fallback LLM calls.
  */
 async function fetchEttinRouteDecision(input: {
   readonly fetchImpl: typeof fetch;
@@ -625,9 +565,9 @@ export const askQuickAnswer = Effect.fn("QuickAnswerService.ask")(function* (
 });
 
 /**
- * Ettin (`POST /route-prompt`, 250ms) is checked FIRST over the live snapshot:
- * confident main_chat returns with zero Ember calls, confident side_lane goes
- * through askQuickAnswer. Anything else falls back to ONE Ember router call.
+ * Route a new prompt using Ettin's local classifier only. When Ettin abstains,
+ * is not loaded, times out, or is offline, fail open straight to `main_chat`
+ * with zero hidden fallback LLM calls.
  */
 export const routePromptWithContext = Effect.fn("QuickAnswerService.routePromptWithContext")(
   function* (
@@ -674,80 +614,11 @@ export const routePromptWithContext = Effect.fn("QuickAnswerService.routePromptW
       } satisfies PromptRouteResult;
     }
 
-    const snapshot: ThreadLiveSnapshot = {
-      ...fastSnapshot,
-      gitSummary: readGitSummary(fastSnapshot.workspaceRoot),
-    };
-    const snapshotText = formatSnapshotForPrompt(snapshot);
-
-    const endpoint =
-      opts.endpoint ??
-      (yield* quickAskUrlConfig.pipe(Effect.orElseSucceed(() => DEFAULT_QUICK_ASK_ENDPOINT)));
-    const model = opts.model ?? DEFAULT_QUICK_ASK_MODEL;
-    const fetchImpl = opts.fetchImpl ?? fetch;
-
-    const decision = yield* Effect.tryPromise({
-      try: () =>
-        fetchPromptRouteDecision({
-          fetchImpl,
-          endpoint,
-          model,
-          snapshotText,
-          prompt,
-          timeoutMs: opts.timeoutMs ?? 2500,
-        }),
-      catch: (err) =>
-        new QuickAnswerBackendError({
-          reason: err instanceof Error ? err.message : String(err),
-        }),
-    }).pipe(
-      Effect.catch((err) =>
-        Effect.succeed({
-          route: "main_chat",
-          reason: `route-failed-open:${err.reason}`,
-          answer: "",
-        }),
-      ),
-    );
-
-    if (decision.route !== "side_lane" || !decision.answer) {
-      return {
-        route: "main_chat",
-        reason:
-          decision.route === "side_lane"
-            ? "empty-side-lane-answer"
-            : decision.reason || "main-chat",
-      } satisfies PromptRouteResult;
-    }
-
-    const cardId = `qa_${NodeCrypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-    const createdAt = DateTime.formatIso(yield* DateTime.now);
-    const snapshotSummary = clip(snapshotText, 600);
-
-    yield* sql.unsafe(
-      `INSERT INTO thread_quick_answers
-        (card_id, thread_id, question, answer, model, snapshot_summary, created_at, promoted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
-      [cardId, input.threadId, prompt, decision.answer, model, snapshotSummary, createdAt],
-    );
-
-    const card: QuickAnswerCard = {
-      cardId,
-      threadId: input.threadId,
-      question: prompt,
-      answer: decision.answer,
-      model,
-      snapshotSummary,
-      createdAt,
-      promotedAt: null,
-    };
-    const cards = yield* listQuickAnswers(sql, input.threadId);
-
+    // Never call a hidden fallback LLM when Ettin abstains, isn't loaded, times out, or is offline.
+    // Fail open straight to main_chat.
     return {
-      route: "side_lane",
-      reason: decision.reason || "status-only",
-      card,
-      cards,
+      route: "main_chat",
+      reason: ettinDecision?.loaded === true ? "ettin-abstain" : "ettin-unavailable",
     } satisfies PromptRouteResult;
   },
 );

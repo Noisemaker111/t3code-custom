@@ -1481,7 +1481,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
   );
 
   it.effect(
-    "sendToThread auto-compacts cold-cache wakes with freshContext and hands off quota-exhausted threads to a healthy provider",
+    "sendToThread fails closed on quota-exhausted providers and passes healthy sends verbatim without regex TTL auto-compaction",
     () =>
       Effect.gen(function* () {
         const targetId = ThreadId.make("thread-mcp-quota-and-cold-target");
@@ -1680,37 +1680,28 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
 
-          // 1. Quota-exhausted with a healthy fallback -> auto-compact & route to continuation thread!
-          const handedOff = yield* service.sendToThread(makeScope(), {
-            threadId: targetId,
-            message: "apply the concrete patch",
-          });
-          expect(handedOff.threadId).toBe(handoffThreadId);
-          expect(launches).toHaveLength(1);
-          expect(launches[0]?.instanceId).toBe("claudeAgent");
-          expect(launches[0]?.text).toContain("<CONTEXT_HANDOFF>");
-          expect(launches[0]?.text).toContain("apply the concrete patch");
-
-          // 2. Quota-exhausted with NO healthy fallback -> fails cleanly pointing to t3_project_ask
-          includeFallback = false;
-          const noFallback = yield* service
-            .sendToThread(makeScope(), { threadId: targetId, message: "what is new?" })
+          // 1. Quota-exhausted fails closed cleanly without hardcoded preferredDrivers handoff
+          const quotaErr = yield* service
+            .sendToThread(makeScope(), {
+              threadId: targetId,
+              message: "apply the concrete patch",
+            })
             .pipe(Effect.flip);
-          expect(noFallback.code).toBe("invalid_request");
-          expect(noFallback.message).toContain("quota-exhausted");
-          expect(noFallback.message).toContain("t3_project_ask");
+          expect(quotaErr.code).toBe("invalid_request");
+          expect(quotaErr.message).toContain("quota-exhausted");
+          expect(quotaErr.message).toContain("t3_project_ask");
+          expect(launches).toHaveLength(0);
 
-          // 3. Healthy provider + cold-cache idle thread (45k tok, 40m idle) -> auto-compacts & sends with freshContext: true (NEVER blocks!)
+          // 2. Healthy provider sends the message verbatim without regex TTL auto-compaction
           exhaustedPercent = 40;
-          const coldCompacted = yield* service.sendToThread(makeScope(), {
+          const sent = yield* service.sendToThread(makeScope(), {
             threadId: targetId,
-            message: "continue from compacted state",
+            message: "continue verbatim",
           });
-          expect(coldCompacted.threadId).toBe(targetId);
+          expect(sent.threadId).toBe(targetId);
           expect(sends).toHaveLength(1);
-          expect(sends[0]?.freshContext).toBe(true);
-          expect(sends[0]?.text).toContain("<CONTEXT_HANDOFF>");
-          expect(sends[0]?.text).toContain("continue from compacted state");
+          expect(sends[0]?.freshContext).toBeUndefined();
+          expect(sends[0]?.text).toBe("continue verbatim");
         }).pipe(Effect.provide(baseLayer));
       }),
   );

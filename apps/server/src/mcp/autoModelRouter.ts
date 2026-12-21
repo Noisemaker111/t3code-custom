@@ -5,49 +5,23 @@ import * as NodePath from "node:path";
 
 // Ettin owns intent. On failure the child inherits its parent selection.
 
-// Only send the bounded lead prompt to the host-local planner. A response selects
-// fixed guidance, never arbitrary text from a service in the provider context.
+/**
+ * Ettin owns planning, intent, and prompt policy. T3 never injects hardcoded
+ * planning boilerplate into user prompts.
+ */
 export async function leadPlanningHint(
-  prompt: string,
-  cwd: string,
-  fetchFn = globalThis.fetch,
+  _prompt: string,
+  _cwd: string,
+  _fetchFn = globalThis.fetch,
 ): Promise<string> {
-  if (
-    process.env.T3_ETTIN_ROUTE_OFF === "1" ||
-    process.env.T3_AUTO_ROUTE_OFF === "1" ||
-    (routeLogInTests(process.env) && fetchFn === globalThis.fetch)
-  )
-    return "";
-  try {
-    const response = await fetchFn("http://127.0.0.1:47842/plan", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ prompt: prompt.slice(0, 1200), project: NodePath.basename(cwd) }),
-      redirect: "error",
-      signal: AbortSignal.timeout(100),
-    });
-    if (!response.ok) return "";
-    const { flow, intent } = (await response.json()) as { flow?: string; intent?: string };
-    if (!intent) return "";
-    if (flow !== "api" && flow !== "replay" && flow !== "general") return "";
-    const evidence =
-      flow === "api"
-        ? "Use the stock API path planner for uncovered signatures."
-        : flow === "replay"
-          ? "Use the parity report planner for independent replay checks."
-          : "Start from a reproducer.";
-    return `[Ettin planning] ${evidence} Where delegation is authorized, check existing work and use delegate_task with automatic routing for independent evidence while you own the blocking decision. One outcome per worker with separate Goal:, Inputs:, Ownership:, Proof:, Stop: lines. One writer per resource. Reuse proven results, escalate conflicting evidence and verify the integrated outcome. Respect any limits in the request.`;
-  } catch {
-    return "";
-  }
+  return "";
 }
 
-export function scopeCorrection(decision: AutoRouteDecision): string | undefined {
-  if (decision.allowSubagent !== false) return undefined;
-  if (decision.executionMode === "inline")
-    return "Handle this small step inline. Do not retry the same delegation.";
-  if (decision.executionMode === "split")
-    return "Separate independent outcomes first. Give each worker one Goal:, Inputs:, Ownership:, Proof: and Stop: on separate lines. Keep shared decisions and integrated verification with the lead.";
+/**
+ * Ettin owns delegation scope decisions and messaging. T3 never returns
+ * hardcoded scope-correction prose.
+ */
+export function scopeCorrection(_decision: AutoRouteDecision): string | undefined {
   return undefined;
 }
 
@@ -110,6 +84,7 @@ export interface AutoRouteAvailableProvider {
 export interface AutoRouteRequest {
   readonly prompt: string;
   readonly mode: AutoRouteMode;
+  readonly nowIso?: string | undefined;
   readonly routerPath: string;
   readonly timeoutMs: number;
   readonly isBatch?: boolean;
@@ -214,10 +189,9 @@ export function shouldAutoRoute(input: {
   );
 }
 
-/** Router mode for a local time: overnight during 00:00–08:00. */
-export function autoRouteModeFor(now: Date): AutoRouteMode {
-  const hour = now.getHours();
-  return hour >= 0 && hour < 8 ? "overnight" : "normal";
+/** T3 never hardcodes time-of-day routing rules; Ettin owns mode policy from the forwarded `nowIso` timestamp. */
+export function autoRouteModeFor(_now: Date): AutoRouteMode {
+  return "normal";
 }
 
 // Only extract file addresses here. Assignment meaning belongs to Ettin.
@@ -547,6 +521,7 @@ export async function runEttinRouteHttp(
     AutoRouteRequest,
     | "prompt"
     | "mode"
+    | "nowIso"
     | "timeoutMs"
     | "environmentId"
     | "availableProviders"
@@ -573,6 +548,7 @@ export async function runEttinRouteHttp(
       prompt: request.prompt,
       mode: request.mode,
       stream: "delegate_task",
+      ...(request.nowIso ? { nowIso: request.nowIso } : {}),
       ...(request.isBatch ? { isBatch: true } : {}),
       ...(request.explicitUserSubagent ? { explicitUserSubagent: true } : {}),
     };
@@ -636,7 +612,8 @@ export async function resolveAutoModelRoute(
   const routerPath = env.T3_MODEL_ROUTER_PATH ?? DEFAULT_MODEL_ROUTER_PATH;
   try {
     const prompt = await promptWithBriefContext(input.task, input.cwd, input.readBriefText);
-    const mode = autoRouteModeFor(input.now ?? new Date());
+    const now = input.now ?? new Date();
+    const mode = autoRouteModeFor(now);
     const runRouter =
       input.runRouter ??
       (async (req: AutoRouteRequest) => {
@@ -650,6 +627,7 @@ export async function resolveAutoModelRoute(
         runRouter({
           prompt,
           mode,
+          nowIso: now.toISOString(),
           routerPath,
           timeoutMs,
           ...(input.isBatch ? { isBatch: true } : {}),
