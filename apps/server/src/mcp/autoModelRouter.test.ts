@@ -721,6 +721,22 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
     expect(calls[0]?.body.executedModel).toBeUndefined();
   });
 
+  it("dispatch posts Ettin's reasons so the Ettin page can say why", async () => {
+    const { calls, fetchFn } = capturingFetch();
+    await logAutoRouteDecision(
+      {
+        taskId: "task-log-why",
+        chosenProvider: "codex",
+        chosenModel: "gpt-6.3-astra",
+        chosenEffort: "high",
+        why: ["learned routing intent: Implementation", 7, "effort high"],
+        now: 1_000,
+      },
+      { fetchFn, env: {} },
+    );
+    expect(calls[0]?.body.why).toEqual(["learned routing intent: Implementation", "effort high"]);
+  });
+
   it("settlement pops the task, computes wall_ms, and re-posts the full row with the outcome", async () => {
     const { calls, fetchFn } = capturingFetch();
     await logAutoRouteDecision(

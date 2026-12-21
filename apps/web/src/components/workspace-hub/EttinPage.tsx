@@ -10,7 +10,7 @@ import {
 } from "../../hooks/useSettings";
 import { Switch } from "../ui/switch";
 import { HubBadge, HubButton, HubPage, HubPanel, type HubTone } from "./ui";
-import { fmtBytes, fmtDetroit, getHubApiBase, hubGet, hubPeek } from "./hubApi";
+import { fmtBytes, fmtCompact, fmtDetroit, fmtMs, getHubApiBase, hubGet, hubPeek } from "./hubApi";
 
 interface EttinRoute {
   decision_id: string;
@@ -20,6 +20,11 @@ interface EttinRoute {
   chosen_effort: string | null;
   outcome: string | null;
   prompt_preview: string | null;
+  // Older hubs omit these.
+  gross_uncached?: number | null;
+  output_tok?: number | null;
+  wall_ms?: number | null;
+  why?: string[] | null;
 }
 
 interface EttinStatusResponse {
@@ -72,6 +77,10 @@ const OUTCOME: Record<string, { label: string; tone: HubTone }> = {
   interrupted: { label: msg("Stopped"), tone: "warn" },
 };
 const RUNNING = { label: msg("Running"), tone: "info" as const };
+// T3 reports a delegation's end within minutes; one silent this long never will.
+const NO_RESULT = { label: msg("No result"), tone: "neutral" as const };
+const RESULT_GRACE_MS = 6 * 3600_000;
+const LIST_LIMIT = 12;
 
 const HUB_TIMEOUT_MS = 10_000;
 const POLL_MS = 15_000;
@@ -98,6 +107,37 @@ function fmtAgo(iso: string, asOf: number, gt: Gt): string {
 // Routes name the same model with and without a gateway prefix (muse/muse-ember-1.1).
 function modelName(route: EttinRoute) {
   return (route.chosen_model ?? "unknown").split("/").at(-1) ?? "unknown";
+}
+
+function outcomeOf(route: EttinRoute, asOf: number) {
+  if (route.outcome) {
+    return OUTCOME[route.outcome] ?? { label: route.outcome, tone: "neutral" as const };
+  }
+  return asOf - new Date(route.ts).getTime() > RESULT_GRACE_MS ? NO_RESULT : RUNNING;
+}
+
+function routeTokens(route: EttinRoute): number | null {
+  if (route.gross_uncached == null && route.output_tok == null) return null;
+  return (route.gross_uncached ?? 0) + (route.output_tok ?? 0);
+}
+
+/**
+ * Ettin's reasons, shortened to what a reader needs: the learned intent, the
+ * objective that picked the model, and the first extra reason (quota, override).
+ * Effort and execution mode are already on the row.
+ */
+export function reasonSummary(why: ReadonlyArray<string> | null | undefined): string | null {
+  if (!why || why.length === 0) return null;
+  const parts: string[] = [];
+  for (const line of why) {
+    const intent = /^learned routing intent: (\w+)/.exec(line);
+    if (intent?.[1]) parts.push(intent[1]);
+    else if (/^\w+: AA \d/.test(line)) parts.push(line.split("; ").at(-1) ?? line);
+    else if (/^(effort |executionMode=|ettin task_complexity=)/.test(line)) continue;
+    else parts.push(line);
+    if (parts.length >= 3) break;
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 /** Recent decisions grouped by model: how often Ettin picked it and how those runs ended. */
@@ -144,6 +184,7 @@ export function EttinPage() {
   const [loading, setLoading] = useState(false);
   const [showLearning, setShowLearning] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
+  const [showAll, setShowAll] = useState(false);
 
   const ettinOn = usePrimarySettings((s) => isJonLabEnabled(s.jonLabsEnabled, "ettin"));
   const planningOn = usePrimarySettings((s) => isJonLabEnabled(s.jonLabsEnabled, "ettin-planning"));
@@ -188,6 +229,9 @@ export function EttinPage() {
   const mix = modelMix(routes);
   const finished = routes.filter((r) => r.outcome !== null);
   const failed = finished.filter((r) => r.outcome !== "completed").length;
+  const costed = routes.filter((r) => routeTokens(r) !== null);
+  const spentTokens = costed.reduce((sum, r) => sum + (routeTokens(r) ?? 0), 0);
+  const spentMs = routes.reduce((sum, r) => sum + (r.wall_ms ?? 0), 0);
   const headsDown = health ? HEADS.filter((h) => !health.heads[h.key]) : [];
   const dashboard = status?.dashboard;
   const dashboardUrl = `${getHubApiBase()}/api/ettin/dashboard`;
@@ -250,6 +294,9 @@ export function EttinPage() {
           gt`${{ count: routes.length }} most recent delegations Ettin routed`,
           finished.length > 0
             ? gt`${{ clean: finished.length - failed }} of ${{ total: finished.length }} finished cleanly`
+            : null,
+          costed.length > 0
+            ? gt`${{ tokens: fmtCompact(spentTokens) }} tokens, ${{ time: fmtMs(spentMs) }} of worker time`
             : null,
         ]
           .filter(Boolean)
@@ -419,8 +466,16 @@ export function EttinPage() {
         {routes.length > 0 ? (
           <HubPanel title={gt`Recent decisions`}>
             <ul className="-mx-1 flex flex-col divide-y divide-border/60">
-              {routes.slice(0, 12).map((r) => {
-                const outcome = (r.outcome && OUTCOME[r.outcome]) || RUNNING;
+              {(showAll ? routes : routes.slice(0, LIST_LIMIT)).map((r) => {
+                const outcome = outcomeOf(r, asOf);
+                const tokens = routeTokens(r);
+                const reason = reasonSummary(r.why);
+                const cost = [
+                  r.wall_ms ? fmtMs(r.wall_ms) : null,
+                  tokens !== null ? gt`${{ tokens: fmtCompact(tokens) }} tokens` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
                 return (
                   <li key={r.decision_id} className="flex flex-col gap-0.5 px-1 py-2">
                     <div className="flex items-center justify-between gap-3">
@@ -433,12 +488,20 @@ export function EttinPage() {
                         ) : null}
                       </span>
                       <span className="flex shrink-0 items-center gap-2">
+                        {cost ? (
+                          <span className="text-xs tabular-nums text-muted-foreground">{cost}</span>
+                        ) : null}
                         <span className="text-xs tabular-nums text-muted-foreground">
                           {fmtAgo(r.ts, asOf, gt)}
                         </span>
                         <HubBadge tone={outcome.tone}>{m(outcome.label)}</HubBadge>
                       </span>
                     </div>
+                    {reason ? (
+                      <p className="truncate text-xs text-foreground/80">
+                        {gt`Why: ${{ reason }}`}
+                      </p>
+                    ) : null}
                     {r.prompt_preview ? (
                       <p className="truncate text-xs text-muted-foreground">
                         {r.prompt_preview.replace(/\s+/g, " ")}
@@ -448,6 +511,15 @@ export function EttinPage() {
                 );
               })}
             </ul>
+            {routes.length > LIST_LIMIT ? (
+              <button
+                type="button"
+                onClick={() => setShowAll((v) => !v)}
+                className="mt-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+              >
+                {showAll ? <T>Show fewer</T> : gt`Show all ${{ count: routes.length }}`}
+              </button>
+            ) : null}
           </HubPanel>
         ) : null}
 

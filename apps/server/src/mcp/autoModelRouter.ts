@@ -82,6 +82,8 @@ export interface AutoRouteDecision extends AutoRouteCandidate {
     | undefined;
   /** 20-D task vector emitted by `model-router.ts` (`--json`), when present. */
   readonly vector?: Readonly<Record<string, number>> | undefined;
+  /** Ettin's reasons for the pick; logged so the Ettin page can say why. */
+  readonly why?: ReadonlyArray<string> | undefined;
 }
 
 export interface AutoRouteOptionDescriptor {
@@ -714,6 +716,7 @@ export interface AutoRouteLogPayload extends RouteExecution {
   readonly chosenModel: string;
   readonly chosenEffort: string;
   readonly promptPreview: string;
+  readonly why?: ReadonlyArray<string> | undefined;
   readonly threadId?: string | undefined;
   readonly project?: string | undefined;
   readonly task_complexity?: string | undefined;
@@ -836,6 +839,7 @@ export interface LogAutoRouteDecisionInput {
   readonly chosenEffort: string;
   readonly project?: string | undefined;
   readonly promptPreview?: string | undefined;
+  readonly why?: ReadonlyArray<unknown> | undefined;
   readonly threadId?: string | undefined;
   readonly stream?: string | undefined;
   readonly taskComplexity?: string | undefined;
@@ -879,6 +883,9 @@ export async function logAutoRouteDecision(
       chosenEffort: input.chosenEffort,
       project: input.project,
       promptPreview: (input.promptPreview ?? "").slice(0, 240),
+      ...(Array.isArray(input.why)
+        ? { why: input.why.filter((w): w is string => typeof w === "string").slice(0, 8) }
+        : {}),
       threadId: input.threadId,
       stream: input.stream ?? "delegate_task",
       task_complexity: input.taskComplexity,

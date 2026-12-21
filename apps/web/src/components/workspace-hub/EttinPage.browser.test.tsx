@@ -48,4 +48,57 @@ describe("EttinPage", () => {
     expect(page.getByText("ettin-serve isn't responding.").query()).toBeNull();
     expect(requested[0]).toContain("refresh=1");
   });
+
+  it("answers what each decision picked, why, what it cost and whether it worked", async () => {
+    const fetchedAt = "2026-12-21T18:00:00.000Z";
+    const body = status(true, fetchedAt);
+    body.routing.recentRoutes = [
+      {
+        decision_id: "done",
+        ts: "2026-12-21T17:50:00.000Z",
+        chosen_provider: "muse",
+        chosen_model: "muse/muse-ember-1.1",
+        chosen_effort: "max",
+        outcome: "completed",
+        prompt_preview: "Read-only survey",
+        gross_uncached: 7164,
+        output_tok: 596,
+        wall_ms: 59_885,
+        why: [
+          "learned routing intent: Support",
+          "effort max",
+          "executionMode=subagent (support work)",
+          "General: AA 60 intelligence, 50 engineering, 40 ops at max; paced cost per completion",
+        ],
+      },
+      {
+        decision_id: "silent",
+        ts: "2026-12-20T18:00:00.000Z",
+        chosen_provider: "codex",
+        chosen_model: "gpt-6.2-sol",
+        chosen_effort: "high",
+        outcome: null,
+        prompt_preview: "A brief that never reported back",
+      },
+    ] as never;
+    using _storage = { [Symbol.dispose]: () => localStorage.clear() };
+    using _fetch = stubGlobal(
+      "fetch",
+      async () =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+
+    await using _screen = await render(<EttinPage />);
+
+    await expect
+      .element(page.getByText("Why: Support · paced cost per completion"))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("59.9s · 7.8K tokens")).toBeInTheDocument();
+    await expect.element(page.getByText("Done")).toBeInTheDocument();
+    await expect.element(page.getByText("No result")).toBeInTheDocument();
+    expect(page.getByText("Running").query()).toBeNull();
+  });
 });
