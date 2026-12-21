@@ -15,7 +15,8 @@ const check = (app: string) =>
     // The gt CLI runs through Node because the `.bin/gt` shim is a shell script Windows cannot spawn.
     const gt = NodeChildProcess.spawn(
       process.execPath,
-      ["node_modules/gt/bin/main.js", "generate", "--check"],
+      // The cache (gt-lock.json, written by i18n:generate) rescans only changed files: 45 s to 7 s.
+      ["node_modules/gt/bin/main.js", "generate", "--check", "--experimental-extraction-cache"],
       { cwd: NodePath.join(root, app) },
     );
     let output = "";
