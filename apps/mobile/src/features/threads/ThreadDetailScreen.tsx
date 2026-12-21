@@ -820,10 +820,18 @@ function ThreadDetailBody(
     showStop: boolean,
   ): ThreadStatusLineModel | null => {
     if (work === null || contentPresentationKind !== "ready") return null;
+    const lead = work.items.find((item) => item.latestOutput !== null) ?? work.items[0];
     return {
       key,
       icon: key === "user-action" ? "user.exclamation" : work.waiting ? "person.2" : "terminal",
       label: work.title,
+      ...(lead?.latestOutput == null
+        ? {}
+        : {
+            detail:
+              work.items.length > 1 ? `${lead.label}: ${lead.latestOutput}` : lead.latestOutput,
+          }),
+      ...(lead?.startedAt == null ? {} : { startedAt: lead.startedAt }),
       // The user's title already names its tasks.
       accessibilityLabel:
         key === "user-action"

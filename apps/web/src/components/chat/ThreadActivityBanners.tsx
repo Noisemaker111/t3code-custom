@@ -294,8 +294,12 @@ function backgroundWorkNowItem(
         ) : (
           task.label
         ),
-      activity: subagent?.progress?.replace(/\s+/gu, " ").trim() || null,
-      startedAtMs: item?.startedAt ? DateTime.toEpochMillis(item.startedAt) : null,
+      activity: subagent?.progress?.replace(/\s+/gu, " ").trim() || task.latestOutput,
+      startedAtMs: item?.startedAt
+        ? DateTime.toEpochMillis(item.startedAt)
+        : task.startedAt
+          ? Date.parse(task.startedAt)
+          : null,
       updatedAtMs: subagent ? DateTime.toEpochMillis(subagent.updatedAt) : 0,
     };
   });
@@ -304,7 +308,7 @@ function backgroundWorkNowItem(
     .filter((row) => row.activity)
     .toSorted((left, right) => right.updatedAtMs - left.updatedAtMs)[0];
   const isCommand = (row: (typeof rows)[number]) => row.task.kind !== "subagent";
-  const startedAtMs = only?.startedAtMs ?? null;
+  const startedAtMs = (only ?? newest)?.startedAtMs ?? null;
   return {
     id: `${forUser ? "user-action" : "background-work"}:${input.threadId}`,
     icon: forUser ? (

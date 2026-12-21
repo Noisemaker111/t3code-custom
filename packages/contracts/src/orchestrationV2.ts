@@ -1381,6 +1381,15 @@ const PendingBackgroundTaskFields = {
   needsUserAction: Schema.optional(Schema.Literal(true)),
   /** When `needsUserAction` was last turned on, stamped by the projection. */
   needsUserActionAt: Schema.optional(IsoDateTime),
+  /** When the work started; the projection stamps first sight when the adapter cannot tell. */
+  startedAt: Schema.optional(IsoDateTime),
+  /**
+   * The work ended and the agent will be woken for it. Until that wake runs, the thread is not
+   * done, so a launch notice or a parent's wake waits; the run itself is not held.
+   */
+  wakeOwed: Schema.optional(Schema.Literal(true)),
+  /** The last line a command printed, refreshed while it runs, so a wait shows where it is. */
+  latestOutput: Schema.optional(TrimmedNonEmptyString),
 };
 
 export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(

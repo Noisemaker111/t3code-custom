@@ -95,6 +95,9 @@ const handlers = {
           needsUserAction: input.needsUserAction === true,
         })
         .pipe(
+          Effect.map(({ finished, ...result }) =>
+            finished.length === 0 ? result : { ...result, finished },
+          ),
           Effect.mapError((cause) => {
             const failure = new OrchestratorMcpFailure({
               code:

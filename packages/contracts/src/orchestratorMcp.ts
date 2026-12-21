@@ -1263,6 +1263,18 @@ export const OrchestratorMcpEnvironmentUnlinkResult = Schema.Struct({
 export type OrchestratorMcpEnvironmentUnlinkResult =
   typeof OrchestratorMcpEnvironmentUnlinkResult.Type;
 
+/** Background work that ended before the wait, and what it left behind. */
+export const OrchestratorMcpFinishedBackgroundTask = Schema.Struct({
+  taskId: Schema.String,
+  status: Schema.Literals(["completed", "failed", "stopped"]),
+  summary: Schema.optional(Schema.String),
+  /** The end of what the command printed, when it can still be read. */
+  output: Schema.optional(Schema.String),
+  outputTruncated: Schema.optional(Schema.Boolean),
+});
+export type OrchestratorMcpFinishedBackgroundTask =
+  typeof OrchestratorMcpFinishedBackgroundTask.Type;
+
 export const OrchestratorMcpDeleteScheduledTaskInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   scheduledTaskId: ScheduledTaskId,

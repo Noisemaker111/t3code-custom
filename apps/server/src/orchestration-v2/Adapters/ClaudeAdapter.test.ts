@@ -7151,7 +7151,12 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           taskIds: [WAKE_TASK_ID, "never-listed"],
           awaited: true,
         }),
-        { matched: [], unmatchedKind: "finished" },
+        // A wait that arrives after the task ended still gets how it ended.
+        {
+          matched: [],
+          unmatchedKind: "finished",
+          finished: [{ taskId: WAKE_TASK_ID, status: "completed", summary: WAKE_SUMMARY }],
+        },
       );
       yield* h.finishTurn();
     }).pipe(Effect.provide(layerAdapterTest)),
@@ -7558,6 +7563,11 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             assert.deepStrictEqual(
               h.publishedRoster().map((t) => t.taskId),
               [WAKE_TASK_ID],
+            );
+            // Until the wake runs, a launch notice or parent wake must not read the thread as done.
+            assert.deepStrictEqual(
+              h.publishedRoster().map((t) => t.wakeOwed),
+              [true],
             );
 
             yield* h.claude.emitAndWait(wakeTurnInit);

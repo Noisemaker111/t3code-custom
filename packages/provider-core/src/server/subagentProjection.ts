@@ -478,8 +478,11 @@ export function delegatedTaskProgress(
   const awaitsUserRun = workRuns.some((run) => held(run) && userRunIds.has(run.id));
   const children =
     projection.subagents.some(subagentHoldsCompletion) ||
-    projection.providerThreads.some((thread) =>
-      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []),
+    projection.providerThreads.some(
+      (thread) =>
+        backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) ||
+        // Between a run ending and the wake it owes starting, nothing else says more is coming.
+        (thread.pendingBackgroundTasks ?? []).some((task) => task.wakeOwed === true),
     );
   const resultRun = workRuns
     .filter((run) => terminal(run.status) && (run.startedAt !== null || run.ordinal === 1))

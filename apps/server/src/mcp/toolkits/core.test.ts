@@ -961,7 +961,7 @@ it.effect(
           wrapThreads: () => ({
             awaitBackgroundTasks: ({ threadId, taskIds }) =>
               taskIds.includes("checks")
-                ? Effect.succeed({ matched: taskIds, unmatched: [] })
+                ? Effect.succeed({ matched: taskIds, unmatched: [], finished: [] })
                 : Effect.fail(
                     new ThreadManagement.ThreadManagementBackgroundWaitError({
                       threadId,

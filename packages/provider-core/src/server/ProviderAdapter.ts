@@ -1,4 +1,7 @@
-import type { OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
+import type {
+  OrchestrationV2HistoricalMessage,
+  OrchestratorMcpFinishedBackgroundTask,
+} from "@t3tools/contracts";
 import {
   type AgentFeedbackMode,
   ChatAttachment,
@@ -962,6 +965,8 @@ export interface ProviderAdapterSessionRuntime {
       readonly matched: ReadonlyArray<string>;
       /** For analytics when nothing matched: whether this session ever listed one of the ids. */
       readonly unmatchedKind?: "finished" | "never_listed";
+      /** Requested ids that already ended, with what they left, so a late wait still gets it. */
+      readonly finished?: ReadonlyArray<OrchestratorMcpFinishedBackgroundTask>;
     },
     ProviderAdapterError
   >;
