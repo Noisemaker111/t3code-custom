@@ -38,8 +38,9 @@ import {
   copyTextToClipboard,
   type PromptMode,
 } from "./PromptCopyDrawer";
+import { FleetProjectsPanel } from "./FleetProjectsPanel";
 
-export type TelemetryAnalyticsTab = "sites" | "traffic" | "coverage";
+export type TelemetryAnalyticsTab = "projects" | "sites" | "traffic" | "coverage";
 type AnalyticsMetric = "pageViews" | "requests" | "uniques" | "bytes" | "errors";
 type CoverageFilter = "all" | "needs_setup" | "wired";
 
@@ -71,6 +72,7 @@ export function TelemetryAnalyticsPage({
   const [days, setDays] = useState(7);
   const [metric, setMetric] = useState<AnalyticsMetric>("pageViews");
   const [coverageFilter, setCoverageFilter] = useState<CoverageFilter>("all");
+  const [fleetRefresh, setFleetRefresh] = useState(0);
 
   useEffect(() => {
     setTab(initialTab);
@@ -301,6 +303,7 @@ export function TelemetryAnalyticsPage({
   };
 
   const tabOptions: Array<{ value: TelemetryAnalyticsTab; label: string }> = [
+    { value: "projects", label: "Every Project" },
     { value: "sites", label: "Sites & Edge" },
     { value: "traffic", label: "Traffic & Growth" },
     { value: "coverage", label: "Coverage & Audit" },
@@ -312,17 +315,21 @@ export function TelemetryAnalyticsPage({
       headerCenter={<HubSegmented value={tab} onChange={setTab} options={tabOptions} />}
       headerRight={
         <>
-          <HubDateRangePill days={days} />
-          <HubSegmented
-            value={days}
-            onChange={setDays}
-            options={[
-              { value: 3, label: "3d" },
-              { value: 7, label: "7d" },
-              { value: 14, label: "14d" },
-              { value: 30, label: "30d" },
-            ]}
-          />
+          {tab !== "projects" ? (
+            <>
+              <HubDateRangePill days={days} />
+              <HubSegmented
+                value={days}
+                onChange={setDays}
+                options={[
+                  { value: 3, label: "3d" },
+                  { value: 7, label: "7d" },
+                  { value: 14, label: "14d" },
+                  { value: 30, label: "30d" },
+                ]}
+              />
+            </>
+          ) : null}
           {tab === "sites" ? (
             <HubButton variant="primary" disabled={probing} onClick={() => void handleProbe()}>
               {probing ? "Probing…" : "Probe sites"}
@@ -333,8 +340,17 @@ export function TelemetryAnalyticsPage({
               {databuddy?.configured ? "Databuddy" : "Connect Databuddy"}
             </HubButton>
           ) : null}
-          <HubButton onClick={() => loadAll(days, true)}>Refresh</HubButton>
-          {tab !== "sites" ? <HubButton onClick={exportReports}>Export</HubButton> : null}
+          <HubButton
+            onClick={() => {
+              loadAll(days, true);
+              setFleetRefresh((n) => n + 1);
+            }}
+          >
+            Refresh
+          </HubButton>
+          {tab === "traffic" || tab === "coverage" ? (
+            <HubButton onClick={exportReports}>Export</HubButton>
+          ) : null}
         </>
       }
       statusLeft={
@@ -367,6 +383,8 @@ export function TelemetryAnalyticsPage({
           </button>
         </div>
       ) : null}
+
+      {tab === "projects" ? <FleetProjectsPanel refreshKey={fleetRefresh} /> : null}
 
       {tab === "sites" ? (
         <>

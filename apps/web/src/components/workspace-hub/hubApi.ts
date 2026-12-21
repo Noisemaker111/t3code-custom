@@ -676,6 +676,39 @@ export interface FleetResponse {
   };
 }
 
+// GET /api/telemetry/fleet-projects (customize hub src/server/fleet-telemetry.ts).
+export interface FleetProjectsResponse {
+  generatedAt: string;
+  summaryGeneratedAt: string | null;
+  storeEvents: number;
+  projects: Array<{
+    project: string;
+    kind: string | null;
+    installed: boolean;
+    events: {
+      count: number;
+      countLastHour: number;
+      lastAt: string | null;
+      byEvent: Record<string, number>;
+      recent: Array<{ ts: string; event: string; note: string }>;
+    };
+    git: {
+      branch: string | null;
+      lastCommitAt: string | null;
+      lastCommitSubject: string | null;
+      dirtyLines: number | null;
+    } | null;
+    door: { present: boolean; seconds: number | null; ok: boolean | null; capped: boolean } | null;
+    health: {
+      configured: true;
+      ok: boolean;
+      status: number | null;
+      ms: number | null;
+      error: string | null;
+    } | null;
+  }>;
+}
+
 export interface WhiteboardDoc {
   id: string;
   title: string;
