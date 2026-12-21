@@ -365,7 +365,7 @@ it.each(["new", "existing"] as const)(
   },
 );
 
-it("a file picked after the phone composer collapses still attaches", async () => {
+it("a file picked after the phone editor blurs still attaches", async () => {
   const thread = threadWithHistory("thread-40993", 1);
   using _environment = installFakeEnvironment([thread]);
   await page.viewport(390, 844);
@@ -391,9 +391,8 @@ it("a file picked after the phone composer collapses still attaches", async () =
   );
   expect(input).not.toBeNull();
 
-  // Opening the native picker blurs the editor, which collapses the phone composer.
+  // Opening the native picker blurs the editor.
   (editor.element() as HTMLElement).blur();
-  await expect.element(page.getByRole("button", { name: "Attach files" })).not.toBeInTheDocument();
   const files = new DataTransfer();
   files.items.add(new File([PNG], "picked.png", { type: "image/png" }));
   input!.files = files.files;

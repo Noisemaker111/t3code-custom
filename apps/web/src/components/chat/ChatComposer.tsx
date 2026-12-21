@@ -17,7 +17,6 @@ import {
   runtimeModeDenial,
 } from "./runtimeModeConfig";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
-import { isElectron } from "../../env";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useRightPanelStore } from "~/rightPanelStore";
 import {
@@ -1374,10 +1373,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isMobileViewport = useMediaQuery("max-sm");
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
-  // On phones/touch PWAs, visualViewport often resizes alongside innerHeight, so detect touch/phone
-  // directly to ensure the mobile keyboard's Return key always inserts a newline rather than sending.
-  const isTouchOrMobileKeyboard =
-    isSoftwareKeyboardOpen || isCoarsePointer || (!isElectron && isMobileViewport);
+  // On phones/touch PWAs, visualViewport often resizes alongside innerHeight, so a touch pointer
+  // also makes Return insert a newline. Width alone is no signal: a narrow desktop browser window
+  // still has a hardware Enter that must send.
+  const isTouchOrMobileKeyboard = isSoftwareKeyboardOpen || isCoarsePointer;
   const [isComposerFocused, setIsComposerFocused] = useState(false);
   const [composerSubmissionError, setComposerSubmissionError] = useState<string | null>(null);
   const [composerMenuAnchor, setComposerMenuAnchor] = useState<HTMLDivElement | null>(null);
