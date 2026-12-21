@@ -6800,7 +6800,15 @@ export interface ClaudeAdapterOptions {
   };
   readonly installationGate?: ProviderInstallationGate.ProviderInstallationGate["Service"];
   readonly resolveSettings?: typeof resolveClaudeSettings;
+  readonly viewedIdlePolicy?: () => ProviderAdapter.ViewedIdlePolicy;
 }
+
+// Reopening costs a CLI boot plus MCP registration, 10-15 s on a busy host, so a thread
+// someone has open stays warm across ordinary pauses. Unviewed sessions still free in 2 minutes.
+export const claudeViewedIdlePolicy = (invalidated: Effect.Effect<void> = Effect.never) => ({
+  timeoutMs: 30 * 60 * 1000,
+  invalidated,
+});
 
 export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   adapterOptions: ClaudeAdapterOptions,
@@ -7081,6 +7089,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   return ProviderAdapter.ProviderAdapter.of({
     instanceId: adapterOptions.instanceId,
     driver: CLAUDE_PROVIDER,
+    viewedIdlePolicy: adapterOptions.viewedIdlePolicy ?? claudeViewedIdlePolicy,
     getCapabilities: Effect.fn("ClaudeAdapter.getCapabilities")(function () {
       return Effect.succeed(ClaudeProviderCapabilities);
     }),
@@ -18134,7 +18143,12 @@ export const createClaudeAdapter = Effect.fn("ClaudeAdapterDriver.create")(
     input: ProviderAdapterDriverCreateInput<ClaudeSettings>,
     hooks: Pick<
       ClaudeAdapterOptions,
-      "scopedLimitNames" | "onUsageLimits" | "onSessionInit" | "modelCatalog" | "routeModelCatalog"
+      | "scopedLimitNames"
+      | "onUsageLimits"
+      | "onSessionInit"
+      | "modelCatalog"
+      | "routeModelCatalog"
+      | "viewedIdlePolicy"
     > = {},
   ) {
     const { instanceId, environment, enabled, config } = input;

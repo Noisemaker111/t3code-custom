@@ -1512,6 +1512,13 @@ it.effect(
 it.effect.each([
   { resume: "native resume", supportsNativeResume: true, minutes: 2 },
   { resume: "native resume and a viewer", supportsNativeResume: true, viewed: true, minutes: 8 },
+  {
+    resume: "a viewer on a one-thread session",
+    supportsNativeResume: true,
+    viewed: true,
+    singleThread: true,
+    minutes: 8,
+  },
   { resume: "no native resume", supportsNativeResume: false, minutes: 30 },
   {
     resume: "turn resume but no restart resume",
@@ -1528,11 +1535,22 @@ it.effect.each([
   },
 ])(
   "ProviderSessionManagerV2 releases an idle session with $resume after $minutes minutes",
-  ({ supportsNativeResume, canResumeAfterRestart, runtimeIdleTimeoutMs, viewed, minutes }) =>
+  ({
+    supportsNativeResume,
+    canResumeAfterRestart,
+    runtimeIdleTimeoutMs,
+    viewed,
+    singleThread,
+    minutes,
+  }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const capabilities = {
         ...CodexCapabilities,
+        sessions: {
+          ...CodexCapabilities.sessions,
+          supportsMultipleProviderThreadsPerSession: singleThread !== true,
+        },
         turns: { ...CodexCapabilities.turns, supportsNativeResume },
       };
       yield* Effect.gen(function* () {
@@ -1558,17 +1576,19 @@ it.effect.each([
         if (viewed) {
           yield* (yield* ThreadViewers.ThreadViewers).view(threadId);
           const thread = { idAllocator, threadId, providerSessionId, now: yield* DateTime.now };
-          const previous = makeProviderThread({ ...thread, nativeThreadId: "before-clear" });
-          yield* runtime.resumeThread({ providerThread: previous });
-          yield* manager.holdForTurnStart(
-            { providerSessionId, providerThreadId: previous.id, runOrdinal: 1 },
-            Effect.void,
-          );
+          if (!singleThread) {
+            const previous = makeProviderThread({ ...thread, nativeThreadId: "before-clear" });
+            yield* runtime.resumeThread({ providerThread: previous });
+            yield* manager.holdForTurnStart(
+              { providerSessionId, providerThreadId: previous.id, runOrdinal: 1 },
+              Effect.void,
+            );
+          }
           yield* runtime.resumeThread({ providerThread: makeProviderThread(thread) });
         }
         yield* TestClock.adjust(minutes * 60_000 - 1_000);
         assert.isTrue(yield* manager.isLive(providerSessionId));
-        if (viewed) {
+        if (viewed && !singleThread) {
           assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["before-clear"]);
         }
         yield* TestClock.adjust("1 second");
