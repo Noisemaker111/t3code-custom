@@ -46,12 +46,20 @@ export interface NextMoveOption {
   readonly kind?: NextMoveKind;
 }
 
+export interface NextMoveQuestion {
+  readonly id: string;
+  readonly label: string;
+  readonly text: string;
+  readonly options: ReadonlyArray<NextMoveOption>;
+}
+
 export interface NextMoveResponse {
   readonly ok: boolean;
   readonly show: boolean;
   readonly impressionId: string;
   readonly modelVersion: string;
   readonly options: ReadonlyArray<NextMoveOption>;
+  readonly questions?: ReadonlyArray<NextMoveQuestion>;
   /** Ettin is still writing this turn's bar; ask again shortly. */
   readonly pending?: boolean;
   readonly need?: NextMoveKind;
@@ -130,12 +138,31 @@ function sanitizeOptions(raw: unknown): ReadonlyArray<NextMoveOption> {
   return out;
 }
 
+function sanitizeQuestions(raw: unknown): ReadonlyArray<NextMoveQuestion> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<NextMoveQuestion> = [];
+  for (let i = 0; i < raw.length && out.length < 4; i += 1) {
+    const item = raw[i];
+    if (typeof item !== "object" || item === null) continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    const label = typeof obj.label === "string" ? obj.label.trim() : "";
+    const text = typeof obj.text === "string" ? obj.text.trim() : "";
+    const options = sanitizeOptions(obj.options);
+    if (!id || !label || !text || options.length === 0) continue;
+    if (out.some((q) => q.id === id)) continue;
+    out.push({ id, label, text, options });
+  }
+  return out;
+}
+
 const ABSTAIN_RESPONSE: NextMoveResponse = {
   ok: true,
   show: false,
   impressionId: "",
   modelVersion: "",
   options: [],
+  questions: [],
 };
 
 export function fetchNextMoveFromEttin(
@@ -194,7 +221,8 @@ export function fetchNextMoveFromEttin(
       }
       const parsed = (await res.json()) as Record<string, unknown>;
       const opts = sanitizeOptions(parsed.options);
-      const show = Boolean(parsed.show) && opts.length > 0;
+      const questions = sanitizeQuestions(parsed.questions);
+      const show = Boolean(parsed.show) && (opts.length > 0 || questions.length > 0);
       const impressionId = typeof parsed.impressionId === "string" ? parsed.impressionId : "";
       const modelVersion = typeof parsed.modelVersion === "string" ? parsed.modelVersion : "";
       if (!show) {
@@ -207,6 +235,7 @@ export function fetchNextMoveFromEttin(
             impressionId,
             modelVersion,
             options: [],
+            questions: [],
             ...(parsed.pending === true ? { pending: true } : {}),
           },
         };
@@ -214,7 +243,7 @@ export function fetchNextMoveFromEttin(
       const need = readKind(parsed.need);
       fleetEmit(
         "ettin.nextmove",
-        `show need=${need ?? "-"} options=${opts.length} ms=${elapsedMs()}`,
+        `show need=${need ?? "-"} options=${opts.length} questions=${questions.length} ms=${elapsedMs()}`,
       );
       return {
         status: 200,
@@ -224,6 +253,7 @@ export function fetchNextMoveFromEttin(
           impressionId,
           modelVersion,
           options: opts,
+          questions,
           ...(need ? { need } : {}),
         },
       };

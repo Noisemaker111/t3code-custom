@@ -75,7 +75,51 @@ describe("NextMoveService", () => {
         impressionId: "",
         modelVersion: "",
         options: [],
+        questions: [],
       });
+    }),
+  );
+
+  it.effect("passes multi-question payloads through even when flat options are empty", () =>
+    Effect.gen(function* () {
+      const fetchFn = (async () =>
+        Response.json({
+          ok: true,
+          show: true,
+          impressionId: "imp-q",
+          modelVersion: "next-move-writer-v3",
+          options: [],
+          questions: [
+            {
+              id: "q-gutters",
+              label: "Gutters app",
+              text: "Release all of it?",
+              options: [
+                { id: "wq-1", slot: 0, text: "Yes, release all of it" },
+                { id: "wq-2", slot: 1, text: "Hold off" },
+              ],
+            },
+            {
+              id: "q-site",
+              label: "That site",
+              text: "Cancel it?",
+              options: [
+                { id: "wq-3", slot: 0, text: "No, keep it" },
+                { id: "wq-4", slot: 1, text: "Yes, cancel it" },
+              ],
+            },
+            { id: "bad", label: "Missing opts", text: "Drop me?", options: [] },
+          ],
+        })) as typeof fetch;
+
+      const res = yield* fetchNextMoveFromEttin(
+        { threadId: "t-1", runId: "r-2", lastAssistantText: "Two questions." },
+        { fetchFn },
+      );
+      expect(res.status).toBe(200);
+      expect(res.data.show).toBe(true);
+      expect(res.data.questions).toHaveLength(2);
+      expect(res.data.questions?.map((q) => q.id)).toEqual(["q-gutters", "q-site"]);
     }),
   );
 
