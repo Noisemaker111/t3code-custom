@@ -1,61 +1,231 @@
-import { useEffect, useState } from "react";
-import { HubBadge, HubKpiCard, HubPanel, type HubTone } from "./ui";
-import { fmtCompact, fmtDetroit, hubGet, hubPeek, type FleetProjectsResponse } from "./hubApi";
+import { Fragment, useEffect, useState } from "react";
+import { HubBadge, HubKpiCard, HubPanel, HubSegmented } from "./ui";
+import { fmtCompact, fmtDetroit, hubGet, hubPeek, type FleetReportResponse } from "./hubApi";
 
-// Every project's own telemetry: events each repo emits into the local fleet store
-// (tokens-and-context tools/telemetry), git and door from the collector summary, and
-// live health probes the customize hub runs. Served by the hub at /api/telemetry/fleet-projects.
+// Every project and repo: latency percentiles per operation, status and outages from a prober that
+// runs off this PC, last deploy, usage, errors and spend. tokens-and-context tools/telemetry builds
+// the report; the customize hub serves it.
 
-const PATH = "/api/telemetry/fleet-projects";
+const PATH = "/api/telemetry/fleet-report";
 const REFRESH_MS = 30_000;
+const STALE_MS = 10 * 60_000;
 
-type FleetProject = FleetProjectsResponse["projects"][number];
+type Project = FleetReportResponse["projects"][number];
+type Span = "1h" | "24h" | "7d";
+type Scope = "projects" | "down" | "repos";
+type Stats = NonNullable<Project["latency"][number]["windows"]["1h"]>;
 
-function emitsRealEvents(p: FleetProject): boolean {
-  return Object.keys(p.events.byEvent).some((e) => e !== "heartbeat");
+export function fmtMs(ms: number): string {
+  if (ms >= 60_000) return `${(ms / 60_000).toFixed(1)}m`;
+  if (ms >= 1000) return `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)}s`;
+  return `${ms >= 10 ? Math.round(ms) : ms.toFixed(1)}ms`;
 }
 
-// Ages are measured from the hub's generatedAt, so render never reads the wall clock.
-function ago(iso: string | null, now: number): string {
-  if (!iso) return "never";
-  const ms = now - Date.parse(iso);
-  if (!Number.isFinite(ms)) return "unknown";
-  if (ms < 60_000) return "just now";
-  if (ms < 3_600_000) return `${Math.round(ms / 60_000)}m ago`;
-  if (ms < 86_400_000) return `${Math.round(ms / 3_600_000)}h ago`;
-  return `${Math.round(ms / 86_400_000)}d ago`;
+function fmtLength(seconds: number): string {
+  if (seconds >= 86_400) return `${(seconds / 86_400).toFixed(1)}d`;
+  if (seconds >= 3600) return `${(seconds / 3600).toFixed(1)}h`;
+  if (seconds >= 60) return `${Math.round(seconds / 60)}m`;
+  return `${seconds}s`;
 }
 
-function healthBadge(p: FleetProject): { tone: HubTone; label: string } | null {
-  if (!p.health) return null;
-  if (p.health.ok) return { tone: "ok", label: `up ${p.health.ms ?? 0}ms` };
-  return { tone: "err", label: p.health.status ? `down ${p.health.status}` : "down" };
+const fmtPct = (pct: number) => (pct === 100 ? "100%" : `${pct.toFixed(pct > 99 ? 2 : 1)}%`);
+const fmtRate = (stats: Stats) =>
+  stats.perHour >= 10 ? `${fmtCompact(Math.round(stats.perHour))}/h` : `${stats.perHour.toFixed(1)}/h`;
+
+/** The first operation with data in the window; the report puts the one that matters first. */
+function keyOp(project: Project, span: Span) {
+  return project.latency.find((op) => op.windows[span]);
 }
 
-function topEvents(p: FleetProject): string {
-  return Object.entries(p.events.byEvent)
-    .filter(([e]) => e !== "heartbeat")
-    .toSorted((a, b) => b[1] - a[1])
-    .slice(0, 3)
-    .map(([e, n]) => `${e} ${fmtCompact(n)}`)
-    .join(" · ");
+const isDown = (project: Project) => project.uptime?.up === false;
+
+function StatsCells({ stats }: { stats: Stats }) {
+  return (
+    <>
+      {[stats.p25, stats.p50, stats.p90, stats.p99, stats.max].map((value, i) => (
+        // oxlint-disable-next-line react/no-array-index-key -- five fixed percentile columns
+        <td key={i} className="px-1.5 py-2 text-right tabular-nums text-foreground">
+          {fmtMs(value)}
+        </td>
+      ))}
+      <td className="px-1.5 py-2 text-right tabular-nums text-muted-foreground">
+        {fmtCompact(stats.n)}
+      </td>
+      <td
+        className={`px-1.5 py-2 text-right tabular-nums ${stats.errorRate >= 0.01 ? "text-destructive" : "text-muted-foreground"}`}
+      >
+        {(stats.errorRate * 100).toFixed(stats.errorRate && stats.errorRate < 0.001 ? 2 : 1)}%
+      </td>
+      <td className="px-1.5 py-2 text-right tabular-nums text-muted-foreground">
+        {fmtRate(stats)}
+      </td>
+    </>
+  );
+}
+
+const STAT_HEADS = ["p25", "p50", "p90", "p99", "max", "count", "errors", "rate"];
+
+function Status({ project }: { project: Project }) {
+  const uptime = project.uptime;
+  if (!uptime) {
+    return (
+      <div className="max-w-[230px] text-2xs text-muted-foreground">{project.reasons.uptime}</div>
+    );
+  }
+  const open = uptime.outages.find((o) => o.end === null);
+  return (
+    <>
+      <HubBadge tone={uptime.up ? "ok" : "err"}>{uptime.up ? "up" : "down"}</HubBadge>
+      {open ? (
+        <div className="mt-0.5 max-w-[230px] truncate text-2xs text-destructive">
+          {open.target} since {fmtDetroit(open.start)}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function UptimeCell({ project }: { project: Project }) {
+  const uptime = project.uptime;
+  if (!uptime) return <span className="text-muted-foreground">—</span>;
+  return (
+    <>
+      <div className="tabular-nums text-foreground">
+        {fmtPct(uptime.windows["24h"].pct)} · {fmtPct(uptime.windows["7d"].pct)} ·{" "}
+        {fmtPct(uptime.windows["30d"].pct)}
+      </div>
+      <div className="text-2xs text-muted-foreground">
+        watched {fmtLength(uptime.windows["30d"].watchedSeconds)} · {uptime.outages.length}{" "}
+        {uptime.outages.length === 1 ? "outage" : "outages"}
+      </div>
+    </>
+  );
+}
+
+function Counts({ title, rows }: { title: string; rows: Array<{ label: string; count: number }> }) {
+  if (!rows.length) return null;
+  return (
+    <div className="min-w-[220px]">
+      <div className="font-semibold text-foreground">{title}</div>
+      {rows.map((row) => (
+        <div key={row.label} className="flex justify-between gap-4 text-muted-foreground">
+          <span className="truncate">{row.label}</span>
+          <span className="tabular-nums">{fmtCompact(row.count)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Details({ project }: { project: Project }) {
+  const uptime = project.uptime;
+  return (
+    <div className="flex flex-col gap-3 rounded-lg bg-muted/40 p-3 text-xs">
+      {project.latency.length ? (
+        <table className="w-full text-left">
+          <thead className="text-2xs text-muted-foreground">
+            <tr>
+              <th className="px-1.5 py-1 font-medium">Operation</th>
+              <th className="px-1.5 py-1 font-medium">Window</th>
+              {STAT_HEADS.map((head) => (
+                <th key={head} className="px-1.5 py-1 text-right font-medium">
+                  {head}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {project.latency.map((op) =>
+              (["1h", "24h", "7d"] as const).map((window) => {
+                const stats = op.windows[window];
+                return stats ? (
+                  <tr key={`${op.source}/${op.op}/${window}`} className="border-t border-border/50">
+                    <td className="px-1.5 py-1">
+                      <span className="text-foreground">{op.op}</span>{" "}
+                      <span className="text-2xs text-muted-foreground">{op.source}</span>
+                    </td>
+                    <td className="px-1.5 py-1 text-muted-foreground">{window}</td>
+                    <StatsCells stats={stats} />
+                  </tr>
+                ) : null;
+              }),
+            )}
+          </tbody>
+        </table>
+      ) : (
+        <div className="text-muted-foreground">{project.reasons.latency}</div>
+      )}
+      {uptime ? (
+        <div className="flex flex-wrap gap-6">
+          <div>
+            <div className="font-semibold text-foreground">Watched</div>
+            {uptime.targets.map((target) => (
+              <div key={target.name} className="text-muted-foreground">
+                <span className={target.up ? "" : "text-destructive"}>
+                  {target.up ? "up" : "down"}
+                </span>{" "}
+                {target.name} · {target.detail}
+              </div>
+            ))}
+          </div>
+          <div>
+            <div className="font-semibold text-foreground">
+              Outages, last 30 days (history starts {fmtDetroit(uptime.since)})
+            </div>
+            {uptime.outages.length ? (
+              uptime.outages.slice(0, 12).map((o) => (
+                <div key={`${o.target}/${o.start}`} className="text-muted-foreground">
+                  {o.target}: {fmtDetroit(o.start)} to {o.end ? fmtDetroit(o.end) : "now"} ·{" "}
+                  {fmtLength(o.seconds)} · {o.reason}
+                </div>
+              ))
+            ) : (
+              <div className="text-muted-foreground">None</div>
+            )}
+          </div>
+        </div>
+      ) : null}
+      <div className="flex flex-wrap gap-6">
+        <Counts title="Usage" rows={project.usage} />
+        <Counts title="Errors by kind, 7 days" rows={project.errors} />
+        {project.spend.length ? (
+          <div className="min-w-[220px]">
+            <div className="font-semibold text-foreground">AI spend</div>
+            {project.spend.map((row) => (
+              <div key={row.feature} className="flex justify-between gap-4 text-muted-foreground">
+                <span>
+                  {row.feature}, {row.window}
+                </span>
+                <span className="tabular-nums">${fmtCompact(Math.round(row.usd))}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
 }
 
 export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
-  const [data, setData] = useState<FleetProjectsResponse | null>(() =>
-    hubPeek<FleetProjectsResponse>(PATH),
+  const [data, setData] = useState<FleetReportResponse | null>(() =>
+    hubPeek<FleetReportResponse>(PATH),
   );
   const [hubDown, setHubDown] = useState(false);
+  const [span, setSpan] = useState<Span>("24h");
+  const [scope, setScope] = useState<Scope>("projects");
+  const [openProject, setOpenProject] = useState<string | null>(null);
+  const [now, setNow] = useState(0);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the local workspace hub, which reads the fleet telemetry store and probes service health.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the local workspace hub, which serves the fleet report file.
   useEffect(() => {
     let active = true;
     const load = (force: boolean) => {
-      void hubGet<FleetProjectsResponse>(PATH, { force })
+      void hubGet<FleetReportResponse>(PATH, { force })
         .then((res) => {
           if (!active) return;
           setHubDown(false);
           setData(res);
+          setNow(Date.now());
         })
         .catch(() => {
           if (active) setHubDown(true);
@@ -71,18 +241,21 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
     };
   }, [refreshKey]);
 
-  const now = data ? Date.parse(data.generatedAt) : 0;
-  const projects = data?.projects ?? [];
-  const real = projects.filter(emitsRealEvents);
-  const lastHour = projects.reduce((a, p) => a + p.events.countLastHour, 0);
-  const probed = projects.filter((p) => p.health);
-  const up = probed.filter((p) => p.health?.ok);
-  const sorted = projects.toSorted(
+  const all = data?.projects ?? [];
+  const measured = all.filter((p) => p.latency.length);
+  const watched = all.filter((p) => p.uptime);
+  const down = watched.filter(isDown);
+  const openOutages = watched.flatMap((p) => p.uptime!.outages.filter((o) => o.end === null));
+  const shown = (
+    scope === "down" ? down : all.filter((p) => p.inT3 === (scope === "projects"))
+  ).toSorted(
     (a, b) =>
-      b.events.countLastHour - a.events.countLastHour ||
-      (b.events.lastAt ?? "").localeCompare(a.events.lastAt ?? "") ||
+      Number(isDown(b)) - Number(isDown(a)) ||
+      (keyOp(b, span)?.windows[span]?.n ?? 0) -
+        (keyOp(a, span)?.windows[span]?.n ?? 0) ||
       a.project.localeCompare(b.project),
   );
+  const stale = data?.generatedAt ? now - Date.parse(data.generatedAt) > STALE_MS : false;
 
   return (
     <>
@@ -91,101 +264,150 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
           Fleet telemetry unreachable on 127.0.0.1:3775 (customize hub).
         </div>
       ) : null}
+      {stale ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs">
+          These numbers are old: the report was last built {fmtDetroit(data!.generatedAt)}.
+        </div>
+      ) : null}
+      {data?.notes.map((note) => (
+        <div
+          key={note}
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs"
+        >
+          {note}
+        </div>
+      ))}
       <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
         <HubKpiCard
-          label="Projects reporting"
-          value={`${projects.filter((p) => p.events.count > 0).length}/${projects.length}`}
-          sub="sent at least one event"
+          label="With latency measured"
+          value={`${measured.length}/${all.length}`}
+          sub="the rest say why"
         />
         <HubKpiCard
-          label="Real events seen"
-          value={`${real.length}`}
-          sub={`${projects.length - real.length} heartbeat only so far`}
+          label="Watched from outside"
+          value={`${watched.length}/${all.length}`}
+          sub="the rest run nothing"
         />
         <HubKpiCard
-          label="Events last hour"
-          value={fmtCompact(lastHour)}
-          sub="across every project"
+          label="Up right now"
+          value={`${watched.length - down.length}/${watched.length}`}
+          sub={down.length ? `${down.length} down` : "nothing down"}
+          tone={down.length ? "err" : "default"}
         />
         <HubKpiCard
-          label="Live health"
-          value={`${up.length}/${probed.length}`}
-          sub="services answering"
-          tone={up.length < probed.length ? "err" : "default"}
+          label="Open outages"
+          value={`${openOutages.length}`}
+          sub="ongoing, by watched address"
+          tone={openOutages.length ? "err" : "default"}
         />
       </div>
       <HubPanel
-        title={`Every project (${projects.length})`}
+        title="Every project and repo"
         subtitle={
-          data
-            ? `${fmtCompact(data.storeEvents)} events in the local store · refreshed ${fmtDetroit(data.generatedAt)} · repo summary ${fmtDetroit(data.summaryGeneratedAt)}`
-            : "Reading the fleet telemetry store…"
+          data?.generatedAt
+            ? `Built ${fmtDetroit(data.generatedAt)} · uptime is 24h · 7d · 30d of the time watched · select a row for every operation and outage`
+            : "Reading the fleet report…"
+        }
+        right={
+          <>
+            <HubSegmented
+              value={scope}
+              onChange={setScope}
+              options={[
+                { value: "projects", label: `Projects ${all.filter((p) => p.inT3).length}` },
+                { value: "down", label: `Down ${down.length}` },
+                { value: "repos", label: `Other repos ${all.filter((p) => !p.inT3).length}` },
+              ]}
+            />
+            <HubSegmented
+              value={span}
+              onChange={setSpan}
+              options={[
+                { value: "1h", label: "1h" },
+                { value: "24h", label: "24h" },
+                { value: "7d", label: "7d" },
+              ]}
+            />
+          </>
         }
       >
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-xs">
+          <table className="w-full min-w-[980px] text-left text-xs">
             <thead className="text-2xs text-muted-foreground">
               <tr className="border-b border-border">
                 <th className="px-2 py-1.5 font-medium">Project</th>
-                <th className="px-2 py-1.5 font-medium">Health</th>
-                <th className="px-2 py-1.5 text-right font-medium">Last hour</th>
-                <th className="px-2 py-1.5 text-right font-medium">All events</th>
-                <th className="px-2 py-1.5 font-medium">Last event</th>
-                <th className="px-2 py-1.5 font-medium">What it emits</th>
-                <th className="px-2 py-1.5 font-medium">Last commit</th>
+                <th className="px-2 py-1.5 font-medium">Status</th>
+                <th className="px-2 py-1.5 font-medium">Uptime</th>
+                <th className="px-2 py-1.5 font-medium">Key operation</th>
+                {STAT_HEADS.map((head) => (
+                  <th key={head} className="px-1.5 py-1.5 text-right font-medium">
+                    {head}
+                  </th>
+                ))}
+                <th className="px-2 py-1.5 font-medium">Last deploy</th>
               </tr>
             </thead>
             <tbody>
-              {sorted.map((p) => {
-                const health = healthBadge(p);
-                const last = p.events.recent[0];
+              {shown.map((p) => {
+                const op = keyOp(p, span);
+                const open = openProject === p.project;
                 return (
-                  <tr key={p.project} className="border-b border-border/60 align-top">
-                    <td className="px-2 py-2">
-                      <div className="font-semibold text-foreground">{p.project}</div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                        <HubBadge tone={emitsRealEvents(p) ? "ok" : "neutral"}>
-                          {emitsRealEvents(p) ? "real events" : "heartbeat only"}
-                        </HubBadge>
-                        {p.kind ? (
-                          <span className="text-2xs text-muted-foreground">{p.kind}</span>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td className="px-2 py-2">
-                      {health ? (
-                        <HubBadge tone={health.tone}>{health.label}</HubBadge>
+                  <Fragment key={p.project}>
+                    <tr className="border-b border-border/60 align-top">
+                      <td className="px-2 py-2">
+                        <button
+                          type="button"
+                          aria-expanded={open}
+                          onClick={() => setOpenProject(open ? null : p.project)}
+                          className="cursor-pointer text-left font-semibold text-foreground hover:underline"
+                        >
+                          {p.project}
+                        </button>
+                      </td>
+                      <td className="px-2 py-2">
+                        <Status project={p} />
+                      </td>
+                      <td className="px-2 py-2 whitespace-nowrap">
+                        <UptimeCell project={p} />
+                      </td>
+                      {op ? (
+                        <>
+                          <td className="max-w-[210px] px-2 py-2">
+                            <div className="truncate text-foreground" title={op.op}>
+                              {op.op}
+                            </div>
+                            <div className="truncate text-2xs text-muted-foreground">
+                              {op.source}
+                            </div>
+                          </td>
+                          <StatsCells stats={op.windows[span]!} />
+                        </>
                       ) : (
-                        <span className="text-muted-foreground">none</span>
+                        <td colSpan={9} className="px-2 py-2 text-muted-foreground">
+                          {p.reasons.latency ?? `Nothing timed in the last ${span}.`}
+                        </td>
                       )}
-                    </td>
-                    <td className="px-2 py-2 text-right font-semibold tabular-nums text-foreground">
-                      {fmtCompact(p.events.countLastHour)}
-                    </td>
-                    <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">
-                      {fmtCompact(p.events.count)}
-                    </td>
-                    <td className="px-2 py-2">
-                      <div className="text-foreground">{ago(p.events.lastAt, now)}</div>
-                      {last ? (
-                        <div className="max-w-[220px] truncate text-2xs text-muted-foreground">
-                          {last.event}
-                          {last.note ? ` · ${last.note}` : ""}
-                        </div>
-                      ) : null}
-                    </td>
-                    <td className="max-w-[260px] px-2 py-2 text-muted-foreground">
-                      {topEvents(p) || "heartbeat only"}
-                    </td>
-                    <td className="px-2 py-2">
-                      <div className="text-foreground">{ago(p.git?.lastCommitAt ?? null, now)}</div>
-                      {p.git?.lastCommitSubject ? (
-                        <div className="max-w-[240px] truncate text-2xs text-muted-foreground">
-                          {p.git.lastCommitSubject}
-                        </div>
-                      ) : null}
-                    </td>
-                  </tr>
+                      <td className="px-2 py-2">
+                        {p.deploy ? (
+                          <>
+                            <div className="text-foreground">{fmtDetroit(p.deploy.at)}</div>
+                            <div className="max-w-[190px] truncate text-2xs text-muted-foreground">
+                              {p.deploy.version} · {p.deploy.how}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-2xs text-muted-foreground">{p.reasons.deploy}</span>
+                        )}
+                      </td>
+                    </tr>
+                    {open ? (
+                      <tr>
+                        <td colSpan={13} className="px-2 pb-3 pt-1">
+                          <Details project={p} />
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
                 );
               })}
             </tbody>

@@ -676,36 +676,52 @@ export interface FleetResponse {
   };
 }
 
-// GET /api/telemetry/fleet-projects (customize hub src/server/fleet-telemetry.ts).
-export interface FleetProjectsResponse {
-  generatedAt: string;
-  summaryGeneratedAt: string | null;
-  storeEvents: number;
+// GET /api/telemetry/fleet-report (built by tokens-and-context tools/telemetry/report.ts).
+export interface FleetLatencyStats {
+  n: number;
+  errors: number;
+  errorRate: number;
+  perHour: number;
+  p25: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+}
+
+export interface FleetReportResponse {
+  generatedAt: string | null;
+  proberAt: string | null;
+  notes: string[];
   projects: Array<{
     project: string;
-    kind: string | null;
-    installed: boolean;
-    events: {
-      count: number;
-      countLastHour: number;
-      lastAt: string | null;
-      byEvent: Record<string, number>;
-      recent: Array<{ ts: string; event: string; note: string }>;
-    };
-    git: {
-      branch: string | null;
-      lastCommitAt: string | null;
-      lastCommitSubject: string | null;
-      dirtyLines: number | null;
+    repo: string | null;
+    inT3: boolean;
+    latency: Array<{
+      op: string;
+      source: string;
+      lastAt: string;
+      windows: Partial<Record<"1h" | "24h" | "7d", FleetLatencyStats>>;
+    }>;
+    uptime: {
+      up: boolean;
+      since: string;
+      lastProbeAt: string;
+      targets: Array<{ name: string; up: boolean; detail: string }>;
+      windows: Record<"24h" | "7d" | "30d", { pct: number; watchedSeconds: number }>;
+      outages: Array<{
+        target: string;
+        start: string;
+        end: string | null;
+        seconds: number;
+        reason: string;
+      }>;
     } | null;
-    door: { present: boolean; seconds: number | null; ok: boolean | null; capped: boolean } | null;
-    health: {
-      configured: true;
-      ok: boolean;
-      status: number | null;
-      ms: number | null;
-      error: string | null;
-    } | null;
+    deploy: { at: string; version: string; how: string } | null;
+    usage: Array<{ label: string; count: number }>;
+    errors: Array<{ label: string; count: number }>;
+    spend: Array<{ feature: string; usd: number; window: string }>;
+    reasons: Partial<Record<"latency" | "uptime" | "deploy", string>>;
   }>;
 }
 

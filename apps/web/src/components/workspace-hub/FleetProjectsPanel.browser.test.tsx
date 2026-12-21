@@ -4,57 +4,70 @@ import { page } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { render, stubGlobal } from "../../../test/render";
-import type { FleetProjectsResponse } from "./hubApi";
+import type { FleetReportResponse } from "./hubApi";
 import { FleetProjectsPanel } from "./FleetProjectsPanel";
 
-const now = "2026-12-21T18:00:00.000Z";
+type Project = FleetReportResponse["projects"][number];
 
-function project(
-  name: string,
-  byEvent: Record<string, number>,
-  countLastHour: number,
-  health: FleetProjectsResponse["projects"][number]["health"],
-): FleetProjectsResponse["projects"][number] {
-  const count = Object.values(byEvent).reduce((a, n) => a + n, 0);
-  return {
-    project: name,
-    kind: "cli",
-    installed: true,
-    events: {
-      count,
-      countLastHour,
-      lastAt: now,
-      byEvent,
-      recent: [{ ts: now, event: Object.keys(byEvent)[0]!, note: "" }],
-    },
-    git: { branch: "main", lastCommitAt: now, lastCommitSubject: "ship it", dirtyLines: 0 },
-    door: null,
-    health,
-  };
-}
+const now = "2026-12-21T18:00:00.000Z";
+const stats = {
+  n: 1200,
+  errors: 12,
+  errorRate: 0.01,
+  perHour: 50,
+  p25: 4,
+  p50: 13,
+  p90: 180,
+  p99: 1300,
+  max: 18000,
+};
+
+const project = (name: string, over: Partial<Project>): Project => ({
+  project: name,
+  repo: null,
+  inT3: true,
+  latency: [],
+  uptime: null,
+  deploy: null,
+  usage: [],
+  errors: [],
+  spend: [],
+  reasons: {},
+  ...over,
+});
+
+const site = (up: boolean): NonNullable<Project["uptime"]> => ({
+  up,
+  since: now,
+  lastProbeAt: now,
+  targets: [{ name: "site.example", up, detail: up ? "HTTP 200" : "timed out" }],
+  windows: {
+    "24h": { pct: up ? 100 : 75, watchedSeconds: 3600 },
+    "7d": { pct: up ? 100 : 75, watchedSeconds: 3600 },
+    "30d": { pct: up ? 100 : 75, watchedSeconds: 3600 },
+  },
+  outages: up
+    ? []
+    : [{ target: "site.example", start: now, end: null, seconds: 900, reason: "timed out" }],
+});
 
 describe("FleetProjectsPanel", () => {
-  it("shows every project's activity, which ones emit real events, and live health", async () => {
-    const body: FleetProjectsResponse = {
-      generatedAt: now,
-      summaryGeneratedAt: now,
-      storeEvents: 44,
+  it("shows percentiles, uptime, the reason where neither applies, and outages on demand", async () => {
+    const body: FleetReportResponse = {
+      generatedAt: new Date().toISOString(),
+      proberAt: now,
+      notes: [],
       projects: [
-        project("quiet-notes", { heartbeat: 1 }, 0, null),
-        project("busy-hub", { heartbeat: 1, "http.request": 40, "hub.start": 2 }, 42, {
-          configured: true,
-          ok: true,
-          status: 200,
-          ms: 12,
-          error: null,
+        project("notes", {
+          reasons: { latency: "Notes only; nothing runs.", uptime: "Nothing stays up." },
         }),
-        project("down-daemon", { "daemon.start": 1 }, 1, {
-          configured: true,
-          ok: false,
-          status: null,
-          ms: 1200,
-          error: "connect refused",
+        project("shop", {
+          latency: [
+            { op: "requests (shop)", source: "Cloudflare", lastAt: now, windows: { "24h": stats } },
+          ],
+          uptime: site(false),
         }),
+        project("old-demo", { inT3: false, uptime: site(true) }),
       ],
     };
     using _storage = { [Symbol.dispose]: () => localStorage.clear() };
@@ -67,18 +80,17 @@ describe("FleetProjectsPanel", () => {
 
     await using _screen = await render(<FleetProjectsPanel refreshKey={0} />);
 
-    await expect.element(page.getByText("Every project (3)")).toBeInTheDocument();
-    await expect.element(page.getByText("2 heartbeat only so far")).not.toBeInTheDocument();
-    await expect.element(page.getByText("1 heartbeat only so far")).toBeInTheDocument();
-    await expect.element(page.getByText("up 12ms")).toBeInTheDocument();
-    await expect.element(page.getByText("down", { exact: true })).toBeInTheDocument();
-    await expect.element(page.getByText("http.request 40 · hub.start 2")).toBeInTheDocument();
-    const rows = page
-      .getByRole("row")
-      .elements()
-      .map((r) => r.textContent ?? "");
-    // Busiest first: rows sort by last-hour events.
-    expect(rows[1]).toContain("busy-hub");
-    expect(rows[3]).toContain("quiet-notes");
+    await expect.element(page.getByText("requests (shop)")).toBeInTheDocument();
+    await expect.element(page.getByText("1.3s", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText("Notes only; nothing runs.")).toBeInTheDocument();
+    await expect.element(page.getByText("Nothing stays up.")).toBeInTheDocument();
+    await expect.element(page.getByText("75.0% · 75.0% · 75.0%")).toBeInTheDocument();
+    // The project that is down leads, and repos outside T3 wait behind their own filter.
+    expect(page.getByRole("row").elements()[1]?.textContent).toContain("shop");
+    await expect.element(page.getByText("old-demo")).not.toBeInTheDocument();
+
+    await page.getByRole("button", { name: "shop", exact: true }).click();
+    await expect.element(page.getByText("Outages, last 30 days", { exact: false })).toBeInTheDocument();
+    await expect.element(page.getByText("15m", { exact: false })).toBeInTheDocument();
   });
 });
