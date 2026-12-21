@@ -32,7 +32,12 @@ import {
   type SiteProbeResult,
   type SpendResponse,
 } from "./hubApi";
-import { PromptCopyDrawer, buildProjectPrompt, copyTextToClipboard, type PromptMode } from "./PromptCopyDrawer";
+import {
+  PromptCopyDrawer,
+  buildProjectPrompt,
+  copyTextToClipboard,
+  type PromptMode,
+} from "./PromptCopyDrawer";
 
 export type TelemetryAnalyticsTab = "sites" | "traffic" | "coverage";
 type AnalyticsMetric = "pageViews" | "requests" | "uniques" | "bytes" | "errors";
@@ -231,8 +236,7 @@ export function TelemetryAnalyticsPage({
   const auditedProjects = projectsAudit?.projects ?? [];
   const filteredProjects = auditedProjects.filter((p) => {
     const analyticsMissing = !p.analytics.connected || p.analytics.missingFeatures.length > 0;
-    const loggingMissing =
-      p.logging.level !== "structured" || p.logging.missingFeatures.length > 0;
+    const loggingMissing = p.logging.level !== "structured" || p.logging.missingFeatures.length > 0;
     if (coverageFilter === "needs_setup") return analyticsMissing || loggingMissing;
     if (coverageFilter === "wired") return !analyticsMissing && !loggingMissing;
     return true;
@@ -309,9 +313,7 @@ export function TelemetryAnalyticsPage({
   return (
     <HubPage
       title="Telemetry & Analytics"
-      headerCenter={
-        <HubSegmented value={tab} onChange={setTab} options={tabOptions} />
-      }
+      headerCenter={<HubSegmented value={tab} onChange={setTab} options={tabOptions} />}
       headerRight={
         <>
           <HubDateRangePill days={days} />
@@ -461,9 +463,7 @@ export function TelemetryAnalyticsPage({
                             ? `${s.status5xx} 5xx`
                             : fmtCompact(s.requests)
                       }
-                      rightTone={
-                        probe ? (probe.ok ? "ok" : "err") : fiveXxPct >= 1 ? "err" : "ok"
-                      }
+                      rightTone={probe ? (probe.ok ? "ok" : "err") : fiveXxPct >= 1 ? "err" : "ok"}
                       onClick={() => setIsolatedDomain(isolatedDomain === s.domain ? "" : s.domain)}
                     />
                   );
@@ -962,9 +962,7 @@ export function TelemetryAnalyticsPage({
                         <td className="px-2.5 py-2 text-right tabular-nums">
                           {fmtCompact(s.requests)}
                         </td>
-                        <td className="px-2.5 py-2 text-right tabular-nums">
-                          {fmtBytes(s.bytes)}
-                        </td>
+                        <td className="px-2.5 py-2 text-right tabular-nums">{fmtBytes(s.bytes)}</td>
                         <td className="px-2.5 py-2 text-right tabular-nums">
                           {s.cacheRatio.toFixed(1)}%
                         </td>

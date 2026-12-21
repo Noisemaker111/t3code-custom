@@ -210,8 +210,7 @@ export function TokenControlPage() {
   const traces = useMemo(() => {
     let rows = insights?.recentItems ?? [];
     if (traceFilter !== "all") rows = rows.filter((r) => r.type === traceFilter);
-    if (outliersOnly)
-      rows = rows.filter((r) => r.outlierFlags.length > 0 || r.status === "failed");
+    if (outliersOnly) rows = rows.filter((r) => r.outlierFlags.length > 0 || r.status === "failed");
     const q = search.trim().toLowerCase();
     if (q) {
       rows = rows.filter(
@@ -354,7 +353,9 @@ export function TokenControlPage() {
                         valueLabel={`${pct}%`}
                         pct={pct}
                         segments={20}
-                        {...(statusText ? { status: pct >= 90 ? "Limited" : pct >= 70 ? "High" : "OK" } : {})}
+                        {...(statusText
+                          ? { status: pct >= 90 ? "Limited" : pct >= 70 ? "High" : "OK" }
+                          : {})}
                       />
                       {statusText ? (
                         <div className="mt-1 text-right text-[11px] text-muted-foreground tabular-nums">
@@ -555,9 +556,7 @@ export function TokenControlPage() {
                           <td className="py-1.5 px-2 text-right text-muted-foreground">
                             {r.finalFailPct.toFixed(1)}%
                           </td>
-                          <td className="py-1.5 pl-2 text-right">
-                            ${r.costPerThread.toFixed(2)}
-                          </td>
+                          <td className="py-1.5 pl-2 text-right">${r.costPerThread.toFixed(2)}</td>
                         </tr>
                       ))
                     )}
@@ -576,7 +575,8 @@ export function TokenControlPage() {
             subtitle={
               ettinStatus?.health.ok
                 ? `${ettinStatus.health.modelVersion ?? ettinStatus.health.model ?? "ettin"} · ${ettinStatus.health.catalogVectors ?? 0} catalog vectors · ${ettinStatus.health.memoryDescriptions ?? 0} memory entries · ${ettinStatus.health.telemetryPending ?? 0} pending / ${ettinStatus.health.telemetryDropped ?? 0} dropped`
-                : ettinStatus?.health.error || "Live daemon offline — showing telemetry.sqlite history"
+                : ettinStatus?.health.error ||
+                  "Live daemon offline — showing telemetry.sqlite history"
             }
             right={
               <HubButton onClick={() => void navigate({ to: "/ettin" })}>
@@ -677,10 +677,7 @@ export function TokenControlPage() {
                   <tbody className="divide-y divide-border/50">
                     {(effectiveRouting?.recentRoutes ?? []).length === 0 ? (
                       <tr>
-                        <td
-                          colSpan={5}
-                          className="py-4 text-center text-xs text-muted-foreground"
-                        >
+                        <td colSpan={5} className="py-4 text-center text-xs text-muted-foreground">
                           No hook-routed delegates logged yet — next auto-routed delegate will
                           appear here.
                         </td>
@@ -706,9 +703,7 @@ export function TokenControlPage() {
                             {r.chosen_effort ? ` (${r.chosen_effort})` : ""}
                           </td>
                           <td className="py-1.5 px-2">
-                            <HubBadge
-                              tone={r.task_complexity === "high" ? "warn" : "neutral"}
-                            >
+                            <HubBadge tone={r.task_complexity === "high" ? "warn" : "neutral"}>
                               {r.task_complexity ?? "—"}
                             </HubBadge>
                           </td>

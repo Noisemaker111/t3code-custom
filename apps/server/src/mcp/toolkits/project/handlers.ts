@@ -893,7 +893,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_project_ask: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const projects = yield* access;
-      const page = yield* projects.listPage({ cursor: 0, limit: 100 }).pipe(Effect.mapError(unavailable));
+      const page = yield* projects
+        .listPage({ cursor: 0, limit: 100 })
+        .pipe(Effect.mapError(unavailable));
       const needle = input.project.trim().toLowerCase();
       const matched =
         page.projects.find((p) => String(p.id).toLowerCase() === needle) ??
@@ -936,7 +938,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         if (timeline !== null) {
           const messageIds = timeline.items
             .filter(
-              (row): row is typeof row & {
+              (
+                row,
+              ): row is typeof row & {
                 item: { type: "user_message" | "assistant_message"; messageId: MessageId };
               } => row.item.type === "user_message" || row.item.type === "assistant_message",
             )
@@ -970,7 +974,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             readonly model?: unknown;
           }
         ).modelSelection;
-        const fallbackProv = (entry as { readonly providerInstanceId?: unknown }).providerInstanceId;
+        const fallbackProv = (entry as { readonly providerInstanceId?: unknown })
+          .providerInstanceId;
         const fallbackModel = (entry as { readonly model?: unknown }).model;
         threadContexts.push({
           threadId: entry.id,

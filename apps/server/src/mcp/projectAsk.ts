@@ -54,7 +54,10 @@ function readCappedFile(filePath: string, maxChars: number): string | null {
   }
 }
 
-async function readRecentCommits(workspaceRoot: string, limit = 12): Promise<ReadonlyArray<string>> {
+async function readRecentCommits(
+  workspaceRoot: string,
+  limit = 12,
+): Promise<ReadonlyArray<string>> {
   try {
     const { stdout } = await execFileAsync(
       "git",
@@ -117,7 +120,10 @@ export function formatProjectAskPacket(input: {
   if (input.threads.length > 0) {
     const rendered = input.threads.map((thread) => {
       const msgs = thread.messages
-        .map((m) => `  [${m.role}] ${m.text.length > 900 ? `${m.text.slice(0, 900)}...[truncated]` : m.text}`)
+        .map(
+          (m) =>
+            `  [${m.role}] ${m.text.length > 900 ? `${m.text.slice(0, 900)}...[truncated]` : m.text}`,
+        )
         .join("\n");
       const age = thread.idleMinutes === null ? "" : `, ${thread.idleMinutes}m idle`;
       return `### Thread "${thread.title}" (${thread.provider}/${thread.model}${age})\n${msgs}`;

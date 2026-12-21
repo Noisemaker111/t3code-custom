@@ -650,9 +650,7 @@ it.effect(
         decorateThreadManagement: (real) => ({
           ...real,
           sendToThread: (input) =>
-            Ref.update(sends, (count) => count + 1).pipe(
-              Effect.andThen(real.sendToThread(input)),
-            ),
+            Ref.update(sends, (count) => count + 1).pipe(Effect.andThen(real.sendToThread(input))),
         }),
       });
 

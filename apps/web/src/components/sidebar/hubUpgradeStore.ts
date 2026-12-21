@@ -88,7 +88,6 @@ export function createHubUpgradeStore(deps: {
   };
 }
 
-
 export const hubUpgradeStore = createHubUpgradeStore({
   fetchStatus: () => hubGet<HubUpgradeStatus>("/api/t3/upgrade", { force: true }),
   async postStart(kind) {

@@ -250,7 +250,10 @@ const startLocalBackend = Effect.gen(function* () {
   }
 
   // Probe only the effective listener, including managed policy and LAN fallback.
-  const initialPort = Option.getOrElse(environment.configuredBackendPort, () => DEFAULT_DESKTOP_BACKEND_PORT);
+  const initialPort = Option.getOrElse(
+    environment.configuredBackendPort,
+    () => DEFAULT_DESKTOP_BACKEND_PORT,
+  );
   const initialExposure = yield* serverExposure.configureFromSettings({ port: initialPort });
   const backendPortSelection = yield* resolveDesktopBackendPort(
     environment.configuredBackendPort,

@@ -49,7 +49,13 @@ export function SparklineSvg({
   const last = pts[pts.length - 1]!;
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
-      <path d={smoothPath(pts)} fill="none" stroke={color} strokeWidth="1.65" strokeLinecap="round" />
+      <path
+        d={smoothPath(pts)}
+        fill="none"
+        stroke={color}
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
       <circle cx={last[0]} cy={last[1]} r="2.2" fill={color} />
     </svg>
   );
@@ -63,7 +69,13 @@ export function MultiLineSvg({
   peakTitle = "Peak",
 }: {
   labels: string[];
-  series: Array<{ name: string; color: string; values: number[]; opacity?: number; width?: number }>;
+  series: Array<{
+    name: string;
+    color: string;
+    values: number[];
+    opacity?: number;
+    width?: number;
+  }>;
   height?: number;
   formatY?: (n: number) => string;
   peakTitle?: string;
@@ -85,7 +97,8 @@ export function MultiLineSvg({
   }
 
   let maxVal = 0;
-  let peak: { series: string; color: string; index: number; value: number; label: string } | null = null;
+  let peak: { series: string; color: string; index: number; value: number; label: string } | null =
+    null;
   for (const s of series) {
     for (let i = 0; i < s.values.length; i++) {
       const v = Number(s.values[i]) || 0;
@@ -113,7 +126,13 @@ export function MultiLineSvg({
               stroke="var(--border)"
               strokeDasharray={frac === 0 ? undefined : "3 3"}
             />
-            <text x={padL - 8} y={y + 4} textAnchor="end" fill="var(--muted-foreground)" fontSize="10.5">
+            <text
+              x={padL - 8}
+              y={y + 4}
+              textAnchor="end"
+              fill="var(--muted-foreground)"
+              fontSize="10.5"
+            >
               {formatY(yMax * frac)}
             </text>
           </g>
@@ -156,7 +175,14 @@ export function MultiLineSvg({
                   strokeOpacity="0.35"
                   strokeDasharray="3 3"
                 />
-                <circle cx={px} cy={py} r="4.5" fill={peak.color} stroke="var(--card)" strokeWidth="2" />
+                <circle
+                  cx={px}
+                  cy={py}
+                  r="4.5"
+                  fill={peak.color}
+                  stroke="var(--card)"
+                  strokeWidth="2"
+                />
                 <g transform={`translate(${boxX}, ${boxY})`}>
                   <rect width={boxW} height="36" rx="6" fill="var(--card)" stroke="var(--border)" />
                   <text x="8" y="14" fontSize="10.5" fontWeight="600" fill={peak.color}>
@@ -176,7 +202,14 @@ export function MultiLineSvg({
         const x = padL + idx * xStep;
         const short = lb.length >= 10 ? lb.slice(5) : lb;
         return (
-          <text key={`${lb}-${idx}`} x={x} y={height - 6} textAnchor="middle" fill="var(--muted-foreground)" fontSize="10.5">
+          <text
+            key={`${lb}-${idx}`}
+            x={x}
+            y={height - 6}
+            textAnchor="middle"
+            fill="var(--muted-foreground)"
+            fontSize="10.5"
+          >
             {short}
           </text>
         );
@@ -196,25 +229,85 @@ export function ThoughtClusterSvg({
 }) {
   const width = 340;
   const height = 182;
-  const clusters: Array<{ id: ThoughtCategory; label: string; cx: number; cy: number; color: string; count: number }> = [
-    { id: "routine", label: "Routine", cx: 72, cy: 86, color: "#15803d", count: breakdown.routine?.count ?? 0 },
-    { id: "verification_and_proof", label: "Verify", cx: 146, cy: 46, color: "#0284c7", count: breakdown.verification_and_proof?.count ?? 0 },
-    { id: "doc_or_rule_drift", label: "Doc drift", cx: 254, cy: 46, color: "#d97706", count: breakdown.doc_or_rule_drift?.count ?? 0 },
-    { id: "tooling_or_env_friction", label: "Env friction", cx: 264, cy: 114, color: "#dc2626", count: breakdown.tooling_or_env_friction?.count ?? 0 },
-    { id: "retry_or_workaround", label: "Retries", cx: 174, cy: 148, color: "#d9480f", count: breakdown.retry_or_workaround?.count ?? 0 },
-    { id: "stuck_or_confusion", label: "Outliers", cx: 64, cy: 150, color: "#be123c", count: breakdown.stuck_or_confusion?.count ?? 0 },
+  const clusters: Array<{
+    id: ThoughtCategory;
+    label: string;
+    cx: number;
+    cy: number;
+    color: string;
+    count: number;
+  }> = [
+    {
+      id: "routine",
+      label: "Routine",
+      cx: 72,
+      cy: 86,
+      color: "#15803d",
+      count: breakdown.routine?.count ?? 0,
+    },
+    {
+      id: "verification_and_proof",
+      label: "Verify",
+      cx: 146,
+      cy: 46,
+      color: "#0284c7",
+      count: breakdown.verification_and_proof?.count ?? 0,
+    },
+    {
+      id: "doc_or_rule_drift",
+      label: "Doc drift",
+      cx: 254,
+      cy: 46,
+      color: "#d97706",
+      count: breakdown.doc_or_rule_drift?.count ?? 0,
+    },
+    {
+      id: "tooling_or_env_friction",
+      label: "Env friction",
+      cx: 264,
+      cy: 114,
+      color: "#dc2626",
+      count: breakdown.tooling_or_env_friction?.count ?? 0,
+    },
+    {
+      id: "retry_or_workaround",
+      label: "Retries",
+      cx: 174,
+      cy: 148,
+      color: "#d9480f",
+      count: breakdown.retry_or_workaround?.count ?? 0,
+    },
+    {
+      id: "stuck_or_confusion",
+      label: "Outliers",
+      cx: 64,
+      cy: 150,
+      color: "#be123c",
+      count: breakdown.stuck_or_confusion?.count ?? 0,
+    },
   ];
 
-  const total = Math.max(1, clusters.reduce((a, c) => a + c.count, 0));
+  const total = Math.max(
+    1,
+    clusters.reduce((a, c) => a + c.count, 0),
+  );
   let seed = 42;
   const rand = () => {
     seed = (seed * 1664525 + 1013904223) % 4294967296;
     return seed / 4294967296;
   };
 
-  const dots: Array<{ key: string; x: number; y: number; color: string; opacity: number; id: ThoughtCategory }> = [];
+  const dots: Array<{
+    key: string;
+    x: number;
+    y: number;
+    color: string;
+    opacity: number;
+    id: ThoughtCategory;
+  }> = [];
   for (const c of clusters) {
-    const nDots = c.count === 0 ? 0 : Math.min(40, Math.max(4, Math.round((c.count / total) * 140)));
+    const nDots =
+      c.count === 0 ? 0 : Math.min(40, Math.max(4, Math.round((c.count / total) * 140)));
     const spread = Math.min(26, 9 + Math.sqrt(nDots) * 3.1);
     const opacity = activeCategory && activeCategory !== c.id ? 0.2 : 0.85;
     for (let i = 0; i < nDots; i++) {
@@ -233,7 +326,15 @@ export function ThoughtClusterSvg({
 
   return (
     <svg viewBox={`0 0 ${width} ${height}`} className="block w-full" style={{ height }}>
-      <rect x="0" y="0" width={width} height={height} rx="8" fill="var(--muted)" fillOpacity="0.45" />
+      <rect
+        x="0"
+        y="0"
+        width={width}
+        height={height}
+        rx="8"
+        fill="var(--muted)"
+        fillOpacity="0.45"
+      />
       {dots.map((d) => (
         <circle
           key={d.key}
@@ -268,7 +369,14 @@ export function ThoughtClusterSvg({
                 stroke={selected ? c.color : "var(--border)"}
                 strokeWidth={selected ? 1.6 : 1}
               />
-              <text x={lx + 44} y={ly + 13} textAnchor="middle" fontSize="10" fontWeight="600" fill={c.color}>
+              <text
+                x={lx + 44}
+                y={ly + 13}
+                textAnchor="middle"
+                fontSize="10"
+                fontWeight="600"
+                fill={c.color}
+              >
                 {c.label} ({c.count})
               </text>
             </g>

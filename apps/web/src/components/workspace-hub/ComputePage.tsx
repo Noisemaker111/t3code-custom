@@ -191,15 +191,85 @@ const COLOR_GPU = "#67E8F9";
 const COLOR_VRAM = "#F9A8D4";
 
 const FIXED_OWNED_SKELETON: ComputePlace[] = [
-  { id: "fleet:dev-box-68e543", label: "Contabo", kind: "fleet", online: true, status: "ready", cpuCoresTotal: 12, cpuCoresInUse: 0, cpuPct: 0, ramTotalGb: 47, ramInUseGb: 0 },
-  { id: "vps", label: "dev-box", kind: "vps", online: true, status: "ready", cpuCoresTotal: 8, cpuCoresInUse: 0, cpuPct: 0, ramTotalGb: 62.5, ramInUseGb: 0 },
-  { id: "pc", label: "Jon's PC", kind: "pc", online: true, status: "ready", cpuCoresTotal: 24, cpuCoresInUse: 0, cpuPct: 0, ramTotalGb: 64, ramInUseGb: 0, gpuName: "NVIDIA GeForce RTX 3070", gpuUtilPct: 0, vramTotalGb: 8, vramInUseGb: 0 },
+  {
+    id: "fleet:dev-box-68e543",
+    label: "Contabo",
+    kind: "fleet",
+    online: true,
+    status: "ready",
+    cpuCoresTotal: 12,
+    cpuCoresInUse: 0,
+    cpuPct: 0,
+    ramTotalGb: 47,
+    ramInUseGb: 0,
+  },
+  {
+    id: "vps",
+    label: "dev-box",
+    kind: "vps",
+    online: true,
+    status: "ready",
+    cpuCoresTotal: 8,
+    cpuCoresInUse: 0,
+    cpuPct: 0,
+    ramTotalGb: 62.5,
+    ramInUseGb: 0,
+  },
+  {
+    id: "pc",
+    label: "Jon's PC",
+    kind: "pc",
+    online: true,
+    status: "ready",
+    cpuCoresTotal: 24,
+    cpuCoresInUse: 0,
+    cpuPct: 0,
+    ramTotalGb: 64,
+    ramInUseGb: 0,
+    gpuName: "NVIDIA GeForce RTX 3070",
+    gpuUtilPct: 0,
+    vramTotalGb: 8,
+    vramInUseGb: 0,
+  },
 ];
 
 const FIXED_CLOUD_SKELETON: ComputePlace[] = [
-  { id: "boat", label: "Boat.dev", kind: "boat", online: true, status: "ready", cpuCoresTotal: 0, cpuCoresInUse: 0, cpuPct: 0, ramTotalGb: 0, ramInUseGb: 0 },
-  { id: "colab", label: "Google Colab", kind: "colab", online: true, status: "ready", cpuCoresTotal: 0, cpuCoresInUse: 0, cpuPct: 0, ramTotalGb: 0, ramInUseGb: 0 },
-  { id: "gcp", label: "GCP Spot", kind: "gcp", online: true, status: "ready", cpuCoresTotal: 0, cpuCoresInUse: 0, cpuPct: 0, ramTotalGb: 0, ramInUseGb: 0 },
+  {
+    id: "boat",
+    label: "Boat.dev",
+    kind: "boat",
+    online: true,
+    status: "ready",
+    cpuCoresTotal: 0,
+    cpuCoresInUse: 0,
+    cpuPct: 0,
+    ramTotalGb: 0,
+    ramInUseGb: 0,
+  },
+  {
+    id: "colab",
+    label: "Google Colab",
+    kind: "colab",
+    online: true,
+    status: "ready",
+    cpuCoresTotal: 0,
+    cpuCoresInUse: 0,
+    cpuPct: 0,
+    ramTotalGb: 0,
+    ramInUseGb: 0,
+  },
+  {
+    id: "gcp",
+    label: "GCP Spot",
+    kind: "gcp",
+    online: true,
+    status: "ready",
+    cpuCoresTotal: 0,
+    cpuCoresInUse: 0,
+    cpuPct: 0,
+    ramTotalGb: 0,
+    ramInUseGb: 0,
+  },
 ];
 
 const FIXED_GANTT_LANES = ["Contabo", "dev-box", "Jon's PC", "Colab", "Boat"] as const;
@@ -219,7 +289,13 @@ function deriveProjectLabel(repo?: string, cmd?: string): string {
 
 function pastelForProject(name: string): string {
   const key = name.toLowerCase();
-  if (key === "host" || key === "os" || key === "ark" || key === "t3-sandbox" || key === "pc-sandbox") {
+  if (
+    key === "host" ||
+    key === "os" ||
+    key === "ark" ||
+    key === "t3-sandbox" ||
+    key === "pc-sandbox"
+  ) {
     return COLOR_HOST;
   }
   if (key === "cap" || key === "reserved") return COLOR_CAP;
@@ -258,13 +334,20 @@ function normHostName(raw?: string): string {
 function effectiveRamUsedGb(p: ComputePlace): { used: number; pool: number; host: number } {
   const total = Math.max(0.1, p.ramTotalGb || 0);
   const inUse = Math.max(0, p.ramInUseGb || 0);
-  const free = typeof p.ramFreeGb === "number" && Number.isFinite(p.ramFreeGb) ? Math.max(0, p.ramFreeGb) : null;
+  const free =
+    typeof p.ramFreeGb === "number" && Number.isFinite(p.ramFreeGb)
+      ? Math.max(0, p.ramFreeGb)
+      : null;
   const used = free != null && free < total ? Math.max(inUse, total - free) : inUse;
   if (p.kind === "pc") {
     return { used: Math.min(total, used), pool: 0, host: Math.min(total, used) };
   }
   const poolShare = Math.min(used, inUse * 0.35);
-  return { used: Math.min(total, used), pool: poolShare, host: Math.max(0, Math.min(total, used) - poolShare) };
+  return {
+    used: Math.min(total, used),
+    pool: poolShare,
+    host: Math.max(0, Math.min(total, used) - poolShare),
+  };
 }
 
 function fmtDurMs(ms: number | null | undefined): string {
@@ -294,7 +377,8 @@ function fmtShortClock(tsMs: number): string {
 
 function hostKeyForGuard(p: ComputePlace): string {
   if (p.kind === "pc") return "pc";
-  if (p.label.toLowerCase().includes("contabo") || p.fleetNodeId === "dev-box-68e543") return "contabo";
+  if (p.label.toLowerCase().includes("contabo") || p.fleetNodeId === "dev-box-68e543")
+    return "contabo";
   return "vps";
 }
 
@@ -310,7 +394,9 @@ function friendlyOrderLabel(id: string): string {
 
 function cloudHeadline(c: ComputePlace, exp?: ExpiringPool, activeCount = 0): string {
   if (exp && exp.remaining > 0) {
-    return exp.unit === "USD" ? `$${exp.remaining.toFixed(2)}` : `${Math.round(exp.remaining)} ${exp.unit}`;
+    return exp.unit === "USD"
+      ? `$${exp.remaining.toFixed(2)}`
+      : `${Math.round(exp.remaining)} ${exp.unit}`;
   }
   if (activeCount > 0) return `${activeCount} running`;
   const bill = (c.billingSummary || "").trim();
@@ -332,7 +418,8 @@ function buildSmoothPath(coords: Array<[number, number]>): string {
   return d;
 }
 
-const FLUID_TRANSITION = "transform 680ms cubic-bezier(0.22, 1, 0.36, 1), background-color 480ms ease, opacity 350ms ease";
+const FLUID_TRANSITION =
+  "transform 680ms cubic-bezier(0.22, 1, 0.36, 1), background-color 480ms ease, opacity 350ms ease";
 
 // ── Full-Width Labeled-Axis SVG Trend Chart ─────────────────────────────────
 
@@ -456,13 +543,23 @@ function LabeledTrendChart({
 
       {series.map((s) => {
         if (s.points.length < 2) return null;
-        const coords: Array<[number, number]> = s.points.map((pt, i) => [xOf(i, s.points.length), yOf(pt.value)]);
+        const coords: Array<[number, number]> = s.points.map((pt, i) => [
+          xOf(i, s.points.length),
+          yOf(pt.value),
+        ]);
         const path = buildSmoothPath(coords);
         const area = `${path} L${coords[coords.length - 1]![0].toFixed(1)} ${(padT + plotH).toFixed(1)} L${padL} ${(padT + plotH).toFixed(1)} Z`;
         return (
           <g key={s.name}>
             <path d={area} fill={s.color} fillOpacity={0.14} />
-            <path d={path} fill="none" stroke={s.color} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
+            <path
+              d={path}
+              fill="none"
+              stroke={s.color}
+              strokeWidth={2.2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
           </g>
         );
       })}
@@ -519,20 +616,75 @@ function MiniRailSpark({
   const plotW = w - padL - 2;
   const plotH = h - 6;
   const yOf = (v: number) => 3 + plotH - (Math.max(0, Math.min(100, v)) / 100) * plotH;
-  const coords: Array<[number, number]> = pts.map((v, i) => [padL + (i / (pts.length - 1)) * plotW, yOf(v)]);
+  const coords: Array<[number, number]> = pts.map((v, i) => [
+    padL + (i / (pts.length - 1)) * plotW,
+    yOf(v),
+  ]);
   const d = buildSmoothPath(coords);
   const area = `${d} L${(padL + plotW).toFixed(1)} ${h - 3} L${padL} ${h - 3} Z`;
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="block h-[30px] w-full" aria-hidden="true">
-      <text x={padL - 3} y={8} textAnchor="end" fill="currentColor" fillOpacity={0.48} fontSize={7.5} fontFamily="JetBrains Mono, monospace">100</text>
-      <text x={padL - 3} y={h - 3} textAnchor="end" fill="currentColor" fillOpacity={0.48} fontSize={7.5} fontFamily="JetBrains Mono, monospace">0</text>
-      <line x1={padL} y1={3} x2={w - 2} y2={3} stroke="currentColor" strokeOpacity={0.08} strokeWidth={1} />
-      <line x1={padL} y1={h - 3} x2={w - 2} y2={h - 3} stroke="currentColor" strokeOpacity={0.08} strokeWidth={1} />
+      <text
+        x={padL - 3}
+        y={8}
+        textAnchor="end"
+        fill="currentColor"
+        fillOpacity={0.48}
+        fontSize={7.5}
+        fontFamily="JetBrains Mono, monospace"
+      >
+        100
+      </text>
+      <text
+        x={padL - 3}
+        y={h - 3}
+        textAnchor="end"
+        fill="currentColor"
+        fillOpacity={0.48}
+        fontSize={7.5}
+        fontFamily="JetBrains Mono, monospace"
+      >
+        0
+      </text>
+      <line
+        x1={padL}
+        y1={3}
+        x2={w - 2}
+        y2={3}
+        stroke="currentColor"
+        strokeOpacity={0.08}
+        strokeWidth={1}
+      />
+      <line
+        x1={padL}
+        y1={h - 3}
+        x2={w - 2}
+        y2={h - 3}
+        stroke="currentColor"
+        strokeOpacity={0.08}
+        strokeWidth={1}
+      />
       {capPct != null ? (
-        <line x1={padL} y1={yOf(capPct)} x2={w - 2} y2={yOf(capPct)} stroke="#d97706" strokeOpacity={0.55} strokeDasharray="2 2" strokeWidth={1} />
+        <line
+          x1={padL}
+          y1={yOf(capPct)}
+          x2={w - 2}
+          y2={yOf(capPct)}
+          stroke="#d97706"
+          strokeOpacity={0.55}
+          strokeDasharray="2 2"
+          strokeWidth={1}
+        />
       ) : null}
       <path d={area} fill={color} fillOpacity={0.22} />
-      <path d={d} fill="none" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+      <path
+        d={d}
+        fill="none"
+        stroke={color}
+        strokeWidth={1.8}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
@@ -540,7 +692,9 @@ function MiniRailSpark({
 // ── Main Compute Page ───────────────────────────────────────────────────────
 
 export function ComputePage() {
-  const [pool, setPool] = useState<ComputePoolResponse | null>(() => hubPeek<ComputePoolResponse>("/api/compute/pool"));
+  const [pool, setPool] = useState<ComputePoolResponse | null>(() =>
+    hubPeek<ComputePoolResponse>("/api/compute/pool"),
+  );
   const [error, setError] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [focus, setFocus] = useState<FocusZone>("all");
@@ -574,7 +728,10 @@ export function ComputePage() {
     if (inFlightRef.current && !force) return;
     inFlightRef.current = true;
     try {
-      const res = await hubGet<ComputePoolResponse>(`/api/compute/pool${force ? "?refresh=1" : ""}`, { force });
+      const res = await hubGet<ComputePoolResponse>(
+        `/api/compute/pool${force ? "?refresh=1" : ""}`,
+        { force },
+      );
       setPool(res);
       setError(null);
       setNowMs(Date.now());
@@ -603,7 +760,11 @@ export function ComputePage() {
     const live = (pool?.places ?? []).filter(isOwnedPlace);
     if (live.length === 0) return FIXED_OWNED_SKELETON;
     const rank = (p: ComputePlace) =>
-      p.label.toLowerCase().includes("contabo") ? 0 : p.label.toLowerCase().includes("dev-box") ? 1 : 2;
+      p.label.toLowerCase().includes("contabo")
+        ? 0
+        : p.label.toLowerCase().includes("dev-box")
+          ? 1
+          : 2;
     return [...live].sort((a, b) => rank(a) - rank(b));
   }, [pool]);
 
@@ -622,7 +783,10 @@ export function ComputePage() {
 
   const totals = useMemo(() => {
     const totalCores = ownedPlaces.reduce((s, p) => s + (p.cpuCoresTotal || 0), 0);
-    const busyCores = ownedPlaces.reduce((s, p) => s + ((p.cpuPct || 0) / 100) * (p.cpuCoresTotal || 0), 0);
+    const busyCores = ownedPlaces.reduce(
+      (s, p) => s + ((p.cpuPct || 0) / 100) * (p.cpuCoresTotal || 0),
+      0,
+    );
     const cpuPct = totalCores > 0 ? Math.round((busyCores / totalCores) * 100) : 0;
 
     const totalRam = ownedPlaces.reduce((s, p) => s + (p.ramTotalGb || 0), 0);
@@ -637,7 +801,18 @@ export function ComputePage() {
       return mx == null ? p.cpuTempC : Math.max(mx, p.cpuTempC);
     }, null);
 
-    return { totalCores, busyCores, cpuPct, totalRam, usedRam, ramPct, gpuHost, gpuPct, gpuTemp, maxCpuTemp };
+    return {
+      totalCores,
+      busyCores,
+      cpuPct,
+      totalRam,
+      usedRam,
+      ramPct,
+      gpuHost,
+      gpuPct,
+      gpuTemp,
+      maxCpuTemp,
+    };
   }, [ownedPlaces]);
 
   const projectList = useMemo(() => {
@@ -769,7 +944,10 @@ export function ComputePage() {
       map.set(b.host, list);
     }
 
-    const selectedLabel = selectedHost === "all" ? null : ownedPlaces.find((p) => p.id === selectedHost)?.label ?? null;
+    const selectedLabel =
+      selectedHost === "all"
+        ? null
+        : (ownedPlaces.find((p) => p.id === selectedHost)?.label ?? null);
     const lanes = FIXED_GANTT_LANES.map((name) => ({
       name,
       dimmed: selectedLabel != null && name !== selectedLabel,
@@ -811,16 +989,29 @@ export function ComputePage() {
         if (sel && row.host !== sel) return false;
       }
       if (activeProject !== "all") {
-        if (activeProject === "host") return row.project === "pc-sandbox" || row.project === "t3-sandbox" || row.project === "host";
+        if (activeProject === "host")
+          return (
+            row.project === "pc-sandbox" || row.project === "t3-sandbox" || row.project === "host"
+          );
         return row.project.toLowerCase() === activeProject.toLowerCase();
       }
       return true;
     });
-  }, [procScope, recentExitRows, poolRunning, runningJobs, selectedHost, ownedPlaces, activeProject, nowMs]);
+  }, [
+    procScope,
+    recentExitRows,
+    poolRunning,
+    runningJobs,
+    selectedHost,
+    ownedPlaces,
+    activeProject,
+    nowMs,
+  ]);
 
   const displayedRows = showAllProcs ? tableRows : tableRows.slice(0, 6);
 
-  const routingOrder = orderDraft ?? pool?.routing?.cpuOrder ?? ["fleet:dev-box-68e543", "vps", "boat", "colab", "gcp", "pc"];
+  const routingOrder = orderDraft ??
+    pool?.routing?.cpuOrder ?? ["fleet:dev-box-68e543", "vps", "boat", "colab", "gcp", "pc"];
   const routingDisabled = disabledDraft ?? pool?.routing?.disabled ?? ["pc"];
   const guardHosts = guardDraft ?? pool?.guardPolicy?.hosts ?? {};
 
@@ -860,7 +1051,13 @@ export function ComputePage() {
 
   const updateGuardField = (hostKey: string, field: keyof HostGuardLimits, val: number) => {
     const base = guardDraft ?? pool?.guardPolicy?.hosts ?? {};
-    const cur = base[hostKey] ?? { cpuCapPct: 70, ramCapPct: 75, spillCpuPct: 70, spillRamPct: 75, threadCapPct: 60 };
+    const cur = base[hostKey] ?? {
+      cpuCapPct: 70,
+      ramCapPct: 75,
+      spillCpuPct: 70,
+      spillRamPct: 75,
+      threadCapPct: 60,
+    };
     setGuardDraft({
       ...base,
       [hostKey]: { ...cur, [field]: val },
@@ -915,22 +1112,34 @@ export function ComputePage() {
     const count = Math.max(1, p.coreUtilPct?.length || p.cpuCoresTotal || 8);
     const guard = guardHosts[hostKeyForGuard(p)];
     const capPct = guard?.cpuCapPct ?? (p.kind === "pc" ? 35 : 70);
-    const hostJobs = poolRunning.filter((j) => normHostName(j.placeLabel || j.place || j.nodeId) === p.label);
+    const hostJobs = poolRunning.filter(
+      (j) => normHostName(j.placeLabel || j.place || j.nodeId) === p.label,
+    );
 
     const poolAssignments: Array<{ project: string; color: string; job: ComputeJob }> = [];
     for (const j of hostJobs) {
       const c = Math.max(1, Math.round(j.cores || 1));
       const project = deriveProjectLabel(j.repo, j.displayCmd || j.cmd);
-      for (let k = 0; k < c; k++) poolAssignments.push({ project, color: pastelForProject(project), job: j });
+      for (let k = 0; k < c; k++)
+        poolAssignments.push({ project, color: pastelForProject(project), job: j });
     }
 
     const capSlots = p.kind === "pc" ? Math.round(((100 - capPct) / 100) * count * 0.25) : 0;
     const cols = count >= 20 ? 12 : count >= 12 ? 12 : 8;
 
     return (
-      <div className="grid gap-[3px]" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+      <div
+        className="grid gap-[3px]"
+        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+      >
         {Array.from({ length: count }, (_, idx) => {
-          const util = Math.max(0, Math.min(100, p.coreUtilPct?.[idx] ?? (idx < Math.round((p.cpuPct / 100) * count) ? p.cpuPct : 0)));
+          const util = Math.max(
+            0,
+            Math.min(
+              100,
+              p.coreUtilPct?.[idx] ?? (idx < Math.round((p.cpuPct / 100) * count) ? p.cpuPct : 0),
+            ),
+          );
           const poolSlot = poolAssignments[idx];
           let proj = "free";
           let fillBg = COLOR_HOST;
@@ -960,8 +1169,22 @@ export function ComputePage() {
               key={idx}
               type="button"
               aria-label={label}
-              onMouseEnter={() => setInspector({ title: `${p.label} T${idx + 1}`, meta: label, job: poolSlot?.job, command: poolSlot?.job?.decodedCmd })}
-              onClick={() => setPinnedInspector({ title: `${p.label} T${idx + 1}`, meta: label, job: poolSlot?.job, command: poolSlot?.job?.decodedCmd })}
+              onMouseEnter={() =>
+                setInspector({
+                  title: `${p.label} T${idx + 1}`,
+                  meta: label,
+                  job: poolSlot?.job,
+                  command: poolSlot?.job?.decodedCmd,
+                })
+              }
+              onClick={() =>
+                setPinnedInspector({
+                  title: `${p.label} T${idx + 1}`,
+                  meta: label,
+                  job: poolSlot?.job,
+                  command: poolSlot?.job?.decodedCmd,
+                })
+              }
               className="relative h-[16px] overflow-hidden rounded-[3px] bg-muted/75 hover:ring-1 hover:ring-foreground"
               style={{ opacity: dimmed ? 0.16 : 1, transition: "opacity 300ms ease" }}
             >
@@ -1002,7 +1225,9 @@ export function ComputePage() {
           let detail = `${p.label} · RAM ${fmtGb((idx + 1) * gbPerCell)}/${fmtGb(total)} GB · Free`;
 
           if (idx < Math.floor(poolExact)) {
-            proj = poolRunning[0] ? deriveProjectLabel(poolRunning[0].repo, poolRunning[0].cmd).toLowerCase() : "pool";
+            proj = poolRunning[0]
+              ? deriveProjectLabel(poolRunning[0].repo, poolRunning[0].cmd).toLowerCase()
+              : "pool";
             fillBg = pastelForProject(proj);
             fillScale = 1;
             detail = `${p.label} · RAM ${fmtGb(gbPerCell)} GB · Pool`;
@@ -1061,7 +1286,9 @@ export function ComputePage() {
           <div className="grid grid-cols-16 gap-[3px]">
             {Array.from({ length: 16 }, (_, idx) => {
               const fill = Math.max(0, Math.min(1, computeExact - idx));
-              const dimmed = activeProject !== "all" && (fill > 0 ? "gpu" : "free") !== activeProject.toLowerCase();
+              const dimmed =
+                activeProject !== "all" &&
+                (fill > 0 ? "gpu" : "free") !== activeProject.toLowerCase();
               const detail = `${gpuHost.gpuName} · SM ${idx + 1}/16 · ${util}%${gpuHost.gpuTempC ? ` · ${gpuHost.gpuTempC}°C` : ""}`;
               return (
                 <button
@@ -1075,7 +1302,11 @@ export function ComputePage() {
                 >
                   <span
                     className="pointer-events-none absolute inset-0 origin-left rounded-[2.5px]"
-                    style={{ background: COLOR_GPU, transform: `scaleX(${fill.toFixed(3)})`, transition: FLUID_TRANSITION }}
+                    style={{
+                      background: COLOR_GPU,
+                      transform: `scaleX(${fill.toFixed(3)})`,
+                      transition: FLUID_TRANSITION,
+                    }}
                   />
                 </button>
               );
@@ -1089,7 +1320,9 @@ export function ComputePage() {
           <div className="grid grid-cols-16 gap-[3px]">
             {Array.from({ length: 16 }, (_, idx) => {
               const fill = Math.max(0, Math.min(1, vramExact - idx));
-              const dimmed = activeProject !== "all" && (fill > 0 ? "vram" : "free") !== activeProject.toLowerCase();
+              const dimmed =
+                activeProject !== "all" &&
+                (fill > 0 ? "vram" : "free") !== activeProject.toLowerCase();
               const detail = `${gpuHost.gpuName} · VRAM ${(idx + 1) * 0.5}/${vramTotal} GB`;
               return (
                 <button
@@ -1103,7 +1336,11 @@ export function ComputePage() {
                 >
                   <span
                     className="pointer-events-none absolute inset-0 origin-left rounded-[2.5px]"
-                    style={{ background: COLOR_VRAM, transform: `scaleX(${fill.toFixed(3)})`, transition: FLUID_TRANSITION }}
+                    style={{
+                      background: COLOR_VRAM,
+                      transform: `scaleX(${fill.toFixed(3)})`,
+                      transition: FLUID_TRANSITION,
+                    }}
                   />
                 </button>
               );
@@ -1124,12 +1361,15 @@ export function ComputePage() {
           </span>
           <span>·</span>
           <span className="font-semibold text-foreground">
-            <span className="inline-block w-[4ch] text-right">{fmtGb(totals.usedRam)}</span>/{fmtGb(totals.totalRam)}G RAM
+            <span className="inline-block w-[4ch] text-right">{fmtGb(totals.usedRam)}</span>/
+            {fmtGb(totals.totalRam)}G RAM
           </span>
           <span>·</span>
           <span className="font-semibold text-foreground">
             3070 <span className="inline-block w-[3ch] text-right">{totals.gpuPct}</span>%
-            <span className="inline-block w-[5ch] text-right">{totals.gpuTemp != null ? `${totals.gpuTemp}°C` : "—"}</span>
+            <span className="inline-block w-[5ch] text-right">
+              {totals.gpuTemp != null ? `${totals.gpuTemp}°C` : "—"}
+            </span>
           </span>
           <span>·</span>
           <span className="inline-block w-[7ch]">
@@ -1140,7 +1380,11 @@ export function ComputePage() {
       headerRight={
         <>
           <HubButton onClick={() => setPaused((p) => !p)}>
-            {paused ? <PlayIcon className="mr-1 inline size-3" /> : <PauseIcon className="mr-1 inline size-3" />}
+            {paused ? (
+              <PlayIcon className="mr-1 inline size-3" />
+            ) : (
+              <PauseIcon className="mr-1 inline size-3" />
+            )}
             <span className="inline-block w-[5ch] text-left">{paused ? "Play" : "750ms"}</span>
           </HubButton>
           <HubButton onClick={() => void fetchPool(true)}>
@@ -1161,7 +1405,11 @@ export function ComputePage() {
                   onClick={() => void copyCommand(activeInfo.command!)}
                   className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-background px-1.5 py-0 text-[10px] font-semibold text-foreground hover:bg-muted"
                 >
-                  {copiedCmd ? <CheckIcon className="size-2.5" /> : <CopyIcon className="size-2.5" />}
+                  {copiedCmd ? (
+                    <CheckIcon className="size-2.5" />
+                  ) : (
+                    <CopyIcon className="size-2.5" />
+                  )}
                   {copiedCmd ? "Copied" : "Copy"}
                 </button>
               ) : null}
@@ -1200,7 +1448,11 @@ export function ComputePage() {
         className="flex h-[44px] flex-nowrap items-center justify-between gap-2 overflow-x-auto rounded-xl border border-border/80 bg-card px-3"
         style={{ contain: "layout style" }}
       >
-        <div className="flex shrink-0 flex-nowrap items-center gap-1.5" role="group" aria-label="Host filter">
+        <div
+          className="flex shrink-0 flex-nowrap items-center gap-1.5"
+          role="group"
+          aria-label="Host filter"
+        >
           <button
             type="button"
             onClick={() => setSelectedHost("all")}
@@ -1217,7 +1469,8 @@ export function ComputePage() {
             const active = selectedHost === p.id;
             const temp = p.cpuTempC ?? p.gpuTempC;
             const tempKind = p.cpuTempC != null ? "" : p.gpuTempC != null ? " GPU" : "";
-            const isOff = routingDisabled.includes(p.id) || (p.kind === "pc" && routingDisabled.includes("pc"));
+            const isOff =
+              routingDisabled.includes(p.id) || (p.kind === "pc" && routingDisabled.includes("pc"));
             return (
               <button
                 key={p.id}
@@ -1242,14 +1495,20 @@ export function ComputePage() {
                   </span>
                 ) : null}
                 {isOff ? (
-                  <span className="rounded bg-[#FEF08A] px-1 py-0.5 text-[9.5px] font-bold text-[#713F12]">OFF</span>
+                  <span className="rounded bg-[#FEF08A] px-1 py-0.5 text-[9.5px] font-bold text-[#713F12]">
+                    OFF
+                  </span>
                 ) : null}
               </button>
             );
           })}
         </div>
 
-        <div className="flex shrink-0 flex-nowrap items-center gap-1" role="group" aria-label="Highlight project">
+        <div
+          className="flex shrink-0 flex-nowrap items-center gap-1"
+          role="group"
+          aria-label="Highlight project"
+        >
           {projectList.map((proj) => {
             const active = activeProject === proj;
             return (
@@ -1265,7 +1524,10 @@ export function ComputePage() {
                 }`}
               >
                 {proj !== "all" ? (
-                  <span className="size-2 rounded-[2px]" style={{ background: pastelForProject(proj) }} />
+                  <span
+                    className="size-2 rounded-[2px]"
+                    style={{ background: pastelForProject(proj) }}
+                  />
                 ) : null}
                 {proj === "all" ? "All" : proj}
               </button>
@@ -1277,7 +1539,10 @@ export function ComputePage() {
       {/* ── Main Task Manager Pro Split (locked containment & min-h) ── */}
       <div className="grid min-h-[700px] grid-cols-1 gap-3.5 lg:grid-cols-[196px_minmax(0,1fr)]">
         {/* Left Resource Rail */}
-        <aside className="grid grid-cols-3 gap-2 lg:flex lg:flex-col" style={{ contain: "layout style" }}>
+        <aside
+          className="grid grid-cols-3 gap-2 lg:flex lg:flex-col"
+          style={{ contain: "layout style" }}
+        >
           <button
             type="button"
             onClick={() => setFocus("all")}
@@ -1368,16 +1633,22 @@ export function ComputePage() {
           >
             <div className="flex items-baseline justify-between">
               <span className="text-[12px] font-semibold text-foreground">Cloud</span>
-              <span className="font-mono text-[10.5px] font-semibold text-muted-foreground">{cloudPlaces.length} pools</span>
+              <span className="font-mono text-[10.5px] font-semibold text-muted-foreground">
+                {cloudPlaces.length} pools
+              </span>
             </div>
             <div className="space-y-1 font-mono text-[10px] tabular-nums text-muted-foreground">
               {cloudPlaces.map((c) => {
                 const exp = pool?.expiring?.find((e) => e.id === c.id);
-                const activeOnCloud = poolRunning.filter((j) => (j.place || "").startsWith(c.id)).length;
+                const activeOnCloud = poolRunning.filter((j) =>
+                  (j.place || "").startsWith(c.id),
+                ).length;
                 return (
                   <div key={c.id} className="flex justify-between gap-1">
                     <span className="truncate">{c.label}</span>
-                    <span className="shrink-0 text-foreground">{cloudHeadline(c, exp, activeOnCloud)}</span>
+                    <span className="shrink-0 text-foreground">
+                      {cloudHeadline(c, exp, activeOnCloud)}
+                    </span>
                   </div>
                 );
               })}
@@ -1389,16 +1660,34 @@ export function ComputePage() {
         <div className="flex min-w-0 flex-col gap-3.5">
           {/* ── Full-Width Labeled-Axis Chart when CPU / GPU / RAM selected ── */}
           {(focus === "cpu" || focus === "gpu" || focus === "ram") && (
-            <section className="rounded-xl border border-border/85 bg-card p-3.5" style={{ contain: "layout style" }}>
+            <section
+              className="rounded-xl border border-border/85 bg-card p-3.5"
+              style={{ contain: "layout style" }}
+            >
               <div className="mb-2 flex h-[22px] items-center justify-between gap-2 whitespace-nowrap">
                 <div className="flex items-center gap-3 overflow-hidden">
                   <h2 className="text-[13.5px] font-semibold text-foreground">
-                    {focus === "cpu" ? "CPU Utilization" : focus === "gpu" ? "GPU Utilization" : "RAM Utilization"}
+                    {focus === "cpu"
+                      ? "CPU Utilization"
+                      : focus === "gpu"
+                        ? "GPU Utilization"
+                        : "RAM Utilization"}
                   </h2>
                   <div className="flex items-center gap-2.5 text-[11px]">
                     {(focus === "gpu" ? [totals.gpuHost] : visibleOwned).map((p, i) => (
-                      <span key={p.id} className="inline-flex items-center gap-1.5 font-mono text-muted-foreground">
-                        <span className="size-2 rounded-full" style={{ background: focus === "gpu" ? "#06B6D4" : PROJECT_PASTELS[i % PROJECT_PASTELS.length] }} />
+                      <span
+                        key={p.id}
+                        className="inline-flex items-center gap-1.5 font-mono text-muted-foreground"
+                      >
+                        <span
+                          className="size-2 rounded-full"
+                          style={{
+                            background:
+                              focus === "gpu"
+                                ? "#06B6D4"
+                                : PROJECT_PASTELS[i % PROJECT_PASTELS.length],
+                          }}
+                        />
                         {p.label}
                       </span>
                     ))}
@@ -1422,7 +1711,10 @@ export function ComputePage() {
                         {
                           name: "RTX 3070",
                           color: "#06B6D4",
-                          points: (totals.gpuHost.history ?? []).map((h) => ({ ts: h.ts, value: h.gpuPct ?? totals.gpuPct })),
+                          points: (totals.gpuHost.history ?? []).map((h) => ({
+                            ts: h.ts,
+                            value: h.gpuPct ?? totals.gpuPct,
+                          })),
                         },
                       ]
                     : visibleOwned.map((p, idx) => ({
@@ -1441,11 +1733,18 @@ export function ComputePage() {
 
           {/* ── CPU Fluid Pastel Grid ── */}
           {(focus === "all" || focus === "cpu") && (
-            <section className="rounded-xl border border-border/85 bg-card p-3.5" style={{ contain: "layout style" }}>
+            <section
+              className="rounded-xl border border-border/85 bg-card p-3.5"
+              style={{ contain: "layout style" }}
+            >
               <div className="mb-2.5 flex h-[20px] items-baseline justify-between gap-2 whitespace-nowrap">
                 <h2 className="text-[13px] font-semibold text-foreground">CPU</h2>
                 <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                  <span className="inline-block w-[4ch] text-right text-foreground">{totals.busyCores.toFixed(1)}</span> / {totals.totalCores} threads (<span className="inline-block w-[3ch] text-right">{totals.cpuPct}</span>%)
+                  <span className="inline-block w-[4ch] text-right text-foreground">
+                    {totals.busyCores.toFixed(1)}
+                  </span>{" "}
+                  / {totals.totalCores} threads (
+                  <span className="inline-block w-[3ch] text-right">{totals.cpuPct}</span>%)
                 </span>
               </div>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -1456,8 +1755,10 @@ export function ComputePage() {
                       <div className="flex h-[18px] items-baseline justify-between gap-1 whitespace-nowrap text-[11.5px]">
                         <span className="font-semibold text-foreground">{p.label}</span>
                         <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">
-                          <span className="inline-block w-[3ch] text-right text-foreground">{p.cpuPct}</span>% · {p.cpuCoresTotal}t
-                          {p.cpuTempC != null ? ` · ${p.cpuTempC}°C` : ""}
+                          <span className="inline-block w-[3ch] text-right text-foreground">
+                            {p.cpuPct}
+                          </span>
+                          % · {p.cpuCoresTotal}t{p.cpuTempC != null ? ` · ${p.cpuTempC}°C` : ""}
                           {guard ? ` · ${guard.cpuCapPct}% cap` : ""}
                         </span>
                       </div>
@@ -1471,13 +1772,19 @@ export function ComputePage() {
 
           {/* ── GPU Fluid Pastel Grid ── */}
           {(focus === "all" || focus === "gpu") && (
-            <section className="rounded-xl border border-border/85 bg-card p-3.5" style={{ contain: "layout style" }}>
+            <section
+              className="rounded-xl border border-border/85 bg-card p-3.5"
+              style={{ contain: "layout style" }}
+            >
               <div className="mb-2.5 flex h-[20px] items-baseline justify-between gap-2 whitespace-nowrap">
                 <h2 className="truncate text-[13px] font-semibold text-foreground">
                   GPU · {totals.gpuHost.gpuName || "RTX 3070"}
                 </h2>
                 <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                  <span className="inline-block w-[3ch] text-right text-foreground">{totals.gpuPct}</span>% · {fmtGb(totals.gpuHost.vramInUseGb)}/{totals.gpuHost.vramTotalGb ?? 8} GB VRAM
+                  <span className="inline-block w-[3ch] text-right text-foreground">
+                    {totals.gpuPct}
+                  </span>
+                  % · {fmtGb(totals.gpuHost.vramInUseGb)}/{totals.gpuHost.vramTotalGb ?? 8} GB VRAM
                   {totals.gpuTemp != null ? ` · ${totals.gpuTemp}°C` : ""}
                 </span>
               </div>
@@ -1486,7 +1793,9 @@ export function ComputePage() {
                 <div className="flex h-[44px] items-center justify-between rounded-lg border border-dashed border-border bg-background/60 px-3 text-[11.5px]">
                   <div>
                     <div className="font-semibold text-foreground">Colab GPU</div>
-                    <div className="font-mono text-[10px] text-muted-foreground">L4 · T4 · A100</div>
+                    <div className="font-mono text-[10px] text-muted-foreground">
+                      L4 · T4 · A100
+                    </div>
                   </div>
                   <div className="text-right font-mono text-[11.5px] font-semibold tabular-nums text-foreground">
                     {poolRunning.filter((j) => (j.place || "").startsWith("colab")).length > 0
@@ -1500,11 +1809,18 @@ export function ComputePage() {
 
           {/* ── RAM & Disk Fluid Pastel Grid ── */}
           {(focus === "all" || focus === "ram") && (
-            <section className="rounded-xl border border-border/85 bg-card p-3.5" style={{ contain: "layout style" }}>
+            <section
+              className="rounded-xl border border-border/85 bg-card p-3.5"
+              style={{ contain: "layout style" }}
+            >
               <div className="mb-2.5 flex h-[20px] items-baseline justify-between gap-2 whitespace-nowrap">
                 <h2 className="text-[13px] font-semibold text-foreground">RAM &amp; Disk</h2>
                 <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                  <span className="inline-block w-[4ch] text-right text-foreground">{fmtGb(totals.usedRam)}</span> / {fmtGb(totals.totalRam)} GB (<span className="inline-block w-[3ch] text-right">{totals.ramPct}</span>%)
+                  <span className="inline-block w-[4ch] text-right text-foreground">
+                    {fmtGb(totals.usedRam)}
+                  </span>{" "}
+                  / {fmtGb(totals.totalRam)} GB (
+                  <span className="inline-block w-[3ch] text-right">{totals.ramPct}</span>%)
                 </span>
               </div>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -1515,7 +1831,10 @@ export function ComputePage() {
                       <div className="flex h-[18px] items-baseline justify-between gap-1 whitespace-nowrap text-[11.5px]">
                         <span className="font-semibold text-foreground">{p.label}</span>
                         <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">
-                          <span className="inline-block w-[4ch] text-right text-foreground">{fmtGb(ram.used)}</span>/{fmtGb(p.ramTotalGb)}G
+                          <span className="inline-block w-[4ch] text-right text-foreground">
+                            {fmtGb(ram.used)}
+                          </span>
+                          /{fmtGb(p.ramTotalGb)}G
                           {p.diskFreeGb != null ? ` · ${Math.round(p.diskFreeGb)}G free` : ""}
                         </span>
                       </div>
@@ -1529,12 +1848,18 @@ export function ComputePage() {
 
           {/* ── Processes & Runs: Fixed-Lane Live Gantt + Locked-Height Table ── */}
           {focus !== "cloud" && (
-            <section className="rounded-xl border border-border/85 bg-card p-3.5" style={{ contain: "layout style" }}>
+            <section
+              className="rounded-xl border border-border/85 bg-card p-3.5"
+              style={{ contain: "layout style" }}
+            >
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 whitespace-nowrap">
-                  <h2 className="text-[13px] font-semibold text-foreground">Processes &amp; Runs</h2>
+                  <h2 className="text-[13px] font-semibold text-foreground">
+                    Processes &amp; Runs
+                  </h2>
                   <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                    <span className="inline-block w-[2ch] text-right">{tableRows.length}</span> shown · {pool?.queue?.summary?.queued ?? 0} queued
+                    <span className="inline-block w-[2ch] text-right">{tableRows.length}</span>{" "}
+                    shown · {pool?.queue?.summary?.queued ?? 0} queued
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1579,7 +1904,9 @@ export function ComputePage() {
                   <div className="mb-1 grid h-[16px] grid-cols-[78px_1fr] gap-2 font-mono text-[10px] tabular-nums text-muted-foreground">
                     <span>Host</span>
                     <div className="flex justify-between">
-                      <span>{fmtShortClock(ganttLanes.startWindow)} (-{ganttMin}m)</span>
+                      <span>
+                        {fmtShortClock(ganttLanes.startWindow)} (-{ganttMin}m)
+                      </span>
                       <span>{fmtShortClock(ganttLanes.startWindow + ganttLanes.windowMs / 2)}</span>
                       <span>now</span>
                     </div>
@@ -1591,7 +1918,9 @@ export function ComputePage() {
                         className="grid h-[24px] grid-cols-[78px_1fr] items-center gap-2 transition-opacity duration-200"
                         style={{ opacity: lane.dimmed ? 0.25 : 1 }}
                       >
-                        <span className="truncate text-[11.5px] font-semibold text-foreground">{lane.name}</span>
+                        <span className="truncate text-[11.5px] font-semibold text-foreground">
+                          {lane.name}
+                        </span>
                         <div className="relative h-[24px] overflow-hidden rounded-md border border-border/70 bg-muted/40">
                           {[25, 50, 75].map((pct) => (
                             <span
@@ -1608,13 +1937,22 @@ export function ComputePage() {
                             lane.bars.map((b) => {
                               const leftPct = Math.max(
                                 0,
-                                Math.min(97, ((b.startMs - ganttLanes.startWindow) / ganttLanes.windowMs) * 100),
+                                Math.min(
+                                  97,
+                                  ((b.startMs - ganttLanes.startWindow) / ganttLanes.windowMs) *
+                                    100,
+                                ),
                               );
                               const widthPct = Math.max(
                                 2.4,
-                                Math.min(100 - leftPct, ((b.endMs - b.startMs) / ganttLanes.windowMs) * 100),
+                                Math.min(
+                                  100 - leftPct,
+                                  ((b.endMs - b.startMs) / ganttLanes.windowMs) * 100,
+                                ),
                               );
-                              const dimmed = activeProject !== "all" && b.project.toLowerCase() !== activeProject.toLowerCase();
+                              const dimmed =
+                                activeProject !== "all" &&
+                                b.project.toLowerCase() !== activeProject.toLowerCase();
                               const durLabel = fmtDurMs(b.endMs - b.startMs);
                               return (
                                 <button
@@ -1642,7 +1980,8 @@ export function ComputePage() {
                                     width: `${widthPct.toFixed(2)}%`,
                                     background: b.failed ? "#FCA5A5" : b.color,
                                     opacity: dimmed ? 0.16 : b.running ? 1 : 0.72,
-                                    transition: "left 700ms linear, width 700ms linear, opacity 220ms ease",
+                                    transition:
+                                      "left 700ms linear, width 700ms linear, opacity 220ms ease",
                                   }}
                                 >
                                   {widthPct >= 18 ? (
@@ -1650,10 +1989,14 @@ export function ComputePage() {
                                       <span className="truncate">
                                         {b.project} · {b.cmd}
                                       </span>
-                                      <span className="ml-1.5 shrink-0 font-mono text-[9.5px]">{durLabel}</span>
+                                      <span className="ml-1.5 shrink-0 font-mono text-[9.5px]">
+                                        {durLabel}
+                                      </span>
                                     </>
                                   ) : widthPct >= 7 ? (
-                                    <span className="truncate font-mono text-[9.5px]">{durLabel}</span>
+                                    <span className="truncate font-mono text-[9.5px]">
+                                      {durLabel}
+                                    </span>
                                   ) : null}
                                 </button>
                               );
@@ -1705,15 +2048,27 @@ export function ComputePage() {
                         className="grid h-[30px] cursor-pointer grid-cols-[minmax(0,2fr)_88px_76px_70px_60px] items-center gap-2 border-b border-border/50 text-[11.5px] last:border-b-0 hover:bg-muted/40"
                       >
                         <div className="flex min-w-0 items-center gap-2">
-                          <span className="size-2.5 shrink-0 rounded-[2px]" style={{ background: row.failed ? "#FCA5A5" : row.color }} />
-                          <span className="shrink-0 font-semibold text-foreground">{row.project}</span>
-                          <span className="truncate font-mono text-[11px] text-muted-foreground" title={row.fullCmd}>
+                          <span
+                            className="size-2.5 shrink-0 rounded-[2px]"
+                            style={{ background: row.failed ? "#FCA5A5" : row.color }}
+                          />
+                          <span className="shrink-0 font-semibold text-foreground">
+                            {row.project}
+                          </span>
+                          <span
+                            className="truncate font-mono text-[11px] text-muted-foreground"
+                            title={row.fullCmd}
+                          >
                             {row.cmd}
                           </span>
                         </div>
                         <span className="truncate text-[11px] text-foreground/85">{row.host}</span>
-                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{row.alloc}</span>
-                        <span className="font-mono text-[11px] tabular-nums text-foreground">{row.durText}</span>
+                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                          {row.alloc}
+                        </span>
+                        <span className="font-mono text-[11px] tabular-nums text-foreground">
+                          {row.durText}
+                        </span>
                         <div className="flex justify-end gap-1">
                           {row.job?.stoppable ? (
                             <button
@@ -1760,7 +2115,10 @@ export function ComputePage() {
 
           {/* ── On-Demand Cloud (Dashed Separation) ── */}
           {(focus === "all" || focus === "cloud") && (
-            <section className="rounded-xl border border-dashed border-border bg-card/50 p-3.5" style={{ contain: "layout style" }}>
+            <section
+              className="rounded-xl border border-dashed border-border bg-card/50 p-3.5"
+              style={{ contain: "layout style" }}
+            >
               <div className="mb-2 flex h-[20px] items-baseline justify-between">
                 <h2 className="text-[13px] font-semibold text-foreground">On-Demand Cloud</h2>
                 <span className="font-mono text-[10.5px] text-muted-foreground">Burst only</span>
@@ -1768,9 +2126,14 @@ export function ComputePage() {
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 {cloudPlaces.map((c) => {
                   const exp = pool?.expiring?.find((e) => e.id === c.id);
-                  const activeOnCloud = poolRunning.filter((j) => (j.place || "").startsWith(c.id)).length;
+                  const activeOnCloud = poolRunning.filter((j) =>
+                    (j.place || "").startsWith(c.id),
+                  ).length;
                   return (
-                    <div key={c.id} className="h-[52px] rounded-lg border border-border/70 bg-background/70 px-3 py-2">
+                    <div
+                      key={c.id}
+                      className="h-[52px] rounded-lg border border-border/70 bg-background/70 px-3 py-2"
+                    >
                       <div className="flex items-baseline justify-between gap-2 whitespace-nowrap">
                         <span className="text-[12px] font-semibold text-foreground">{c.label}</span>
                         <span className="font-mono text-[11px] font-bold tabular-nums text-foreground">
@@ -1778,8 +2141,14 @@ export function ComputePage() {
                         </span>
                       </div>
                       <div className="mt-0.5 flex items-center justify-between whitespace-nowrap font-mono text-[10.5px] text-muted-foreground">
-                        <span className="truncate">{exp?.floor ? `$${exp.floor} floor` : c.statusDetail || c.status}</span>
-                        {activeOnCloud > 0 ? <span className="ml-2 shrink-0 font-semibold text-foreground">{activeOnCloud} running</span> : null}
+                        <span className="truncate">
+                          {exp?.floor ? `$${exp.floor} floor` : c.statusDetail || c.status}
+                        </span>
+                        {activeOnCloud > 0 ? (
+                          <span className="ml-2 shrink-0 font-semibold text-foreground">
+                            {activeOnCloud} running
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                   );
@@ -1790,12 +2159,19 @@ export function ComputePage() {
 
           {/* ── Interactive Routing Priority & Host Guard Caps ── */}
           {focus === "all" && (
-            <section className="grid grid-cols-1 gap-3.5 xl:grid-cols-2" style={{ contain: "layout style" }}>
+            <section
+              className="grid grid-cols-1 gap-3.5 xl:grid-cols-2"
+              style={{ contain: "layout style" }}
+            >
               <div className="rounded-xl border border-border/85 bg-card p-3.5">
                 <div className="mb-2 flex h-[26px] items-center justify-between gap-2">
                   <h2 className="text-[13px] font-semibold text-foreground">Routing Priority</h2>
                   {orderDraft || disabledDraft ? (
-                    <HubButton variant="primary" disabled={savingControl === "routing"} onClick={() => void saveRouting()}>
+                    <HubButton
+                      variant="primary"
+                      disabled={savingControl === "routing"}
+                      onClick={() => void saveRouting()}
+                    >
                       {savingControl === "routing" ? "Saving…" : "Save order"}
                     </HubButton>
                   ) : null}
@@ -1815,7 +2191,11 @@ export function ComputePage() {
                         }`}
                       >
                         <span className="font-mono text-[10px] opacity-70">{idx + 1}</span>
-                        <button type="button" onClick={() => toggleDisabled(id)} title="Toggle enabled">
+                        <button
+                          type="button"
+                          onClick={() => toggleDisabled(id)}
+                          title="Toggle enabled"
+                        >
                           {friendlyOrderLabel(id)}
                         </button>
                         <button
@@ -1846,7 +2226,11 @@ export function ComputePage() {
                 <div className="mb-2 flex h-[26px] items-center justify-between gap-2">
                   <h2 className="text-[13px] font-semibold text-foreground">Host Guard Caps</h2>
                   {guardDraft ? (
-                    <HubButton variant="primary" disabled={savingControl === "guard"} onClick={() => void saveGuard()}>
+                    <HubButton
+                      variant="primary"
+                      disabled={savingControl === "guard"}
+                      onClick={() => void saveGuard()}
+                    >
                       {savingControl === "guard" ? "Saving…" : "Save caps"}
                     </HubButton>
                   ) : null}
@@ -1859,9 +2243,18 @@ export function ComputePage() {
                       ["vps", "dev-box"],
                     ] as const
                   ).map(([key, name]) => {
-                    const g = guardHosts[key] ?? { cpuCapPct: 70, ramCapPct: 75, spillCpuPct: 70, spillRamPct: 75, threadCapPct: 60 };
+                    const g = guardHosts[key] ?? {
+                      cpuCapPct: 70,
+                      ramCapPct: 75,
+                      spillCpuPct: 70,
+                      spillRamPct: 75,
+                      threadCapPct: 60,
+                    };
                     return (
-                      <div key={key} className="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-background/60 p-2">
+                      <div
+                        key={key}
+                        className="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-background/60 p-2"
+                      >
                         <div className="flex items-baseline justify-between text-[11px]">
                           <span className="font-semibold text-foreground">{name}</span>
                           <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
@@ -1875,7 +2268,9 @@ export function ComputePage() {
                             min={20}
                             max={95}
                             value={g.cpuCapPct}
-                            onChange={(e) => updateGuardField(key, "cpuCapPct", Number(e.target.value))}
+                            onChange={(e) =>
+                              updateGuardField(key, "cpuCapPct", Number(e.target.value))
+                            }
                             className="h-1 flex-1 accent-[#d9480f]"
                           />
                         </label>
@@ -1886,7 +2281,9 @@ export function ComputePage() {
                             min={30}
                             max={95}
                             value={g.ramCapPct}
-                            onChange={(e) => updateGuardField(key, "ramCapPct", Number(e.target.value))}
+                            onChange={(e) =>
+                              updateGuardField(key, "ramCapPct", Number(e.target.value))
+                            }
                             className="h-1 flex-1 accent-[#d9480f]"
                           />
                         </label>

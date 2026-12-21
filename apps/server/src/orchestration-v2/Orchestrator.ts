@@ -1791,9 +1791,7 @@ function conversationProviderThread(
   // conversation run continues that session, it becomes the thread's conversation so later ticks
   // do not wipe the user's context.
   const startedByScheduledFreshRun = (providerThread: OrchestrationV2ProviderThread) => {
-    const firstRun = projection.runs.find(
-      (run) => run.ordinal === providerThread.firstRunOrdinal,
-    );
+    const firstRun = projection.runs.find((run) => run.ordinal === providerThread.firstRunOrdinal);
     if (firstRun === undefined) return false;
     const startedBySchedule =
       isScheduledFreshRun(firstRun, projection.turnItems) ||
@@ -1808,9 +1806,7 @@ function conversationProviderThread(
         !cancelledBeforeStart(run) &&
         scheduledRunTaskId(run, projection.turnItems) === undefined &&
         run.delegatedCompletion === undefined &&
-        !projection.turnItems.some(
-          (item) => item.runId === run.id && item.type === "notification",
-        ),
+        !projection.turnItems.some((item) => item.runId === run.id && item.type === "notification"),
     );
     return !continuedByConversation;
   };
@@ -20405,7 +20401,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     yield* projectionStore.getRecoveryThreadIds("unplanned-delegated-completions").pipe(
       Effect.tap((threadIds) =>
-        Effect.annotateCurrentSpan("recovery.unplannedDelegatedCompletionThreads", threadIds.length),
+        Effect.annotateCurrentSpan(
+          "recovery.unplannedDelegatedCompletionThreads",
+          threadIds.length,
+        ),
       ),
       Effect.flatMap((threadIds) =>
         Effect.forEach(

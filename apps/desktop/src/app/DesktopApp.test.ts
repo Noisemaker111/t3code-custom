@@ -194,7 +194,10 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         } as unknown as DesktopBackendPool.DesktopBackendPool["Service"]),
         Effect.provideService(DesktopServerExposure.DesktopServerExposure, {
           configureFromSettings: () => Effect.succeed({ mode: "local-only" }),
-          backendConfig: Effect.succeed({ bindHost: "127.0.0.1", httpBaseUrl: new URL("http://127.0.0.1:3773") }),
+          backendConfig: Effect.succeed({
+            bindHost: "127.0.0.1",
+            httpBaseUrl: new URL("http://127.0.0.1:3773"),
+          }),
         } as unknown as DesktopServerExposure.DesktopServerExposure["Service"]),
         Effect.provideService(DesktopWslBackend.DesktopWslBackend, {
           reconcile: Effect.void,
@@ -261,10 +264,11 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           }),
           stub.fileSystem,
           Layer.mock(NetService.NetService, {
-            canListenOnHost: (_port, host) => Effect.sync(() => {
-              stub.probeHosts?.push(host);
-              return true;
-            }),
+            canListenOnHost: (_port, host) =>
+              Effect.sync(() => {
+                stub.probeHosts?.push(host);
+                return true;
+              }),
           }),
           Path.layer,
           Layer.succeed(

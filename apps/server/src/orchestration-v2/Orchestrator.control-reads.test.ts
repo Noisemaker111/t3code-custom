@@ -1925,8 +1925,9 @@ it.effect(
               });
             }
             yield* orchestrator.recoverDelegatedTasks;
-            const afterChildren = (yield* projections.getThreadRecords(parentThreadId, ["subagents"]))
-              .subagents;
+            const afterChildren = (yield* projections.getThreadRecords(parentThreadId, [
+              "subagents",
+            ])).subagents;
             assert.isTrue(afterChildren.every((t) => t.completionDelivery === undefined));
             assert.equal(
               wakeOffersOf(offers).filter((o) => o.threadId === parentThreadId).length,

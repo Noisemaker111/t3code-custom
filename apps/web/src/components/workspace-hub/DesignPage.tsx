@@ -138,9 +138,7 @@ export function DesignPage() {
     setSyncing(true);
     setError(null);
     try {
-      const names = t3Projects
-        .map((p) => p.title)
-        .filter((n) => n && n.trim().length > 0);
+      const names = t3Projects.map((p) => p.title).filter((n) => n && n.trim().length > 0);
       await hubPost("/api/design/sync-projects", { names });
       await loadStatus();
     } catch (err) {
@@ -238,10 +236,7 @@ export function DesignPage() {
                   </>
                 )}
               </HubButton>
-              <HubButton
-                onClick={() => setIframeKey((k) => k + 1)}
-                title="Reload design canvas"
-              >
+              <HubButton onClick={() => setIframeKey((k) => k + 1)} title="Reload design canvas">
                 <RefreshCwIcon className="size-3.5" />
               </HubButton>
               <a
@@ -333,12 +328,10 @@ export function DesignPage() {
                 <PenToolIcon className="size-5" />
               </div>
               <div>
-                <h1 className="text-[17px] font-semibold text-foreground">
-                  Quilt Design Canvas
-                </h1>
+                <h1 className="text-[17px] font-semibold text-foreground">Quilt Design Canvas</h1>
                 <p className="text-[12.5px] text-muted-foreground">
-                  Open-source (Apache-2.0) local alternative to Paper.design &amp; pen.dev with
-                  57 MCP tools and multi-screen HTML prototypes.
+                  Open-source (Apache-2.0) local alternative to Paper.design &amp; pen.dev with 57
+                  MCP tools and multi-screen HTML prototypes.
                 </p>
               </div>
             </div>

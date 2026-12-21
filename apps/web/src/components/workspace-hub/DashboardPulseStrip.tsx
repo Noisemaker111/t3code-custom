@@ -219,13 +219,13 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
 
     const hasAnyCached = Boolean(
       hubPeek("/api/telemetry/sites?days=7") ||
-        hubPeek("/api/telemetry/workers") ||
-        hubPeek("/api/telemetry/spend") ||
-        hubPeek("/api/tokens/quotas") ||
-        hubPeek("/api/tokens/history") ||
-        hubPeek("/api/tokens/insights?days=3") ||
-        hubPeek("/api/projects/audit") ||
-        hubPeek("/api/threads?limit=24"),
+      hubPeek("/api/telemetry/workers") ||
+      hubPeek("/api/telemetry/spend") ||
+      hubPeek("/api/tokens/quotas") ||
+      hubPeek("/api/tokens/history") ||
+      hubPeek("/api/tokens/insights?days=3") ||
+      hubPeek("/api/projects/audit") ||
+      hubPeek("/api/threads?limit=24"),
     );
 
     void prefetchHubBootstrap().then(() => {
@@ -512,7 +512,9 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
                 <span className="text-[12px] font-medium text-muted-foreground">views</span>
               </div>
               <div className="mt-1 truncate text-[11px] text-muted-foreground tabular-nums">
-                {workers ? `${fmtCompact(workers.totals.requests7d)} worker reqs` : "Syncing workers"}
+                {workers
+                  ? `${fmtCompact(workers.totals.requests7d)} worker reqs`
+                  : "Syncing workers"}
                 {sites ? ` · ${sites.sites.length} sites` : ""}
               </div>
             </div>
@@ -602,11 +604,7 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
             </span>
             <HubBadge
               tone={
-                bottleneck.tone === "err"
-                  ? "err"
-                  : bottleneck.tone === "warn"
-                    ? "warn"
-                    : "neutral"
+                bottleneck.tone === "err" ? "err" : bottleneck.tone === "warn" ? "warn" : "neutral"
               }
             >
               {insights ? `${bottleneck.failPct}% fail` : "Scanning"}
@@ -660,7 +658,10 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
               {(
                 [
                   { id: "all", label: "All" },
-                  { id: "working", label: `Working${runningThreads.length > 0 ? ` (${runningThreads.length})` : ""}` },
+                  {
+                    id: "working",
+                    label: `Working${runningThreads.length > 0 ? ` (${runningThreads.length})` : ""}`,
+                  },
                   ...(projectId ? [{ id: "project" as const, label: "This Project" }] : []),
                 ] as ReadonlyArray<{ id: ThreadFilter; label: string }>
               ).map((tab) => {
@@ -827,18 +828,14 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
 
                 const hasObs =
                   p.logging.cloudflareObservability || p.logging.level === "structured";
-                const hasDatabuddy =
-                  p.analytics.connected && p.analytics.provider === "databuddy";
+                const hasDatabuddy = p.analytics.connected && p.analytics.provider === "databuddy";
                 const needsSetup =
                   (p.kind === "web" && !p.analytics.connected) ||
                   (!p.cloudflare.connected && !hasObs && !hasDatabuddy);
                 const isCurrent = Boolean(projectId && p.projectId === projectId);
 
                 return (
-                  <div
-                    key={p.slug}
-                    className="flex flex-col gap-1.5 py-2 first:pt-1 last:pb-1"
-                  >
+                  <div key={p.slug} className="flex flex-col gap-1.5 py-2 first:pt-1 last:pb-1">
                     <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
@@ -878,7 +875,9 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pl-6">
-                      <span className="truncate text-[11px] text-muted-foreground">{metricSub}</span>
+                      <span className="truncate text-[11px] text-muted-foreground">
+                        {metricSub}
+                      </span>
                       <div className="flex shrink-0 items-center gap-1">
                         {p.cloudflare.connected ? <HubBadge tone="ok">CF</HubBadge> : null}
                         {hasDatabuddy ? <HubBadge tone="info">Databuddy</HubBadge> : null}

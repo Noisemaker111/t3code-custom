@@ -242,8 +242,12 @@ const openTestAdapterSession = Effect.fn("adapterTest.openSession")(function* (i
     const latestThread = [...events]
       .reverse()
       .find(
-        (e): e is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "provider_thread.updated" }> =>
-          e.type === "provider_thread.updated",
+        (
+          e,
+        ): e is Extract<
+          ProviderAdapter.ProviderAdapterEvent,
+          { type: "provider_thread.updated" }
+        > => e.type === "provider_thread.updated",
       )?.providerThread;
     return {
       terminal,
@@ -465,9 +469,9 @@ describe("ACP prompt instruction persistence across restarts and compaction", ()
         expect(turn3.prompt).toContain("<t3_code_instructions>");
         expect(turn3.prompt).toContain("T3 Code interaction mode: Plan");
         expect(turn3.prompt).not.toContain("<runtime_info>");
-        expect(
-          turn3.providerThread.nativeMetadata?.acpDeliveredInstructions?.interactionMode,
-        ).toBe("plan");
+        expect(turn3.providerThread.nativeMetadata?.acpDeliveredInstructions?.interactionMode).toBe(
+          "plan",
+        );
 
         // Turn 4: model changes while staying in plan mode -> re-injects <runtime_info> only!
         const turn4 = yield* resumed.runTurn({
@@ -596,11 +600,17 @@ describe("ACP prompt instruction persistence across restarts and compaction", ()
             onPrompt: (_payload, _promptOptions, ctrl) =>
               Effect.gen(function* () {
                 yield* ctrl.emitSessionUpdate(
-                  { sessionUpdate: "user_message", content: { type: "text", text: "antigravity turn 1" } } as unknown as EffectAcpSchema.SessionUpdate,
+                  {
+                    sessionUpdate: "user_message",
+                    content: { type: "text", text: "antigravity turn 1" },
+                  } as unknown as EffectAcpSchema.SessionUpdate,
                   sessionId,
                 );
                 yield* ctrl.emitSessionUpdate(
-                  { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } } as unknown as EffectAcpSchema.SessionUpdate,
+                  {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "done" },
+                  } as unknown as EffectAcpSchema.SessionUpdate,
                   sessionId,
                 );
                 yield* ctrl.emitSessionUpdate(
@@ -639,9 +649,9 @@ describe("ACP prompt instruction persistence across restarts and compaction", ()
           "provider_thread.updated",
           (e) => e.providerThread.nativeMetadata?.acpDeliveredInstructions !== undefined,
         );
-        expect(persistedEvent.providerThread.nativeMetadata?.acpDeliveredInstructions).toMatchObject(
-          { interactionMode: "default" },
-        );
+        expect(
+          persistedEvent.providerThread.nativeMetadata?.acpDeliveredInstructions,
+        ).toMatchObject({ interactionMode: "default" });
         yield* Fiber.interrupt(first.collectorFiber);
         yield* Scope.close(scope1, Exit.void).pipe(Effect.ignore);
 
@@ -657,11 +667,17 @@ describe("ACP prompt instruction persistence across restarts and compaction", ()
             onPrompt: (_payload, _promptOptions, ctrl) =>
               Effect.gen(function* () {
                 yield* ctrl.emitSessionUpdate(
-                  { sessionUpdate: "user_message", content: { type: "text", text: "antigravity turn 2 after restart" } } as unknown as EffectAcpSchema.SessionUpdate,
+                  {
+                    sessionUpdate: "user_message",
+                    content: { type: "text", text: "antigravity turn 2 after restart" },
+                  } as unknown as EffectAcpSchema.SessionUpdate,
                   sessionId,
                 );
                 yield* ctrl.emitSessionUpdate(
-                  { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } } as unknown as EffectAcpSchema.SessionUpdate,
+                  {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "done" },
+                  } as unknown as EffectAcpSchema.SessionUpdate,
                   sessionId,
                 );
                 yield* ctrl.emitSessionUpdate(

@@ -31,9 +31,7 @@ export const DEFAULT_CHILD_OMITTED_MCP_SERVERS: ReadonlyArray<string> = [
   "thread-control",
 ];
 
-export function childOmittedMcpServers(
-  env: NodeJS.ProcessEnv = process.env,
-): ReadonlySet<string> {
+export function childOmittedMcpServers(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> {
   if (env.T3_CHILD_MCP_TRIM_OFF === "1") return new Set();
   const override = env.T3_CHILD_OMITTED_MCP_SERVERS;
   if (override === undefined) return new Set(DEFAULT_CHILD_OMITTED_MCP_SERVERS);
@@ -63,8 +61,7 @@ export function resolveAgentTools(
     resolveProjectSettings(settings, projectId).settings,
     threadOverrides,
   );
-  const childOmitted =
-    options?.subagent === true ? childOmittedMcpServers() : new Set<string>();
+  const childOmitted = options?.subagent === true ? childOmittedMcpServers() : new Set<string>();
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([, server]) => server.enabled)
     .filter(([name]) => !childOmitted.has(name))

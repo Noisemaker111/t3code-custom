@@ -73,10 +73,12 @@ export interface AutoRouteDecision extends AutoRouteCandidate {
   /** Checkpoint version reported by Ettin `/route` (e.g. `ettin-v2-fp16`). */
   readonly model_version?: string | undefined;
   readonly modelVersion?: string | undefined;
-  readonly telemetry?: {
-    readonly intent?: string | undefined;
-    readonly task_complexity?: string | undefined;
-  } | undefined;
+  readonly telemetry?:
+    | {
+        readonly intent?: string | undefined;
+        readonly task_complexity?: string | undefined;
+      }
+    | undefined;
   /** 20-D task vector emitted by `model-router.ts` (`--json`), when present. */
   readonly vector?: Readonly<Record<string, number>> | undefined;
 }

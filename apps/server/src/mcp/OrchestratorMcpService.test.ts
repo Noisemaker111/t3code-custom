@@ -4132,7 +4132,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                         threadId: input.threadId ?? null,
                         sendMode: input.sendMode ?? "queue",
                         webhook: undefined,
-                        ...(nextGate === undefined ? { gateScript: undefined } : { gateScript: nextGate }),
+                        ...(nextGate === undefined
+                          ? { gateScript: undefined }
+                          : { gateScript: nextGate }),
                       };
                       yield* Ref.set(saved, next);
                       return { task: next };

@@ -3600,8 +3600,7 @@ const make = Effect.gen(function* () {
               now: DateTime.toEpochMillis(taskEvent.event.payload.updatedAt),
               childThreadId: taskEvent.event.payload.childThreadId ?? undefined,
               stream: "delegate_task",
-              modelVersion:
-                autoRoute.decision.model_version ?? autoRoute.decision.modelVersion,
+              modelVersion: autoRoute.decision.model_version ?? autoRoute.decision.modelVersion,
               taskComplexity: autoRoute.decision.telemetry?.task_complexity,
               taskVec: autoRoute.decision.vector,
               chosenProvider: autoRoute.decision.provider,
@@ -3978,8 +3977,7 @@ const make = Effect.gen(function* () {
                   now: DateTime.toEpochMillis(taskEvent.event.payload.updatedAt),
                   childThreadId: taskEvent.event.payload.childThreadId ?? undefined,
                   stream: "delegate_batch",
-                  modelVersion:
-                    autoRoute.decision.model_version ?? autoRoute.decision.modelVersion,
+                  modelVersion: autoRoute.decision.model_version ?? autoRoute.decision.modelVersion,
                   taskComplexity: autoRoute.decision.telemetry?.task_complexity,
                   taskVec: autoRoute.decision.vector,
                   chosenProvider: autoRoute.decision.provider,
@@ -4820,7 +4818,9 @@ const make = Effect.gen(function* () {
           if (timeline === null) return [];
           const messageIds = timeline.items
             .filter(
-              (row): row is typeof row & {
+              (
+                row,
+              ): row is typeof row & {
                 item: { type: "user_message" | "assistant_message"; messageId: MessageId };
               } => row.item.type === "user_message" || row.item.type === "assistant_message",
             )
@@ -4844,9 +4844,7 @@ const make = Effect.gen(function* () {
         });
 
       if (quotaUnavailable) {
-        const settings = yield* serverSettings.getSettings.pipe(
-          Effect.orElseSucceed(() => null),
-        );
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
         const preferredDrivers = ["antigravity", "claudeAgent", "opencode", "codex"];
         const fallbackCandidates = providers
           .filter(
@@ -4921,9 +4919,7 @@ const make = Effect.gen(function* () {
                 ),
               ),
             );
-          const launchedRun = launched.projection.runs.toSorted(
-            (a, b) => b.ordinal - a.ordinal,
-          )[0];
+          const launchedRun = launched.projection.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
           if (launchedRun !== undefined) {
             return {
               threadId: launched.threadId,

@@ -101,7 +101,10 @@ function synthesizeFallbackHotspots(
   assemblyLine?: AssemblyLineStage[],
 ): HotspotNode3D[] {
   const out: HotspotNode3D[] = [];
-  const loopMap = new Map<string, { count: number; totalMs: number; threadId: string; threadTitle: string; project: string }>();
+  const loopMap = new Map<
+    string,
+    { count: number; totalMs: number; threadId: string; threadTitle: string; project: string }
+  >();
   for (const l of repeatedLoops ?? []) {
     const fam = l.command.split(" ").slice(0, 2).join(" ");
     const prev = loopMap.get(fam);
@@ -194,7 +197,12 @@ function synthesizeFallbackHotspots(
       { key: "doc_or_rule_drift", stage: "doc_drift", label: "Doc & Rule Drift", heat: 0.62 },
       { key: "stuck_or_confusion", stage: "reasoning", label: "Stuck / Confusion", heat: 0.78 },
       { key: "retry_or_workaround", stage: "retry_fail", label: "Retry Workarounds", heat: 0.82 },
-      { key: "tooling_or_env_friction", stage: "build_shell", label: "Tool Env Friction", heat: 0.68 },
+      {
+        key: "tooling_or_env_friction",
+        stage: "build_shell",
+        label: "Tool Env Friction",
+        heat: 0.68,
+      },
       { key: "routine", stage: "reasoning", label: "Routine Reasoning", heat: 0.14 },
     ];
     for (const te of thoughtEntries) {
@@ -286,7 +294,9 @@ function buildWorldNodes(rawNodes: HotspotNode3D[]): WorldNode[] {
       node: n,
       score:
         (n.severity === "hot" ? 3.2 : n.severity === "warn" ? 1.7 : 0.8) *
-        (Math.log10(Math.max(1000, n.wastedMs + n.totalMs * 0.45)) + n.failPct * 0.04 + n.loops * 0.14),
+        (Math.log10(Math.max(1000, n.wastedMs + n.totalMs * 0.45)) +
+          n.failPct * 0.04 +
+          n.loops * 0.14),
     }))
     .sort((a, b) => b.score - a.score);
 
@@ -346,17 +356,53 @@ function buildWorldNodes(rawNodes: HotspotNode3D[]): WorldNode[] {
 function getSphereColors(severity: HotspotNode3D["severity"], dark: boolean) {
   if (severity === "hot") {
     return dark
-      ? { hi: "#fca5a5", mid: "#ef4444", rim: "#991b1b", ring: "rgba(248,113,113,", stem: "rgba(248,113,113,0.48)" }
-      : { hi: "#fecaca", mid: "#dc2626", rim: "#7f1d1d", ring: "rgba(220,38,38,", stem: "rgba(220,38,38,0.42)" };
+      ? {
+          hi: "#fca5a5",
+          mid: "#ef4444",
+          rim: "#991b1b",
+          ring: "rgba(248,113,113,",
+          stem: "rgba(248,113,113,0.48)",
+        }
+      : {
+          hi: "#fecaca",
+          mid: "#dc2626",
+          rim: "#7f1d1d",
+          ring: "rgba(220,38,38,",
+          stem: "rgba(220,38,38,0.42)",
+        };
   }
   if (severity === "warn") {
     return dark
-      ? { hi: "#fde68a", mid: "#f59e0b", rim: "#92400e", ring: "rgba(251,191,36,", stem: "rgba(251,191,36,0.42)" }
-      : { hi: "#fef3c7", mid: "#d97706", rim: "#78350f", ring: "rgba(217,119,6,", stem: "rgba(217,119,6,0.38)" };
+      ? {
+          hi: "#fde68a",
+          mid: "#f59e0b",
+          rim: "#92400e",
+          ring: "rgba(251,191,36,",
+          stem: "rgba(251,191,36,0.42)",
+        }
+      : {
+          hi: "#fef3c7",
+          mid: "#d97706",
+          rim: "#78350f",
+          ring: "rgba(217,119,6,",
+          stem: "rgba(217,119,6,0.38)",
+        };
   }
   return dark
-    ? { hi: "#93c5fd", mid: "#3b82f6", rim: "#1e3a8a", ring: "rgba(96,165,250,", stem: "rgba(96,165,250,0.34)" }
-    : { hi: "#bfdbfe", mid: "#2563eb", rim: "#1e40af", ring: "rgba(37,99,235,", stem: "rgba(37,99,235,0.30)" };
+    ? {
+        hi: "#93c5fd",
+        mid: "#3b82f6",
+        rim: "#1e3a8a",
+        ring: "rgba(96,165,250,",
+        stem: "rgba(96,165,250,0.34)",
+      }
+    : {
+        hi: "#bfdbfe",
+        mid: "#2563eb",
+        rim: "#1e40af",
+        ring: "rgba(37,99,235,",
+        stem: "rgba(37,99,235,0.30)",
+      };
 }
 
 function drawRoundedRect(
@@ -415,7 +461,9 @@ export function HubHotspotMap3D({
   const [preset, setPreset] = useState<CameraPresetId>("orbit");
   const [autoSpin, setAutoSpin] = useState(true);
   const [canvasFocused, setCanvasFocused] = useState(false);
-  const [hovered, setHovered] = useState<{ node: HotspotNode3D; x: number; y: number } | null>(null);
+  const [hovered, setHovered] = useState<{ node: HotspotNode3D; x: number; y: number } | null>(
+    null,
+  );
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== "undefined" ? document.documentElement.classList.contains("dark") : true,
   );
@@ -689,13 +737,7 @@ export function HubHotspotMap3D({
         if (overlaps && stageFilter !== st.id) continue;
         drawnLabelXs.push(p.x);
         const active = stageFilter === st.id;
-        ctx.fillStyle = active
-          ? dark
-            ? "#ff8552"
-            : "#d9480f"
-          : dark
-            ? "#94a3b8"
-            : "#475569";
+        ctx.fillStyle = active ? (dark ? "#ff8552" : "#d9480f") : dark ? "#94a3b8" : "#475569";
         ctx.fillText(shortWord, clamp(p.x, 18, w - 18), Math.min(h - 4, p.y + 4));
       }
       stageHitsRef.current = stageHits;
@@ -745,7 +787,15 @@ export function HubHotspotMap3D({
 
         // Floor contact dot & subtle ellipse
         ctx.beginPath();
-        ctx.ellipse(p.floorX, p.floorY, Math.max(2.5, p.sr * 0.45), Math.max(1.3, p.sr * 0.2), 0, 0, Math.PI * 2);
+        ctx.ellipse(
+          p.floorX,
+          p.floorY,
+          Math.max(2.5, p.sr * 0.45),
+          Math.max(1.3, p.sr * 0.2),
+          0,
+          0,
+          Math.PI * 2,
+        );
         ctx.fillStyle = `${colors.ring}0.35)`;
         ctx.fill();
 
@@ -795,7 +845,14 @@ export function HubHotspotMap3D({
 
         // Crisp rim stroke
         ctx.lineWidth = isHover || isSel ? 2.1 : 0.85;
-        ctx.strokeStyle = isHover || isSel ? (dark ? "#ffffff" : "#0f172a") : dark ? "rgba(255,255,255,0.22)" : "rgba(15,23,42,0.16)";
+        ctx.strokeStyle =
+          isHover || isSel
+            ? dark
+              ? "#ffffff"
+              : "#0f172a"
+            : dark
+              ? "rgba(255,255,255,0.22)"
+              : "rgba(15,23,42,0.16)";
         ctx.stroke();
 
         ctx.restore();
@@ -808,11 +865,17 @@ export function HubHotspotMap3D({
         .filter((p) => {
           const dimmed = Boolean(stageFilter && p.world.node.stage !== stageFilter);
           if (dimmed) return false;
-          return p.world.rank < labelLimit || p.world.node.id === cam.hoverId || p.world.node.id === selId;
+          return (
+            p.world.rank < labelLimit ||
+            p.world.node.id === cam.hoverId ||
+            p.world.node.id === selId
+          );
         })
         .sort((a, b) => {
-          const aPri = a.world.node.id === cam.hoverId ? -2 : a.world.node.id === selId ? -1 : a.world.rank;
-          const bPri = b.world.node.id === cam.hoverId ? -2 : b.world.node.id === selId ? -1 : b.world.rank;
+          const aPri =
+            a.world.node.id === cam.hoverId ? -2 : a.world.node.id === selId ? -1 : a.world.rank;
+          const bPri =
+            b.world.node.id === cam.hoverId ? -2 : b.world.node.id === selId ? -1 : b.world.rank;
           return aPri - bPri;
         });
 
@@ -829,7 +892,8 @@ export function HubHotspotMap3D({
         const collides =
           node.id !== cam.hoverId &&
           labeledBoxes.some(
-            (b) => lx < b.x + b.w + 3 && lx + tw + 3 > b.x && ly < b.y + b.h + 2 && ly + th + 2 > b.y,
+            (b) =>
+              lx < b.x + b.w + 3 && lx + tw + 3 > b.x && ly < b.y + b.h + 2 && ly + th + 2 > b.y,
           );
         if (collides) continue;
         labeledBoxes.push({ x: lx, y: ly, w: tw, h: th });
@@ -1101,7 +1165,11 @@ export function HubHotspotMap3D({
               </div>
               <div>
                 <span className="text-muted-foreground">Fail: </span>
-                <span className={hovered.node.failPct >= 15 ? "font-semibold text-destructive" : "font-semibold"}>
+                <span
+                  className={
+                    hovered.node.failPct >= 15 ? "font-semibold text-destructive" : "font-semibold"
+                  }
+                >
                   {hovered.node.failPct}%
                 </span>
               </div>
@@ -1130,9 +1198,7 @@ export function HubHotspotMap3D({
       </div>
 
       <div className="flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
-        <span className="truncate">
-          Drag to orbit 3D · Click sphere or floor stage to filter
-        </span>
+        <span className="truncate">Drag to orbit 3D · Click sphere or floor stage to filter</span>
         <span className="shrink-0 tabular-nums">
           {effectiveNodes.length} hotspots · X:Stage · Y:Latency · Z:Fail Heat
         </span>

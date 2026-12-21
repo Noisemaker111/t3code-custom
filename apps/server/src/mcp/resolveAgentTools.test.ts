@@ -8,11 +8,7 @@ import {
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  childOmittedMcpServers,
-  listAgentTools,
-  resolveAgentTools,
-} from "./resolveAgentTools.ts";
+import { childOmittedMcpServers, listAgentTools, resolveAgentTools } from "./resolveAgentTools.ts";
 
 const projectId = ProjectId.make("project-a");
 const claude = ProviderInstanceId.make("claudeAgent");
@@ -127,9 +123,10 @@ describe("child MCP trim", () => {
   it("defaults to canvas and thread-control, honors the off switch and the override list", () => {
     expect([...childOmittedMcpServers({})].toSorted()).toEqual(["canvas", "thread-control"]);
     expect([...childOmittedMcpServers({ T3_CHILD_MCP_TRIM_OFF: "1" })]).toEqual([]);
-    expect([...childOmittedMcpServers({ T3_CHILD_OMITTED_MCP_SERVERS: "docs, tracker" })]).toEqual(
-      ["docs", "tracker"],
-    );
+    expect([...childOmittedMcpServers({ T3_CHILD_OMITTED_MCP_SERVERS: "docs, tracker" })]).toEqual([
+      "docs",
+      "tracker",
+    ]);
     expect([...childOmittedMcpServers({ T3_CHILD_OMITTED_MCP_SERVERS: "" })]).toEqual([]);
     expect([...childOmittedMcpServers({ T3_CHILD_OMITTED_MCP_SERVERS: "canvas, canvas" })]).toEqual(
       ["canvas"],

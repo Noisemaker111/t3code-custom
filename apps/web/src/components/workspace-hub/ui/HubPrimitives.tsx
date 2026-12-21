@@ -27,7 +27,9 @@ export function HubPage({
         className="justify-between gap-3 border-b border-border/80 bg-background/95 backdrop-blur-xs"
       >
         <div className="flex min-w-0 items-center gap-2 text-[13.5px]">
-          <span className="shrink-0 whitespace-nowrap font-semibold tracking-tight text-foreground">{title}</span>
+          <span className="shrink-0 whitespace-nowrap font-semibold tracking-tight text-foreground">
+            {title}
+          </span>
           {subtitle ? (
             <>
               <span className="shrink-0 text-muted-foreground/60">/</span>
@@ -136,10 +138,14 @@ export function HubKpiCard({
         {right}
       </div>
       <div className="flex items-baseline gap-1.5">
-        <span className={`text-[22px] font-bold leading-tight tracking-tight tabular-nums ${valueColor}`}>
+        <span
+          className={`text-[22px] font-bold leading-tight tracking-tight tabular-nums ${valueColor}`}
+        >
           {value}
         </span>
-        {unit ? <span className="text-[12.5px] font-medium text-muted-foreground">{unit}</span> : null}
+        {unit ? (
+          <span className="text-[12.5px] font-medium text-muted-foreground">{unit}</span>
+        ) : null}
       </div>
       {sub ? <div className="truncate text-[11.5px] text-muted-foreground">{sub}</div> : null}
     </Tag>
@@ -270,19 +276,17 @@ export function HubQuotaSegments({
 }) {
   const clamped = Math.min(100, Math.max(0, pct));
   const filled = Math.round((clamped / 100) * segments);
-  const fillCls =
-    clamped >= 90
-      ? "bg-red-500"
-      : clamped >= 70
-        ? "bg-amber-500"
-        : "bg-blue-500";
+  const fillCls = clamped >= 90 ? "bg-red-500" : clamped >= 70 ? "bg-amber-500" : "bg-blue-500";
   return (
     <div className="grid grid-cols-[minmax(0,118px)_56px_minmax(0,1fr)_52px] items-center gap-2 text-[11.5px]">
       <span className="truncate font-medium text-foreground" title={label}>
         {label}
       </span>
       <span className="text-right tabular-nums text-muted-foreground">{valueLabel}</span>
-      <div className="grid h-2 gap-0.5" style={{ gridTemplateColumns: `repeat(${segments}, minmax(0, 1fr))` }}>
+      <div
+        className="grid h-2 gap-0.5"
+        style={{ gridTemplateColumns: `repeat(${segments}, minmax(0, 1fr))` }}
+      >
         {Array.from({ length: segments }, (_, i) => (
           <span key={i} className={`rounded-[2px] ${i < filled ? fillCls : "bg-muted"}`} />
         ))}
@@ -333,7 +337,9 @@ export function HubShareBar({
           </span>
         ) : null}
       </div>
-      <span className="whitespace-nowrap text-right font-semibold tabular-nums text-foreground">{rightText}</span>
+      <span className="whitespace-nowrap text-right font-semibold tabular-nums text-foreground">
+        {rightText}
+      </span>
     </div>
   );
 }

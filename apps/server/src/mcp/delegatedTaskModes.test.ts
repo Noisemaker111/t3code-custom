@@ -42,7 +42,9 @@ describe("resolveCompletionWake", () => {
 describe("taskPrompt", () => {
   it("passes the task through untouched for general or omitted roles", () => {
     expect(taskPrompt({ task: "Review the diff." } as never)).toBe("Review the diff.");
-    expect(taskPrompt({ task: "Review the diff.", role: "general" } as never)).toBe("Review the diff.");
+    expect(taskPrompt({ task: "Review the diff.", role: "general" } as never)).toBe(
+      "Review the diff.",
+    );
   });
 
   it("opens warmly with the role side for a plain task", () => {
@@ -52,7 +54,8 @@ describe("taskPrompt", () => {
   });
 
   it("keeps a task that already opens warmly exactly as written", () => {
-    const warm = "Hey, take a look at this brief for Jon and dig in — let me know when it's wrapped up.";
+    const warm =
+      "Hey, take a look at this brief for Jon and dig in — let me know when it's wrapped up.";
     expect(taskPrompt({ task: warm, role: "implementation" } as never)).toBe(warm);
   });
 

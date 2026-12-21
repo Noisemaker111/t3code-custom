@@ -13,6 +13,8 @@ const env = {
 const cmd = process.platform === "win32" ? "corepack.cmd" : "corepack";
 const args = ["pnpm", "--filter", "@t3tools/web", "exec", "vp", "dev", "--bypass-lock"];
 
-console.log(`[dev:ui] Starting T3 Code Nightly UI (no-auth hosted-static mode) on http://127.0.0.1:${port}`);
+console.log(
+  `[dev:ui] Starting T3 Code Nightly UI (no-auth hosted-static mode) on http://127.0.0.1:${port}`,
+);
 const child = spawn(cmd, args, { stdio: "inherit", env, shell: process.platform === "win32" });
 child.on("exit", (code) => process.exit(code ?? 0));

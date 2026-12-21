@@ -163,7 +163,9 @@ export function AnalyticsPage() {
   const histTokens = (history?.byDay ?? []).reduce((a, d) => a + d.totalTokens, 0);
   const histCost = (history?.byDay ?? []).reduce((a, d) => a + d.costUsd, 0);
   const avgCache =
-    sites.length > 0 ? Math.round((sites.reduce((a, s) => a + s.cacheRatio, 0) / sites.length) * 10) / 10 : 0;
+    sites.length > 0
+      ? Math.round((sites.reduce((a, s) => a + s.cacheRatio, 0) / sites.length) * 10) / 10
+      : 0;
   const dbReady = (databuddy?.metrics ?? []).filter((m) => m.ok);
   const totalPv = Math.max(1, totals.pageViews);
   const topSite = sites[0];
@@ -213,9 +215,12 @@ export function AnalyticsPage() {
   };
 
   const exportReports = () => {
-    const blob = new Blob([JSON.stringify({ sitesData, databuddy, history, projectsAudit }, null, 2)], {
-      type: "application/json",
-    });
+    const blob = new Blob(
+      [JSON.stringify({ sitesData, databuddy, history, projectsAudit }, null, 2)],
+      {
+        type: "application/json",
+      },
+    );
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `analytics-${days}d-${new Date().toISOString().slice(0, 10)}.json`;
@@ -268,7 +273,8 @@ export function AnalyticsPage() {
           className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3.5 text-xs"
         >
           <div className="w-full text-muted-foreground">
-            Saved locally to ~/.t3/customize-hub.json (never committed). BTG Gutters (c8c135f7-beb6-41d5-9118-a204fd0ba204) is pre-wired.
+            Saved locally to ~/.t3/customize-hub.json (never committed). BTG Gutters
+            (c8c135f7-beb6-41d5-9118-a204fd0ba204) is pre-wired.
           </div>
           <input
             type="password"
@@ -291,7 +297,10 @@ export function AnalyticsPage() {
             placeholder="Website ID (optional)"
             className="min-w-52 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
           />
-          <button type="submit" className="rounded-md bg-[#d9480f] px-3 py-1.5 font-medium text-white hover:brightness-95">
+          <button
+            type="submit"
+            className="rounded-md bg-[#d9480f] px-3 py-1.5 font-medium text-white hover:brightness-95"
+          >
             Save &amp; sync
           </button>
         </form>
@@ -354,8 +363,14 @@ export function AnalyticsPage() {
         >
           <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11.5px]">
             {sites.slice(0, 10).map((s, idx) => (
-              <span key={s.domain} className="inline-flex items-center gap-1.5 text-muted-foreground">
-                <span className="size-2 rounded-full" style={{ background: SERIES_COLORS[idx % SERIES_COLORS.length] }} />
+              <span
+                key={s.domain}
+                className="inline-flex items-center gap-1.5 text-muted-foreground"
+              >
+                <span
+                  className="size-2 rounded-full"
+                  style={{ background: SERIES_COLORS[idx % SERIES_COLORS.length] }}
+                />
                 {s.domain}
               </span>
             ))}
@@ -376,7 +391,9 @@ export function AnalyticsPage() {
           subtitle="Cross-site traffic shares & efficiency"
           className="lg:col-span-4"
         >
-          <div className="text-[11.5px] font-semibold text-foreground">Top Site Traffic Shares ({days}d)</div>
+          <div className="text-[11.5px] font-semibold text-foreground">
+            Top Site Traffic Shares ({days}d)
+          </div>
           <div className="flex flex-col gap-2">
             {sites.slice(0, 5).map((s, idx) => {
               const pct = Math.round((s.pageViews / totalPv) * 1000) / 10;
@@ -485,13 +502,17 @@ export function AnalyticsPage() {
                 {filteredProjects.map((p) => {
                   const source = analyticsSourceMeta(p);
                   const hasWebTraffic =
-                    p.cloudflare.connected && (p.cloudflare.pageViews7d > 0 || p.cloudflare.requests7d > 0);
+                    p.cloudflare.connected &&
+                    (p.cloudflare.pageViews7d > 0 || p.cloudflare.requests7d > 0);
                   const isCopied = copiedProjectSlug === p.slug;
                   const detected = p.analytics.detectedFeatures;
                   const missing = p.analytics.missingFeatures;
 
                   return (
-                    <tr key={p.slug} className="border-b border-border/60 last:border-0 hover:bg-muted/35">
+                    <tr
+                      key={p.slug}
+                      className="border-b border-border/60 last:border-0 hover:bg-muted/35"
+                    >
                       <td className="px-2 py-2">
                         <div className="flex items-center gap-1.5">
                           <span className="w-5 shrink-0 text-[10.5px] font-medium tabular-nums text-muted-foreground">
@@ -525,9 +546,7 @@ export function AnalyticsPage() {
                           </div>
                         ) : (
                           <div>
-                            <div className="font-medium text-foreground">
-                              {p.recentThreads} thr
-                            </div>
+                            <div className="font-medium text-foreground">{p.recentThreads} thr</div>
                             <div className="text-[10.5px] text-muted-foreground">
                               {p.activeThreads > 0 ? `${p.activeThreads} active` : p.kind}
                             </div>
@@ -536,7 +555,10 @@ export function AnalyticsPage() {
                       </td>
                       <td className="px-2 py-2">
                         {detected.length > 0 ? (
-                          <div className="flex flex-wrap gap-1" title={p.analytics.evidence.join(" · ")}>
+                          <div
+                            className="flex flex-wrap gap-1"
+                            title={p.analytics.evidence.join(" · ")}
+                          >
                             {detected.slice(0, 2).map((feat) => (
                               <HubBadge key={feat} tone="ok">
                                 {feat}
@@ -572,7 +594,10 @@ export function AnalyticsPage() {
                             {isCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
                             {isCopied ? "Copied" : "Copy Prompt"}
                           </HubButton>
-                          <HubButton onClick={() => setDrawerProject(p)} title="Customize analytics features">
+                          <HubButton
+                            onClick={() => setDrawerProject(p)}
+                            title="Customize analytics features"
+                          >
                             <SlidersHorizontal className="size-3" />
                             Features
                           </HubButton>
@@ -611,7 +636,10 @@ export function AnalyticsPage() {
               {sites.map((s, idx) => {
                 const sharePct = Math.round((s.pageViews / totalPv) * 1000) / 10;
                 return (
-                  <tr key={s.zoneId} className="border-b border-border/60 last:border-0 hover:bg-muted/35">
+                  <tr
+                    key={s.zoneId}
+                    className="border-b border-border/60 last:border-0 hover:bg-muted/35"
+                  >
                     <td className="px-2.5 py-2 font-semibold text-foreground">{s.domain}</td>
                     <td className="px-2.5 py-2">
                       {s.databuddyWebsiteId ? (
@@ -620,12 +648,20 @@ export function AnalyticsPage() {
                         <span className="text-muted-foreground">Cloudflare</span>
                       )}
                     </td>
-                    <td className="px-2.5 py-2 text-right font-medium tabular-nums">{fmtCompact(s.pageViews)}</td>
+                    <td className="px-2.5 py-2 text-right font-medium tabular-nums">
+                      {fmtCompact(s.pageViews)}
+                    </td>
                     <td className="px-2.5 py-2 text-right tabular-nums">{fmtCompact(s.uniques)}</td>
-                    <td className="px-2.5 py-2 text-right tabular-nums">{fmtCompact(s.requests)}</td>
+                    <td className="px-2.5 py-2 text-right tabular-nums">
+                      {fmtCompact(s.requests)}
+                    </td>
                     <td className="px-2.5 py-2 text-right tabular-nums">{fmtBytes(s.bytes)}</td>
-                    <td className="px-2.5 py-2 text-right tabular-nums">{s.cacheRatio.toFixed(1)}%</td>
-                    <td className="px-2.5 py-2 text-right tabular-nums">{s.errorRatePct.toFixed(1)}%</td>
+                    <td className="px-2.5 py-2 text-right tabular-nums">
+                      {s.cacheRatio.toFixed(1)}%
+                    </td>
+                    <td className="px-2.5 py-2 text-right tabular-nums">
+                      {s.errorRatePct.toFixed(1)}%
+                    </td>
                     <td className="px-2.5 py-2">
                       <HubSparkline
                         values={s.daily.map((d) => d.pageViews)}

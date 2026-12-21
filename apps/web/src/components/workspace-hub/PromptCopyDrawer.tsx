@@ -58,7 +58,8 @@ export const ANALYTICS_FEATURES: readonly PromptFeatureOption[] = [
   {
     id: "cf_web_analytics",
     label: "Cloudflare Web Analytics Beacon (zero-cookie fallback)",
-    detail: "Cookie-free edge beacon fallback so baseline traffic still counts if scripts are blocked",
+    detail:
+      "Cookie-free edge beacon fallback so baseline traffic still counts if scripts are blocked",
     matchRe: /cloudflare web analytics|cf beacon|beacon\.min\.js|zero-cookie/i,
     promptSteps: [
       "Wire the Cloudflare Web Analytics beacon (or confirm automatic zone beacon injection) as a zero-cookie fallback when third-party analytics are blocked.",
@@ -90,7 +91,8 @@ export const LOGGING_FEATURES: readonly PromptFeatureOption[] = [
   {
     id: "cf_observability",
     label: "Cloudflare Workers Observability + Tail Sampling",
-    detail: "Enable Wrangler observability with head_sampling_rate so 2xx stays cheap and 5xx always logs",
+    detail:
+      "Enable Wrangler observability with head_sampling_rate so 2xx stays cheap and 5xx always logs",
     matchRe: /observability|wrangler|tail sampling|logpush|invocation_logs/i,
     promptSteps: [
       "Enable Cloudflare Workers Observability in `wrangler.toml` / `wrangler.jsonc` (`observability.enabled = true`, `head_sampling_rate` set conservatively, e.g. `0.1` for 2xx while logging 100% of 4xx/5xx and slow requests).",
@@ -118,7 +120,8 @@ export const LOGGING_FEATURES: readonly PromptFeatureOption[] = [
   {
     id: "zero_do_write_guard",
     label: "Zero-DO-Write Guard (never log into Durable Objects)",
-    detail: "Keep Durable Objects / SQLite strictly off per-request log writes to protect daily caps",
+    detail:
+      "Keep Durable Objects / SQLite strictly off per-request log writes to protect daily caps",
     matchRe: /durable object|do-write|do write|zero-do|storage cap/i,
     promptSteps: [
       "Enforce a strict Zero-DO-Write guard: never write request logs, debug counters, or high-frequency telemetry rows into Durable Object storage or per-request SQLite tables.",
@@ -128,7 +131,8 @@ export const LOGGING_FEATURES: readonly PromptFeatureOption[] = [
   {
     id: "health_endpoint",
     label: "Health Endpoint (/api/health with version + dependency checks)",
-    detail: "Fast unauthenticated /api/health returning status, version/commit, and dependency readiness",
+    detail:
+      "Fast unauthenticated /api/health returning status, version/commit, and dependency readiness",
     matchRe: /\/api\/health|health endpoint|healthcheck|health check/i,
     promptSteps: [
       "Add or standardize `GET /api/health` returning `{ ok, service, version, uptimeMs, checkedAt, checks }` with fast bounded dependency probes (no heavy scans or writes).",
@@ -157,7 +161,8 @@ export function classifyFeatureState(
     const explicitlyMissing = missingPool.length > 0 && feat.matchRe.test(missingPool);
     const explicitlyDetected =
       (feat.id === "databuddy_sdk" &&
-        (project.analytics.provider === "databuddy" || Boolean(project.analytics.databuddyWebsiteId))) ||
+        (project.analytics.provider === "databuddy" ||
+          Boolean(project.analytics.databuddyWebsiteId))) ||
       (detectedPool.length > 0 && feat.matchRe.test(detectedPool));
 
     if (explicitlyDetected && !explicitlyMissing) return "detected";
@@ -186,7 +191,10 @@ export function classifyFeatureState(
   return "optional";
 }
 
-export function getDefaultSelectedFeatures(project: ProjectSourceAudit, mode: PromptMode): string[] {
+export function getDefaultSelectedFeatures(
+  project: ProjectSourceAudit,
+  mode: PromptMode,
+): string[] {
   const catalog = getFeatureCatalog(mode);
   const states = catalog.map((f) => ({ id: f.id, state: classifyFeatureState(project, mode, f) }));
   const missing = states.filter((s) => s.state === "missing").map((s) => s.id);
@@ -221,16 +229,14 @@ export function buildProjectPrompt(
   const catalog = getFeatureCatalog(mode);
   const ids = selectedIds ?? getDefaultSelectedFeatures(project, mode);
   const selected = catalog.filter((f) => ids.includes(f.id));
-  const domainsText = project.domains.length > 0 ? project.domains.join(", ") : "None (local / non-web)";
-  const workersText = project.workerNames.length > 0 ? project.workerNames.join(", ") : "None detected";
+  const domainsText =
+    project.domains.length > 0 ? project.domains.join(", ") : "None (local / non-web)";
+  const workersText =
+    project.workerNames.length > 0 ? project.workerNames.join(", ") : "None detected";
   const detectedItems =
-    mode === "analytics"
-      ? project.analytics.detectedFeatures
-      : project.logging.detectedTools;
+    mode === "analytics" ? project.analytics.detectedFeatures : project.logging.detectedTools;
   const evidenceItems =
-    mode === "analytics"
-      ? project.analytics.evidence
-      : project.logging.evidence;
+    mode === "analytics" ? project.analytics.evidence : project.logging.evidence;
 
   const heading =
     mode === "analytics"
@@ -251,7 +257,9 @@ export function buildProjectPrompt(
   if (mode === "analytics") {
     lines.push(
       `- Current analytics provider: ${project.analytics.provider}${
-        project.analytics.databuddyWebsiteId ? ` (websiteId: ${project.analytics.databuddyWebsiteId})` : ""
+        project.analytics.databuddyWebsiteId
+          ? ` (websiteId: ${project.analytics.databuddyWebsiteId})`
+          : ""
       }`,
     );
   } else {
@@ -274,7 +282,9 @@ export function buildProjectPrompt(
 
   lines.push("", "Features to implement (extend existing setup without duplicating):");
   if (selected.length === 0) {
-    lines.push("1. Audit existing instrumentation, verify coverage, and document env vars & verification steps.");
+    lines.push(
+      "1. Audit existing instrumentation, verify coverage, and document env vars & verification steps.",
+    );
   } else {
     selected.forEach((feat, idx) => {
       lines.push(`${idx + 1}. ${feat.label}`);
@@ -406,10 +416,13 @@ export function PromptCopyDrawer({
     setLaunching(true);
     setActionMessage(null);
     try {
-      const res = await hubPost<{ ok: boolean; threadId?: string; error?: string }>("/api/threads/start", {
-        projectId: project.projectId,
-        message: promptText,
-      });
+      const res = await hubPost<{ ok: boolean; threadId?: string; error?: string }>(
+        "/api/threads/start",
+        {
+          projectId: project.projectId,
+          message: promptText,
+        },
+      );
       if (res.ok && res.threadId && primaryEnvId) {
         onClose();
         void navigate({
@@ -430,7 +443,9 @@ export function PromptCopyDrawer({
       }
     } catch {
       await copyTextToClipboard(promptText);
-      setActionMessage("Thread launcher unavailable. Prompt copied to clipboard — paste into a new T3 thread.");
+      setActionMessage(
+        "Thread launcher unavailable. Prompt copied to clipboard — paste into a new T3 thread.",
+      );
     } finally {
       setLaunching(false);
     }
@@ -438,8 +453,7 @@ export function PromptCopyDrawer({
 
   const detectedBadges =
     mode === "analytics" ? project.analytics.detectedFeatures : project.logging.detectedTools;
-  const evidenceList =
-    mode === "analytics" ? project.analytics.evidence : project.logging.evidence;
+  const evidenceList = mode === "analytics" ? project.analytics.evidence : project.logging.evidence;
 
   return (
     <div
@@ -457,7 +471,8 @@ export function PromptCopyDrawer({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="truncate text-[14px] font-semibold tracking-tight text-foreground">
-                {mode === "analytics" ? "Analytics Setup Prompt" : "Safe Logging Setup Prompt"} — {project.title}
+                {mode === "analytics" ? "Analytics Setup Prompt" : "Safe Logging Setup Prompt"} —{" "}
+                {project.title}
               </h3>
               <HubBadge tone="neutral">{project.framework}</HubBadge>
             </div>
@@ -534,7 +549,8 @@ export function PromptCopyDrawer({
               </div>
             ) : (
               <p className="mt-1.5 text-[11.5px] text-muted-foreground">
-                No {mode === "analytics" ? "analytics features" : "structured logging tools"} detected yet.
+                No {mode === "analytics" ? "analytics features" : "structured logging tools"}{" "}
+                detected yet.
               </p>
             )}
 
@@ -563,7 +579,8 @@ export function PromptCopyDrawer({
                   Features to Include ({selectedIds.length}/{catalog.length})
                 </h4>
                 <p className="text-[11px] text-muted-foreground">
-                  Missing features are pre-checked automatically. Toggle any option to tailor the prompt.
+                  Missing features are pre-checked automatically. Toggle any option to tailor the
+                  prompt.
                 </p>
               </div>
               <div className="flex items-center gap-2 text-[11px]">
@@ -612,7 +629,9 @@ export function PromptCopyDrawer({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[12px] font-medium text-foreground">{feat.label}</span>
+                        <span className="text-[12px] font-medium text-foreground">
+                          {feat.label}
+                        </span>
                         {state === "detected" ? (
                           <HubBadge tone="ok">Installed</HubBadge>
                         ) : state === "missing" ? (

@@ -1555,9 +1555,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
                   ThreadManagementService.ThreadManagementService.of({
                     ...real,
                     getThreadRecords: (threadId) =>
-                      Effect.succeed(
-                        threadId === targetId ? targetProjection : parentProjection,
-                      ),
+                      Effect.succeed(threadId === targetId ? targetProjection : parentProjection),
                     getProjectThreadRecords: (input) =>
                       Effect.succeed(
                         input.threadId === targetId ? targetProjection : parentProjection,

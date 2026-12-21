@@ -75,7 +75,9 @@ export function TelemetryPage() {
       .catch(() => {
         setSitesData((prev) => {
           if (!prev) {
-            setError("Local data service unreachable on 127.0.0.1:3775. Run `bun tools/hub.ts serve` in customize.");
+            setError(
+              "Local data service unreachable on 127.0.0.1:3775. Run `bun tools/hub.ts serve` in customize.",
+            );
           }
           return prev;
         });
@@ -140,7 +142,8 @@ export function TelemetryPage() {
 
   const auditedProjects = projectsAudit?.projects ?? [];
   const filteredProjects = auditedProjects.filter((p) => {
-    if (loggingFilter === "needs_setup") return p.logging.level !== "structured" || p.logging.missingFeatures.length > 0;
+    if (loggingFilter === "needs_setup")
+      return p.logging.level !== "structured" || p.logging.missingFeatures.length > 0;
     if (loggingFilter === "structured") return p.logging.level === "structured";
     return true;
   });
@@ -253,9 +256,7 @@ export function TelemetryPage() {
             calloutTitle="SPIKE DETECTED"
             calloutDetail={(pk) => `${pk.series} · ${pk.label}`}
             calloutActionLabel={isolatedDomain ? "Reset view" : "Isolate site"}
-            onCalloutAction={(domain) =>
-              setIsolatedDomain(isolatedDomain === domain ? "" : domain)
-            }
+            onCalloutAction={(domain) => setIsolatedDomain(isolatedDomain === domain ? "" : domain)}
           />
         </HubPanel>
 
@@ -282,7 +283,8 @@ export function TelemetryPage() {
                   title: `${d.date}: ${d.requests} reqs, ${d.status4xx} 4xx, ${d.status5xx} 5xx`,
                 };
               });
-              const fiveXxPct = s.requests > 0 ? Math.round((s.status5xx / s.requests) * 10000) / 100 : 0;
+              const fiveXxPct =
+                s.requests > 0 ? Math.round((s.status5xx / s.requests) * 10000) / 100 : 0;
               return (
                 <HubStatusTimeline
                   key={s.zoneId}
@@ -347,7 +349,9 @@ export function TelemetryPage() {
                 ));
               })()}
               {spendAnoms.length === 0 && openIssues.length === 0 ? (
-                <div className="text-muted-foreground">All monitored budgets and services clear.</div>
+                <div className="text-muted-foreground">
+                  All monitored budgets and services clear.
+                </div>
               ) : null}
             </div>
           </div>
@@ -400,9 +404,14 @@ export function TelemetryPage() {
                         ? "bg-amber-500/12 font-semibold text-amber-700 dark:text-amber-300"
                         : "";
                   return (
-                    <tr key={w.scriptName} className="border-b border-border/60 last:border-0 hover:bg-muted/35">
+                    <tr
+                      key={w.scriptName}
+                      className="border-b border-border/60 last:border-0 hover:bg-muted/35"
+                    >
                       <td className="px-2.5 py-2">
-                        <div className="font-mono text-[11.5px] font-semibold text-foreground">{w.scriptName}</div>
+                        <div className="font-mono text-[11.5px] font-semibold text-foreground">
+                          {w.scriptName}
+                        </div>
                         {w.modifiedOn ? (
                           <div className="text-[10.5px] text-muted-foreground">
                             Deployed {fmtDetroit(w.modifiedOn, true)}
@@ -422,7 +431,9 @@ export function TelemetryPage() {
                       <td className={`rounded px-2.5 py-2 text-right tabular-nums ${errTone}`}>
                         {w.errorRatePct.toFixed(2)}%
                         {w.errors7d > 0 ? (
-                          <span className="ml-1 text-[10.5px] opacity-80">({fmtCompact(w.errors7d)})</span>
+                          <span className="ml-1 text-[10.5px] opacity-80">
+                            ({fmtCompact(w.errors7d)})
+                          </span>
                         ) : null}
                       </td>
                       <td className="px-2.5 py-2 text-right tabular-nums text-muted-foreground">
@@ -509,10 +520,14 @@ export function TelemetryPage() {
                       : p.logging.level === "basic"
                         ? { label: "Basic", tone: "warn" as const }
                         : { label: "None", tone: "err" as const };
-                  const hasCfRuntime = p.workerNames.length > 0 || p.cloudflare.connected || p.kind === "worker";
+                  const hasCfRuntime =
+                    p.workerNames.length > 0 || p.cloudflare.connected || p.kind === "worker";
 
                   return (
-                    <tr key={p.slug} className="border-b border-border/60 last:border-0 hover:bg-muted/35">
+                    <tr
+                      key={p.slug}
+                      className="border-b border-border/60 last:border-0 hover:bg-muted/35"
+                    >
                       <td className="px-2 py-2">
                         <div className="flex items-center gap-1.5">
                           <span className="w-5 shrink-0 text-[10.5px] font-medium tabular-nums text-muted-foreground">
@@ -550,7 +565,8 @@ export function TelemetryPage() {
                           className="block truncate text-[11px] text-muted-foreground"
                           title={p.logging.safetyNote}
                         >
-                          {p.logging.safetyNote || "Keep logging async and off Durable Object storage."}
+                          {p.logging.safetyNote ||
+                            "Keep logging async and off Durable Object storage."}
                         </span>
                       </td>
                       <td className="px-2 py-2 text-right">
@@ -562,7 +578,10 @@ export function TelemetryPage() {
                             {isCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
                             {isCopied ? "Copied" : "Copy Prompt"}
                           </HubButton>
-                          <HubButton onClick={() => setDrawerProject(p)} title="Configure safe logging features">
+                          <HubButton
+                            onClick={() => setDrawerProject(p)}
+                            title="Configure safe logging features"
+                          >
                             <SlidersHorizontal className="size-3" />
                             Setup
                           </HubButton>
@@ -634,10 +653,16 @@ export function TelemetryPage() {
                         <span className="text-muted-foreground">{s.plan}</span>
                       )}
                     </td>
-                    <td className="px-2.5 py-2 text-right tabular-nums">{fmtCompact(s.requests)}</td>
-                    <td className="px-2.5 py-2 text-right tabular-nums">{fmtCompact(s.pageViews)}</td>
+                    <td className="px-2.5 py-2 text-right tabular-nums">
+                      {fmtCompact(s.requests)}
+                    </td>
+                    <td className="px-2.5 py-2 text-right tabular-nums">
+                      {fmtCompact(s.pageViews)}
+                    </td>
                     <td className="px-2.5 py-2 text-right tabular-nums">{fmtCompact(s.uniques)}</td>
-                    <td className="px-2.5 py-2 text-right tabular-nums">{s.cacheRatio.toFixed(1)}%</td>
+                    <td className="px-2.5 py-2 text-right tabular-nums">
+                      {s.cacheRatio.toFixed(1)}%
+                    </td>
                     <td className="px-2.5 py-2 text-right tabular-nums text-muted-foreground">
                       {fmtCompact(s.status4xx)} / {fmtCompact(s.status5xx)}
                     </td>

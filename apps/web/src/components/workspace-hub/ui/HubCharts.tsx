@@ -72,7 +72,13 @@ export function HubMultiLineChart({
   calloutActionLabel,
 }: {
   labels: string[];
-  series: Array<{ name: string; color: string; values: number[]; opacity?: number; width?: number }>;
+  series: Array<{
+    name: string;
+    color: string;
+    values: number[];
+    opacity?: number;
+    width?: number;
+  }>;
   height?: number;
   compact?: boolean;
   formatY?: (n: number) => string;
@@ -100,7 +106,8 @@ export function HubMultiLineChart({
   }
 
   let maxVal = 0;
-  let peak: { series: string; color: string; index: number; value: number; label: string } | null = null;
+  let peak: { series: string; color: string; index: number; value: number; label: string } | null =
+    null;
   for (const s of series) {
     for (let i = 0; i < s.values.length; i++) {
       const v = Number(s.values[i]) || 0;
@@ -153,7 +160,13 @@ export function HubMultiLineChart({
               strokeOpacity={frac === 0 ? 0.9 : 0.6}
               strokeDasharray={frac === 0 ? undefined : "2 3"}
             />
-            <text x={padL - 8} y={y + 3.5} textAnchor="end" fill="var(--muted-foreground)" fontSize="10.5">
+            <text
+              x={padL - 8}
+              y={y + 3.5}
+              textAnchor="end"
+              fill="var(--muted-foreground)"
+              fontSize="10.5"
+            >
               {formatY(yMax * frac)}
             </text>
           </g>
@@ -233,7 +246,14 @@ export function HubMultiLineChart({
                   {onCalloutAction ? (
                     <g transform="translate(10, 39)">
                       <rect width="74" height="15" rx="4" fill="var(--muted)" />
-                      <text x="37" y="10.5" textAnchor="middle" fontSize="9.5" fontWeight="600" fill="var(--foreground)">
+                      <text
+                        x="37"
+                        y="10.5"
+                        textAnchor="middle"
+                        fontSize="9.5"
+                        fontWeight="600"
+                        fill="var(--foreground)"
+                      >
                         {calloutActionLabel ?? "Inspect"}
                       </text>
                     </g>
@@ -421,7 +441,10 @@ export function HubThoughtScatter({
     },
   ];
 
-  const total = Math.max(1, clusters.reduce((a, c) => a + c.count, 0));
+  const total = Math.max(
+    1,
+    clusters.reduce((a, c) => a + c.count, 0),
+  );
   let seed = 1337;
   const rand = () => {
     seed = (seed * 1664525 + 1013904223) % 4294967296;
@@ -434,9 +457,18 @@ export function HubThoughtScatter({
     return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
   };
 
-  const dots: Array<{ key: string; x: number; y: number; r: number; color: string; opacity: number; id: ThoughtCategory }> = [];
+  const dots: Array<{
+    key: string;
+    x: number;
+    y: number;
+    r: number;
+    color: string;
+    opacity: number;
+    id: ThoughtCategory;
+  }> = [];
   for (const c of clusters) {
-    const nDots = c.count === 0 ? 0 : Math.min(65, Math.max(6, Math.round((c.count / total) * 210)));
+    const nDots =
+      c.count === 0 ? 0 : Math.min(65, Math.max(6, Math.round((c.count / total) * 210)));
     const sigma = Math.min(18, 7 + Math.sqrt(nDots) * 1.45);
     const baseOp = activeCategory && activeCategory !== c.id ? 0.16 : 0.78;
     for (let i = 0; i < nDots; i++) {
@@ -461,7 +493,15 @@ export function HubThoughtScatter({
           <feDropShadow dx="0" dy="1" stdDeviation="1.5" floodColor="#0f172a" floodOpacity="0.08" />
         </filter>
       </defs>
-      <rect x="0" y="0" width={width} height={height} rx="9" fill="var(--muted)" fillOpacity="0.35" />
+      <rect
+        x="0"
+        y="0"
+        width={width}
+        height={height}
+        rx="9"
+        fill="var(--muted)"
+        fillOpacity="0.35"
+      />
       {dots.map((d) => (
         <circle
           key={d.key}

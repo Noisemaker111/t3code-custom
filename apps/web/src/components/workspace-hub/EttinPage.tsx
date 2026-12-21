@@ -9,14 +9,7 @@ import {
   HubSegmented,
   type HubTone,
 } from "./ui";
-import {
-  fmtBytes,
-  fmtCompact,
-  fmtDetroit,
-  getHubApiBase,
-  hubGet,
-  hubPeek,
-} from "./hubApi";
+import { fmtBytes, fmtCompact, fmtDetroit, getHubApiBase, hubGet, hubPeek } from "./hubApi";
 
 type EttinTab = "live" | "dashboard";
 
@@ -135,9 +128,7 @@ export function EttinPage() {
   const health = status?.health;
   const routing = status?.routing;
   const dashboard = status?.dashboard;
-  const loadedCount = health
-    ? Object.values(health.heads).filter(Boolean).length
-    : 0;
+  const loadedCount = health ? Object.values(health.heads).filter(Boolean).length : 0;
   const dashboardUrl = `${getHubApiBase()}/api/ettin/dashboard`;
 
   return (
@@ -162,10 +153,7 @@ export function EttinPage() {
         <>
           {tab === "dashboard" && dashboard?.available ? (
             <>
-              <HubButton
-                onClick={() => setIframeKey((k) => k + 1)}
-                title="Reload snapshot"
-              >
+              <HubButton onClick={() => setIframeKey((k) => k + 1)} title="Reload snapshot">
                 <RefreshCwIcon className="mr-1.5 inline size-3.5" />
                 Reload
               </HubButton>
@@ -233,11 +221,7 @@ export function EttinPage() {
             />
             <HubKpiCard
               label="Telemetry health"
-              value={
-                health?.ok
-                  ? `${health.telemetryDropped ?? 0}`
-                  : "—"
-              }
+              value={health?.ok ? `${health.telemetryDropped ?? 0}` : "—"}
               {...(health?.ok ? { unit: "dropped" } : {})}
               sub={
                 health?.ok
@@ -252,7 +236,9 @@ export function EttinPage() {
           <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
             <HubPanel
               title="Loaded model heads"
-              subtitle={health?.model ? `Active model: ${health.model}` : "Live inference capabilities"}
+              subtitle={
+                health?.model ? `Active model: ${health.model}` : "Live inference capabilities"
+              }
               right={
                 dashboard?.available ? (
                   <HubButton onClick={() => setTab("dashboard")}>
@@ -291,9 +277,12 @@ export function EttinPage() {
                     const hasPermits =
                       typeof lane.availablePermits === "number" &&
                       typeof lane.capacity === "number";
-                    const pct = hasPermits && lane.capacity! > 0
-                      ? Math.round(((lane.capacity! - lane.availablePermits!) / lane.capacity!) * 100)
-                      : 0;
+                    const pct =
+                      hasPermits && lane.capacity! > 0
+                        ? Math.round(
+                            ((lane.capacity! - lane.availablePermits!) / lane.capacity!) * 100,
+                          )
+                        : 0;
                     const tone: HubTone = pct >= 85 ? "err" : pct >= 60 ? "warn" : "ok";
                     return (
                       <div
@@ -414,10 +403,7 @@ export function EttinPage() {
                   <tbody className="divide-y divide-border/50">
                     {(routing?.recentRoutes ?? []).length === 0 ? (
                       <tr>
-                        <td
-                          colSpan={5}
-                          className="py-5 text-center text-xs text-muted-foreground"
-                        >
+                        <td colSpan={5} className="py-5 text-center text-xs text-muted-foreground">
                           No routed decisions logged yet.
                         </td>
                       </tr>
@@ -442,9 +428,7 @@ export function EttinPage() {
                             {r.chosen_effort ? ` (${r.chosen_effort})` : ""}
                           </td>
                           <td className="py-1.5 px-2">
-                            <HubBadge
-                              tone={r.task_complexity === "high" ? "warn" : "neutral"}
-                            >
+                            <HubBadge tone={r.task_complexity === "high" ? "warn" : "neutral"}>
                               {r.task_complexity ?? "—"}
                             </HubBadge>
                           </td>
@@ -466,9 +450,7 @@ export function EttinPage() {
       ) : dashboard?.available ? (
         <div className="flex min-h-[calc(100dvh-130px)] flex-col overflow-hidden rounded-xl border border-border bg-card">
           <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5 text-[11.5px] text-muted-foreground">
-            <span>
-              Local private snapshot · Overview, Runs, History &amp; Benchmarks
-            </span>
+            <span>Local private snapshot · Overview, Runs, History &amp; Benchmarks</span>
             <span className="tabular-nums">
               {fmtBytes(dashboard.sizeBytes)} · updated {fmtDetroit(dashboard.updatedAt)}
             </span>
