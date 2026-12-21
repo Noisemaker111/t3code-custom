@@ -5,7 +5,7 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 
-const STORAGE_KEY = "t3code:hidden-navigation-entries:v1";
+const STORAGE_KEY = "t3code.hiddenNavigationEntries";
 
 function withCleanHiddenEntries(): Disposable {
   localStorage.removeItem(STORAGE_KEY);
@@ -22,14 +22,15 @@ describe("SidebarNavigationSettings", () => {
     await page.viewport(900, 600);
     await using screen = await render(<SidebarNavigationSettings />);
 
-    const trigger = screen.getByRole("button", { name: "Navigation entries: 3 of 3 on" });
+    // This fork starts with Pull requests and Issues hidden.
+    const trigger = screen.getByRole("button", { name: "Navigation entries: 1 of 3 on" });
     await expect.element(trigger).toBeVisible();
     await userEvent.click(trigger);
 
     const issuesItem = page.getByRole("menuitemcheckbox", { name: "Issues" });
-    await expect.element(issuesItem).toHaveAttribute("aria-checked", "true");
-    await userEvent.click(issuesItem);
     await expect.element(issuesItem).toHaveAttribute("aria-checked", "false");
+    await userEvent.click(issuesItem);
+    await expect.element(issuesItem).toHaveAttribute("aria-checked", "true");
 
     await expect
       .element(screen.getByRole("button", { name: "Navigation entries: 2 of 3 on" }))

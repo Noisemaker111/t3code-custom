@@ -219,32 +219,30 @@ function SidebarUpgradeRow() {
   const startNightly = async () => {
     if (startingNightly) return;
     setStartingNightly(true);
-    try {
-      const res = await hubPost<HubNightlyResult>("/api/t3/upgrade/nightly", {});
-      if (!res.ok || !res.threadId) {
-        toastFailure(
-          gt`Could not start the nightly merge`,
-          res.error ?? gt`No thread was created.`,
-        );
-        return;
-      }
-      toastManager.add(
-        stackedThreadToast({
-          type: "success",
-          title: gt`Merging the T3 nightly`,
-          description: gt`An agent is bringing upstream's latest changes into your fork.`,
-        }),
-      );
-      if (environmentId) {
-        void navigate({
-          to: "/$environmentId/$threadId",
-          params: { environmentId, threadId: ThreadId.make(res.threadId) },
-        });
-      }
-    } catch (error) {
-      toastFailure(gt`Customize hub unreachable`, errorText(error));
-    } finally {
-      setStartingNightly(false);
+    const res = await hubPost<HubNightlyResult>("/api/t3/upgrade/nightly", {}).catch(
+      (error: unknown) => {
+        toastFailure(gt`Customize hub unreachable`, errorText(error));
+        return null;
+      },
+    );
+    setStartingNightly(false);
+    if (res === null) return;
+    if (!res.ok || !res.threadId) {
+      toastFailure(gt`Could not start the nightly merge`, res.error ?? gt`No thread was created.`);
+      return;
+    }
+    toastManager.add(
+      stackedThreadToast({
+        type: "success",
+        title: gt`Merging the T3 nightly`,
+        description: gt`An agent is bringing upstream's latest changes into your fork.`,
+      }),
+    );
+    if (environmentId) {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId, threadId: ThreadId.make(res.threadId) },
+      });
     }
   };
 
@@ -253,22 +251,18 @@ function SidebarUpgradeRow() {
   const updateProviders = async () => {
     if (updatingProviders) return;
     setUpdatingProviders(true);
-    try {
-      if (providerUpdates.machines.length > 0) {
-        await providerUpdates.updateAll();
-        return;
-      }
-      await checkProviderUpdates();
-      toastManager.add(
-        stackedThreadToast({
-          type: "info",
-          title: gt`Checked for provider updates`,
-          description: gt`If any were found, the Providers button shows a dot. Click it again to install them.`,
-        }),
-      );
-    } finally {
-      setUpdatingProviders(false);
-    }
+    const installKnown = providerUpdates.machines.length > 0;
+    await (installKnown ? providerUpdates.updateAll() : checkProviderUpdates()).finally(() =>
+      setUpdatingProviders(false),
+    );
+    if (installKnown) return;
+    toastManager.add(
+      stackedThreadToast({
+        type: "info",
+        title: gt`Checked for provider updates`,
+        description: gt`If any were found, the Providers button shows a dot. Click it again to install them.`,
+      }),
+    );
   };
 
   const providerCount = providerUpdates.machines.reduce(

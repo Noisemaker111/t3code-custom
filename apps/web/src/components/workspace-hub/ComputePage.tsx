@@ -737,9 +737,8 @@ export function ComputePage() {
       setNowMs(Date.now());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not reach local hub on 127.0.0.1:3775");
-    } finally {
-      inFlightRef.current = false;
     }
+    inFlightRef.current = false;
   }, []);
 
   useEffect(() => {
@@ -1044,9 +1043,8 @@ export function ComputePage() {
       void fetchPool(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to save routing");
-    } finally {
-      setSavingControl(null);
     }
+    setSavingControl(null);
   };
 
   const updateGuardField = (hostKey: string, field: keyof HostGuardLimits, val: number) => {
@@ -1077,9 +1075,8 @@ export function ComputePage() {
       void fetchPool(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to save Guard caps");
-    } finally {
-      setSavingControl(null);
     }
+    setSavingControl(null);
   };
 
   const handleStopJob = async (job: ComputeJob) => {
@@ -1090,9 +1087,8 @@ export function ComputePage() {
       void fetchPool(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Stop failed");
-    } finally {
-      setStoppingId(null);
     }
+    setStoppingId(null);
   };
 
   const activeInfo = pinnedInspector ?? inspector;

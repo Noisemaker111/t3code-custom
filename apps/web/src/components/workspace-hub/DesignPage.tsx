@@ -120,9 +120,8 @@ export function DesignPage() {
       setIframeKey((k) => k + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to start design server");
-    } finally {
-      setStarting(false);
     }
+    setStarting(false);
   };
 
   const handleStop = async () => {
@@ -143,9 +142,8 @@ export function DesignPage() {
       await loadStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to sync projects");
-    } finally {
-      setSyncing(false);
     }
+    setSyncing(false);
   };
 
   const handleCopyMcp = async () => {

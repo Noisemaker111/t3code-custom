@@ -261,6 +261,13 @@ function clampMenuPosition(menu: HTMLDivElement, preferredLeft: number, preferre
   menu.style.top = `${top}px`;
 }
 
+// The phone back row repeats ArrowLeft for touch, so keyboard focus skips it.
+function enabledMenuItems(menu: HTMLElement): HTMLButtonElement[] {
+  return [...menu.querySelectorAll<HTMLButtonElement>("button")].filter(
+    (button) => !button.disabled && button.dataset.contextMenuBack === undefined,
+  );
+}
+
 function isNodeWithinMenuStack(target: EventTarget | null, menuStack: readonly HTMLDivElement[]) {
   if (typeof Node !== "undefined" && target instanceof Node) {
     return menuStack.some((menu) => menu.contains(target));
@@ -380,9 +387,7 @@ export function showContextMenuFallback<T extends string>(
       );
       if (level < 0) return;
       const menu = menuStack[level]!;
-      const buttons = [...menu.querySelectorAll<HTMLButtonElement>("button")].filter(
-        (button) => !button.disabled,
-      );
+      const buttons = enabledMenuItems(menu);
       const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
       let target: HTMLButtonElement | undefined;
       switch (event.key) {
@@ -506,6 +511,7 @@ export function showContextMenuFallback<T extends string>(
         const backButton = document.createElement("button");
         backButton.type = "button";
         backButton.tabIndex = -1;
+        backButton.dataset.contextMenuBack = "true";
         backButton.setAttribute("role", "menuitem");
         backButton.className =
           "flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2.5 py-2 text-left text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-accent-foreground";
@@ -660,11 +666,7 @@ export function showContextMenuFallback<T extends string>(
             if (!childMenu) {
               return;
             }
-            if (focusFirstItem) {
-              [...childMenu.querySelectorAll<HTMLButtonElement>("button")]
-                .find((childButton) => !childButton.disabled)
-                ?.focus();
-            }
+            if (focusFirstItem) enabledMenuItems(childMenu)[0]?.focus();
           };
           const activateHover = () => {
             button.focus({ preventScroll: true });
