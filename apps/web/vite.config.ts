@@ -18,6 +18,7 @@ import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
+import { releaseStampPlugin } from "./vite/releaseStamp";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
@@ -414,6 +415,7 @@ export default defineConfig(({ command, mode }) => {
     assetsInclude: ["**/*.wasm"],
     plugins: [
       bootstrapTitlePlugin(),
+      releaseStampPlugin(configuredAppVersion),
       devCompressionPlugin(),
       desktopFrontendPlugin(),
       chunkCycleGuardPlugin(),
