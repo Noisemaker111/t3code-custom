@@ -683,11 +683,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs custom fork mobile build updates")],
   },
   {
-    id: "jon-lab-wordmark-menu",
-    title: msg("Wordmark menu"),
+    id: "jon-lab-upgrade-buttons",
+    title: msg("Upgrade buttons"),
     to: "/settings/labs",
     scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork wordmark dropdown rebuild frontend restart backend")],
+    searchTerms: [
+      msg("jon labs custom fork upgrade backend frontend nightly providers rebuild restart"),
+    ],
   },
   {
     id: "jon-lab-ettin-page",

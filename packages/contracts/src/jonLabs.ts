@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema";
  * tools, and each feature's gate. Never list a feature whose gate is not wired.
  */
 export const JonLabFeatureId = Schema.Literals([
-  "wordmark-menu",
+  "upgrade-buttons",
   "sidebar-tabs",
   "ettin-page",
   "compute-page",
@@ -32,19 +32,19 @@ export interface JonLabFeature {
 
 export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
   {
-    id: "wordmark-menu",
-    title: "Wordmark menu",
+    id: "upgrade-buttons",
+    title: "Upgrade buttons",
     description:
-      "The T3 Code wordmark at the top-left of the sidebar is a dropdown: Dashboard and Compute shortcuts, rebuild/choose/restore the custom frontend, reload the window, and restart a custom backend.",
+      "Four buttons at the bottom of the sidebar: Backend (build, install and relaunch T3 on the newest server), Frontend (build and publish the UI, then reload), T3 update (start an agent that merges the latest upstream T3 nightly into the fork), and Providers (update Codex, Claude and OpenCode). The first three need the local Customize hub.",
     offDescription:
-      "The wordmark becomes a plain label again. None of those actions are reachable from it; the app itself works as stock.",
+      "The upgrade row disappears from the sidebar. Builds, releases and provider updates still work from their scripts and Settings.",
     defaultEnabled: true,
   },
   {
     id: "sidebar-tabs",
     title: "Sidebar tabs",
     description:
-      "The tab row under the wordmark: Dashboard, Ettin, Telemetry & Analytics, Token Control, and Design. Individual tabs can still be switched off on their own below.",
+      "The tab row under the wordmark: Dashboard, Ettin, Telemetry & Analytics, Token Control, Compute, and Design. Individual tabs can still be switched off on their own below.",
     offDescription:
       "The whole tab row disappears from the sidebar. The stock sidebar navigation (New thread, projects, threads) is unaffected.",
     defaultEnabled: true,
@@ -62,7 +62,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "compute-page",
     title: "Compute page",
     description:
-      "The Compute page showing this machine's CPU/GPU/RAM pool, live jobs, and inline Guard/Routing controls, reached from the wordmark menu or /compute.",
+      "The Compute page showing this machine's CPU/GPU/RAM pool, live jobs, and inline Guard/Routing controls, reached from the sidebar tabs or /compute.",
     offDescription:
       "The Compute menu entry disappears, and /compute shows a turned-off notice instead of the page. No pool polling happens from the UI.",
     defaultEnabled: true,

@@ -1,6 +1,7 @@
 import {
   ActivityIcon,
   BrainCircuitIcon,
+  CpuIcon,
   DatabaseIcon,
   HomeIcon,
   PenToolIcon,
@@ -17,6 +18,7 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
   const ettinEnabled = useJonLabEnabled("ettin-page");
   const tokenControlEnabled = useJonLabEnabled("token-control-page");
   const designEnabled = useJonLabEnabled("design-page");
+  const computeEnabled = useJonLabEnabled("compute-page");
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const { isMobile, setOpenMobile } = useSidebarMobile();
 
@@ -77,6 +79,20 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
             onClick: () => {
               closeIfMobile();
               void navigate({ to: "/token-control" });
+            },
+          },
+        ]
+      : []),
+    ...(computeEnabled
+      ? [
+          {
+            id: "compute",
+            label: "Compute",
+            icon: CpuIcon,
+            active: pathname === "/compute",
+            onClick: () => {
+              closeIfMobile();
+              void navigate({ to: "/compute" });
             },
           },
         ]

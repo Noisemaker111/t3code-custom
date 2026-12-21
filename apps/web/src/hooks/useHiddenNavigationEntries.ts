@@ -3,7 +3,9 @@ import * as Schema from "effect/Schema";
 import { useLocalStorage } from "./useLocalStorage";
 
 const HiddenNavigationEntries = Schema.Array(Schema.Literals(OPTIONAL_NAVIGATION_ENTRIES));
-const DEFAULT_HIDDEN_ENTRIES: typeof HiddenNavigationEntries.Type = [];
+// Fork default: the sidebar footer holds the upgrade buttons, so Pull requests and Issues
+// start hidden. Settings > Sidebar navigation brings them back.
+const DEFAULT_HIDDEN_ENTRIES: typeof HiddenNavigationEntries.Type = ["pullRequests", "issues"];
 
 export function useHiddenNavigationEntries() {
   return useLocalStorage(
