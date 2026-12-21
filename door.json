@@ -40,7 +40,7 @@
       "maxMinutes": 45
     },
     {
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp test run apps/server/src/vcs/GitVcsDriverCore.test.ts apps/web/src/components/ChatView.browser.test.tsx apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts apps/server/src/mcp/toolkits/project/handlers.test.ts apps/server/src/mcp/OrchestratorMcpService.test.ts",
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp test run apps/server/src/vcs/GitVcsDriverCore.test.ts apps/web/src/components/ChatView.browser.test.tsx apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts apps/server/src/mcp/toolkits/project/handlers.test.ts apps/server/src/mcp/OrchestratorMcpService.test.ts apps/server/src/peer/RemoteDelegation.test.ts",
       "maxMinutes": 20
     },
     {
