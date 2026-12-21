@@ -4,7 +4,8 @@
 # job object, default priority. Any failure after a change rolls everything back.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-custom-t3.ps1 -Detach
-#   ... -DryRun [-SimulateFailure health]   every check, no quit, launcher work on a copy
+#   ... -DryRun -Detach [-SimulateFailure health]   every check, no quit, launcher work on a copy
+# Agent shells cannot see the desktop's windows, so a dry run without -Detach reports 0 to close.
 [CmdletBinding()]
 param(
     [ValidatePattern('^\d{8}-\d{6}$')][string] $Release,
@@ -15,10 +16,12 @@ param(
     [ValidateSet('', 'ettin', 'quit', 'start', 'health')][string] $SimulateFailure = '',
     [ValidateRange(30, 900)][int] $HealthTimeoutSec = 240,
     [ValidateRange(1, 65535)][int] $Port = 3773,
-    [string] $LogPath
+    [string] $LogPath,
+    [string] $EttinHelper
 )
 
 $ErrorActionPreference = 'Stop'
+if (!$EttinHelper) { $EttinHelper = Join-Path $PSScriptRoot 'restart-custom-t3-ettin.ps1' }
 $root = Join-Path $env:LOCALAPPDATA 'CustomT3'
 $releases = Join-Path $root 'releases'
 $logDir = Join-Path $root 'restart-logs'
@@ -26,8 +29,10 @@ $launcher = Join-Path ([Environment]::GetFolderPath('Desktop')) 'T3 Code.exe'
 $ettin = Join-Path $env:USERPROFILE 'Projects\ettin'
 $ettinSwap = Join-Path $ettin 'tools\swap-daemon.ps1'
 $ettinCandidate = Join-Path $ettin '.tmp\bin\ettin-serve.exe'
-$ettinExe = Join-Path $ettin 'dist\ettin-serve\ettin-serve.exe'
-$ettinState = Join-Path $ettin 'dist\ettin-serve\previous-upgrade.json'
+$ettinState = $null
+$ettinExe = $null
+$ettinNewExe = $null
+$ettinSwapped = $false
 $ettinPort = 47842
 $ettinShadowPort = 47898
 $ettinTask = 'Ettin Context Hints'
@@ -52,6 +57,9 @@ if ($Detach) {
     # Run a copy so a checkout update during the restart cannot change the script.
     $copy = [IO.Path]::ChangeExtension($LogPath, '.ps1')
     Copy-Item -LiteralPath $PSCommandPath -Destination $copy
+    $helperCopy = [IO.Path]::ChangeExtension($LogPath, '.ettin.ps1')
+    Copy-Item -LiteralPath $EttinHelper -Destination $helperCopy
+    $PSBoundParameters['EttinHelper'] = $helperCopy
     $forward = foreach ($entry in $PSBoundParameters.GetEnumerator()) {
         if ($entry.Key -in 'Detach', 'LogPath') { continue }
         if ($entry.Value -is [switch]) { if ($entry.Value) { "-$($entry.Key)" } }
@@ -67,6 +75,9 @@ if ($Detach) {
     Write-Output "Restart running as PID $($created.ProcessId). Log: $LogPath"
     return
 }
+
+. $EttinHelper
+$ettinState = Get-EttinUpgradeState $env:LOCALAPPDATA
 
 Add-Type -Namespace T3Restart -Name Win -MemberDefinition @'
 public delegate bool Visit(System.IntPtr h, System.IntPtr data);
@@ -163,21 +174,21 @@ function Invoke-Preflight {
 
     if ($SkipEttin) { Log 'preflight' 'Ettin swap skipped (-SkipEttin)'; return }
     if (!(Get-Command bun -ErrorAction SilentlyContinue)) { throw 'bun is not on PATH; the Ettin swap needs it.' }
-    foreach ($path in $ettinSwap, $ettinCandidate, $ettinExe) {
+    foreach ($path in $ettinSwap, $ettinCandidate) {
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Ettin file missing: $path" }
     }
     if (Test-Path -LiteralPath $ettinState) { throw "Ettin has an unresolved upgrade: $ettinState" }
-    $null = Get-ScheduledTask -TaskName $ettinTask
-    if ((Get-ListenerExe $ettinPort) -ne $ettinExe) { throw "Port $ettinPort is not served by $ettinExe." }
+    $script:ettinAction = (Get-ScheduledTask -TaskName $ettinTask).Actions[0]
+    $script:ettinExe = Get-EttinTaskExe $ettinAction.Arguments
+    if ((Get-ListenerExe $ettinPort) -ne $ettinExe) { throw "Port $ettinPort is not served by $ettinExe, the binary task '$ettinTask' starts." }
     if (Get-ListenerExe $ettinShadowPort) { throw "Ettin shadow port $ettinShadowPort is in use." }
     $script:ettinOldHash = Get-Hash $ettinExe
     $script:ettinNewHash = Get-Hash $ettinCandidate
-    if ($ettinOldHash -eq $ettinNewHash) {
-        Log 'preflight' 'Ettin candidate is already installed; no swap needed'
-        $script:SkipEttin = $true
-        return
+    switch (Get-EttinSwapPlan $ettinExe $ettinCandidate) {
+        'installed' { Log 'preflight' "Ettin candidate is already installed at $ettinExe; no swap needed"; $script:SkipEttin = $true; return }
+        'older' { Log 'preflight' "Ettin candidate $ettinCandidate is older than the live $ettinExe; not swapped"; $script:SkipEttin = $true; return }
     }
-    Log 'preflight' "Ettin installed sha256 $ettinOldHash, candidate sha256 $ettinNewHash"
+    Log 'preflight' "Ettin live $ettinExe sha256 $ettinOldHash, candidate sha256 $ettinNewHash"
 }
 
 function Invoke-EttinSwap {
@@ -186,26 +197,25 @@ function Invoke-EttinSwap {
     $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ettinSwap -Mode upgrade 2>&1
     $code = $LASTEXITCODE
     foreach ($line in $output) { Log 'ettin' "$line" }
-    if ($code -ne 0) { throw "Ettin swap failed (exit $code); swap-daemon restores its previous binary itself." }
-    $script:ettinBackup = Get-ChildItem -LiteralPath (Split-Path -Parent $ettinExe) -Filter 'ettin-serve.exe.previous-*' |
-        Sort-Object LastWriteTime | Where-Object { (Get-Hash $_.FullName) -eq $ettinOldHash } |
-        Select-Object -Last 1 -ExpandProperty FullName
-    if (!$ettinBackup) { throw 'Ettin swapped but its backup binary was not found.' }
-    if ((Get-Hash $ettinExe) -ne $ettinNewHash) { throw 'Ettin reports success but the installed binary is not the candidate.' }
-    Log 'ettin' "swapped; previous binary kept at $ettinBackup"
+    if ($code -ne 0) { throw "Ettin swap failed (exit $code); swap-daemon restores its previous install itself." }
+    $script:ettinNewExe = Get-EttinTaskExe (Get-ScheduledTask -TaskName $ettinTask).Actions[0].Arguments
+    $script:ettinSwapped = $true
+    if ((Get-ListenerExe $ettinPort) -ne $ettinNewExe -or (Get-Hash $ettinNewExe) -ne $ettinNewHash) {
+        throw "Ettin reports success but port $ettinPort is not served by the candidate at $ettinNewExe."
+    }
+    Log 'ettin' "swapped to $ettinNewExe; previous install kept at $(Split-Path -Parent $ettinExe)"
 }
 
 function Restore-Ettin {
-    if (!$ettinBackup) { Log 'rollback' 'Ettin was not swapped by this run; nothing to restore'; return }
-    # swap-daemon's own restore reads this record; it removes it after a successful upgrade.
+    if (!$ettinSwapped) { Log 'rollback' 'Ettin was not swapped by this run; nothing to restore'; return }
     if (!(Test-Path -LiteralPath $ettinState)) {
-        [pscustomobject] @{ backup = $ettinBackup; installed = $ettinExe } | ConvertTo-Json |
+        New-EttinRollbackRecord $ettinAction $ettinExe (Split-Path -Parent $ettinNewExe) | ConvertTo-Json |
             Set-Content -LiteralPath $ettinState -Encoding UTF8
     }
     $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ettinSwap -Mode rollback-upgrade 2>&1
     $code = $LASTEXITCODE
     foreach ($line in $output) { Log 'rollback' "ettin: $line" }
-    if ($code -ne 0 -or (Get-Hash $ettinExe) -ne $ettinOldHash) { throw "Ettin restore failed (exit $code)." }
+    if ($code -ne 0 -or (Get-ListenerExe $ettinPort) -ne $ettinExe) { throw "Ettin restore failed (exit $code)." }
     Log 'rollback' 'Ettin previous binary restored and serving'
 }
 
@@ -277,8 +287,9 @@ function Wait-Healthy([string] $Name, [string] $Step, [bool] $ExpectNewEttin) {
     $health = try { Invoke-RestMethod -TimeoutSec 5 -Uri "http://127.0.0.1:$ettinPort/health" } catch { $null }
     $nextMove = $health -and $health.ok -eq $true -and $health.nextMoveLoaded -eq $true
     $binary = if ($SkipEttin -or $DryRun) { 'unchanged' } else {
-        $want = if ($ExpectNewEttin) { $ettinNewHash } else { $ettinOldHash }
-        if ((Get-Hash $ettinExe) -eq $want) { 'expected' } else { 'unexpected' }
+        $want = if ($ExpectNewEttin -and $ettinSwapped) { $ettinNewHash } else { $ettinOldHash }
+        $serving = Get-ListenerExe $ettinPort
+        if ($serving -and (Get-Hash $serving) -eq $want) { 'expected' } else { 'unexpected' }
     }
     Log $Step "environment=$status server-release=$serving (want $expect) server-pid=$($live.Server.ProcessId) ettin-nextMoveLoaded=$nextMove ettin-binary=$binary"
     if ($status -ne 200) { throw "Environment endpoint returned $status." }
@@ -338,7 +349,7 @@ try {
             $result = 'rolled-back'
         } catch {
             Log 'rollback' "ROLLBACK FAILED: $_"
-            Log 'rollback' "manual: copy $(Join-Path (Get-ReleaseDir $Previous) 'Custom T3.exe') over $launcher and start it; Ettin backup: $(if ($ettinBackup) { $ettinBackup } else { 'not swapped' })"
+            Log 'rollback' "manual: copy $(Join-Path (Get-ReleaseDir $Previous) 'Custom T3.exe') over $launcher and start it; Ettin: $(if ($ettinSwapped) { "run $ettinSwap -Mode rollback-upgrade (previous install $ettinExe)" } else { 'not swapped' })"
             $result = 'rollback-failed'
         }
     }
