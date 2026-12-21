@@ -2,6 +2,7 @@ import { ClaudeSettings, ProviderDriverKind, type ServerProvider } from "@t3tool
 import * as Cache from "effect/Cache";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -23,6 +24,7 @@ import * as ServerConfig from "../../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
+  claudeViewedIdlePolicy,
   createClaudeAdapter,
   resolveClaudeModeAvailability,
   type ClaudeAdapterDriverEnv,
@@ -195,6 +197,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // Retain reports until the registry subscribes; end its listener on teardown.
     const workspaceRescans = yield* Queue.unbounded<string, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.end(workspaceRescans));
+    // A warm CLI keeps the account it booted with, so a sign-in change ends the warm window.
+    let loginChanged = Deferred.makeUnsafe<void>();
     const orchestrationAdapter = yield* createClaudeAdapter(
       {
         instanceId,
@@ -210,6 +214,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
         modelCatalog,
         routeModelCatalog: modelRoutes.route,
+        viewedIdlePolicy: () => claudeViewedIdlePolicy(Deferred.await(loginChanged)),
       },
     ).pipe(
       Effect.mapError(
@@ -450,7 +455,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       credentialKey: continuationGroupKey,
       binaryPath: effectiveConfig.binaryPath,
       environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
-      onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
+      onChanged: Effect.sync(() => {
+        const previous = loginChanged;
+        loginChanged = Deferred.makeUnsafe<void>();
+        Deferred.doneUnsafe(previous, Exit.void);
+      }).pipe(
+        Effect.andThen(Cache.invalidateAll(capabilitiesProbeCache)),
         Effect.andThen(snapshot.refresh),
         Effect.ignore,
       ),
