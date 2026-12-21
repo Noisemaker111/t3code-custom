@@ -2732,7 +2732,7 @@ export default function ChatView(props: ChatViewProps) {
       ? pendingServerThreadBranchEntryForThread.branch
       : (activeThread?.branch ?? null);
   const startFromOrigin = isLocalDraftThread
-    ? (draftThread?.startFromOrigin ?? false)
+    ? (draftThread?.startFromOrigin ?? activeProjectSettings.settings.newWorktreesStartFromOrigin)
     : canOverrideServerThreadEnvMode
       ? (pendingServerThreadStartFromOriginByThreadId[activeThread?.id ?? ""] ??
         activeProjectSettings.settings.newWorktreesStartFromOrigin)
