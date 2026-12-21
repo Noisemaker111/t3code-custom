@@ -1,45 +1,37 @@
-import { useCallback, useEffect, useState } from "react";
-import { BrainCircuitIcon, ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowLeftIcon, ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { isJonLabEnabled } from "@t3tools/contracts";
+
 import {
-  HubBadge,
-  HubButton,
-  HubKpiCard,
-  HubPage,
-  HubPanel,
-  HubSegmented,
-  type HubTone,
-} from "./ui";
-import { fmtBytes, fmtCompact, fmtDetroit, getHubApiBase, hubGet, hubPeek } from "./hubApi";
+  usePrimarySettings,
+  usePrimarySettingsAvailable,
+  useUpdatePrimarySettings,
+} from "../../hooks/useSettings";
+import { Switch } from "../ui/switch";
+import { HubBadge, HubButton, HubPage, HubPanel, type HubTone } from "./ui";
+import { fmtBytes, fmtDetroit, getHubApiBase, hubGet, hubPeek } from "./hubApi";
 
-type EttinTab = "live" | "dashboard";
-
-interface EttinLaneInfo {
-  availablePermits?: number;
-  capacity?: number;
-  mode?: string;
-  routes?: string[];
+interface EttinRoute {
+  decision_id: string;
+  ts: string;
+  chosen_provider: string | null;
+  chosen_model: string | null;
+  chosen_effort: string | null;
+  outcome: string | null;
+  prompt_preview: string | null;
 }
 
 interface EttinStatusResponse {
   fetchedAt: string;
   health: {
     ok: boolean;
-    url: string;
     error?: string;
     model?: string;
     modelVersion?: string;
     modelStage?: string;
-    precision?: string;
-    schemaVersion?: string;
-    taskSizerVersion?: string;
     uptimeSec?: number;
-    catalogVectors?: number;
-    memoryDescriptions?: number;
     telemetryDropped?: number;
-    telemetryPending?: number;
-    cacheSize?: number;
-    intraThreads?: number;
-    rssMb?: number;
     heads: {
       routeLoaded: boolean;
       taskSizerLoaded: boolean;
@@ -47,436 +39,480 @@ interface EttinStatusResponse {
       sideLaneLoaded: boolean;
       unifiedProfilerLoaded: boolean;
     };
-    lanes: Record<string, EttinLaneInfo>;
   };
   dashboard: {
     available: boolean;
-    path: string;
     sizeBytes: number;
     updatedAt: string | null;
   };
   routing: {
     available: boolean;
-    taggedTotal: number;
-    tagged24h: number;
     driftCounts: Array<{ kind: string; count: number }>;
     complexityCounts: Array<{ level: string; count: number }>;
-    recentRoutes: Array<{
-      decision_id: string;
-      ts: string;
-      project: string | null;
-      model_version: string | null;
-      task_complexity: string | null;
-      chosen_provider: string | null;
-      chosen_model: string | null;
-      chosen_effort: string | null;
-      outcome: string | null;
-      prompt_preview: string | null;
-    }>;
+    recentRoutes: EttinRoute[];
   };
 }
 
-function fmtUptime(sec: number | undefined): string {
-  if (!sec || !Number.isFinite(sec)) return "—";
+type Gt = ReturnType<typeof useGT>;
+
+const HEADS = [
+  { key: "routeLoaded", label: msg("Model routing") },
+  { key: "taskSizerLoaded", label: msg("Task sizing") },
+  { key: "sideLaneLoaded", label: msg("Quick-ask sorting") },
+  { key: "rerankerLoaded", label: msg("Context ranking") },
+  { key: "unifiedProfilerLoaded", label: msg("Prompt profiling") },
+] as const satisfies ReadonlyArray<{ key: keyof EttinStatusResponse["health"]["heads"]; label: string }>;
+
+const OUTCOME: Record<string, { label: string; tone: HubTone }> = {
+  completed: { label: msg("Done"), tone: "ok" },
+  failed: { label: msg("Failed"), tone: "err" },
+  interrupted: { label: msg("Stopped"), tone: "warn" },
+};
+const RUNNING = { label: msg("Running"), tone: "info" as const };
+
+const HUB_TIMEOUT_MS = 10_000;
+const POLL_MS = 15_000;
+
+function fmtUptime(sec: number | undefined): string | null {
+  if (!sec || !Number.isFinite(sec)) return null;
   if (sec >= 86400) return `${Math.floor(sec / 86400)}d ${Math.floor((sec % 86400) / 3600)}h`;
   if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
-  if (sec >= 60) return `${Math.floor(sec / 60)}m ${Math.floor(sec % 60)}s`;
-  return `${Math.round(sec)}s`;
+  return `${Math.max(1, Math.floor(sec / 60))}m`;
 }
 
-const HEAD_LABELS: Array<{
-  key: keyof EttinStatusResponse["health"]["heads"];
-  label: string;
-  desc: string;
-}> = [
-  { key: "routeLoaded", label: "Route head", desc: "Model, provider & effort routing" },
-  { key: "taskSizerLoaded", label: "Task sizer", desc: "Complexity & budget sizing" },
-  { key: "rerankerLoaded", label: "Reranker", desc: "Context & memory retrieval ranking" },
-  { key: "sideLaneLoaded", label: "Side lane", desc: "Quick-ask vs main-turn gating" },
-  { key: "unifiedProfilerLoaded", label: "Profiler", desc: "Unified prompt & drift profiling" },
-];
+/** Age relative to when the hub took its snapshot, so render stays pure. */
+function fmtAgo(iso: string, asOf: number, gt: Gt): string {
+  const ms = asOf - new Date(iso).getTime();
+  if (!Number.isFinite(ms)) return "";
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 1) return gt`just now`;
+  if (minutes < 60) return gt`${{ minutes }}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return gt`${{ hours }}h ago`;
+  return fmtDetroit(iso);
+}
+
+// Routes name the same model with and without a gateway prefix (muse/muse-ember-1.1).
+function modelName(route: EttinRoute) {
+  return (route.chosen_model ?? "unknown").split("/").at(-1) ?? "unknown";
+}
+
+/** Recent decisions grouped by model: how often Ettin picked it and how those runs ended. */
+function modelMix(routes: ReadonlyArray<EttinRoute>) {
+  const byModel = new Map<string, { model: string; count: number; done: number; failed: number }>();
+  for (const route of routes) {
+    const model = modelName(route);
+    const entry = byModel.get(model) ?? { model, count: 0, done: 0, failed: 0 };
+    entry.count += 1;
+    if (route.outcome === "completed") entry.done += 1;
+    if (route.outcome === "failed" || route.outcome === "interrupted") entry.failed += 1;
+    byModel.set(model, entry);
+  }
+  return [...byModel.values()].toSorted((a, b) => b.count - a.count);
+}
+
+/** Resolves to null when the hub errors or hangs; a hung request would otherwise leave stale data up with no warning. */
+async function fetchEttinStatus(force: boolean): Promise<EttinStatusResponse | null> {
+  let timer: number | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error("hub timeout")), HUB_TIMEOUT_MS);
+    });
+    const request = hubGet<EttinStatusResponse>(`/api/ettin/status${force ? "?refresh=1" : ""}`, {
+      force,
+    });
+    return await Promise.race([request, timeout]);
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 export function EttinPage() {
-  const [tab, setTab] = useState<EttinTab>("live");
+  const gt = useGT();
+  const m = useMessages();
   const [status, setStatus] = useState<EttinStatusResponse | null>(() =>
     hubPeek<EttinStatusResponse>("/api/ettin/status"),
   );
+  const [hubDown, setHubDown] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [showLearning, setShowLearning] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
 
-  const load = useCallback(async (force = false) => {
+  const ettinOn = usePrimarySettings((s) => isJonLabEnabled(s.jonLabsEnabled, "ettin"));
+  const planningOn = usePrimarySettings((s) => isJonLabEnabled(s.jonLabsEnabled, "ettin-planning"));
+  const canSave = usePrimarySettingsAvailable();
+  const updateSettings = useUpdatePrimarySettings();
+
+  const refresh = async () => {
     setLoading(true);
-    try {
-      const res = await hubGet<EttinStatusResponse>(
-        `/api/ettin/status${force ? "?refresh=1" : ""}`,
-        { force },
-      );
-      setStatus(res);
-    } catch {
-      // keep previous snapshot
-    } finally {
-      setLoading(false);
-    }
+    const next = await fetchEttinStatus(true);
+    if (next) setStatus(next);
+    setHubDown(next === null);
+    setLoading(false);
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the local workspace hub, which reads ettin-serve and its telemetry.
+  useEffect(() => {
+    let active = true;
+    const poll = () =>
+      void fetchEttinStatus(false).then((next) => {
+        if (!active) return;
+        if (next) setStatus(next);
+        setHubDown(next === null);
+      });
+    poll();
+    const id = window.setInterval(poll, POLL_MS);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
   }, []);
 
-  useEffect(() => {
-    void load(false);
-    const id = window.setInterval(() => void load(false), 15_000);
-    return () => window.clearInterval(id);
-  }, [load]);
-
   const health = status?.health;
-  const routing = status?.routing;
+  const serveUp = !hubDown && health?.ok === true;
+  const routes = status?.routing.recentRoutes ?? [];
+  const mix = modelMix(routes);
+  const finished = routes.filter((r) => r.outcome !== null);
+  const failed = finished.filter((r) => r.outcome !== "completed").length;
+  const headsDown = health ? HEADS.filter((h) => !health.heads[h.key]) : [];
   const dashboard = status?.dashboard;
-  const loadedCount = health ? Object.values(health.heads).filter(Boolean).length : 0;
   const dashboardUrl = `${getHubApiBase()}/api/ettin/dashboard`;
+  const asOf = status ? new Date(status.fetchedAt).getTime() : Number.NaN;
+  const title = gt`Ettin`;
+
+  if (showLearning && dashboard?.available) {
+    return (
+      <HubPage
+        title={title}
+        subtitle={gt`Learning history`}
+        headerRight={
+          <>
+            <HubButton onClick={() => setShowLearning(false)}>
+              <ArrowLeftIcon className="size-3.5" />
+              <T>Back</T>
+            </HubButton>
+            <HubButton onClick={() => setIframeKey((k) => k + 1)} title={gt`Reload snapshot`}>
+              <RefreshCwIcon className="size-3.5" />
+              <T>Reload</T>
+            </HubButton>
+            <a
+              href={dashboardUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border/85 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted/70"
+            >
+              <ExternalLinkIcon className="size-3.5" />
+              <T context="verb, opens a page in a new tab">Open</T>
+            </a>
+          </>
+        }
+      >
+        <iframe
+          key={iframeKey}
+          title={gt`Ettin learning history`}
+          src={dashboardUrl}
+          // oxlint-disable-next-line react/iframe-missing-sandbox -- the hub dashboard is its own origin (127.0.0.1:3775) and needs scripts plus its own storage
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+          className="min-h-160 w-full flex-1 rounded-xl border border-border bg-white"
+        />
+      </HubPage>
+    );
+  }
+
+  const healthDetails = [
+    health?.modelVersion ?? health?.model ?? "ettin",
+    fmtUptime(health?.uptimeSec) ? gt`up ${{ uptime: fmtUptime(health?.uptimeSec) }}` : null,
+    headsDown.length > 0
+      ? gt`not loaded: ${{ heads: headsDown.map((h) => m(h.label).toLowerCase()).join(", ") }}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const mixSubtitle =
+    routes.length > 0
+      ? [
+          hubDown ? gt`Last known` : null,
+          gt`${{ count: routes.length }} most recent delegations Ettin routed`,
+          finished.length > 0
+            ? gt`${{ clean: finished.length - failed }} of ${{ total: finished.length }} finished cleanly`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : gt`Delegations Ettin routed`;
 
   return (
     <HubPage
-      title="Ettin"
-      subtitle={
-        health?.ok
-          ? `${health.modelVersion ?? health.model ?? "ettin"} · ${health.modelStage ?? "live"} · up ${fmtUptime(health.uptimeSec)}`
-          : "Local routing brain & learning history"
-      }
-      headerCenter={
-        <HubSegmented
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: "live", label: "Live Brain" },
-            { value: "dashboard", label: "Learning Dashboard" },
-          ]}
-        />
-      }
+      title={title}
       headerRight={
-        <>
-          {tab === "dashboard" && dashboard?.available ? (
-            <>
-              <HubButton onClick={() => setIframeKey((k) => k + 1)} title="Reload snapshot">
-                <RefreshCwIcon className="mr-1.5 inline size-3.5" />
-                Reload
-              </HubButton>
-              <a
-                href={dashboardUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-muted"
-              >
-                <ExternalLinkIcon className="size-3.5" />
-                Open
-              </a>
-            </>
-          ) : null}
-          <HubButton onClick={() => void load(true)} disabled={loading}>
-            {loading ? "Refreshing..." : "Refresh"}
-          </HubButton>
-        </>
+        <HubButton onClick={() => void refresh()} disabled={loading} title={gt`Refresh`}>
+          <RefreshCwIcon className={`size-3.5 ${loading ? "opacity-50" : ""}`} />
+          <span className="hidden sm:inline">
+            <T>Refresh</T>
+          </span>
+        </HubButton>
       }
     >
-      {/* Mobile switcher */}
-      <div className="lg:hidden">
-        <HubSegmented
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: "live", label: "Live Brain" },
-            { value: "dashboard", label: "Learning Dashboard" },
-          ]}
-        />
-      </div>
+      <section className="mx-auto flex w-full max-w-3xl flex-col gap-3.5">
+        <div className="rounded-2xl border border-border/85 bg-card p-4 sm:p-5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">
+                {ettinOn ? <T>Ettin is on</T> : <T>Ettin is off</T>}
+              </h1>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {ettinOn ? (
+                  <T>
+                    Picks the model and effort for delegated work, and sorts quick asks from full
+                    turns.
+                  </T>
+                ) : (
+                  <T>
+                    Delegated work uses its parent's model and settings. T3 sends nothing to Ettin
+                    to route.
+                  </T>
+                )}
+              </p>
+            </div>
+            <Switch
+              checked={ettinOn}
+              disabled={!canSave}
+              onCheckedChange={(checked) => updateSettings({ jonLabsEnabled: { ettin: checked } })}
+              aria-label={title}
+              className="mt-1 scale-125"
+            />
+          </div>
 
-      {tab === "live" ? (
-        <div className="flex flex-col gap-3.5">
-          {/* 4 KPI cards */}
-          <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <HubKpiCard
-              label="Server status"
-              value={health?.ok ? "Online" : "Offline"}
-              sub={
-                health?.ok
-                  ? `${health.precision ?? "fp16"} · schema ${health.schemaVersion ?? "v2"} · ${health.intraThreads ?? "?"} threads`
-                  : health?.error || "Local daemon not responding"
-              }
-              tone={health?.ok ? "default" : "err"}
+          <div className="mt-4 flex items-start gap-2 border-t border-border/70 pt-3 text-xs">
+            <span
+              aria-hidden
+              className={`mt-1 size-2 shrink-0 rounded-full ${
+                hubDown || !health
+                  ? "bg-muted-foreground/50"
+                  : serveUp && headsDown.length === 0
+                    ? "bg-success"
+                    : serveUp
+                      ? "bg-warning"
+                      : "bg-destructive"
+              }`}
             />
-            <HubKpiCard
-              label="Model heads"
-              value={`${loadedCount} / 5`}
-              sub={
-                health?.taskSizerVersion
-                  ? `Sizer: ${health.taskSizerVersion}`
-                  : "Loaded inference heads"
-              }
-              tone={loadedCount === 5 ? "default" : loadedCount > 0 ? "warn" : "err"}
-            />
-            <HubKpiCard
-              label="Decisions tagged (24h)"
-              value={routing?.available ? fmtCompact(routing.tagged24h) : "—"}
-              sub={
-                routing?.available
-                  ? `${fmtCompact(routing.taggedTotal)} total · ${routing.recentRoutes.length} recent routes`
-                  : "telemetry.sqlite unavailable"
-              }
-            />
-            <HubKpiCard
-              label="Telemetry health"
-              value={health?.ok ? `${health.telemetryDropped ?? 0}` : "—"}
-              {...(health?.ok ? { unit: "dropped" } : {})}
-              sub={
-                health?.ok
-                  ? `${health.telemetryPending ?? 0} pending · ${health.catalogVectors ?? 0} catalog · ${health.memoryDescriptions ?? 0} mem`
-                  : "Waiting for server"
-              }
-              tone={(health?.telemetryDropped ?? 0) > 0 ? "warn" : "default"}
-            />
-          </section>
+            <p className="min-w-0 text-muted-foreground">
+              {hubDown || !health ? (
+                <T>
+                  Can't reach the workspace hub, so Ettin's health is unknown. The switch still
+                  works.
+                </T>
+              ) : serveUp ? (
+                <>
+                  <span className="font-medium text-foreground">
+                    <T>Healthy</T>
+                  </span>
+                  {` · ${healthDetails}`}
+                </>
+              ) : ettinOn ? (
+                <T>
+                  <span className="font-medium text-destructive">
+                    ettin-serve isn't responding.
+                  </span>{" "}
+                  Until it's back, delegated work falls back to its parent's model.
+                </T>
+              ) : (
+                <T>
+                  <span className="font-medium text-destructive">
+                    ettin-serve isn't responding.
+                  </span>{" "}
+                  Ettin can only route once it answers again.
+                </T>
+              )}
+            </p>
+          </div>
 
-          {/* Model heads + Lane permits */}
-          <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
-            <HubPanel
-              title="Loaded model heads"
-              subtitle={
-                health?.model ? `Active model: ${health.model}` : "Live inference capabilities"
+          <div className="mt-3 flex items-start justify-between gap-4 border-t border-border/70 pt-3">
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-foreground">
+                <T>Planning hints</T>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {ettinOn ? (
+                  <T>
+                    Suggests splitting big work into independent workers and pushes back on tiny or
+                    oversized delegations.
+                  </T>
+                ) : (
+                  <T>Off while Ettin is off.</T>
+                )}
+              </p>
+            </div>
+            <Switch
+              size="sm"
+              checked={ettinOn && planningOn}
+              disabled={!canSave || !ettinOn}
+              onCheckedChange={(checked) =>
+                updateSettings({ jonLabsEnabled: { "ettin-planning": checked } })
               }
-              right={
-                dashboard?.available ? (
-                  <HubButton onClick={() => setTab("dashboard")}>
-                    <BrainCircuitIcon className="mr-1.5 inline size-3.5" />
-                    View Learning History
-                  </HubButton>
-                ) : null
-              }
-            >
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {HEAD_LABELS.map((h) => {
-                  const ok = Boolean(health?.heads?.[h.key]);
-                  return (
+              aria-label={gt`Planning hints`}
+              className="mt-0.5"
+            />
+          </div>
+        </div>
+
+        <HubPanel title={gt`Where work went`} subtitle={mixSubtitle}>
+          {mix.length === 0 ? (
+            <p className="py-3 text-xs text-muted-foreground">
+              {hubDown ? (
+                <T>No data while the hub is unreachable.</T>
+              ) : (
+                <T>No routed delegations yet.</T>
+              )}
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {mix.map((entry) => (
+                <li key={entry.model} className="flex flex-col gap-1">
+                  <div className="flex items-baseline justify-between gap-3 text-xs">
+                    <span className="min-w-0 truncate font-medium text-foreground">
+                      {entry.model}
+                    </span>
+                    <span className="shrink-0 tabular-nums text-muted-foreground">
+                      {entry.count}
+                      {entry.failed > 0 ? (
+                        <span className="text-destructive">
+                          {" · "}
+                          <T>
+                            <Var>{entry.failed}</Var> failed
+                          </T>
+                        </span>
+                      ) : null}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                     <div
-                      key={h.key}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background/60 px-3 py-2.5"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[12.5px] font-medium text-foreground">{h.label}</div>
-                        <div className="truncate text-[11px] text-muted-foreground">{h.desc}</div>
-                      </div>
-                      <HubBadge tone={ok ? "ok" : "err"}>{ok ? "Ready" : "Down"}</HubBadge>
+                      className={`h-full rounded-full ${entry.failed > 0 && entry.done === 0 ? "bg-destructive/70" : "bg-primary/70"}`}
+                      style={{
+                        width: `${Math.max(4, Math.round((entry.count / routes.length) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </HubPanel>
+
+        {routes.length > 0 ? (
+          <HubPanel title={gt`Recent decisions`}>
+            <ul className="-mx-1 flex flex-col divide-y divide-border/60">
+              {routes.slice(0, 12).map((r) => {
+                const outcome = (r.outcome && OUTCOME[r.outcome]) || RUNNING;
+                return (
+                  <li key={r.decision_id} className="flex flex-col gap-0.5 px-1 py-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="min-w-0 truncate text-xs font-medium text-foreground">
+                        {modelName(r)}
+                        {r.chosen_effort ? (
+                          <span className="font-normal text-muted-foreground">
+                            {` · ${r.chosen_effort}`}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2">
+                        <span className="text-xs tabular-nums text-muted-foreground">
+                          {fmtAgo(r.ts, asOf, gt)}
+                        </span>
+                        <HubBadge tone={outcome.tone}>{m(outcome.label)}</HubBadge>
+                      </span>
                     </div>
+                    {r.prompt_preview ? (
+                      <p className="truncate text-xs text-muted-foreground">
+                        {r.prompt_preview.replace(/\s+/g, " ")}
+                      </p>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </HubPanel>
+        ) : null}
+
+        <details className="group rounded-xl border border-border/85 bg-card px-3.5 py-3">
+          <summary className="cursor-pointer select-none text-sm font-medium text-foreground">
+            <T>Brain details</T>
+          </summary>
+          <div className="mt-3 flex flex-col gap-3 text-xs">
+            <div>
+              <div className="mb-1.5 font-medium text-muted-foreground">
+                <T>Model heads</T>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {HEADS.map((h) => {
+                  const ok = Boolean(health?.heads[h.key]);
+                  return (
+                    <HubBadge key={h.key} tone={!health ? "neutral" : ok ? "ok" : "err"}>
+                      {m(h.label)}
+                    </HubBadge>
                   );
                 })}
               </div>
-            </HubPanel>
-
-            <HubPanel
-              title="Inference lanes & snapshot"
-              subtitle="Concurrency permits and private checkpoint state"
-            >
-              <div className="flex flex-col gap-2.5">
-                {health?.lanes && Object.keys(health.lanes).length > 0 ? (
-                  Object.entries(health.lanes).map(([laneKey, lane]) => {
-                    const hasPermits =
-                      typeof lane.availablePermits === "number" &&
-                      typeof lane.capacity === "number";
-                    const pct =
-                      hasPermits && lane.capacity! > 0
-                        ? Math.round(
-                            ((lane.capacity! - lane.availablePermits!) / lane.capacity!) * 100,
-                          )
-                        : 0;
-                    const tone: HubTone = pct >= 85 ? "err" : pct >= 60 ? "warn" : "ok";
-                    return (
-                      <div
-                        key={laneKey}
-                        className="flex items-center justify-between gap-3 rounded-lg border border-border/60 bg-background/60 px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-[12.5px] font-medium text-foreground">
-                            Lane {laneKey}
-                          </div>
-                          <div className="truncate font-mono text-[11px] text-muted-foreground">
-                            {lane.routes?.join(" · ") || lane.mode || "async queue"}
-                          </div>
-                        </div>
-                        <HubBadge tone={hasPermits ? tone : "neutral"}>
-                          {hasPermits
-                            ? `${lane.availablePermits}/${lane.capacity} free`
-                            : "non-blocking"}
-                        </HubBadge>
-                      </div>
-                    );
-                  })
-                ) : (
-                  <div className="py-4 text-center text-xs text-muted-foreground">
-                    Start ettin-serve to view live lane permits.
-                  </div>
-                )}
-
-                <div className="mt-1 flex items-center justify-between rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-[12px]">
-                  <div>
-                    <div className="font-medium text-foreground">Learning checkpoint snapshot</div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {dashboard?.available
-                        ? `${fmtBytes(dashboard.sizeBytes)} · updated ${fmtDetroit(dashboard.updatedAt)}`
-                        : "Not generated yet"}
-                    </div>
-                  </div>
-                  {dashboard?.available ? (
-                    <HubButton onClick={() => setTab("dashboard")}>Open</HubButton>
-                  ) : (
-                    <HubBadge tone="warn">Missing</HubBadge>
-                  )}
-                </div>
-              </div>
-            </HubPanel>
-          </div>
-
-          {/* Drift, Complexity & Recent Routes */}
-          <HubPanel
-            title="Live routing & drift telemetry"
-            subtitle="Recent Ettin routing decisions and 24h drift signals from telemetry.sqlite"
-          >
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              <div className="flex flex-col gap-3">
-                <div>
-                  <div className="mb-1.5 text-[12px] font-medium text-muted-foreground">
-                    24h task complexity
-                  </div>
-                  {routing?.complexityCounts.length ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {routing.complexityCounts.map((c) => (
-                        <HubBadge key={c.level} tone="neutral">
-                          {c.level}: {c.count}
-                        </HubBadge>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="text-xs text-muted-foreground">No complexity tags yet.</div>
-                  )}
-                </div>
-                <div>
-                  <div className="mb-1.5 text-[12px] font-medium text-muted-foreground">
-                    24h drift signals
-                  </div>
-                  {routing?.driftCounts.length ? (
-                    <div className="flex flex-col gap-1.5">
-                      {routing.driftCounts.map((d) => {
-                        const max = Math.max(...routing.driftCounts.map((x) => x.count), 1);
-                        const w = Math.max(8, Math.round((d.count / max) * 100));
-                        return (
-                          <div key={d.kind} className="flex flex-col gap-1">
-                            <div className="flex items-center justify-between text-[12px]">
-                              <span className="truncate font-mono text-foreground">{d.kind}</span>
-                              <span className="tabular-nums text-muted-foreground">{d.count}</span>
-                            </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                              <div
-                                className="h-full rounded-full bg-[#d9480f]"
-                                style={{ width: `${w}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="text-xs text-muted-foreground">
-                      No drift flags in the last 24h.
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="overflow-x-auto lg:col-span-2">
-                <div className="mb-1.5 text-[12px] font-medium text-muted-foreground">
-                  Recent routed decisions
-                </div>
-                <table className="w-full text-left text-[12px]">
-                  <thead>
-                    <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
-                      <th className="py-1.5 pr-2">Time</th>
-                      <th className="py-1.5 px-2">Project</th>
-                      <th className="py-1.5 px-2">Target</th>
-                      <th className="py-1.5 px-2">Size</th>
-                      <th className="py-1.5 pl-2">Task</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/50">
-                    {(routing?.recentRoutes ?? []).length === 0 ? (
-                      <tr>
-                        <td colSpan={5} className="py-5 text-center text-xs text-muted-foreground">
-                          No routed decisions logged yet.
-                        </td>
-                      </tr>
-                    ) : (
-                      routing!.recentRoutes.slice(0, 15).map((r) => (
-                        <tr key={r.decision_id} className="hover:bg-muted/40">
-                          <td className="whitespace-nowrap py-1.5 pr-2 tabular-nums text-muted-foreground">
-                            {fmtDetroit(r.ts, false)}
-                          </td>
-                          <td
-                            className="max-w-[140px] truncate whitespace-nowrap py-1.5 px-2 font-mono text-[11.5px] font-medium"
-                            title={r.project ?? ""}
-                          >
-                            {r.project
-                              ? r.project.replace(/^mcp:/, "").length > 14
-                                ? `${r.project.replace(/^mcp:/, "").slice(0, 12)}…`
-                                : r.project
-                              : "—"}
-                          </td>
-                          <td className="whitespace-nowrap py-1.5 px-2 font-mono text-[11.5px]">
-                            {r.chosen_model ?? "?"}
-                            {r.chosen_effort ? ` (${r.chosen_effort})` : ""}
-                          </td>
-                          <td className="py-1.5 px-2">
-                            <HubBadge tone={r.task_complexity === "high" ? "warn" : "neutral"}>
-                              {r.task_complexity ?? "—"}
-                            </HubBadge>
-                          </td>
-                          <td
-                            className="max-w-[260px] truncate py-1.5 pl-2 text-muted-foreground"
-                            title={r.prompt_preview ?? ""}
-                          >
-                            {r.prompt_preview ?? "—"}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
             </div>
-          </HubPanel>
-        </div>
-      ) : dashboard?.available ? (
-        <div className="flex min-h-[calc(100dvh-130px)] flex-col overflow-hidden rounded-xl border border-border bg-card">
-          <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5 text-[11.5px] text-muted-foreground">
-            <span>Local private snapshot · Overview, Runs, History &amp; Benchmarks</span>
-            <span className="tabular-nums">
-              {fmtBytes(dashboard.sizeBytes)} · updated {fmtDetroit(dashboard.updatedAt)}
-            </span>
+            {status?.routing.complexityCounts.length ? (
+              <div>
+                <div className="mb-1.5 font-medium text-muted-foreground">
+                  <T>Task sizes, last 24h</T>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {status.routing.complexityCounts.map((c) => (
+                    <HubBadge
+                      key={c.level}
+                    >{`${c.level.replaceAll("_", " ")} · ${c.count}`}</HubBadge>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {status?.routing.driftCounts.length ? (
+              <div>
+                <div className="mb-1.5 font-medium text-muted-foreground">
+                  <T>Drift flags, last 24h</T>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {status.routing.driftCounts.map((d) => (
+                    <HubBadge
+                      key={d.kind}
+                    >{`${d.kind.replaceAll("_", " ")} · ${d.count}`}</HubBadge>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {health?.ok && (health.telemetryDropped ?? 0) > 0 ? (
+              <p className="text-warning">
+                <T>
+                  <Var>{health.telemetryDropped}</Var> telemetry events dropped since start.
+                </T>
+              </p>
+            ) : null}
           </div>
-          <iframe
-            key={iframeKey}
-            title="Ettin Learning Dashboard"
-            src={dashboardUrl}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
-            className="min-h-[calc(100dvh-170px)] w-full flex-1 border-0 bg-white"
-          />
+        </details>
+
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-border/85 bg-card px-3.5 py-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">
+              <T>Learning history</T>
+            </div>
+            <p className="truncate text-xs text-muted-foreground">
+              {dashboard?.available
+                ? gt`Training runs and benchmarks · updated ${{ updated: fmtDetroit(dashboard.updatedAt) }} · ${{ size: fmtBytes(dashboard.sizeBytes) }}`
+                : gt`Not generated yet. Run ${{ command: "bun dashboard/checkpoint.ts" }} in the ettin project.`}
+            </p>
+          </div>
+          {dashboard?.available ? (
+            <HubButton onClick={() => setShowLearning(true)}>
+              <T context="verb, opens a page">Open</T>
+            </HubButton>
+          ) : null}
         </div>
-      ) : (
-        <HubPanel
-          title="Learning dashboard snapshot missing"
-          subtitle="Run the checkpoint generator in the Ettin repo to build the private local dashboard."
-        >
-          <p className="text-[13px] text-muted-foreground">
-            Generate it locally with{" "}
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground">
-              bun dashboard/checkpoint.ts
-            </code>{" "}
-            inside your Ettin project folder.
-          </p>
-        </HubPanel>
-      )}
+      </section>
     </HubPage>
   );
 }

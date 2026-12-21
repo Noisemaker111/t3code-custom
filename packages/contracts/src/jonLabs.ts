@@ -16,6 +16,7 @@ export const JonLabFeatureId = Schema.Literals([
   "open-asks-bar",
   "subagent-robot-dock",
   "chat-swipe-sidebar",
+  "ettin",
   "ettin-planning",
   "run-supervisor",
   "mobile-build-updates",
@@ -53,9 +54,9 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "ettin-page",
     title: "Ettin page",
     description:
-      "The Ettin tab showing live local brain health, routing telemetry, loaded model heads, and the private learning dashboard (Overview, Runs, History, Benchmarks).",
+      "The Ettin tab: the on/off switch for Ettin, its health, which models it routed recent work to and how that went, plus brain details and the private learning history.",
     offDescription:
-      "The Ettin tab disappears, and /ettin shows a turned-off notice instead of the page.",
+      "The Ettin tab disappears, and /ettin shows a turned-off notice instead of the page. Ettin itself keeps running; switch it off with the Ettin entry below.",
     defaultEnabled: true,
   },
   {
@@ -130,12 +131,21 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     defaultEnabled: true,
   },
   {
+    id: "ettin",
+    title: "Ettin",
+    description:
+      "Ettin, the local routing brain (ettin-serve), picks the model, provider and effort for delegated workers, sorts quick asks from main-chat turns, and, with planning on, adds planning hints. Takes effect on the next delegation or prompt.",
+    offDescription:
+      "Delegated workers inherit their parent's model and settings, no planning hints or scope checks are added, and T3 sends nothing to ettin-serve to route (quick asks fall back to their own router).",
+    defaultEnabled: true,
+  },
+  {
     id: "ettin-planning",
     title: "Ettin delegation planning",
     description:
-      "Suggest independent checks before substantial work, route unassigned workers locally and return inline or oversized briefs to the lead.",
+      "While Ettin is on: suggest independent checks before substantial work and return inline or oversized briefs to the lead.",
     offDescription:
-      "Skip planning hints and scope checks. Routing still follows explicit auto requests and server environment settings.",
+      "Skip planning hints and scope checks. Ettin still routes delegated workers while it is on.",
     defaultEnabled: true,
   },
   {
@@ -175,6 +185,13 @@ export function isJonLabEnabled(
   id: JonLabFeatureId,
 ): boolean {
   return enabled?.[id] ?? jonLabFeatureById(id).defaultEnabled;
+}
+
+/** Planning is a sub-control of Ettin: it never runs while the main Ettin switch is off. */
+export function isEttinPlanningEnabled(
+  enabled: Readonly<Record<string, boolean>> | null | undefined,
+): boolean {
+  return isJonLabEnabled(enabled, "ettin") && isJonLabEnabled(enabled, "ettin-planning");
 }
 
 export function withJonLabEnabled(

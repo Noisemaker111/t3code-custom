@@ -5,7 +5,7 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
   isDelegatedAppThread,
-  isJonLabEnabled,
+  isEttinPlanningEnabled,
   CommandId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
@@ -3007,7 +3007,7 @@ export const layer: Layer.Layer<
         projection.thread.interactionMode !== "plan" &&
         run.outputSchema === undefined &&
         (yield* serverSettings.getSettings.pipe(
-          Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "ettin-planning")),
+          Effect.map((settings) => isEttinPlanningEnabled(settings.jonLabsEnabled)),
           Effect.orElseSucceed(() => false),
         ))
           ? yield* Effect.promise(() =>
