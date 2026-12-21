@@ -94,6 +94,21 @@ const makeLayer = (options?: {
   return options?.agentScope === undefined ? base : base.pipe(Layer.provide(options.agentScope));
 };
 
+it("an unmatched background wait names the work still running, or says none is", () => {
+  const unmatched = (running?: ReadonlyArray<string>) =>
+    new ThreadManagementService.ThreadManagementBackgroundWaitError({
+      threadId: ThreadId.make("thread-wait"),
+      reason: "unmatched",
+      ...(running === undefined ? {} : { running }),
+    }).message;
+  // Agents guessed ids (even "placeholder"); naming what runs lets the next call be right.
+  expect(unmatched(["bk0g8sxsk (vp run check)", "b9x2"])).toMatch(
+    /Running on this thread: bk0g8sxsk \(vp run check\), b9x2\.$/,
+  );
+  expect(unmatched([])).toMatch(/No background command or Monitor is running on this thread\.$/);
+  expect(unmatched()).toMatch(/delegate_task IDs don't go here either\.$/);
+});
+
 it("stamps authoritative provenance on commands that create threads or messages", () => {
   const command: OrchestrationV2Command = {
     type: "thread.create",

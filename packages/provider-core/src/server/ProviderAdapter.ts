@@ -965,6 +965,8 @@ export interface ProviderAdapterSessionRuntime {
       readonly matched: ReadonlyArray<string>;
       /** For analytics when nothing matched: whether this session ever listed one of the ids. */
       readonly unmatchedKind?: "finished" | "never_listed";
+      /** When nothing matched: the commands and monitors this thread still runs, for the error to name. */
+      readonly running?: ReadonlyArray<string>;
       /** Requested ids that already ended, with what they left, so a late wait still gets it. */
       readonly finished?: ReadonlyArray<OrchestratorMcpFinishedBackgroundTask>;
     },

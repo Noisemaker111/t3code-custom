@@ -7141,7 +7141,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           taskIds: ["never-listed"],
           awaited: true,
         }),
-        { matched: [], unmatchedKind: "never_listed" },
+        { matched: [], running: ["dev-server", WAKE_TASK_ID], unmatchedKind: "never_listed" },
       );
       yield* h.claude.emit(wakeNotification);
       yield* nextRoster((t) => t.length === 1);
@@ -7154,6 +7154,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         // A wait that arrives after the task ended still gets how it ended.
         {
           matched: [],
+          running: ["dev-server"],
           unmatchedKind: "finished",
           finished: [{ taskId: WAKE_TASK_ID, status: "completed", summary: WAKE_SUMMARY }],
         },

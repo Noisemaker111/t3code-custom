@@ -407,6 +407,7 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
       "unmatched",
     ]),
     unmatchedKind: Schema.optional(Schema.Literals(["finished", "never_listed"])),
+    running: Schema.optional(Schema.Array(Schema.String)),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -421,7 +422,14 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
       case "failed":
         return "Failed to update the awaited background work.";
       case "unmatched":
-        return "None of these IDs is running or recently finished background work on this thread, so this request registers no wait for them. If the task ended long ago, read its output file now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool, and Workflow runs already keep the thread working until they finish, and delegate_task IDs don't go here either.";
+        return (
+          "None of these IDs is running or recently finished background work on this thread, so this request registers no wait for them. If the task ended long ago, read its output file now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool, and Workflow runs already keep the thread working until they finish, and delegate_task IDs don't go here either. " +
+          (this.running === undefined
+            ? ""
+            : this.running.length === 0
+              ? "No background command or Monitor is running on this thread."
+              : `Running on this thread: ${this.running.slice(0, 10).join(", ")}${this.running.length > 10 ? `, and ${this.running.length - 10} more` : ""}.`)
+        ).trimEnd();
     }
   }
 }
@@ -2056,6 +2064,7 @@ const make = Effect.gen(function* () {
     const {
       matched,
       unmatchedKind,
+      running,
       finished = [],
     } = yield* runtime.value
       .awaitBackgroundTasks({
@@ -2080,6 +2089,7 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         reason: "unmatched",
         ...(unmatchedKind === undefined ? {} : { unmatchedKind }),
+        ...(running === undefined ? {} : { running }),
       });
     }
     const answered = new Set([...matched, ...finished.map((task) => task.taskId)]);

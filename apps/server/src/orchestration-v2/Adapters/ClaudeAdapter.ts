@@ -12567,14 +12567,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 })
               : [];
             if (matched.length === 0) {
+              const running = [...roster.values()]
+                .filter((task) => task.kind !== "subagent")
+                .map((task) =>
+                  task.description === undefined || task.description === task.taskId
+                    ? task.taskId
+                    : `${task.taskId} (${task.description})`,
+                );
               const listed = yield* Ref.get(listedBackgroundTaskIds);
               if (taskIds.some((taskId) => listed.has(taskId))) {
-                return { matched, finishedIds, unmatchedKind: "finished" as const };
+                return { matched, finishedIds, running, unmatchedKind: "finished" as const };
               }
               // A full history has dropped ids, so an absent one may still have been listed.
               return listed.size < LISTED_BACKGROUND_TASK_IDS_MAX
-                ? { matched, finishedIds, unmatchedKind: "never_listed" as const }
-                : { matched, finishedIds };
+                ? { matched, finishedIds, running, unmatchedKind: "never_listed" as const }
+                : { matched, finishedIds, running };
             }
 
             if (awaited) {
