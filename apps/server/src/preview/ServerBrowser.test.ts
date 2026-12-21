@@ -114,8 +114,8 @@ function makeSession(viewport: { width: number; height: number }) {
         // A snapshot sizes its screenshot from the PNG header; viewers get JPEG frames as-is.
         return { data: (input as { format: string }).format === "png" ? PNG_HEADER : "ZnJhbWU=" };
       }
-      // Snapshots shrink their screenshot in the page; the header stands in for the result.
-      if (method === "Runtime.callFunctionOn") return { result: { value: PNG_HEADER } };
+      // Snapshots re-encode their screenshot as a JPEG in the page; a header stands in for it.
+      if (method === "Runtime.callFunctionOn") return { result: { value: makeJpeg(1280, 800) } };
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
       if (method === "Page.createIsolatedWorld") {
         const worldContexts: Record<string, number> = {
@@ -1179,6 +1179,7 @@ it.effect("caps oversized viewer stills to the viewer's negotiated bounds withou
             { value: 1280 },
             { value: 800 },
             { value: 0.7 },
+            { value: "image/jpeg" },
           ],
         }),
       );
