@@ -1741,6 +1741,46 @@
       }
     ]
   ],
+  "02bb5943e0efda13": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed Jon's Labs features ", ["count"], " time"],
+        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "cf15e27bffe87b3f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a70569c63ab29c64": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Changed Jon's Labs features ", ["count"], " time"],
+        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "f19d75a723bc946d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
   "aef5df95b3f3c660": [
     [
       "count",
@@ -8428,7 +8468,11 @@
           [
             "term",
             "select",
-            { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "demande de modification",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8437,7 +8481,11 @@
           [
             "term",
             "select",
-            { "cr": "demandes de modification", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "demandes de modification",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -9482,6 +9530,7 @@
   "014fa4b777e09303": "En attente",
   "d3287679a6193a80": "En cours",
   "2188eee8f81b0f51": "Ouvrir le sous-agent",
+  "f80c44f8c8ec9632": "Open subagents panel",
   "b90e87f4b7125237": "Détails",
   "16dc67f5429d8bae": "Travail en arrière-plan",
   "cd4d7b3556bc9fdf": "L’image collée n’a pas fini d’être copiée. Collez-la à nouveau dans un instant.",
@@ -10441,6 +10490,18 @@
   "de5c52c3f47ff209": "Envoyé par T3 Code",
   "ded43a280aed9f20": "Ouvrir le fil",
   "7635dd64bbbe10ec": "Ouvrir l’automatisation",
+  "29546683b5f05f8f": "Quick answer",
+  "7c39a4d4406afd29": "Dismiss quick answer",
+  "075ed5ba0d9e142e": "Ask a quick follow-up...",
+  "110d25ca2dcca135": ["Checking \"", ["_gt_1"], "\"..."],
+  "bb1e0a0cb5ae1212": "Quick answer",
+  "abf09e3c4fc82464": "Follow up",
+  "c7543817fe6ace6d": "Sent to main chat",
+  "e971a2ea24bb9c36": "Send to main chat",
+  "414d42d99481b463": "Ask",
+  "d168481a8d38eff2": "Quick ask on for next send",
+  "320e54c3ad8af95b": "Quick ask",
+  "dad4c9aebb664efa": "Answered on the side without pausing the main thread",
   "6f0e108a57a89d78": "Pull requests indisponibles",
   "41a63028636d3638": "Mettez à jour le serveur T3 Code de cet environnement pour parcourir les pull requests.",
   "9d4dd7d1d3c2c1bf": "Tickets indisponibles",
@@ -10474,6 +10535,9 @@
   "c048b6296e3ff6f9": "en attente",
   "3c2aefa4cde218b7": "terminé",
   "bfec903268f98568": "en échec",
+  "234b477e1f4035bb": "done",
+  "05067e246fb1c71e": [["title"], " (", ["status"], ")"],
+  "ebc2873ccf2d4a5a": ["Show ", ["count"], " more subagents"],
   "f89100d54ae622a7": "annulé",
   "80c1884a08d542b2": "interrompu",
   "a004925201ea5f96": ["Extrait du terminal, ", ["label"]],
@@ -10516,6 +10580,7 @@
     }
   ],
   "58ac05b9fbce58ce": "Arrêt...",
+  "256113c2e36333ab": "Stop",
   "4bf9327818b58241": "Arrêter",
   "b39e709c216e32ce": [
     "Ce fil a tourné pour la dernière fois sur ",
@@ -10861,6 +10926,10 @@
   "70821a606b7a7b4f": "Arrêter tout le workflow",
   "14172f88d51d8511": "Échec",
   "2a61b633ec5035a5": "Pas encore d’agent",
+  "18da30b4000a66b2": "1 open ask",
+  "7dc05154e2384162": [["_gt_1"], " open asks"],
+  "7bf1f886437b0f83": "Remove ask",
+  "b04ed2406b46b9a8": "Paste",
   "46a1f59b084a6fbe": "Démarrage",
   "9d5919ee08628e3e": "En cours",
   "e5a415ec6e6134ad": "En file d’attente",
@@ -13665,7 +13734,17 @@
   "ec4bf0bce12d6b9c": "Association...",
   "3e42814d5a07cf27": "Associer",
   "2fa87a620c5db1e0": "Associer une pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " veut fusionner dans ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " veut fusionner dans ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Impossible d’enregistrer l’accès des mainteneurs",
   "0132728080519974": [
     "Impossible de copier le lien de la ",
@@ -15317,7 +15396,14 @@
   "90084d8fffa782d8": "Associée par vous",
   "d7ed527e069220cf": "Créée depuis ce fil",
   "8f6d43742110dd63": "Associée par l’agent",
-  "a3d03da7c8b9912e": ["associée", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "associée",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Trouvée dans la pile",
   "edd5611a96a67013": "Écartée",
   "3d6039f3e56f6448": "En attente de l’état de l’hôte",
@@ -15350,10 +15436,24 @@
   "5f029a6440de2840": "Éléments associés indisponibles",
   "f4c3f09d10b451b3": "L’environnement du fil n’est pas disponible.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " associée"], "other": [["count"], " associées"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " associée"],
+        "other": [["count"], " associées"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " ouverte"], "other": [["count"], " ouvertes"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ouverte"],
+        "other": [["count"], " ouvertes"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Surveillance : l’agent se réveille quand les checks se terminent, que quelqu’un commente ou que la branche entre en conflit",
   "15a560968264b0ed": "Ouvrir",
@@ -15455,6 +15555,8 @@
   "6e494a3d9c29d14a": "Plus petites affichées",
   "331f996f662b518c": "En attente de revue",
   "4fc09b0b8e318d50": ["En conflit avec ", ["baseBranch"]],
+  "486d06442890e026": ["Asked by ", ["title"]],
+  "7b0aa21dde485b57": "Open",
   "d967b0104ee266d8": "A des conflits",
   "00fa39796ba143d1": "En cours",
   "9ebfbb25fac124f7": "En attente d’action",
@@ -16045,7 +16147,16 @@
   "e05df18a60c4310e": "Politique partagée",
   "1a242d5421628927": "Détermine si le travail en arrière-plan peut s’exécuter après le déclenchement d’un intervalle abonné.",
   "77fdf9a4e5c0285d": "Actualiser l’état des branches distantes en arrière-plan.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "seconde", "other": "secondes" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "seconde",
+        "other": "secondes"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervalle de santé des fournisseurs",
   "bae66b38e31db722": "Actualise la disponibilité, les versions et l’état d’authentification des fournisseurs. Les mises à jour du catalogue de modèles suivent les vérifications de mise à jour des fournisseurs.",
   "4105164e21ea3baf": "Moniteur d’alimentation de l’hôte",
@@ -17578,6 +17689,7 @@
   "a5660eb857f3a3e2": "À votre demande, les agents vous présentent un court rapport sur T3 Code et l'envoient à l'équipe T3 si vous l'approuvez.",
   "f3bab99c3035d8e4": "Les agents signalent aussi spontanément les problèmes qu'ils rencontrent dans T3 Code, comme un outil T3 qui échoue.",
   "9d32746c0e493ffb": "Bêta",
+  "0f761580e5855361": "Jon's Labs",
   "305873990baf4738": "Regroupe les fils de la barre latérale dans des dossiers de projet. Les fils épinglés restent en haut, les fils reportés et clos restent sous les dossiers.",
   "36cb362e5532a52c": "Désactiver la barre latérale classique",
   "2538540e3b2f58ed": "Activer la barre latérale classique",
@@ -21304,6 +21416,40 @@
   "68cb5aca87d53d1d": "bêta mcp serveur passerelle gateway connexion oauth jeton claude codex connecteur proxy",
   "6c09c8eca7fa5da8": "Hôtes d’appareils Simlock (alpha)",
   "f64cfb78d6194173": "bêta alpha simlock callstack simulateur émulateur ios android pool bail passerelle",
+  "06a7866dc60c05a0": "Mobile frontend updates",
+  "efa4dd9a2a5d2b60": "jon labs custom fork mobile build updates",
+  "9be866ffb1faac8e": "Upgrade buttons",
+  "790a17355f9f72f6": "jon labs custom fork upgrade backend frontend nightly providers rebuild restart",
+  "69e1ede882a8844a": "Ettin page",
+  "d5396be6ba4bd9f0": "jon labs custom fork ettin brain routing dashboard benchmarks tab",
+  "d6d43a60a0615647": "Compute page",
+  "c6f45e669287977e": "jon labs custom fork compute cpu gpu ram pool tab",
+  "ffbb3854b8806685": "Ettin",
+  "a71184ce9d808736": "jon labs ettin on off switch model routing delegate auto route ettin-serve quick ask",
+  "211c5c925d456b91": "Ettin delegation planning",
+  "8e1654bb770131b4": "jon labs ettin worker routing delegation planning subagents",
+  "127a4dbbc280188f": "Cross-project delegation",
+  "8b8ba75e969d02bc": "jon labs delegate task another project subagents hq orchestrate",
+  "039c320245104ecc": "Worker secret cards in the sending thread",
+  "4d4fb46b9fc5b5e0": "jon labs worker subagent secret card password token hq",
+  "5e6d7ccb4e578424": "Token Control page",
+  "7baaab2a42772ee2": "jon labs custom fork token control agents quotas ettin telemetry tab",
+  "8c2519faf5c54811": "Design page",
+  "f076e076ceef9db4": "jon labs custom fork design canvas quilt paper mcp projects tab",
+  "500df68a3fbc2252": "Thread companion (quick-ask)",
+  "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
+  "3b6c1df1569373b6": "Subagent robot dock",
+  "48aa2199ae8f4d35": "jon labs custom fork robot dock subagents composer animation",
+  "dc1a7cdc045b1f5c": "Run supervisor",
+  "2a652d5fdbb5bece": "jon labs custom fork run supervisor steer hung polling identical failure",
+  "a244c40aeaa3ae56": "Sidebar tabs",
+  "13ed8fd0ca9b2f19": "jon labs custom fork sidebar tabs dashboard ettin telemetry analytics token control design",
+  "b389fe56e68c859a": "Festive (custom published) themes",
+  "dd42c71edf16b56e": "jon labs custom fork festive themes custom published appearance seasonal",
+  "c57f8e9d71fbd9e0": "Open-ask strips",
+  "f649a7b0740ade39": "jon labs custom fork open asks strips composer recorded paste send remove",
+  "264fc2949528f40b": "Swipe to sidebar",
+  "fb5e9bbf68a63496": "jon labs custom fork swipe left touch gesture chat open sidebar drawer mobile",
   "53893f6abff70b43": "bêta rapide worktree extraction clone apfs copie sur écriture cache macos vitesse",
   "7980d0b2268783f3": "envoyer microphone audio dictée destination parole voix stt transcription environnement machine consentement confidentialité cloud OpenAI Grok OpenRouter",
   "3645943f4c91d7ff": "micro entrée audio appareil ordre priorité préféré",
@@ -21513,7 +21659,6 @@
   "5d79960ab601b701": "Choisir un raccourci",
   "2fbd421139ce3c29": "Revenir en arrière",
   "c4828c33d09ed09c": "Avancer",
-  "18600b36873c0a35": "Accueil T3 Code",
   "aba2fe3ecdb4e1ed": [
     [
       "count",
@@ -21766,6 +21911,28 @@
       "v": "v"
     }
   ],
+  "13184579afab96e7": "Backend installed",
+  "7da6928881472d56": "T3 restarts in a few seconds.",
+  "e721d46d843f401a": "Frontend upgrade failed",
+  "0d045e06c7db0941": "Backend upgrade failed",
+  "1c66a7f5af1e5baf": "Build and install the newest backend, then restart T3? Running threads stop for the restart and pick up again after it.",
+  "072d9dd29b6bef1f": "Another upgrade is running",
+  "2fdaedd852502f2c": "Customize hub unreachable",
+  "895ca50d9d89c9d6": "Could not start the nightly merge",
+  "190a3ed344aa538b": "No thread was created.",
+  "e188b4459dc5bbf3": "Merging the T3 nightly",
+  "c391c9e59daada74": "An agent is bringing upstream's latest changes into your fork.",
+  "6679e8ca820ed9a0": "Checked for provider updates",
+  "f7898b3a9b38a259": "If any were found, the Providers button shows a dot. Click it again to install them.",
+  "c7f2613b392fad5a": "Upgrade backend",
+  "79eda6b6c9d929ca": "Upgrading backend…",
+  "5c5fd6c7b2079dc1": "Upgrade frontend",
+  "49270d6e83bb9c6a": "Upgrading frontend…",
+  "1b6ce9181c630f4b": "Merge the latest T3 nightly into your fork",
+  "82f33b07f9849a9c": "Starting the nightly merge…",
+  "79691421d140d4a2": ["Update providers (", ["count"], " available)"],
+  "46e03c42bf02dd4b": "Update Codex, Claude and OpenCode",
+  "be80aacd1d4e6566": "Updating providers…",
   "bd552766bcbbe3b3": "App de bureau",
   "d34613bf880c6c24": "Rien à mettre à jour",
   "9f1635a2f4fa4dad": [
@@ -22883,6 +23050,71 @@
   "5b89593fcd070edf": "peut-être bloquée",
   "16f1a3f1b6ae2035": "Ce fil n’existe plus.",
   "4963c6955bddfb92": "Chargement du fil…",
+  "f5ecc95854b57db6": "Model routing",
+  "cd983a7fc8bcb695": "Task sizing",
+  "805e0baf2b327b09": "Quick-ask sorting",
+  "818069b8ecf6e6dd": "Context ranking",
+  "71ff1a1622c9f644": "Prompt profiling",
+  "194287bf7a498914": "Learning history",
+  "9198a2fcfc02afac": "Reload snapshot",
+  "07be7e6d5a63e515": "Ettin learning history",
+  "9b09cb4f80fa6e8a": ["up ", ["uptime"]],
+  "0c409cecb1bbbbb5": ["not loaded: ", ["heads"]],
+  "0e0e701273e69452": "Last known",
+  "19bbd1f779a1d878": [["count"], " most recent delegations Ettin routed"],
+  "433a4120a12e69a7": [["clean"], " of ", ["total"], " finished cleanly"],
+  "f75596f93fe9f990": "Delegations Ettin routed",
+  "bcb3d22afaec09db": "Planning hints",
+  "cedb83aa7445805e": "Where work went",
+  "d65273cff3b1ce41": "Recent decisions",
+  "0a4bbba9cf52b985": ["Training runs and benchmarks · updated ", ["updated"], " · ", ["size"]],
+  "d0246361ebff9d51": ["Not generated yet. Run ", ["command"], " in the ettin project."],
+  "8764ad5f9410d0e3": [["minutes"], "m ago"],
+  "6c5b2e15fa6344de": [["hours"], "h ago"],
+  "18c872b12c647f55": "Open",
+  "4b9fe997be983d69": "Ettin is on",
+  "64acc494793d53eb": "Ettin is off",
+  "38e8a61f75ff76d4": "Picks the model and effort for delegated work, and sorts quick asks from full turns.",
+  "c194d96d788d8372": "Delegated work uses its parent's model and settings. T3 sends nothing to Ettin to route.",
+  "e04f41edf1e9a84f": "Can't reach the workspace hub, so Ettin's health is unknown. The switch still works.",
+  "1032241751c37825": "Healthy",
+  "fe280c93ffcaa936": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "ettin-serve isn't responding."
+    },
+    " ",
+    "Until it's back, delegated work falls back to its parent's model."
+  ],
+  "21741d39ce44941b": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "ettin-serve isn't responding."
+    },
+    " ",
+    "Ettin can only route once it answers again."
+  ],
+  "f436a560297d099e": "Planning hints",
+  "c46e0682f691ef3c": "Suggests splitting big work into independent workers and pushes back on tiny or oversized delegations.",
+  "43481de208d02330": "Off while Ettin is off.",
+  "3f341bb626fa4569": "No data while the hub is unreachable.",
+  "9e225d999688a15e": "No routed delegations yet.",
+  "52825427bd8ea306": "Brain details",
+  "c8e9b89d63f8fcaa": "Model heads",
+  "0b2f1b82481da780": "Task sizes, last 24h",
+  "32142fa0130dcdd4": "Drift flags, last 24h",
+  "909a79b03798fcf5": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " telemetry events dropped since start."
+  ],
+  "2fecd641dcc43940": "Learning history",
+  "48a40806623cf47c": [["_gt_1"], " is turned off"],
+  "765db094ded65957": "Settings → Labs → Jon's Labs",
   "11dd359b78813cb2": "Fil d’Ariane des workflows",
   "6dee991a67aeabcf": "Environnement",
   "1cc2901cea59419c": "Affichage des workflows",

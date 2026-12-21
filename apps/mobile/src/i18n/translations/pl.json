@@ -6597,6 +6597,46 @@
       }
     ]
   ],
+  "02bb5943e0efda13": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed Jon's Labs features ", ["count"], " time"],
+        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "cf15e27bffe87b3f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a70569c63ab29c64": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Changed Jon's Labs features ", ["count"], " time"],
+        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "f19d75a723bc946d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
   "aef5df95b3f3c660": [
     [
       "count",
@@ -8812,7 +8852,13 @@
   "82aeb2358dc16045": ["Oczekiwanie na ", ["groups"]],
   "1bd9dfcadea4c554": ["Uruchomiono ", ["groups"]],
   "5caab9cd43475707": ["Czeka na ciebie · ", ["kind"]],
-  "ece450a743ee54dc": ["Czeka na ciebie · ", { "i": 1, "v": "v" }],
+  "ece450a743ee54dc": [
+    "Czeka na ciebie · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3e1325a7c4923f84": "Czeka na ciebie",
   "94d9357656f20c22": ["Czeka na ciebie · ", ["tasks"]],
   "d0a56145cb89b208": "Oczekiwanie na subagenta",

@@ -6205,6 +6205,46 @@
       }
     ]
   ],
+  "02bb5943e0efda13": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed Jon's Labs features ", ["count"], " time"],
+        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "cf15e27bffe87b3f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a70569c63ab29c64": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Changed Jon's Labs features ", ["count"], " time"],
+        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "f19d75a723bc946d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
   "aef5df95b3f3c660": [
     [
       "count",
@@ -8064,7 +8104,13 @@
   "82aeb2358dc16045": ["Esperando a ", ["groups"]],
   "1bd9dfcadea4c554": ["Ejecutando ", ["groups"]],
   "5caab9cd43475707": ["Esperándote · ", ["kind"]],
-  "ece450a743ee54dc": ["Esperándote · ", { "i": 1, "v": "v" }],
+  "ece450a743ee54dc": [
+    "Esperándote · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3e1325a7c4923f84": "Te necesita",
   "94d9357656f20c22": ["Esperándote · ", ["tasks"]],
   "d0a56145cb89b208": "Esperando a un subagente",
@@ -13618,7 +13664,14 @@
   "9f93cd2411723c4a": "Mantén pulsado un hilo. Elige «Más» → «Añadir al grupo» o, si ya está agrupado, «Más» → «Grupo». Las bifurcaciones y los hilos iniciados por el agente se añaden automáticamente. Los subagentes quedan aparte.",
   "3842b7c563d94e76": "Mantén pulsado un hilo. En «Más» y luego «Organizar» si aparece, elige «Añadir al grupo» o «Mover al grupo». Las bifurcaciones y los hilos iniciados por el agente se añaden automáticamente. Los subagentes quedan aparte.",
   "47cd1f3aafc890ef": [
-    ["count", "plural", { "one": [["shown"], " hilo"], "other": [["shown"], " hilos"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " hilo"],
+        "other": [["shown"], " hilos"]
+      }
+    ]
   ],
   "5ca008b1629ffacb": ["Pull requests: ", ["count"]],
   "3e9a8eef15d24479": "Muestra los hilos del grupo.",

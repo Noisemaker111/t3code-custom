@@ -1989,6 +1989,46 @@
       }
     ]
   ],
+  "02bb5943e0efda13": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed Jon's Labs features ", ["count"], " time"],
+        "other": ["Listed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "cf15e27bffe87b3f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to list Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a70569c63ab29c64": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Changed Jon's Labs features ", ["count"], " time"],
+        "other": ["Changed Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
+  "f19d75a723bc946d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to change Jon's Labs features ", ["count"], " time"],
+        "other": ["Tried to change Jon's Labs features ", ["count"], " times"]
+      }
+    ]
+  ],
   "aef5df95b3f3c660": [
     [
       "count",
@@ -9277,7 +9317,11 @@
           [
             "term",
             "select",
-            { "cr": "change requesty", "mr": "merge requesty", "other": "pull requesty" }
+            {
+              "cr": "change requesty",
+              "mr": "merge requesty",
+              "other": "pull requesty"
+            }
           ]
         ],
         "many": [
@@ -9286,7 +9330,11 @@
           [
             "term",
             "select",
-            { "cr": "change requestów", "mr": "merge requestów", "other": "pull requestów" }
+            {
+              "cr": "change requestów",
+              "mr": "merge requestów",
+              "other": "pull requestów"
+            }
           ]
         ],
         "one": [
@@ -9295,7 +9343,11 @@
           [
             "term",
             "select",
-            { "cr": "change request", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "change request",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -9304,7 +9356,11 @@
           [
             "term",
             "select",
-            { "cr": "change requesta", "mr": "merge requesta", "other": "pull requesta" }
+            {
+              "cr": "change requesta",
+              "mr": "merge requesta",
+              "other": "pull requesta"
+            }
           ]
         ]
       }
@@ -10398,6 +10454,7 @@
   "014fa4b777e09303": "Oczekiwanie",
   "d3287679a6193a80": "Uruchomione",
   "2188eee8f81b0f51": "Otwórz subagenta",
+  "f80c44f8c8ec9632": "Open subagents panel",
   "b90e87f4b7125237": "Szczegóły",
   "16dc67f5429d8bae": "Praca w tle",
   "cd4d7b3556bc9fdf": "Wklejony obraz nie został jeszcze w pełni skopiowany. Wklej go ponownie za chwilę.",
@@ -11376,6 +11433,18 @@
   "de5c52c3f47ff209": "Wysłane przez T3 Code",
   "ded43a280aed9f20": "Otwórz wątek",
   "7635dd64bbbe10ec": "Otwórz automatyzację",
+  "29546683b5f05f8f": "Quick answer",
+  "7c39a4d4406afd29": "Dismiss quick answer",
+  "075ed5ba0d9e142e": "Ask a quick follow-up...",
+  "110d25ca2dcca135": ["Checking \"", ["_gt_1"], "\"..."],
+  "bb1e0a0cb5ae1212": "Quick answer",
+  "abf09e3c4fc82464": "Follow up",
+  "c7543817fe6ace6d": "Sent to main chat",
+  "e971a2ea24bb9c36": "Send to main chat",
+  "414d42d99481b463": "Ask",
+  "d168481a8d38eff2": "Quick ask on for next send",
+  "320e54c3ad8af95b": "Quick ask",
+  "dad4c9aebb664efa": "Answered on the side without pausing the main thread",
   "6f0e108a57a89d78": "Pull requesty niedostępne",
   "41a63028636d3638": "Zaktualizuj serwer T3 Code tego środowiska, aby przeglądać pull requesty.",
   "9d4dd7d1d3c2c1bf": "Zgłoszenia niedostępne",
@@ -11409,6 +11478,9 @@
   "c048b6296e3ff6f9": "oczekujące",
   "3c2aefa4cde218b7": "ukończone",
   "bfec903268f98568": "zakończone niepowodzeniem",
+  "234b477e1f4035bb": "done",
+  "05067e246fb1c71e": [["title"], " (", ["status"], ")"],
+  "ebc2873ccf2d4a5a": ["Show ", ["count"], " more subagents"],
   "f89100d54ae622a7": "anulowane",
   "80c1884a08d542b2": "przerwane",
   "a004925201ea5f96": ["Fragment terminala, ", ["label"]],
@@ -11451,6 +11523,7 @@
     }
   ],
   "58ac05b9fbce58ce": "Zatrzymywanie...",
+  "256113c2e36333ab": "Stop",
   "4bf9327818b58241": "Zatrzymaj",
   "b39e709c216e32ce": [
     "Ten wątek ostatnio działał na ",
@@ -11804,6 +11877,10 @@
   "70821a606b7a7b4f": "Zatrzymaj cały przepływ pracy",
   "14172f88d51d8511": "Niepowodzenie",
   "2a61b633ec5035a5": "Nie ma jeszcze agentów",
+  "18da30b4000a66b2": "1 open ask",
+  "7dc05154e2384162": [["_gt_1"], " open asks"],
+  "7bf1f886437b0f83": "Remove ask",
+  "b04ed2406b46b9a8": "Paste",
   "46a1f59b084a6fbe": "Rozpoczynanie",
   "9d5919ee08628e3e": "W toku",
   "e5a415ec6e6134ad": "W kolejce",
@@ -14731,7 +14808,17 @@
   "ec4bf0bce12d6b9c": "Podlinkowywanie...",
   "3e42814d5a07cf27": "Podlinkuj",
   "2fa87a620c5db1e0": "Podlinkuj pull requesta",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " chce scalić do ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " chce scalić do ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Nie udało się zapisać dostępu opiekuna",
   "0132728080519974": [
     "Nie udało się skopiować linku do ",
@@ -16577,7 +16664,14 @@
   "90084d8fffa782d8": "Powiązane przez Ciebie",
   "d7ed527e069220cf": "Utworzone z tego wątku",
   "8f6d43742110dd63": "Powiązane przez agenta",
-  "a3d03da7c8b9912e": ["powiązano", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "powiązano",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Znalezione w stacku",
   "edd5611a96a67013": "Odrzucone",
   "3d6039f3e56f6448": "Oczekiwanie na stan hosta",
@@ -16733,6 +16827,8 @@
   "6e494a3d9c29d14a": "Najmniejsze",
   "331f996f662b518c": "Oczekujące na przegląd",
   "4fc09b0b8e318d50": ["Konflikty z ", ["baseBranch"]],
+  "486d06442890e026": ["Asked by ", ["title"]],
+  "7b0aa21dde485b57": "Open",
   "d967b0104ee266d8": "Z konfliktami",
   "00fa39796ba143d1": "Uruchomione",
   "9ebfbb25fac124f7": "Oczekujące na działanie",
@@ -17352,7 +17448,12 @@
     [
       "count",
       "plural",
-      { "few": "sekundy", "many": "sekund", "one": "sekunda", "other": "sekundy" }
+      {
+        "few": "sekundy",
+        "many": "sekund",
+        "one": "sekunda",
+        "other": "sekundy"
+      }
     ]
   ],
   "ec045fc4902f8611": "Interwał sprawdzania stanu dostawcy",
@@ -18953,6 +19054,7 @@
   "a5660eb857f3a3e2": "Gdy o to poprosisz, agenci pokazują Ci krótki raport o T3 Code i wysyłają go zespołowi T3, jeśli wyrazisz zgodę.",
   "f3bab99c3035d8e4": "Agenci zgłaszają też samodzielnie napotkane problemy z T3 Code, na przykład narzędzie T3, które zawiodło.",
   "9d32746c0e493ffb": "Beta",
+  "0f761580e5855361": "Jon's Labs",
   "305873990baf4738": "Grupuj wątki panelu bocznego w foldery projektów. Przypięte wątki zostają na górze, a Uśpione i Dokończone pod folderami.",
   "36cb362e5532a52c": "Wyłącz nieciekawy panel boczny",
   "2538540e3b2f58ed": "Włącz nieciekawy panel boczny",
@@ -22734,6 +22836,40 @@
   "68cb5aca87d53d1d": "beta mcp serwer brama gateway logowanie oauth token claude codex konektor proxy",
   "6c09c8eca7fa5da8": "Host urządzeń Simlock (alfa)",
   "f64cfb78d6194173": "beta alfa simlock callstack symulator emulator ios android pula dzierżawa brama",
+  "06a7866dc60c05a0": "Mobile frontend updates",
+  "efa4dd9a2a5d2b60": "jon labs custom fork mobile build updates",
+  "9be866ffb1faac8e": "Upgrade buttons",
+  "790a17355f9f72f6": "jon labs custom fork upgrade backend frontend nightly providers rebuild restart",
+  "69e1ede882a8844a": "Ettin page",
+  "d5396be6ba4bd9f0": "jon labs custom fork ettin brain routing dashboard benchmarks tab",
+  "d6d43a60a0615647": "Compute page",
+  "c6f45e669287977e": "jon labs custom fork compute cpu gpu ram pool tab",
+  "ffbb3854b8806685": "Ettin",
+  "a71184ce9d808736": "jon labs ettin on off switch model routing delegate auto route ettin-serve quick ask",
+  "211c5c925d456b91": "Ettin delegation planning",
+  "8e1654bb770131b4": "jon labs ettin worker routing delegation planning subagents",
+  "127a4dbbc280188f": "Cross-project delegation",
+  "8b8ba75e969d02bc": "jon labs delegate task another project subagents hq orchestrate",
+  "039c320245104ecc": "Worker secret cards in the sending thread",
+  "4d4fb46b9fc5b5e0": "jon labs worker subagent secret card password token hq",
+  "5e6d7ccb4e578424": "Token Control page",
+  "7baaab2a42772ee2": "jon labs custom fork token control agents quotas ettin telemetry tab",
+  "8c2519faf5c54811": "Design page",
+  "f076e076ceef9db4": "jon labs custom fork design canvas quilt paper mcp projects tab",
+  "500df68a3fbc2252": "Thread companion (quick-ask)",
+  "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
+  "3b6c1df1569373b6": "Subagent robot dock",
+  "48aa2199ae8f4d35": "jon labs custom fork robot dock subagents composer animation",
+  "dc1a7cdc045b1f5c": "Run supervisor",
+  "2a652d5fdbb5bece": "jon labs custom fork run supervisor steer hung polling identical failure",
+  "a244c40aeaa3ae56": "Sidebar tabs",
+  "13ed8fd0ca9b2f19": "jon labs custom fork sidebar tabs dashboard ettin telemetry analytics token control design",
+  "b389fe56e68c859a": "Festive (custom published) themes",
+  "dd42c71edf16b56e": "jon labs custom fork festive themes custom published appearance seasonal",
+  "c57f8e9d71fbd9e0": "Open-ask strips",
+  "f649a7b0740ade39": "jon labs custom fork open asks strips composer recorded paste send remove",
+  "264fc2949528f40b": "Swipe to sidebar",
+  "fb5e9bbf68a63496": "jon labs custom fork swipe left touch gesture chat open sidebar drawer mobile",
   "53893f6abff70b43": "beta szybki worktree checkout klon apfs copy-on-write pamięć podręczna macos szybkość",
   "7980d0b2268783f3": "wyślij mikrofon audio dyktowanie cel mowa głos stt transkrypcja środowisko maszyna zgoda prywatność chmura OpenAI Grok OpenRouter",
   "3645943f4c91d7ff": "mikrofon wejście urządzenie audio kolejność priorytet preferowany",
@@ -22963,7 +23099,6 @@
   "5d79960ab601b701": "Wybierz skrót",
   "2fbd421139ce3c29": "Wstecz",
   "c4828c33d09ed09c": "Do przodu",
-  "18600b36873c0a35": "Strona główna T3 Code",
   "aba2fe3ecdb4e1ed": [
     [
       "count",
@@ -23282,6 +23417,28 @@
       "v": "v"
     }
   ],
+  "13184579afab96e7": "Backend installed",
+  "7da6928881472d56": "T3 restarts in a few seconds.",
+  "e721d46d843f401a": "Frontend upgrade failed",
+  "0d045e06c7db0941": "Backend upgrade failed",
+  "1c66a7f5af1e5baf": "Build and install the newest backend, then restart T3? Running threads stop for the restart and pick up again after it.",
+  "072d9dd29b6bef1f": "Another upgrade is running",
+  "2fdaedd852502f2c": "Customize hub unreachable",
+  "895ca50d9d89c9d6": "Could not start the nightly merge",
+  "190a3ed344aa538b": "No thread was created.",
+  "e188b4459dc5bbf3": "Merging the T3 nightly",
+  "c391c9e59daada74": "An agent is bringing upstream's latest changes into your fork.",
+  "6679e8ca820ed9a0": "Checked for provider updates",
+  "f7898b3a9b38a259": "If any were found, the Providers button shows a dot. Click it again to install them.",
+  "c7f2613b392fad5a": "Upgrade backend",
+  "79eda6b6c9d929ca": "Upgrading backend…",
+  "5c5fd6c7b2079dc1": "Upgrade frontend",
+  "49270d6e83bb9c6a": "Upgrading frontend…",
+  "1b6ce9181c630f4b": "Merge the latest T3 nightly into your fork",
+  "82f33b07f9849a9c": "Starting the nightly merge…",
+  "79691421d140d4a2": ["Update providers (", ["count"], " available)"],
+  "46e03c42bf02dd4b": "Update Codex, Claude and OpenCode",
+  "be80aacd1d4e6566": "Updating providers…",
   "bd552766bcbbe3b3": "Aplikacja desktopowa",
   "d34613bf880c6c24": "Nic do zaktualizowania",
   "9f1635a2f4fa4dad": [
@@ -24450,6 +24607,71 @@
   "5b89593fcd070edf": "możliwe zawieszenie",
   "16f1a3f1b6ae2035": "Ten wątek już tam nie ma.",
   "4963c6955bddfb92": "Wczytywanie wątku…",
+  "f5ecc95854b57db6": "Model routing",
+  "cd983a7fc8bcb695": "Task sizing",
+  "805e0baf2b327b09": "Quick-ask sorting",
+  "818069b8ecf6e6dd": "Context ranking",
+  "71ff1a1622c9f644": "Prompt profiling",
+  "194287bf7a498914": "Learning history",
+  "9198a2fcfc02afac": "Reload snapshot",
+  "07be7e6d5a63e515": "Ettin learning history",
+  "9b09cb4f80fa6e8a": ["up ", ["uptime"]],
+  "0c409cecb1bbbbb5": ["not loaded: ", ["heads"]],
+  "0e0e701273e69452": "Last known",
+  "19bbd1f779a1d878": [["count"], " most recent delegations Ettin routed"],
+  "433a4120a12e69a7": [["clean"], " of ", ["total"], " finished cleanly"],
+  "f75596f93fe9f990": "Delegations Ettin routed",
+  "bcb3d22afaec09db": "Planning hints",
+  "cedb83aa7445805e": "Where work went",
+  "d65273cff3b1ce41": "Recent decisions",
+  "0a4bbba9cf52b985": ["Training runs and benchmarks · updated ", ["updated"], " · ", ["size"]],
+  "d0246361ebff9d51": ["Not generated yet. Run ", ["command"], " in the ettin project."],
+  "8764ad5f9410d0e3": [["minutes"], "m ago"],
+  "6c5b2e15fa6344de": [["hours"], "h ago"],
+  "18c872b12c647f55": "Open",
+  "4b9fe997be983d69": "Ettin is on",
+  "64acc494793d53eb": "Ettin is off",
+  "38e8a61f75ff76d4": "Picks the model and effort for delegated work, and sorts quick asks from full turns.",
+  "c194d96d788d8372": "Delegated work uses its parent's model and settings. T3 sends nothing to Ettin to route.",
+  "e04f41edf1e9a84f": "Can't reach the workspace hub, so Ettin's health is unknown. The switch still works.",
+  "1032241751c37825": "Healthy",
+  "fe280c93ffcaa936": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "ettin-serve isn't responding."
+    },
+    " ",
+    "Until it's back, delegated work falls back to its parent's model."
+  ],
+  "21741d39ce44941b": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "ettin-serve isn't responding."
+    },
+    " ",
+    "Ettin can only route once it answers again."
+  ],
+  "f436a560297d099e": "Planning hints",
+  "c46e0682f691ef3c": "Suggests splitting big work into independent workers and pushes back on tiny or oversized delegations.",
+  "43481de208d02330": "Off while Ettin is off.",
+  "3f341bb626fa4569": "No data while the hub is unreachable.",
+  "9e225d999688a15e": "No routed delegations yet.",
+  "52825427bd8ea306": "Brain details",
+  "c8e9b89d63f8fcaa": "Model heads",
+  "0b2f1b82481da780": "Task sizes, last 24h",
+  "32142fa0130dcdd4": "Drift flags, last 24h",
+  "909a79b03798fcf5": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " telemetry events dropped since start."
+  ],
+  "2fecd641dcc43940": "Learning history",
+  "48a40806623cf47c": [["_gt_1"], " is turned off"],
+  "765db094ded65957": "Settings → Labs → Jon's Labs",
   "11dd359b78813cb2": "Okruszek workflowów",
   "6dee991a67aeabcf": "Środowisko",
   "1cc2901cea59419c": "Sposób wyświetlania workflowów",
