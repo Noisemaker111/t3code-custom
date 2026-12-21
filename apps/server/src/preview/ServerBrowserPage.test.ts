@@ -176,7 +176,8 @@ describe("server browser element refs", () => {
       .split("\n")
       .filter((line) => line.includes('button "delete"'));
     expect(buttons).toHaveLength(5);
-    await ServerBrowserPage.click(page, { locator: locators(buttons[4])[0]!, timeoutMs: 1_000 });
+    // The deadline spans the whole click; 1 s left 66 ms for it on a loaded runner.
+    await ServerBrowserPage.click(page, { locator: locators(buttons[4])[0]!, timeoutMs: 10_000 });
     expect(await page.locator("li").allTextContents()).toEqual([
       "row 1delete",
       "row 2delete",
@@ -194,7 +195,7 @@ describe("server browser element refs", () => {
     );
     await ServerBrowserPage.click(page, {
       locator: buttonLocator((await takeSnapshot()).accessibilityTree, "Confirm"),
-      timeoutMs: 1_000,
+      timeoutMs: 10_000,
     });
     await (await dialog).accept();
     await expect.poll(() => page.locator("body").getAttribute("data-answer")).toBe("true");

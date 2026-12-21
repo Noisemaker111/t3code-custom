@@ -42,7 +42,10 @@ it("keeps line breaks and completed lines' DOM while streaming", async () => {
   );
   await using screen = await render(block("const a = 1;\nconst b = 2;"), { router: false });
   const code = () => screen.container.querySelector(".chat-markdown-shiki code");
-  await vi.waitFor(() => expect(code()?.textContent).toBe("const a = 1;\nconst b = 2;"));
+  // The first render loads the highlighter, which takes seconds on a loaded runner.
+  await vi.waitFor(() => expect(code()?.textContent).toBe("const a = 1;\nconst b = 2;"), {
+    timeout: 15_000,
+  });
   const firstLine = code()?.querySelector(".line");
 
   await screen.rerender(block("const a = 1;\nconst b = 2;\nconst c = 3;"));
