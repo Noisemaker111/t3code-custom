@@ -71,16 +71,25 @@ function Status({ project }: { project: Project }) {
   const uptime = project.uptime;
   if (!uptime) {
     return (
-      <div className="max-w-[230px] text-2xs text-muted-foreground">{project.reasons.uptime}</div>
+      <>
+        {project.retired.length ? <HubBadge>retired</HubBadge> : null}
+        <div className="max-w-[230px] text-2xs text-muted-foreground">{project.reasons.uptime}</div>
+      </>
     );
   }
   const open = uptime.outages.find((o) => o.end === null);
+  const found = uptime.foundDown.find((f) => f.until === null);
   return (
     <>
       <HubBadge tone={uptime.up ? "ok" : "err"}>{uptime.up ? "up" : "down"}</HubBadge>
       {open ? (
         <div className="mt-0.5 max-w-[230px] truncate text-2xs text-destructive">
           {open.target} since {fmtDetroit(open.start)}
+        </div>
+      ) : null}
+      {found ? (
+        <div className="mt-0.5 max-w-[230px] text-2xs text-destructive">
+          {found.target}: already down when watching began, {fmtDetroit(found.since)}
         </div>
       ) : null}
     </>
@@ -92,13 +101,21 @@ function UptimeCell({ project }: { project: Project }) {
   if (!uptime) return <span className="text-muted-foreground">not watched</span>;
   return (
     <>
-      <div className="tabular-nums text-foreground">
-        {fmtPct(uptime.windows["24h"].pct)} · {fmtPct(uptime.windows["7d"].pct)} ·{" "}
-        {fmtPct(uptime.windows["30d"].pct)}
-      </div>
+      {(["24h", "7d", "30d"] as const).map((window) => {
+        const figure = uptime.windows[window];
+        // A window barely watched is greyed and says how little its figure rests on.
+        return figure.complete ? (
+          <div key={window} className="tabular-nums text-foreground">
+            {window} {fmtPct(figure.pct)}
+          </div>
+        ) : (
+          <div key={window} className="text-2xs tabular-nums text-muted-foreground">
+            {fmtPct(figure.pct)} · {fmtLength(figure.watchedSeconds)} of {window} watched
+          </div>
+        );
+      })}
       <div className="text-2xs text-muted-foreground">
-        watched {fmtLength(uptime.windows["30d"].watchedSeconds)} · {uptime.outages.length}{" "}
-        {uptime.outages.length === 1 ? "outage" : "outages"}
+        {uptime.outages.length} {uptime.outages.length === 1 ? "outage" : "outages"}
       </div>
     </>
   );
@@ -185,6 +202,19 @@ function Details({ project }: { project: Project }) {
               <div className="text-muted-foreground">None</div>
             )}
           </div>
+          {uptime.foundDown.length ? (
+            <div>
+              <div className="font-semibold text-foreground">
+                Already down when watching began (not counted as outages)
+              </div>
+              {uptime.foundDown.map((f) => (
+                <div key={f.target} className="text-muted-foreground">
+                  {f.target}: first seen {fmtDetroit(f.since)},{" "}
+                  {f.until ? `back ${fmtDetroit(f.until)}` : "still down"} · {f.reason}
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
       <div className="flex flex-wrap gap-6">
@@ -251,6 +281,8 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
   const watched = all.filter((p) => p.uptime);
   const down = watched.filter(isDown);
   const openOutages = watched.flatMap((p) => p.uptime!.outages.filter((o) => o.end === null));
+  const foundDown = watched.flatMap((p) => p.uptime!.foundDown.filter((f) => f.until === null));
+  const retired = all.filter((p) => !p.uptime && p.retired.length);
   const shown = (
     scope === "down" ? down : all.filter((p) => p.inT3 === (scope === "projects"))
   ).toSorted(
@@ -290,7 +322,7 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
         <HubKpiCard
           label="Watched from outside"
           value={`${watched.length}/${all.length}`}
-          sub="the rest run nothing"
+          sub={`the rest run nothing${retired.length ? `, ${retired.length} retired` : ""}`}
         />
         <HubKpiCard
           label="Up right now"
@@ -301,7 +333,7 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
         <HubKpiCard
           label="Open outages"
           value={`${openOutages.length}`}
-          sub="ongoing, by watched address"
+          sub={`plus ${foundDown.length} already down when watching began`}
           tone={openOutages.length ? "err" : "default"}
         />
       </div>
@@ -354,6 +386,7 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
             <tbody>
               {shown.map((p) => {
                 const op = keyOp(p, span);
+                const ownRows = p.latency.filter((o) => o.row && o !== op && o.windows[span]);
                 const open = openProject === p.project;
                 return (
                   <Fragment key={p.project}>
@@ -402,6 +435,16 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
                         )}
                       </td>
                     </tr>
+                    {ownRows.map((own) => (
+                      <tr key={own.op} className="border-b border-border/60">
+                        <td colSpan={3} className="px-2 py-1.5 text-right text-muted-foreground">
+                          {p.project}
+                        </td>
+                        <td className="px-2 py-1.5 text-foreground">{own.op}</td>
+                        <StatsCells stats={own.windows[span]!} />
+                        <td />
+                      </tr>
+                    ))}
                     {open ? (
                       <tr>
                         <td colSpan={13} className="px-2 pb-3 pt-1">
