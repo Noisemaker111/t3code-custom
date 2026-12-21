@@ -6,7 +6,7 @@ import { safeReloadWindow } from "../lib/reloadSnapshot";
 const entrySelector = 'script[type="module"][src^="/assets/index-"]';
 const guardKey = "t3code:pwa-reload";
 
-export function entryPath(root: ParentNode) {
+function entryPath(root: ParentNode) {
   const path = root.querySelector(entrySelector)?.getAttribute("src");
   return path && /^\/assets\/index-[\w-]+\.js$/.test(path) ? path : null;
 }

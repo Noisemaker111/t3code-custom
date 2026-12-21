@@ -1,6 +1,6 @@
 // Shared typed API client, formatters (Detroit 12h), and pure SVG charts for T3 Workspace Hub tabs
 
-export const DEFAULT_HUB_API_URL = "http://127.0.0.1:3775";
+const DEFAULT_HUB_API_URL = "http://127.0.0.1:3775";
 
 export function getHubApiBase(): string {
   try {
@@ -38,7 +38,7 @@ function lsSet(key: string, value: unknown): void {
   }
 }
 
-export function hubSeedCache(path: string, value: unknown): void {
+function hubSeedCache(path: string, value: unknown): void {
   if (value == null) return;
   memCache.set(path, { value, at: Date.now() });
   lsSet(path, value);

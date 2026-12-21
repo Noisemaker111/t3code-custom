@@ -15,7 +15,7 @@ export interface PromptFeatureOption {
   promptSteps: string[];
 }
 
-export const ANALYTICS_FEATURES: readonly PromptFeatureOption[] = [
+const ANALYTICS_FEATURES: readonly PromptFeatureOption[] = [
   {
     id: "databuddy_sdk",
     label: "Databuddy SDK / Script (pageviews, sessions, bounce rate)",
@@ -77,7 +77,7 @@ export const ANALYTICS_FEATURES: readonly PromptFeatureOption[] = [
   },
 ];
 
-export const LOGGING_FEATURES: readonly PromptFeatureOption[] = [
+const LOGGING_FEATURES: readonly PromptFeatureOption[] = [
   {
     id: "structured_json",
     label: "Structured JSON Logger (requestId, route, status, durationMs)",
@@ -140,11 +140,11 @@ export const LOGGING_FEATURES: readonly PromptFeatureOption[] = [
   },
 ];
 
-export function getFeatureCatalog(mode: PromptMode): readonly PromptFeatureOption[] {
+function getFeatureCatalog(mode: PromptMode): readonly PromptFeatureOption[] {
   return mode === "analytics" ? ANALYTICS_FEATURES : LOGGING_FEATURES;
 }
 
-export function classifyFeatureState(
+function classifyFeatureState(
   project: ProjectSourceAudit,
   mode: PromptMode,
   feat: PromptFeatureOption,
@@ -191,10 +191,7 @@ export function classifyFeatureState(
   return "optional";
 }
 
-export function getDefaultSelectedFeatures(
-  project: ProjectSourceAudit,
-  mode: PromptMode,
-): string[] {
+function getDefaultSelectedFeatures(project: ProjectSourceAudit, mode: PromptMode): string[] {
   const catalog = getFeatureCatalog(mode);
   const states = catalog.map((f) => ({ id: f.id, state: classifyFeatureState(project, mode, f) }));
   const missing = states.filter((s) => s.state === "missing").map((s) => s.id);

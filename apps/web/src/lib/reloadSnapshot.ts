@@ -195,7 +195,7 @@ export function captureReloadSnapshot(): void {
   }
 }
 
-export function configureSafeReloadGuards(): void {
+function configureSafeReloadGuards(): void {
   if (typeof window !== "undefined") {
     const win = window as unknown as Record<string, unknown>;
     win.__t3PrepareForReload = () => {

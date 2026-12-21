@@ -2,7 +2,7 @@
 // A timestamp cooldown kept across boots: a chunk loaded after boot can fail on every visit,
 // but repeated local rebuilds (which share APP_VERSION) must not break chunk recovery.
 const CHUNK_RELOAD_GUARD_KEY = "t3code:chunk-load-reloaded";
-export const CHUNK_RELOAD_COOLDOWN_MS = 30_000;
+const CHUNK_RELOAD_COOLDOWN_MS = 30_000;
 
 export function reloadOnceForChunkLoadError(
   getStorage: () => Storage = () => window.sessionStorage,

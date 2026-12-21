@@ -6,7 +6,7 @@ import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import type { NextMoveOption } from "./NextMoveApi";
 
-export const NEXT_MOVE_CONFIRM_DEBOUNCE_MS = 350;
+const NEXT_MOVE_CONFIRM_DEBOUNCE_MS = 350;
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;

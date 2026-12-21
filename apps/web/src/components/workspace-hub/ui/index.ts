@@ -10,4 +10,4 @@ export {
   HubShareBar,
   type HubTone,
 } from "./HubPrimitives";
-export { HubMultiLineChart, HubSparkline, HubStatusTimeline, HubThoughtScatter } from "./HubCharts";
+export { HubMultiLineChart, HubSparkline, HubStatusTimeline } from "./HubCharts";

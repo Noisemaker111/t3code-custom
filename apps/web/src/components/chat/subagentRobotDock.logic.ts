@@ -66,7 +66,7 @@ export interface SubagentRobotDockItem {
   readonly orderMs: number;
 }
 
-export const MAX_VISIBLE_SUBAGENT_ROBOTS = 10;
+const MAX_VISIBLE_SUBAGENT_ROBOTS = 10;
 
 function normalizeCandidate(value: string | null | undefined): string | null {
   const trimmed = value?.trim().toLowerCase();
