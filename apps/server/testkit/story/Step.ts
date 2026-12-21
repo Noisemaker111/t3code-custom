@@ -193,6 +193,19 @@ export const turnStarts = (
   ];
 };
 
+/** The provider natively resumes `threadId`'s cut-short turn (no new prompt) and reports it running. */
+export const turnResumes = (
+  threadId: ThreadId,
+  options: { readonly provider?: ProviderOps } = {},
+): ReadonlyArray<Step> => {
+  const { resumeTurn } = options.provider ?? anyProvider;
+  return [
+    call(resumeTurn, { threadId }),
+    succeed(resumeTurn),
+    emit(ProviderEvents.turnRunning(threadId)),
+  ];
+};
+
 /** The provider receives an interrupt for `threadId`'s turn, accepts it, and confirms it. */
 export const turnInterrupts = (
   threadId: ThreadId,
