@@ -1927,6 +1927,27 @@ const make = Effect.gen(function* () {
     };
   });
 
+  /** The freshly fetched default-branch tip, when `commit` has nothing it lacks; otherwise null. */
+  const defaultBranchTipContaining = Effect.fn("OrchestratorMcpService.defaultBranchTipContaining")(
+    function* (cwd: string, commit: string) {
+      const remoteName = yield* gitDriver.resolvePrimaryRemoteName(cwd);
+      const defaultBranch = yield* gitDriver.resolveDefaultBranchName(cwd, remoteName);
+      if (defaultBranch === null) return null;
+      const tip = yield* gitDriver.fetchWorktreeBaseCommit({
+        cwd,
+        refName: `${remoteName}/${defaultBranch}`,
+      });
+      if (tip === null) return null;
+      const ancestry = yield* gitDriver.execute({
+        operation: "OrchestratorMcpService.defaultBranchTipContaining",
+        cwd,
+        args: ["merge-base", "--is-ancestor", commit, tip.commitSha],
+        allowNonZeroExit: true,
+      });
+      return ancestry.exitCode === 0 ? tip.remoteRefName : null;
+    },
+  );
+
   /** A separate checkout for a child, cut from the commit its home checkout is on. */
   const childWorktreeStrategy = Effect.fn("OrchestratorMcpService.childWorktreeStrategy")(
     function* (
@@ -1979,6 +2000,14 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
+      }
+      // A parent that only trails the default branch would hand its child stale code; one
+      // with commits of its own keeps them, since the child's work may depend on them.
+      const current = yield* defaultBranchTipContaining(project.workspaceRoot, base.commitSha).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (current !== null) {
+        return { type: "worktree", baseRef: current, startFromOrigin: false };
       }
       // Other repositories in the project can only match a branch name, so name the
       // parent's branch when it still points at the parent's commit.

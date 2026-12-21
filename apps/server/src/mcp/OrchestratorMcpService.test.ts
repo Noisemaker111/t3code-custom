@@ -2852,6 +2852,126 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       ),
   );
 
+  it.effect(
+    "starts a worktree child from the fetched default branch unless the parent has commits of its own",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const tempDir = (prefix: string) =>
+            fileSystem
+              .makeTempDirectoryScoped({ prefix })
+              .pipe(Effect.flatMap(fileSystem.realPath));
+          const run = (cwd: string, ...args: Array<string>) =>
+            git
+              .execute({ operation: "delegate-current-test", cwd, args })
+              .pipe(Effect.map((result) => result.stdout.trim()));
+          const origin = yield* tempDir("t3-mcp-delegate-origin-");
+          const workspaceRoot = yield* tempDir("t3-mcp-delegate-parent-");
+          const other = yield* tempDir("t3-mcp-delegate-other-");
+          yield* run(origin, "init", "--bare", "-b", "main");
+          for (const cwd of [workspaceRoot, other]) {
+            yield* run(cwd, "init", "-b", "main");
+            yield* run(cwd, "config", "user.email", "delegate@example.test");
+            yield* run(cwd, "config", "user.name", "Delegate");
+            yield* run(cwd, "remote", "add", "origin", origin);
+          }
+          yield* run(workspaceRoot, "commit", "--allow-empty", "-m", "one");
+          yield* run(workspaceRoot, "push", "origin", "main");
+          yield* run(workspaceRoot, "remote", "set-head", "origin", "main");
+          yield* run(other, "pull", "origin", "main");
+          yield* run(other, "commit", "--allow-empty", "-m", "two");
+          yield* run(other, "push", "origin", "main");
+          const commands: Array<OrchestrationV2ServerCommand> = [];
+          const task = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            providerInstanceId: codexInstanceId,
+            model: "gpt-5.4",
+            status: "running",
+          });
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const strategyOf = (index: number) =>
+              (commands[index] as { workspaceStrategy?: object }).workspaceStrategy;
+            yield* service.delegateTask(scope, {
+              task: "Fix the bug on current main.",
+              isolation: "worktree",
+              mode: "async",
+              clientRequestId: "worktree-behind-parent",
+            });
+            assert.deepInclude(strategyOf(0), { baseRef: "origin/main" });
+            assert.equal(
+              yield* run(workspaceRoot, "rev-parse", "refs/remotes/origin/main"),
+              yield* run(other, "rev-parse", "HEAD"),
+            );
+            yield* run(workspaceRoot, "pull", "origin", "main");
+            yield* run(workspaceRoot, "commit", "--allow-empty", "-m", "parent's own work");
+            yield* service.delegateTask(scope, {
+              task: "Build on the parent's unpushed work.",
+              isolation: "worktree",
+              mode: "async",
+              clientRequestId: "worktree-ahead-parent",
+            });
+            assert.deepInclude(strategyOf(1), { baseRef: "main" });
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [
+                  providerSnapshot({
+                    instanceId: codexInstanceId,
+                    driver: ProviderDriverKind.make("codex"),
+                    model: "gpt-5.4",
+                  }),
+                ],
+                adapterInstanceIds: [codexInstanceId],
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? (() => {
+                              const parent = parentProjection(commands.length > 0 ? [task] : []);
+                              return {
+                                ...parent,
+                                thread: { ...parent.thread, worktreePath: null, branch: "main" },
+                              };
+                            })()
+                          : childProjection,
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        commands.push(command);
+                        return {
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, task)],
+                        };
+                      }),
+                  }),
+                wrapProjects: (real) =>
+                  ProjectService.ProjectService.of({
+                    ...real,
+                    getById: () =>
+                      Effect.succeedSome(
+                        makeProject({ id: projectId, title: "parent", workspaceRoot }),
+                      ),
+                  }),
+                wrapThreadLaunch: (real) =>
+                  ThreadLaunchService.ThreadLaunchService.of({
+                    ...real,
+                    isNonGitProject: () => Effect.succeed(false),
+                  }),
+              }),
+            ),
+          );
+        }),
+      ),
+  );
+
   // A thread that only orchestrates hands work to the project that owns it: the child must be
   // sent into that project and cut from that project's commit, never the delegating thread's.
   it.effect.each([true, false])(
@@ -4273,7 +4393,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         );
         const createdTask = yield* mcp.scheduleTask(supervisedClient, {
           projectId,
-          prompt: "Check stale threads",
+          prompt: "Check stale threads. Needs ungated poll: the gate is cleared below.",
           schedule: { type: "interval", everyMs: 480_000 },
           gateScript: "bun tools/check-stale.ts",
         });
@@ -4384,7 +4504,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
           Effect.provide(service(masterRepository, saved)),
         );
-        yield* mcp.scheduleTask(client, { projectId, prompt: "Check the build", schedule });
+        yield* mcp.scheduleTask(client, {
+          projectId,
+          prompt: "Check the build",
+          schedule,
+          gateScript: "node check-build.mjs",
+        });
         assert.deepEqual(yield* Ref.get(saved), [
           { type: "worktree", baseRef: "origin/master", startFromOrigin: true },
         ]);
@@ -4408,7 +4533,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             ),
           ),
         );
-        yield* mcp.scheduleTask(client, { projectId, prompt: "Check the build", schedule });
+        yield* mcp.scheduleTask(client, {
+          projectId,
+          prompt: "Check the build",
+          schedule,
+          gateScript: "node check-build.mjs",
+        });
         assert.deepEqual(
           (yield* Ref.get(inputs)).map((input) => input.modelSelection),
           [environmentDefault],
@@ -4468,7 +4598,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             ),
           ),
         );
-        yield* mcp.scheduleTask(client, { projectId, prompt: "Check the build", schedule });
+        yield* mcp.scheduleTask(client, {
+          projectId,
+          prompt: "Check the build",
+          schedule,
+          gateScript: "node check-build.mjs",
+        });
         assert.deepEqual(yield* Ref.get(saved), [
           { type: "worktree", baseRef, startFromOrigin: true },
         ]);
