@@ -1,11 +1,13 @@
 // oxlint-disable effecttsgo/node-builtin-import -- hashes inputs with node:crypto and sizes the budget with node:os.
-// Runs CI's fast checks for this branch's changes: format of the
-// changed files, knip, generated GraphQL operations, i18n catalogs, lint and type check of the
-// affected packages and their dependents, the test files beside the changed files, and
-// the cross-file checks those miss (agent context budget, React Compiler
-// coverage of the changed client files).
-// A dependency change also gets the unused-patch install check below. CI still
-// runs the full test suites and the jobs listed in the summary.
+// The per-change gate. Cheapest first, stopping at the first failure: format of
+// the changed files, lint and type check of the changed files (older findings
+// elsewhere never block a change), then side by side generated GraphQL
+// operations, i18n catalogs (a warning only), the test files beside the changed
+// files, and the cross-file checks those miss (agent context budget, React
+// Compiler coverage of the changed client files). A dependency change also gets
+// the unused-patch install check. The whole gate has one time budget; past it
+// the running steps are killed and the gate fails. CI still runs the full test
+// suites, knip, SLOW_TESTS and the jobs listed in the summary.
 //
 //   vp run check:changed                  compare against the closest merge base with any remote main
 //                                         or any ref in `git config checkChanged.base`
@@ -13,14 +15,13 @@
 //   vp run check:changed --compact        only print failing/timed-out step output plus summary
 //   vp run check:changed --format         format changed files before running checks (opt-in)
 //   vp run check:changed --concurrency 1  run the steps one at a time
+//   vp run check:changed --budget 600     raise the time budget (seconds) for one run
 //
 // Uncommitted and untracked files count. Affected packages come from
 // .github/scripts/ci-changes.cjs, the same mapping CI uses to gate its jobs.
-// The steps run side by side within a budget derived from the machine's cores
-// and available memory, and each prints its output when it finishes. A step
-// running past the timeout is killed with its process group and reported as
-// TIMEOUT. A rerun on exactly the files of the last passing run prints that
-// run's summary.
+// The steps share slots derived from the machine's cores and available memory,
+// and each prints its output when it finishes. A rerun on exactly the files of
+// the last passing run prints that run's summary.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 
@@ -30,6 +31,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -51,7 +53,19 @@ const GiB = 1024 ** 3;
 export const defaultConcurrency = (cores: number, availableBytes: number) =>
   Math.max(1, Math.min(Math.floor(cores / 2), Math.floor(availableBytes / (6 * GiB))));
 
-export type Outcome = "pass" | "FAIL" | "TIMEOUT";
+// The per-change gate's time budget: past it, the gate fails.
+export const DEFAULT_BUDGET_SECONDS = 300;
+
+// Test files too slow for the per-change gate, with their time alone on Windows.
+// They run in CI's full suite; the summary names any a change selected.
+export const SLOW_TESTS: Record<string, string> = {
+  "apps/server/src/vcs/GitVcsDriverCore.test.ts": "281s+, 234 tests that each spawn git",
+  "apps/web/src/components/ChatView.browser.test.tsx": "103s",
+  "apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts": "102s",
+};
+
+export type Outcome = "pass" | "warn" | "FAIL" | "TIMEOUT" | "skipped";
+const failed = (outcome: Outcome) => outcome === "FAIL" || outcome === "TIMEOUT";
 
 // Matches ANSI CSI sequences so diagnostic detection works when FORCE_COLOR=1.
 const ANSI_ESCAPE = /\u001b\[[0-9;]*m/g;
@@ -99,18 +113,23 @@ export interface Step<R> {
   readonly weight?: number;
   // Vitest runs started together race to rebuild node_modules/.vitest-cache (ENOTEMPTY).
   readonly serial?: boolean;
+  // A failure is reported as a warning: it neither fails the run nor stops it.
+  readonly warnOnly?: boolean;
 }
 
-// Interrupting a step at its timeout closes the scopes of the processes it
-// spawned, which kills each one's process group.
+// Steps start in the order given. The first failure or timeout stops the rest
+// (reported as skipped), and all steps share one time budget. Interrupting a step
+// closes the scopes of its processes, which kills each one's process group.
 export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
   steps: ReadonlyArray<Step<R>>,
   options: {
     readonly concurrency: number;
-    readonly timeoutSeconds: number;
+    readonly budgetSeconds: number;
     readonly compact?: boolean;
   },
 ) {
+  const deadline = (yield* Clock.currentTimeMillis) + options.budgetSeconds * 1000;
+  const stopped = yield* Deferred.make<void>();
   const budget = yield* Semaphore.make(options.concurrency);
   // Steps claim budget one at a time, in order: Semaphore lets a light request
   // take free slots ahead of a waiting heavier one, which would delay typecheck.
@@ -120,20 +139,35 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
     steps,
     (step) => {
       const timed = Effect.gen(function* () {
+        if (yield* Deferred.isDone(stopped)) {
+          return { name: step.name, outcome: "skipped" as Outcome, time: "-" };
+        }
         const started = yield* Clock.currentTimeMillis;
-        const result = yield* Effect.timeoutOption(step.run, `${options.timeoutSeconds} seconds`);
+        const result = yield* step.run.pipe(
+          Effect.timeoutOption(Math.max(0, deadline - started)),
+          Effect.asSome,
+          Effect.raceFirst(Deferred.await(stopped).pipe(Effect.as(Option.none()))),
+        );
         const seconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
         const outcome: Outcome = Option.match(result, {
-          onNone: () => "TIMEOUT",
-          onSome: ({ ok }) => (ok ? "pass" : "FAIL"),
+          onNone: () => "skipped",
+          onSome: (timedOut) =>
+            Option.match(timedOut, {
+              onNone: () => "TIMEOUT",
+              onSome: ({ ok }) => (ok ? "pass" : step.warnOnly ? "warn" : "FAIL"),
+            }),
         });
+        if (failed(outcome)) yield* Deferred.succeed(stopped, undefined);
         const time =
           outcome === "TIMEOUT"
-            ? `killed after ${options.timeoutSeconds}s`
-            : `${seconds.toFixed(1)}s`;
+            ? `killed at the ${options.budgetSeconds}s budget`
+            : outcome === "skipped"
+              ? `stopped after ${seconds.toFixed(1)}s`
+              : `${seconds.toFixed(1)}s`;
+        if (outcome === "skipped") return { name: step.name, outcome, time };
         if (!options.compact || outcome !== "pass") {
           yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
-          const output = Option.getOrUndefined(result)?.output.trimEnd();
+          const output = result.pipe(Option.flatten, Option.getOrUndefined)?.output.trimEnd();
           if (output) {
             yield* Console.log(options.compact ? compactStepOutput(output) : output);
           }
@@ -338,10 +372,11 @@ export const docReaderTests = (files: ReadonlyArray<string>) =>
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
-  readonly timeout: Option.Option<number>;
+  readonly budget: Option.Option<number>;
   readonly compact: boolean;
   readonly format: boolean;
 }) {
+  const startedAt = yield* Clock.currentTimeMillis;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -359,9 +394,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         platform === "darwin" ? NodeOS.totalmem() : process.availableMemory(),
       ),
   );
-  const timeoutSeconds = Option.getOrElse(
-    yield* override("timeout", input.timeout, "CHECK_CHANGED_TIMEOUT"),
-    () => 900,
+  const budgetSeconds = Option.getOrElse(
+    yield* override("budget", input.budget, "CHECK_CHANGED_BUDGET"),
+    () => DEFAULT_BUDGET_SECONDS,
+  );
+  const remainingSeconds = Effect.map(
+    Clock.currentTimeMillis,
+    (now) => budgetSeconds - (now - startedAt) / 1000,
   );
 
   const lines = (...args: Array<string>) => gitLines(root, args);
@@ -487,9 +526,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     if (initialPresent.length > 0) {
       const formatted = yield* runSteps(
         [command("format", ["fmt", "--no-error-on-unmatched-pattern", ...initialPresent])],
-        { concurrency: 1, timeoutSeconds, compact: input.compact },
+        { concurrency: 1, budgetSeconds: yield* remainingSeconds, compact: input.compact },
       );
-      if (formatted.every((result) => result.outcome === "pass")) {
+      if (!formatted.some((result) => failed(result.outcome))) {
         snapshot = yield* inputSnapshot;
         files = yield* listChangedFiles;
         if (files.length === 0) {
@@ -524,7 +563,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   for (const test of docReaderTests(files)) tests.add(test);
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
-  const { vitestTests, nodeTests } = splitTests(tests);
+  const selected = splitTests(tests);
+  const vitestTests = selected.vitestTests.filter((file) => !(file in SLOW_TESTS));
+  const slowTests = selected.vitestTests.filter((file) => file in SLOW_TESTS);
+  const { nodeTests } = selected;
 
   // React Compiler coverage compiles every client source file, so run only the
   // changed files' cases, in one extra step: a -t filter in the main test step
@@ -558,14 +600,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const pattern = [...names, ...always];
     return pattern.length > 0 ? [{ test, names, pattern }] : [];
   });
-
-  // knip:check cannot be scoped to a package. Any code change can leave a file,
-  // export, or dependency unused (removing the last import of a helper does), so
-  // it runs whenever code or a manifest changes. It reparses only what changed
-  // since its last run in this checkout.
-  const runKnip = files.some(
-    (file) => CODE.test(file) || path.basename(file) === "package.json" || file === "knip.jsonc",
-  );
 
   // A version bump can leave a patch unused, causing pnpm to reject the install
   // with ERR_PNPM_UNUSED_PATCH. Check it here as Release Smoke does in CI.
@@ -625,30 +659,21 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   ].filter((dir) => files.some((file) => file.startsWith(`${dir}/`)));
   // CI's Lint job checks the GT catalogs, which gt generates from these apps and the
   // packages they depend on.
-  const runI18n = ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web"].some((app) =>
-    affected.includes(app),
+  const i18nApps = ["desktop", "mobile", "web"].filter((app) =>
+    affected.includes(`@t3tools/${app}`),
   );
-  // The affected packages include dependents, so a change is checked against its callers too.
-  // A change that affects every package checks the whole workspace, root files included.
-  const affectedDirs = packages.filter((pkg) => affected.includes(pkg.name)).map((pkg) => pkg.dir);
-  const checkPaths =
-    affectedDirs.length === packages.length
-      ? []
-      : [
-          ...affectedDirs,
-          ...code.filter((file) => !affectedDirs.some((dir) => file.startsWith(`${dir}/`))),
-        ];
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
 
+  // Cheapest first: the first failure stops the rest.
   const steps: Array<Step<never>> = [
-    ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...(preResults.length === 0 && present.length > 0
       ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
       : []),
-    ...(code.length > 0 || affected.length > 0
+    ...(code.length > 0
       ? [
           {
             // Lint rules, type errors and the Effect rules, which only this build of Oxlint has.
+            // Only the changed files: older findings elsewhere must not block a new change.
             ...command("check", [
               "exec",
               "effect-tsgo",
@@ -656,17 +681,30 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
               "check",
               "--no-fmt",
               "--no-error-on-unmatched-pattern",
-              ...checkPaths,
+              ...code,
             ]),
             weight: concurrency,
           },
         ]
       : []),
-    ...(runKnip ? [command("knip", ["run", "knip:check"])] : []),
+    ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...graphql.map((dir) =>
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
     ),
-    ...(runI18n ? [command("i18n", ["run", "i18n:check"])] : []),
+    // A key missing from a catalog renders its English source, so stale catalogs only warn.
+    ...(i18nApps.length > 0
+      ? [
+          {
+            ...command("i18n", [
+              "exec",
+              "node",
+              "scripts/i18n-check.ts",
+              ...i18nApps.map((app) => `apps/${app}`),
+            ]),
+            warnOnly: true,
+          },
+        ]
+      : []),
     ...(affected.includes("@t3tools/marketing")
       ? [command("astro check", ["run", "--filter", "@t3tools/marketing", "typecheck"])]
       : []),
@@ -712,18 +750,35 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   const results = [
     ...preResults,
-    ...(yield* runSteps(steps, { concurrency, timeoutSeconds, compact: input.compact })),
+    ...(preResults.some((result) => failed(result.outcome))
+      ? []
+      : yield* runSteps(steps, {
+          concurrency,
+          budgetSeconds: yield* remainingSeconds,
+          compact: input.compact,
+        })),
   ];
+  const totalSeconds = budgetSeconds - (yield* remainingSeconds);
 
   const summary = ["check:changed summary"];
   for (const result of results) {
     summary.push(`  ${result.outcome}  ${result.name}  ${result.time}`);
   }
+  summary.push(`  total ${totalSeconds.toFixed(1)}s of the ${budgetSeconds}s budget`);
   if (results.some((result) => result.outcome === "TIMEOUT")) {
     summary.push(
-      `  TIMEOUT: ran past ${timeoutSeconds}s and was killed; this is not a check failure. ` +
-        "Raise --timeout or lower --concurrency.",
+      `  TIMEOUT: the gate ran past its ${budgetSeconds}s budget. A slow step is a gate bug: ` +
+        "make it faster or move it to SLOW_TESTS, rather than raising --budget.",
     );
+  }
+  if (results.some((result) => result.outcome === "warn")) {
+    summary.push(
+      "  warn: i18n catalogs are out of date. Missing keys render in English; " +
+        "`vp run i18n:generate` in the app adds them.",
+    );
+  }
+  for (const file of slowTests) {
+    summary.push(`  not run here (slow, ${SLOW_TESTS[file]}): vp test run ${file}`);
   }
   const ciOnly = Object.entries({
     "full test suites": outputs.test || outputs.test_web || outputs.test_server,
@@ -734,10 +789,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   }).flatMap(([job, runs]) => (runs ? [job] : []));
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
-  if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
+  summary.push("  not run here: knip (a whole-repo pass); run `vp run knip:check`");
   yield* Console.log(`\n${summary.join("\n")}`);
 
-  if (results.some((result) => result.outcome !== "pass")) return false;
+  if (results.some((result) => failed(result.outcome))) return false;
   // Recompute after a passing run so edits made during it are never cached as passing.
   const after = yield* inputSnapshot;
   if (after.key !== snapshot.key) {
@@ -774,9 +829,9 @@ export const checkChangedCommand = Command.make(
       ),
       Flag.optional,
     ),
-    timeout: Flag.Int("timeout").pipe(
+    budget: Flag.Int("budget").pipe(
       Flag.withDescription(
-        "Seconds before a step is killed; also CHECK_CHANGED_TIMEOUT. Defaults to 900.",
+        `Seconds the whole gate may take before running steps are killed; also CHECK_CHANGED_BUDGET. Defaults to ${DEFAULT_BUDGET_SECONDS}.`,
       ),
       Flag.optional,
     ),

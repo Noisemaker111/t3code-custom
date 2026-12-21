@@ -62,7 +62,7 @@ describe("check:changed", () => {
             step("test 1", { serial: true }),
             step("test 2", { serial: true }),
           ],
-          { concurrency: 3, timeoutSeconds: 60 },
+          { concurrency: 3, budgetSeconds: 60 },
         ).pipe(Effect.forkChild);
         yield* TestClock.adjust("10 seconds");
         const results = yield* Fiber.join(fiber);
@@ -83,6 +83,51 @@ describe("check:changed", () => {
         });
         assert.strictEqual(maxSerial, 1);
       }),
+  );
+
+  it.effect("stops at the first failure, fails past the budget, and lets warnings pass", () =>
+    Effect.gen(function* () {
+      const started: Array<string> = [];
+      const step = (name: string, seconds: number, ok = true, warnOnly = false): Step<never> => ({
+        name,
+        warnOnly,
+        run: Effect.gen(function* () {
+          started.push(name);
+          yield* Effect.sleep(`${seconds} seconds`);
+          return { ok, output: "" };
+        }),
+      });
+      const outcomes = (
+        steps: ReadonlyArray<Step<never>>,
+        budgetSeconds: number,
+      ): Effect.Effect<ReadonlyArray<string>> =>
+        Effect.gen(function* () {
+          const fiber = yield* runSteps(steps, { concurrency: 2, budgetSeconds }).pipe(
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust("1000 seconds");
+          return (yield* Fiber.join(fiber)).map((result) => `${result.name} ${result.outcome}`);
+        });
+
+      assert.deepStrictEqual(
+        yield* outcomes(
+          [step("format", 1, false), step("tests", 100), step("i18n", 1), step("knip", 1)],
+          300,
+        ),
+        ["format FAIL", "tests skipped", "i18n skipped", "knip skipped"],
+      );
+      assert.deepStrictEqual(started, ["format", "tests"]);
+
+      assert.deepStrictEqual(yield* outcomes([step("lint", 1), step("tests", 500)], 300), [
+        "lint pass",
+        "tests TIMEOUT",
+      ]);
+
+      assert.deepStrictEqual(
+        yield* outcomes([step("i18n", 1, false, true), step("tests", 2)], 300),
+        ["i18n warn", "tests pass"],
+      );
+    }),
   );
 
   it("opens the built desktop app only for startup, settlement, and sidebar changes", () => {
@@ -283,7 +328,7 @@ it("checks changed source paths through the Windows launcher", () => {
       "check",
       "--no-fmt",
       "--no-error-on-unmatched-pattern",
-      "packages/example",
+      project.source,
     ],
     cwd: project.root,
   });
@@ -300,22 +345,25 @@ it.each(["exec"])("reports a failing %s step with its output", (step) => {
     "packages/example/package.json",
     JSON.stringify({ name: "example", version: "1.0.1" }),
   );
-  const result = project.run(step);
-  expect(result.status, result.stdout + result.stderr).toBe(1);
+  const passed = project.run();
+  expect(passed.status, passed.stdout + passed.stderr).toBe(0);
   const install = project.calls().find(({ args }) => args[0] === "install");
-  expect(install?.args, result.stdout + result.stderr).toEqual([
+  expect(install?.args, passed.stdout + passed.stderr).toEqual([
     "install",
     "--lockfile-only",
     "--ignore-scripts",
   ]);
   expect(install?.cwd).not.toBe(project.root);
+
+  project.write(project.source, "export const value = 3;\n");
+  const result = project.run(step);
+  expect(result.status, result.stdout + result.stderr).toBe(1);
   expect(result.stdout + result.stderr).toContain(`fixture stdout: ${step}`);
   expect(result.stdout + result.stderr).toContain(`fixture stderr: ${step}`);
-  expect(result.stdout).toContain(step === "install" ? "FAIL  unused patches" : "FAIL  check");
-  if (step === "exec") expect(result.stdout).toContain("pass  unused patches");
-  expect(
-    NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
-  ).toBe(false);
+  expect(result.stdout).toContain("FAIL  check");
+  // Cheaper steps run first and the first failure stops the rest.
+  expect(result.stdout).toContain("skipped  unused patches");
+  expect(result.stdout).not.toContain("cache: hit");
 });
 
 it("extracts the first diagnostic line in compactStepOutput and handles non-diagnostic walls", () => {
