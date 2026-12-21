@@ -31,12 +31,26 @@ export interface NextMoveOption {
   readonly kind?: NextMoveKind;
 }
 
+export interface NextMoveQuestion {
+  readonly id: string;
+  readonly label: string;
+  readonly text: string;
+  readonly options: ReadonlyArray<NextMoveOption>;
+}
+
+export interface NextMoveQuestionAnswer {
+  readonly optionId?: string;
+  readonly optionText?: string;
+  readonly customText?: string;
+}
+
 export interface NextMoveResponse {
   readonly ok: boolean;
   readonly show: boolean;
   readonly impressionId: string;
   readonly modelVersion: string;
   readonly options: ReadonlyArray<NextMoveOption>;
+  readonly questions: ReadonlyArray<NextMoveQuestion>;
   /** Ettin is still writing this turn's bar; ask again shortly. */
   readonly pending?: boolean;
   readonly need?: NextMoveKind;
@@ -87,6 +101,7 @@ const ABSTAIN_RESPONSE: NextMoveResponse = {
   impressionId: "",
   modelVersion: "",
   options: [],
+  questions: [],
 };
 
 async function nextMoveFetch<T>(pathname: string, body: unknown, signal?: AbortSignal): Promise<T> {
@@ -206,6 +221,95 @@ export function extractNextMoveFacts(input: {
   };
 }
 
+function normalizeOptions(rawOptions: unknown): Array<NextMoveOption> {
+  if (!Array.isArray(rawOptions)) return [];
+  // Strictly preserve Ettin's received option order verbatim; never sort or rank.
+  const options: Array<NextMoveOption> = [];
+  for (let i = 0; i < rawOptions.length; i += 1) {
+    const raw = rawOptions[i];
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Partial<NextMoveOption>;
+    if (typeof item.id !== "string" || typeof item.text !== "string") continue;
+    const id = item.id.trim();
+    const text = item.text.trim();
+    if (!id || !text) continue;
+    const slot =
+      typeof item.slot === "number" && Number.isFinite(item.slot) ? Math.trunc(item.slot) : i;
+    const kind = NEXT_MOVE_KINDS.find((k) => k === item.kind);
+    options.push(kind ? { id, slot, text, kind } : { id, slot, text });
+  }
+  return options;
+}
+
+function normalizeQuestions(rawQuestions: unknown): Array<NextMoveQuestion> {
+  if (!Array.isArray(rawQuestions)) return [];
+  const questions: Array<NextMoveQuestion> = [];
+  for (let i = 0; i < rawQuestions.length && questions.length < 4; i += 1) {
+    const raw = rawQuestions[i];
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Partial<NextMoveQuestion>;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    const label = typeof item.label === "string" ? item.label.trim() : "";
+    const text = typeof item.text === "string" ? item.text.trim() : "";
+    const options = normalizeOptions(item.options);
+    if (!id || !label || !text || options.length === 0) continue;
+    if (questions.some((q) => q.id === id)) continue;
+    questions.push({ id, label, text, options });
+  }
+  return questions;
+}
+
+const BARE_ANSWER_RE =
+  /^(yes|no|yep|nope|yeah|nah|sure|ok|okay|skip|wait|hold|later|cancel|keep|remove|stop|go|fine|both|neither)\b/i;
+
+function isBareAnswer(answer: string): boolean {
+  const words = answer.trim().split(/\s+/).filter(Boolean);
+  return words.length <= 2 || (BARE_ANSWER_RE.test(answer) && words.length <= 3);
+}
+
+/** Combine selected/typed question answers with free text so a bare "yes" is never ambiguous. */
+export function resolveQuestionAnswerText(answer: NextMoveQuestionAnswer | undefined): string {
+  if (!answer) return "";
+  const custom = answer.customText?.trim() ?? "";
+  if (custom.length > 0) return custom;
+  return answer.optionText?.trim() ?? "";
+}
+
+export function getAnsweredQuestionIds(
+  questions: ReadonlyArray<NextMoveQuestion>,
+  answers: Readonly<Record<string, NextMoveQuestionAnswer>>,
+): string[] {
+  const ids: string[] = [];
+  for (const question of questions) {
+    if (resolveQuestionAnswerText(answers[question.id]).length > 0) {
+      ids.push(question.id);
+    }
+  }
+  return ids;
+}
+
+export function formatNextMoveAnswersMessage(
+  questions: ReadonlyArray<NextMoveQuestion>,
+  answers: Readonly<Record<string, NextMoveQuestionAnswer>>,
+  freeText: string,
+): string {
+  const lines: string[] = [];
+  for (const question of questions) {
+    const value = resolveQuestionAnswerText(answers[question.id]);
+    if (!value) continue;
+    if (isBareAnswer(value) && question.text.trim().length > 0) {
+      lines.push(`${question.label} (${question.text}): ${value}`);
+    } else {
+      lines.push(`${question.label}: ${value}`);
+    }
+  }
+  if (lines.length === 0) return freeText;
+  const answerBlock = lines.length >= 2 ? lines.map((line) => `- ${line}`).join("\n") : lines[0]!;
+  const trimmedFree = freeText.trim();
+  if (trimmedFree.length === 0) return answerBlock;
+  return `${answerBlock}\n\n${trimmedFree}`;
+}
+
 export function normalizeNextMoveResponse(
   data: Partial<NextMoveResponse> | null | undefined,
 ): NextMoveResponse {
@@ -217,27 +321,17 @@ export function normalizeNextMoveResponse(
     modelVersion: typeof data.modelVersion === "string" ? data.modelVersion : "",
   };
   if (data.pending === true) return { ...hiddenDecision, pending: true };
-  if (!data.show || !Array.isArray(data.options)) return hiddenDecision;
-  // Strictly preserve Ettin's blind-shuffled order verbatim; never sort or rank.
-  const options: Array<NextMoveOption> = [];
-  for (let i = 0; i < data.options.length; i += 1) {
-    const raw = data.options[i];
-    if (!raw || typeof raw.id !== "string" || typeof raw.text !== "string") continue;
-    const id = raw.id.trim();
-    const text = raw.text.trim();
-    if (!id || !text) continue;
-    const slot =
-      typeof raw.slot === "number" && Number.isFinite(raw.slot) ? Math.trunc(raw.slot) : i;
-    const kind = NEXT_MOVE_KINDS.find((k) => k === raw.kind);
-    options.push(kind ? { id, slot, text, kind } : { id, slot, text });
-  }
-  if (options.length === 0) return hiddenDecision;
+  if (!data.show) return hiddenDecision;
+  const options = normalizeOptions(data.options);
+  const questions = normalizeQuestions(data.questions);
+  if (options.length === 0 && questions.length === 0) return hiddenDecision;
   return {
     ok: true,
     show: true,
     impressionId: typeof data.impressionId === "string" ? data.impressionId : "",
     modelVersion: typeof data.modelVersion === "string" ? data.modelVersion : "",
     options,
+    questions,
     ...(NEXT_MOVE_KINDS.some((k) => k === data.need) ? { need: data.need } : {}),
   };
 }

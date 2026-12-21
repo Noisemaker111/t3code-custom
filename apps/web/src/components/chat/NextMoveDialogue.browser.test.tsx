@@ -1,74 +1,229 @@
+import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import { ComposerSurface, composerMainSurfaceClassName } from "./ComposerSurface";
 import { NextMoveDialogueBar } from "./NextMoveDialogueBar";
-import type { NextMoveOption } from "./NextMoveApi";
+import {
+  formatNextMoveAnswersMessage,
+  getAnsweredQuestionIds,
+  type NextMoveOption,
+  type NextMoveQuestion,
+  type NextMoveQuestionAnswer,
+} from "./NextMoveApi";
+
+const SHOTS = "../../../../.t3/next-move-shots";
 
 const SHUFFLED_OPTIONS: ReadonlyArray<NextMoveOption> = [
-  { id: "opt-c", slot: 0, text: "Check the logs before touching anything else" },
+  { id: "opt-c", slot: 0, text: "Check the logs before touching anything" },
   { id: "opt-a", slot: 1, text: "Run the targeted unit tests" },
   { id: "opt-d", slot: 2, text: "Commit the changes locally" },
   { id: "opt-b", slot: 3, text: "Leave it as is for now" },
 ];
 
+const ONE_OPTION: ReadonlyArray<NextMoveOption> = [
+  { id: "opt-1", slot: 0, text: "Release all of it before 7 PM" },
+];
+
+const ONE_QUESTION: ReadonlyArray<NextMoveQuestion> = [
+  {
+    id: "q-gutters",
+    label: "Gutters app",
+    text: "Release all of it before 7 PM?",
+    options: [
+      { id: "wq-1", slot: 0, text: "Yes, release all of it" },
+      { id: "wq-2", slot: 1, text: "Hold off" },
+    ],
+  },
+];
+
+const THREE_QUESTIONS: ReadonlyArray<NextMoveQuestion> = [
+  {
+    id: "q-gutters",
+    label: "Gutters app",
+    text: "Release all of it?",
+    options: [
+      { id: "wq-1", slot: 0, text: "Release all of it" },
+      { id: "wq-2", slot: 1, text: "Hold off" },
+    ],
+  },
+  {
+    id: "q-site",
+    label: "That site",
+    text: "Mean to cancel it?",
+    options: [
+      { id: "wq-3", slot: 0, text: "No" },
+      { id: "wq-4", slot: 1, text: "Yes" },
+    ],
+  },
+  {
+    id: "q-test",
+    label: "Test machine",
+    text: "Keep paying for it?",
+    options: [
+      { id: "wq-5", slot: 0, text: "Remove it" },
+      { id: "wq-6", slot: 1, text: "Keep it" },
+    ],
+  },
+];
+
+// Tight height budgets measured against today's separate-card layout
+// (before: desktop 0=86, 1opt=184, 4opt=226; phone 0=76, 1opt=178, 4opt=304).
+const HEIGHT_BUDGETS = {
+  desktop: {
+    "0opt": 86,
+    "1opt": 120,
+    "4opt": 148,
+    "1q": 120,
+    "3q": 196,
+  },
+  phone: {
+    "0opt": 76,
+    "1opt": 120,
+    "4opt": 180,
+    "1q": 140,
+    "3q": 252,
+  },
+} as const;
+
+function UnifiedComposerFrame(props: {
+  readonly options?: ReadonlyArray<NextMoveOption>;
+  readonly questions?: ReadonlyArray<NextMoveQuestion>;
+  readonly draft?: string;
+  readonly answers?: Readonly<Record<string, NextMoveQuestionAnswer>>;
+  readonly onToggleQuestionOption?: (questionId: string, option: NextMoveOption) => void;
+  readonly onChangeQuestionCustomText?: (questionId: string, text: string) => void;
+  readonly onDismissQuestion?: (questionId: string) => void;
+  readonly onAccept?: (option: NextMoveOption) => void;
+  readonly onEdit?: (option: NextMoveOption) => void;
+  readonly onCancelConfirm?: (option: NextMoveOption) => void;
+  readonly onDismiss?: () => void;
+  readonly now?: () => number;
+}) {
+  const options = props.options ?? [];
+  const questions = props.questions ?? [];
+  const hasSlot = options.length > 0 || questions.length > 0;
+  const hasDraft = (props.draft ?? "").length > 0;
+
+  return (
+    <div className="flex min-h-screen flex-col justify-end bg-background p-3 sm:p-4">
+      <div data-testid="reply-area" className="relative mx-auto w-full max-w-3xl">
+        <ComposerSurface.Shell>
+          <ComposerSurface.Host>
+            <div className={composerMainSurfaceClassName()}>
+              <div data-chat-composer-surface="true" className="rounded-2xl">
+                {hasSlot ? (
+                  <NextMoveDialogueBar
+                    options={options}
+                    questions={questions}
+                    {...(props.answers ? { answers: props.answers } : {})}
+                    onAccept={props.onAccept ?? (() => {})}
+                    {...(props.onEdit ? { onEdit: props.onEdit } : {})}
+                    {...(props.onToggleQuestionOption
+                      ? { onToggleQuestionOption: props.onToggleQuestionOption }
+                      : {})}
+                    {...(props.onChangeQuestionCustomText
+                      ? { onChangeQuestionCustomText: props.onChangeQuestionCustomText }
+                      : {})}
+                    {...(props.onDismissQuestion
+                      ? { onDismissQuestion: props.onDismissQuestion }
+                      : {})}
+                    onCancelConfirm={props.onCancelConfirm ?? (() => {})}
+                    onDismiss={props.onDismiss ?? (() => {})}
+                    {...(props.now ? { now: props.now } : {})}
+                  />
+                ) : null}
+                <div
+                  data-chat-composer-body="true"
+                  className={
+                    hasSlot
+                      ? "px-3 pt-1.5 pb-1.5 sm:px-4 sm:pt-2 sm:pb-2"
+                      : "px-3 pt-2.5 pb-1.5 sm:px-4 sm:pt-4 sm:pb-2"
+                  }
+                >
+                  <div
+                    className={
+                      hasDraft
+                        ? "max-h-36 overflow-y-auto text-sm leading-5 text-foreground"
+                        : "min-h-6 text-sm leading-6 text-placeholder"
+                    }
+                  >
+                    {hasDraft ? props.draft : "Ask anything. @ files, $ skills, / commands"}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between px-2 pb-1.5 sm:pb-2">
+                  <div className="size-7 rounded-full border border-border/60" />
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-muted-foreground">Opus 5.6</span>
+                    <div className="size-7 rounded-full bg-message-action" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </ComposerSurface.Host>
+        </ComposerSurface.Shell>
+      </div>
+    </div>
+  );
+}
+
 describe("NextMoveDialogueBar", () => {
-  it("renders blind shuffled order with two-click 350ms confirm debounce and Esc cancel", async () => {
+  it("renders inline flat options with two-click 350ms confirm, Esc cancel, and no heading or tags", async () => {
     let clock = 1000;
     const onAccept = vi.fn();
     const onEdit = vi.fn();
     const onCancelConfirm = vi.fn();
     const onDismiss = vi.fn();
-    const onTypeOwn = vi.fn();
 
     await page.viewport(1280, 720);
     const screen = await render(
-      <div className="p-4">
-        <NextMoveDialogueBar
+      <div>
+        <UnifiedComposerFrame
           options={SHUFFLED_OPTIONS}
           onAccept={onAccept}
           onEdit={onEdit}
           onCancelConfirm={onCancelConfirm}
           onDismiss={onDismiss}
-          onTypeOwn={onTypeOwn}
           now={() => clock}
         />
         <button type="button">Outside area</button>
       </div>,
     );
 
-    // Verify exact blind-shuffled array order with zero rank/percentage badges.
+    const bar = screen.getByTestId("next-move-dialogue-bar").element();
+    // Options live inside the single composer surface with no nested card heading or kind tags.
+    expect(bar.closest('[data-chat-composer-surface="true"]')).not.toBeNull();
+    expect(bar.textContent).not.toContain("Next move");
+    expect(bar.textContent).not.toContain("Type your own");
+    expect(bar.querySelector("[data-testid='next-move-kind']")).toBeNull();
+
     const buttons = [0, 1, 2, 3].map(
       (i) => screen.getByTestId(`next-move-option-${i}`).element() as HTMLButtonElement,
     );
     expect(buttons.map((el) => el.textContent)).toEqual([
-      "1Check the logs before touching anything else",
+      "1Check the logs before touching anything",
       "2Run the targeted unit tests",
       "3Commit the changes locally",
       "4Leave it as is for now",
     ]);
-    expect(screen.getByTestId("next-move-dialogue-bar").element().textContent).not.toMatch(/%/);
 
-    // First click arms slot 1 (does not send).
     buttons[1]!.click();
     await expect
       .element(screen.getByTestId("next-move-option-1"))
       .toHaveAttribute("data-armed", "true");
     expect(onAccept).not.toHaveBeenCalled();
 
-    // Second click within 350 ms is ignored.
     clock += 200;
     buttons[1]!.click();
     expect(onAccept).not.toHaveBeenCalled();
 
-    // Second click after >= 350 ms accepts and sends.
     clock += 200;
     buttons[1]!.click();
     expect(onAccept).toHaveBeenCalledTimes(1);
     expect(onAccept).toHaveBeenCalledWith(SHUFFLED_OPTIONS[1]);
 
-    // Arm slot 0, then cancel via Escape.
     buttons[0]!.click();
     await expect
       .element(screen.getByTestId("next-move-option-0"))
@@ -79,7 +234,6 @@ describe("NextMoveDialogueBar", () => {
       .toHaveAttribute("data-armed", "false");
     expect(onCancelConfirm).toHaveBeenCalledWith(SHUFFLED_OPTIONS[0]);
 
-    // Arm slot 2, then cancel via outside click.
     buttons[2]!.click();
     await expect
       .element(screen.getByTestId("next-move-option-2"))
@@ -93,7 +247,6 @@ describe("NextMoveDialogueBar", () => {
       .toHaveAttribute("data-armed", "false");
     expect(onCancelConfirm).toHaveBeenCalledWith(SHUFFLED_OPTIONS[2]);
 
-    // Arm slot 1 and click Edit: calls onEdit without firing cancel_confirm or dismiss.
     const cancelCallsBeforeEdit = onCancelConfirm.mock.calls.length;
     buttons[1]!.click();
     await expect
@@ -105,57 +258,138 @@ describe("NextMoveDialogueBar", () => {
     expect(onCancelConfirm).toHaveBeenCalledTimes(cancelCallsBeforeEdit);
     expect(onDismiss).not.toHaveBeenCalled();
 
-    // Arm slot 3 and click Type your own: calls onTypeOwn without double-penalizing cancel_confirm or dismiss.
-    buttons[3]!.click();
-    await expect
-      .element(screen.getByTestId("next-move-option-3"))
-      .toHaveAttribute("data-armed", "true");
-    (screen.getByRole("button", { name: "Type your own" }).element() as HTMLButtonElement).click();
-    expect(onTypeOwn).toHaveBeenCalledTimes(1);
-    expect(onCancelConfirm).toHaveBeenCalledTimes(cancelCallsBeforeEdit);
-    expect(onDismiss).not.toHaveBeenCalled();
-
-    if (import.meta.env.VITE_CAPTURE_NEXT_MOVE_SHOTS === "1") {
-      const noTransitions = document.createElement("style");
-      noTransitions.textContent =
-        "*, *::before, *::after { transition: none !important; animation: none !important; }";
-      document.head.appendChild(noTransitions);
-      const finishAnimations = () => {
-        for (const anim of document.getAnimations()) {
-          anim.finish();
-        }
-      };
-      try {
-        await page.viewport(1280, 720);
-        document.documentElement.classList.add("dark");
-        finishAnimations();
-        await page.screenshot({ path: "../../../../next-move-desktop-dark.png" });
-        document.documentElement.classList.remove("dark");
-        finishAnimations();
-        await page.screenshot({ path: "../../../../next-move-desktop-light.png" });
-        buttons[1]!.click();
-        await expect
-          .element(screen.getByTestId("next-move-option-1"))
-          .toHaveAttribute("data-armed", "true");
-        document.documentElement.classList.add("dark");
-        finishAnimations();
-        await page.screenshot({ path: "../../../../next-move-desktop-dark-armed.png" });
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        await page.viewport(390, 844);
-        finishAnimations();
-        await page.screenshot({ path: "../../../../next-move-phone-dark.png" });
-        document.documentElement.classList.remove("dark");
-        finishAnimations();
-        await page.screenshot({ path: "../../../../next-move-phone-light.png" });
-      } finally {
-        noTransitions.remove();
-      }
-    }
-
-    // Verify phone width (390px) has zero horizontal overflow.
     await page.viewport(390, 844);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
       document.documentElement.clientWidth + 1,
     );
+    await screen.unmount();
+  });
+
+  it("answers multiple open questions, keeps skipped ones open, and combines free text", async () => {
+    let sent = "";
+    function Harness() {
+      const [questions, setQuestions] = useState(THREE_QUESTIONS);
+      const [answers, setAnswers] = useState<Record<string, NextMoveQuestionAnswer>>({});
+      const freeText = "Also wait to talk to me until I message you.";
+      return (
+        <div>
+          <UnifiedComposerFrame
+            questions={questions}
+            draft={freeText}
+            answers={answers}
+            onToggleQuestionOption={(qid, opt) =>
+              setAnswers((prev) => ({
+                ...prev,
+                [qid]: { optionId: opt.id, optionText: opt.text, customText: "" },
+              }))
+            }
+            onChangeQuestionCustomText={(qid, text) =>
+              setAnswers((prev) => ({ ...prev, [qid]: { customText: text } }))
+            }
+          />
+          <button
+            type="button"
+            data-testid="send-combined"
+            onClick={() => {
+              const ids = getAnsweredQuestionIds(questions, answers);
+              sent = formatNextMoveAnswersMessage(questions, answers, freeText);
+              setQuestions((prev) => prev.filter((q) => !ids.includes(q.id)));
+              setAnswers({});
+            }}
+          >
+            Send
+          </button>
+        </div>
+      );
+    }
+
+    await page.viewport(1280, 720);
+    const screen = await render(<Harness />);
+    // Pick chip on Q1 ("Gutters app") and type custom on Q2 ("That site"), skip Q3 ("Test machine").
+    (screen.getByTestId("next-move-q0-option-0").element() as HTMLButtonElement).click();
+    (screen.getByTestId("next-move-q1-other").element() as HTMLButtonElement).click();
+    await expect.element(screen.getByTestId("next-move-q1-custom")).toBeVisible();
+    await page.getByTestId("next-move-q1-custom").fill("No, keep it");
+    (screen.getByTestId("send-combined").element() as HTMLButtonElement).click();
+
+    expect(sent).toBe(
+      [
+        "- Gutters app: Release all of it",
+        "- That site (Mean to cancel it?): No, keep it",
+        "",
+        "Also wait to talk to me until I message you.",
+      ].join("\n"),
+    );
+    // Answered questions went away; skipped Q3 stayed open.
+    await expect.element(screen.getByTestId("next-move-question-0")).toBeVisible();
+    expect(screen.getByTestId("next-move-question-0").element().textContent).toContain(
+      "Test machine",
+    );
+    expect(document.querySelector("[data-testid='next-move-question-1']")).toBeNull();
+    await screen.unmount();
+  });
+
+  it("stays within the unified height budgets and captures after screenshots", async () => {
+    document.documentElement.classList.add("dark");
+    const longDraft =
+      "Wait, we aren't always in this chat, so hold off briefing me every time a worker finishes. Also please check why the message count between helpers keeps piling up instead of getting summarized, and make sure we keep the live swap logs so we can actually inspect what happened.";
+    const measured: Record<string, Record<string, number>> = {};
+
+    for (const vp of [
+      { name: "desktop", w: 1280, h: 720 },
+      { name: "phone", w: 390, h: 844 },
+    ] as const) {
+      measured[vp.name] = {};
+      await page.viewport(vp.w, vp.h);
+
+      for (const scenario of [
+        { key: "0opt", options: [], questions: [], draft: "" },
+        { key: "1opt", options: ONE_OPTION, questions: [], draft: "" },
+        { key: "4opt", options: SHUFFLED_OPTIONS, questions: [], draft: "" },
+        { key: "1q", options: [], questions: ONE_QUESTION, draft: "" },
+        { key: "3q", options: [], questions: THREE_QUESTIONS, draft: "" },
+        {
+          key: "3q-long-draft",
+          options: [],
+          questions: THREE_QUESTIONS,
+          draft: longDraft,
+        },
+      ] as const) {
+        const screen = await render(
+          <UnifiedComposerFrame
+            options={scenario.options}
+            questions={scenario.questions}
+            draft={scenario.draft}
+            {...(scenario.key === "3q-long-draft"
+              ? {
+                  answers: {
+                    "q-gutters": { optionId: "wq-1", optionText: "Release all of it" },
+                    "q-site": { optionId: "wq-3", optionText: "No" },
+                  },
+                }
+              : {})}
+          />,
+        );
+        await expect.element(screen.getByTestId("reply-area")).toBeVisible();
+        const area = screen.getByTestId("reply-area").element();
+        const areaH = Math.round(area.getBoundingClientRect().height);
+        measured[vp.name]![scenario.key] = areaH;
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+          document.documentElement.clientWidth + 1,
+        );
+        const budget = HEIGHT_BUDGETS[vp.name][scenario.key as keyof typeof HEIGHT_BUDGETS.desktop];
+        if (budget !== undefined) {
+          expect(
+            areaH,
+            `${vp.name} ${scenario.key}: ${areaH}px exceeds budget ${budget}px`,
+          ).toBeLessThanOrEqual(budget);
+        }
+        if (import.meta.env.VITE_CAPTURE_NEXT_MOVE_SHOTS === "1") {
+          await page.screenshot({ path: `${SHOTS}/after-${vp.name}-${scenario.key}.png` });
+        }
+        await screen.unmount();
+      }
+    }
+    console.log("AFTER_HEIGHTS=" + JSON.stringify(measured));
   });
 });

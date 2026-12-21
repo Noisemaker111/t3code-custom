@@ -3669,6 +3669,15 @@ export default function ChatView(props: ChatViewProps) {
         })
       : null;
 
+  const onRescueNextMoveDraftStable = useStableCallback((rescued: string) => {
+    const trimmed = rescued.trim();
+    if (!trimmed) return;
+    const current = promptRef.current;
+    const next = current.trim().length > 0 ? `${current.trimEnd()}\n${trimmed}` : trimmed;
+    useComposerDraftStore.getState().setPrompt(composerDraftTarget, next);
+    promptRef.current = next;
+  });
+
   const nextMove = useNextMoveDialogue({
     enabled: nextMoveContext !== null,
     threadId: isServerThread ? activeThreadId : null,
@@ -3676,11 +3685,22 @@ export default function ChatView(props: ChatViewProps) {
     project: activeProject?.title ?? null,
     lastAssistantText: nextMoveContext?.lastAssistantText ?? "",
     facts: nextMoveContext?.facts ?? NO_NEXT_MOVE_FACTS,
+    onRescueDraft: onRescueNextMoveDraftStable,
   });
 
   const onAcceptNextMoveStable = useStableCallback((option: NextMoveOption) => {
     const sendContext = composerRef.current?.getSendContext();
     if (!sendContext) return;
+    const existingDraft = promptRef.current.trim();
+    // Never overwrite or discard a half-typed draft when clicking a flat option.
+    if (existingDraft.length > 0) {
+      nextMove.beginEditOption(option);
+      const combined = `${option.text}\n\n${promptRef.current}`;
+      useComposerDraftStore.getState().setPrompt(composerDraftTarget, combined);
+      promptRef.current = combined;
+      focusComposerStable();
+      return;
+    }
     nextMove.acceptOption(option);
     void onSend(undefined, "auto", "foreground", undefined, {
       prompt: option.text,
@@ -3690,14 +3710,25 @@ export default function ChatView(props: ChatViewProps) {
 
   const onEditNextMoveStable = useStableCallback((option: NextMoveOption) => {
     nextMove.beginEditOption(option);
-    useComposerDraftStore.getState().setPrompt(composerDraftTarget, option.text);
-    promptRef.current = option.text;
+    const existingDraft = promptRef.current.trim();
+    const next = existingDraft.length > 0 ? `${option.text}\n\n${promptRef.current}` : option.text;
+    useComposerDraftStore.getState().setPrompt(composerDraftTarget, next);
+    promptRef.current = next;
     focusComposerStable();
   });
 
-  const onTypeOwnNextMoveStable = useStableCallback(() => {
-    nextMove.beginTypeOwn();
-    focusComposerStable();
+  const onSubmitSelectedNextMoveStable = useStableCallback(() => {
+    const sendContext = composerRef.current?.getSendContext();
+    if (!sendContext) return;
+    const consumed = nextMove.consumeSendMessage(promptRef.current);
+    if (!consumed.text.trim()) return;
+    useComposerDraftStore.getState().setPrompt(composerDraftTarget, "");
+    promptRef.current = "";
+    composerRef.current?.resetCursorState();
+    void onSend(undefined, "auto", "foreground", undefined, {
+      prompt: consumed.text,
+      sendContext,
+    });
   });
 
   const onComposerSendWithCompanion: typeof onSend = async (
@@ -3707,11 +3738,25 @@ export default function ChatView(props: ChatViewProps) {
     directAnnotation,
     detachedOverride,
   ) => {
-    const promptText = detachedOverride ? detachedOverride.prompt : promptRef.current;
-    const trimmedPrompt = promptText.trim();
-    if (!detachedOverride && !directAnnotation && trimmedPrompt.length > 0) {
-      nextMove.notifyFreeTextSend(promptText);
+    const rawPromptText = detachedOverride ? detachedOverride.prompt : promptRef.current;
+    let effectiveOverride = detachedOverride;
+    let promptText = rawPromptText;
+    if (!detachedOverride && !directAnnotation && nextMove.hasSelectedAnswers) {
+      const consumed = nextMove.consumeSendMessage(rawPromptText);
+      if (consumed.answeredCount > 0) {
+        const sendContext = composerRef.current?.getSendContext();
+        if (sendContext) {
+          useComposerDraftStore.getState().setPrompt(composerDraftTarget, "");
+          promptRef.current = "";
+          composerRef.current?.resetCursorState();
+          promptText = consumed.text;
+          effectiveOverride = { prompt: consumed.text, sendContext };
+        }
+      }
+    } else if (!detachedOverride && !directAnnotation && rawPromptText.trim().length > 0) {
+      nextMove.notifyFreeTextSend(rawPromptText);
     }
+    const trimmedPrompt = promptText.trim();
     const canRouteQuickAsk =
       threadCompanionEnabled &&
       companionThreadId !== null &&
@@ -3763,7 +3808,7 @@ export default function ChatView(props: ChatViewProps) {
       threadCompanion.recordHumanPrompt(promptText);
     }
 
-    return onSend(e, dispatchMode, submissionIntent, directAnnotation, detachedOverride);
+    return onSend(e, dispatchMode, submissionIntent, directAnnotation, effectiveOverride);
   };
 
   const onPasteAskStable = useStableCallback((ask: ThreadUnresolvedAsk) => {
@@ -4574,16 +4619,6 @@ export default function ChatView(props: ChatViewProps) {
                           subagentRequests={subagentRequests}
                         />
                       ) : null}
-                      {nextMove.visible && !isDraftHeroState ? (
-                        <NextMoveDialogueBar
-                          options={nextMove.options}
-                          onAccept={onAcceptNextMoveStable}
-                          onEdit={onEditNextMoveStable}
-                          onCancelConfirm={nextMove.logCancelConfirm}
-                          onDismiss={nextMove.dismiss}
-                          onTypeOwn={onTypeOwnNextMoveStable}
-                        />
-                      ) : null}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
@@ -4681,6 +4716,26 @@ export default function ChatView(props: ChatViewProps) {
                                   isDraftHeroState || composerBannerItems.length === 0
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
                                     : composerBannerItems
+                                }
+                                nextMoveSlot={
+                                  nextMove.visible && !isDraftHeroState ? (
+                                    <NextMoveDialogueBar
+                                      options={nextMove.options}
+                                      questions={nextMove.questions}
+                                      answers={nextMove.answers}
+                                      onAccept={onAcceptNextMoveStable}
+                                      onEdit={onEditNextMoveStable}
+                                      onToggleQuestionOption={nextMove.toggleQuestionOption}
+                                      onChangeQuestionCustomText={nextMove.setQuestionCustomText}
+                                      onDismissQuestion={nextMove.dismissQuestion}
+                                      onCancelConfirm={nextMove.logCancelConfirm}
+                                      onDismiss={nextMove.dismiss}
+                                      onSubmitSelected={onSubmitSelectedNextMoveStable}
+                                    />
+                                  ) : undefined
+                                }
+                                nextMoveHasAnswers={
+                                  !isDraftHeroState && nextMove.hasSelectedAnswers
                                 }
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}

@@ -1,38 +1,9 @@
-import { T, useGT } from "gt-react";
-import { CornerDownLeftIcon, KeyboardIcon, PencilIcon, XIcon } from "lucide-react";
+import { useGT } from "gt-react";
+import { CornerDownLeftIcon, PencilIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { Button } from "../ui/button";
-import type { NextMoveKind, NextMoveOption } from "./NextMoveApi";
-
-const KIND_STYLE: Record<NextMoveKind, string> = {
-  CORRECTION: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  VERIFICATION: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
-  CONTINUITY: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  RISK: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300",
-};
-
-function NextMoveKindTag(props: { readonly kind: NextMoveKind }) {
-  const label = {
-    CORRECTION: <T>Correct</T>,
-    VERIFICATION: <T>Verify</T>,
-    CONTINUITY: <T>Continue</T>,
-    RISK: <T>Hard question</T>,
-  }[props.kind];
-  return (
-    <span
-      data-testid="next-move-kind"
-      data-kind={props.kind}
-      className={cn(
-        "mb-0.5 inline-flex w-fit rounded border px-1 py-px text-3xs font-medium uppercase tracking-wide",
-        KIND_STYLE[props.kind],
-      )}
-    >
-      {label}
-    </span>
-  );
-}
+import type { NextMoveOption, NextMoveQuestion, NextMoveQuestionAnswer } from "./NextMoveApi";
 
 const NEXT_MOVE_CONFIRM_DEBOUNCE_MS = 350;
 
@@ -46,22 +17,34 @@ function isTypingTarget(target: EventTarget | null): boolean {
 
 export function NextMoveDialogueBar(props: {
   readonly options: ReadonlyArray<NextMoveOption>;
+  readonly questions?: ReadonlyArray<NextMoveQuestion>;
+  readonly answers?: Readonly<Record<string, NextMoveQuestionAnswer>>;
   readonly onAccept: (option: NextMoveOption) => void;
   readonly onEdit?: (option: NextMoveOption) => void;
+  readonly onToggleQuestionOption?: (questionId: string, option: NextMoveOption) => void;
+  readonly onChangeQuestionCustomText?: (questionId: string, text: string) => void;
+  readonly onDismissQuestion?: (questionId: string) => void;
   readonly onCancelConfirm: (option: NextMoveOption) => void;
   readonly onDismiss: () => void;
-  readonly onTypeOwn: () => void;
+  readonly onTypeOwn?: () => void;
+  readonly onSubmitSelected?: () => void;
   readonly confirmDebounceMs?: number;
   readonly now?: () => number;
 }) {
   const gt = useGT();
   const debounceMs = props.confirmDebounceMs ?? NEXT_MOVE_CONFIRM_DEBOUNCE_MS;
   const readNow = props.now ?? Date.now;
+  const questions = props.questions ?? [];
+  const answers = props.answers ?? {};
+  const isQuestionMode = questions.length > 0;
 
   const containerRef = useRef<HTMLElement | null>(null);
   const [armedId, setArmedId] = useState<string | null>(null);
+  const [openCustomIds, setOpenCustomIds] = useState<ReadonlyArray<string>>([]);
   const effectiveArmedId =
-    armedId !== null && props.options.some((opt) => opt.id === armedId) ? armedId : null;
+    !isQuestionMode && armedId !== null && props.options.some((opt) => opt.id === armedId)
+      ? armedId
+      : null;
   const armedAtRef = useRef<number>(0);
 
   const propsRef = useRef(props);
@@ -72,21 +55,6 @@ export function NextMoveDialogueBar(props: {
     propsRef.current = props;
     armedIdRef.current = effectiveArmedId;
   });
-
-  const findOptionById = (id: string | null) =>
-    id === null ? undefined : propsRef.current.options.find((opt) => opt.id === id);
-
-  const cancelArmed = (reportCancel: boolean) => {
-    const currentId = armedIdRef.current;
-    if (currentId === null) return;
-    const option = findOptionById(currentId);
-    armedIdRef.current = null;
-    armedAtRef.current = 0;
-    setArmedId(null);
-    if (reportCancel && option) {
-      propsRef.current.onCancelConfirm(option);
-    }
-  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles outside click cancellation and 1-4 / Esc dialogue hotkeys when not typing
   useEffect(() => {
@@ -131,6 +99,16 @@ export function NextMoveDialogueBar(props: {
       }
       const keyNum = Number(event.key);
       if (keyNum >= 1 && keyNum <= 4 && Number.isInteger(keyNum)) {
+        const currentQuestions = propsRef.current.questions ?? [];
+        if (currentQuestions.length === 1) {
+          const single = currentQuestions[0]!;
+          const option = single.options[keyNum - 1];
+          if (!option) return;
+          event.preventDefault();
+          propsRef.current.onToggleQuestionOption?.(single.id, option);
+          return;
+        }
+        if (currentQuestions.length > 1) return;
         const option = propsRef.current.options[keyNum - 1];
         if (!option) return;
         event.preventDefault();
@@ -161,9 +139,9 @@ export function NextMoveDialogueBar(props: {
     };
   }, []);
 
-  if (props.options.length === 0) return null;
+  if (!isQuestionMode && props.options.length === 0) return null;
 
-  const handleSlotClick = (option: NextMoveOption) => {
+  const handleFlatClick = (option: NextMoveOption) => {
     const currentArmedId = armedIdRef.current;
     if (currentArmedId === option.id) {
       // Ignore rapid second clicks inside the debounce window to prevent accidental sends.
@@ -185,6 +163,130 @@ export function NextMoveDialogueBar(props: {
     setArmedId(option.id);
   };
 
+  const toggleCustomOpen = (questionId: string) => {
+    setOpenCustomIds((prev) =>
+      prev.includes(questionId) ? prev.filter((id) => id !== questionId) : [...prev, questionId],
+    );
+  };
+
+  if (isQuestionMode) {
+    return (
+      <section
+        ref={containerRef}
+        aria-label={gt`Open questions`}
+        data-testid="next-move-dialogue-bar"
+        data-mode="questions"
+        className="max-h-[38dvh] overflow-y-auto border-b border-border/55 px-2.5 py-1.5 sm:px-3.5"
+      >
+        <div className="flex flex-col gap-1">
+          {questions.map((question, index) => {
+            const answer = answers[question.id];
+            const customText = answer?.customText ?? "";
+            const customActive = customText.trim().length > 0;
+            const customOpen = openCustomIds.includes(question.id) || customActive;
+
+            return (
+              <div
+                key={question.id}
+                data-testid={`next-move-question-${index}`}
+                data-question-id={question.id}
+                className={cn(
+                  "flex items-start gap-1 text-xs leading-tight",
+                  index > 0 && "border-t border-border/35 pt-1",
+                )}
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
+                  <span className="min-w-0 shrink text-foreground">
+                    <span className="font-medium">{question.label}</span>
+                    <span className="text-muted-foreground"> {question.text}</span>
+                  </span>
+                  <div className="flex min-w-0 flex-wrap items-center gap-1">
+                    {question.options.map((option, optIdx) => {
+                      const selected = !customActive && answer?.optionId === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          data-testid={`next-move-q${index}-option-${optIdx}`}
+                          data-slot={option.slot}
+                          aria-pressed={selected}
+                          onClick={() => props.onToggleQuestionOption?.(question.id, option)}
+                          className={cn(
+                            "inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-left text-xs leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-7",
+                            selected
+                              ? "border-primary/70 bg-primary/15 font-medium text-foreground"
+                              : "border-border/70 bg-muted/35 text-foreground/90 hover:border-primary/45 hover:bg-accent/55",
+                          )}
+                        >
+                          <span className="break-words">{option.text}</span>
+                        </button>
+                      );
+                    })}
+                    {customOpen ? (
+                      <input
+                        type="text"
+                        data-testid={`next-move-q${index}-custom`}
+                        aria-label={gt`Your answer for ${{ label: question.label }}`}
+                        value={customText}
+                        placeholder={gt`Your answer…`}
+                        autoFocus={!customActive}
+                        onChange={(event) =>
+                          props.onChangeQuestionCustomText?.(question.id, event.target.value)
+                        }
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            if (customText.length === 0) {
+                              setOpenCustomIds((prev) => prev.filter((id) => id !== question.id));
+                            } else {
+                              event.currentTarget.blur();
+                            }
+                          } else if (
+                            event.key === "Enter" &&
+                            (event.metaKey || event.ctrlKey) &&
+                            props.onSubmitSelected
+                          ) {
+                            event.preventDefault();
+                            props.onSubmitSelected();
+                          }
+                        }}
+                        className="h-6 min-w-28 flex-1 rounded-md border border-border/75 bg-background/80 px-2 text-xs text-foreground placeholder:text-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:max-w-48"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`next-move-q${index}-other`}
+                        aria-label={gt`Type your own answer for ${{ label: question.label }}`}
+                        onClick={() => toggleCustomOpen(question.id)}
+                        className="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-2xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:min-h-7"
+                      >
+                        <PencilIcon className="size-3" />
+                        <span>{gt`Other`}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    props.onDismissQuestion
+                      ? props.onDismissQuestion(question.id)
+                      : props.onDismiss()
+                  }
+                  aria-label={gt`Dismiss ${{ label: question.label }}`}
+                  className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/75 transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:size-6"
+                >
+                  <XIcon className="size-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    );
+  }
+
   const armedOption =
     effectiveArmedId !== null
       ? (props.options.find((opt) => opt.id === effectiveArmedId) ?? null)
@@ -193,109 +295,77 @@ export function NextMoveDialogueBar(props: {
   return (
     <section
       ref={containerRef}
-      aria-label={gt`Next move options`}
+      aria-label={gt`Reply options`}
       data-testid="next-move-dialogue-bar"
-      className="mb-2 rounded-xl border border-border/80 bg-card/90 p-2.5 shadow-xs backdrop-blur-xs"
+      data-mode="options"
+      className="border-b border-border/55 px-2.5 py-1.5 sm:px-3.5"
     >
-      <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
-        <span className="text-2xs font-medium text-muted-foreground">
-          {armedOption !== null ? (
-            <T>Click again to send, or press Esc to cancel</T>
-          ) : (
-            <T>Next move</T>
-          )}
-        </span>
-        <div className="flex items-center gap-1">
+      {/* Strictly preserve Ettin's received array order — no rank, percentage, or category tags. */}
+      <div className="flex items-start gap-1">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+          {props.options.map((option, index) => {
+            const isArmed = effectiveArmedId === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                data-testid={`next-move-option-${index}`}
+                data-slot={option.slot}
+                data-armed={isArmed ? "true" : "false"}
+                aria-pressed={isArmed}
+                onClick={() => handleFlatClick(option)}
+                className={cn(
+                  "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-left text-xs leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-7",
+                  isArmed
+                    ? "border-primary bg-primary/14 font-medium text-foreground"
+                    : "border-border/70 bg-muted/35 text-foreground/90 hover:border-primary/45 hover:bg-accent/55",
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "text-3xs font-medium tabular-nums",
+                    isArmed ? "text-primary" : "text-muted-foreground/80",
+                  )}
+                >
+                  {index + 1}
+                </span>
+                <span className="break-words">{option.text}</span>
+                {isArmed ? <CornerDownLeftIcon className="size-3 shrink-0 text-primary" /> : null}
+              </button>
+            );
+          })}
           {armedOption !== null && props.onEdit ? (
-            <Button
+            <button
               type="button"
-              variant="ghost-muted"
-              size="xs"
               data-testid="next-move-edit-armed"
+              aria-label={gt`Edit selected reply`}
               onClick={() => {
                 armedIdRef.current = null;
                 armedAtRef.current = 0;
                 setArmedId(null);
                 props.onEdit?.(armedOption);
               }}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-2xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:min-h-7"
             >
               <PencilIcon className="size-3" />
-              <span>
-                <T>Edit</T>
-              </span>
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant="ghost-muted"
-            size="xs"
-            onClick={() => {
-              armedIdRef.current = null;
-              armedAtRef.current = 0;
-              setArmedId(null);
-              props.onTypeOwn();
-            }}
-          >
-            <KeyboardIcon className="size-3" />
-            <span>
-              <T>Type your own</T>
-            </span>
-          </Button>
-          <button
-            type="button"
-            onClick={() => {
-              cancelArmed(false);
-              props.onDismiss();
-            }}
-            aria-label={gt`Dismiss next move options`}
-            className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-          >
-            <XIcon className="size-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Strictly preserve Ettin's received array order — no rank, percentage, or confidence badges. */}
-      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-        {props.options.map((option, index) => {
-          const isArmed = effectiveArmedId === option.id;
-          return (
-            <button
-              key={option.id}
-              type="button"
-              data-testid={`next-move-option-${index}`}
-              data-slot={option.slot}
-              data-armed={isArmed ? "true" : "false"}
-              aria-pressed={isArmed}
-              onClick={() => handleSlotClick(option)}
-              className={cn(
-                "group flex min-w-0 items-start gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                isArmed
-                  ? "border-primary bg-primary/10 text-foreground ring-1 ring-inset ring-primary/45"
-                  : "border-border/75 bg-background/80 text-foreground hover:border-primary/45 hover:bg-accent/50",
-              )}
-            >
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded border text-3xs font-medium",
-                  isArmed
-                    ? "border-primary/60 bg-primary text-primary-foreground"
-                    : "border-border bg-muted/60 text-muted-foreground",
-                )}
-              >
-                {index + 1}
-              </span>
-              <span className="flex min-w-0 flex-1 flex-col break-words leading-snug">
-                {option.kind ? <NextMoveKindTag kind={option.kind} /> : null}
-                <span>{option.text}</span>
-              </span>
-              {isArmed ? (
-                <CornerDownLeftIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
-              ) : null}
+              <span>{gt`Edit`}</span>
             </button>
-          );
-        })}
+          ) : null}
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            armedIdRef.current = null;
+            armedAtRef.current = 0;
+            setArmedId(null);
+            props.onDismiss();
+          }}
+          aria-label={gt`Dismiss reply options`}
+          className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/75 transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:size-6"
+        >
+          <XIcon className="size-3" />
+        </button>
       </div>
     </section>
   );

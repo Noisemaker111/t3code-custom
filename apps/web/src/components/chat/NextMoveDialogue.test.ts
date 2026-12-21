@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { extractNextMoveFacts, normalizeNextMoveResponse } from "./NextMoveApi";
+import {
+  extractNextMoveFacts,
+  formatNextMoveAnswersMessage,
+  getAnsweredQuestionIds,
+  normalizeNextMoveResponse,
+  type NextMoveQuestion,
+} from "./NextMoveApi";
 
 describe("NextMoveApi", () => {
   it("extracts last exit code, check status, fail streak, and unverified claim facts", () => {
@@ -95,9 +101,72 @@ describe("NextMoveApi", () => {
       impressionId: "imp-2",
       modelVersion: "bandit-v1",
       options: [],
+      questions: [],
     });
 
     expect(normalizeNextMoveResponse({ ok: true, show: true, options: [] }).show).toBe(false);
+  });
+
+  it("normalizes open questions and pairs every answer next to its question", () => {
+    const questions: ReadonlyArray<NextMoveQuestion> = [
+      {
+        id: "q-gutters",
+        label: "Gutters app",
+        text: "Release all of it?",
+        options: [
+          { id: "wq-1", slot: 0, text: "Release all of it" },
+          { id: "wq-2", slot: 1, text: "Hold off" },
+        ],
+      },
+      {
+        id: "q-site",
+        label: "That site",
+        text: "Did you mean to cancel it?",
+        options: [
+          { id: "wq-3", slot: 0, text: "No" },
+          { id: "wq-4", slot: 1, text: "Yes" },
+        ],
+      },
+      {
+        id: "q-test",
+        label: "Test machine",
+        text: "Keep paying for it?",
+        options: [{ id: "wq-5", slot: 0, text: "Remove it" }],
+      },
+    ];
+    const normalized = normalizeNextMoveResponse({
+      ok: true,
+      show: true,
+      impressionId: "imp-mq",
+      modelVersion: "next-move-writer-v3",
+      options: [],
+      questions,
+    });
+    expect(normalized.show).toBe(true);
+    expect(normalized.questions).toHaveLength(3);
+
+    const answers = {
+      "q-gutters": { optionId: "wq-1", optionText: "Release all of it" },
+      "q-site": { optionId: "wq-3", optionText: "No" },
+    };
+    expect(getAnsweredQuestionIds(questions, answers)).toEqual(["q-gutters", "q-site"]);
+    expect(
+      formatNextMoveAnswersMessage(
+        questions,
+        answers,
+        "Also make the live swap log how long it took.",
+      ),
+    ).toBe(
+      [
+        "- Gutters app: Release all of it",
+        "- That site (Did you mean to cancel it?): No",
+        "",
+        "Also make the live swap log how long it took.",
+      ].join("\n"),
+    );
+    expect(formatNextMoveAnswersMessage(questions, {}, "Just fix the crash.")).toBe(
+      "Just fix the crash.",
+    );
   });
 
   it("keeps the writer's need tags and reports a bar still being written", () => {
