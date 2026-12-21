@@ -187,6 +187,50 @@ it.effect("resumes a session whose history exceeds the status-probe output limit
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+// The CLI's own re-run starts right after initialize, before setMcpServers, so the resumed agent
+// was told T3's tools were removed (2026-12-21 restart).
+it.effect("leaves the resumed turn's first request to the prompt sent after MCP registration", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-resume-" });
+    yield* writeClaudeSession(configDir);
+    let registered = false;
+    const queryCalls: Array<Parameters<typeof ClaudeSdk.query>[0]> = [];
+    const runner = yield* ClaudeAgentSdkQueryRunner.pipe(
+      Effect.provide(
+        makeTestQueryRunner({
+          query: (input) => {
+            queryCalls.push(input);
+            return {
+              initializationResult: async () => ({}),
+              setMcpServers: async () => {
+                registered = true;
+                return { added: ["t3-code"], removed: [], errors: {} };
+              },
+              close: () => {},
+            } as unknown as ClaudeSdk.Query;
+          },
+        }),
+      ),
+    );
+    const session = yield* runner.open({
+      ...resumedMcpQueryInput,
+      resume: true,
+      options: {
+        ...resumedMcpQueryInput.options,
+        cwd: "/repo",
+        env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+      },
+    });
+    yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
+
+    // open returning is what lets the resume prompt flow.
+    assert.isTrue(registered);
+    assert.equal(queryCalls.length, 1);
+    assert.isUndefined(queryCalls[0]?.options?.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("reopens a stalled MCP registration before delivering the resumed prompt", () =>
   Effect.gen(function* () {
     const registrationStarted = Promise.withResolvers<void>();

@@ -1623,7 +1623,7 @@ const decodeClaudeHistoryMessages = Schema.decodeUnknownEffect(
         type: Schema.String,
         uuid: Schema.String,
         isQueuedCommand: Schema.optional(Schema.Unknown),
-        message: Schema.Struct({ content: Schema.Unknown, model: Schema.optional(Schema.Unknown) }),
+        message: Schema.Struct({ content: Schema.Unknown }),
       }),
     ),
   ),
@@ -1633,13 +1633,7 @@ interface ClaudeHistoryMessage {
   readonly type: string;
   readonly uuid: string;
   readonly isQueuedCommand?: unknown;
-  readonly message: { readonly content: unknown; readonly model?: unknown };
-}
-
-// The placeholder reply the CLI records for a failed request.
-function claudeHistoryEndsOnFailedRequest(messages: ReadonlyArray<ClaudeHistoryMessage>): boolean {
-  const last = messages.at(-1);
-  return last?.type === "assistant" && last.message.model === "<synthetic>";
+  readonly message: { readonly content: unknown };
 }
 
 // Claude's interactive reply-on-resume removes native abort rows before querying the saved history.
@@ -2001,7 +1995,6 @@ export const makeLayerQueryRunner = (
         const { mcpServers, ...sdkOptions } = input.options;
         // Jobs the agent starts inherit the thread, so port discovery can attribute their servers.
         let resumeSessionAt = sdkOptions.resumeSessionAt;
-        let endsOnFailedRequest = false;
         if (input.resume && sdkOptions.resume !== undefined) {
           const messages = yield* runClaudeWorker({
             method: "getSessionMessages",
@@ -2018,22 +2011,16 @@ export const makeLayerQueryRunner = (
             resumeSessionAt === undefined
               ? messages.length
               : messages.findIndex((message) => message.uuid === resumeSessionAt) + 1;
-          const history = messages.slice(0, boundary);
-          endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(history);
-          resumeSessionAt = claudeResumeSessionAt(history) ?? resumeSessionAt;
+          resumeSessionAt = claudeResumeSessionAt(messages.slice(0, boundary)) ?? resumeSessionAt;
         }
+        // No CLAUDE_CODE_RESUME_INTERRUPTED_TURN: the CLI would re-run the cut turn right after
+        // initialize, before setMcpServers, and tell the agent T3's tools were removed. The resume
+        // prompt goes out only after registration instead.
         const queryOptions = {
           ...sdkOptions,
           ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
           env: {
             ...(sdkOptions.env ?? hostEnvironment),
-            // The CLI would re-run a failed request by itself, then run the resume prompt as a second turn.
-            ...(input.resume && !endsOnFailedRequest
-              ? {
-                  CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1",
-                  CLAUDE_CODE_RESUME_REASON: "user_resume",
-                }
-              : {}),
             [PortScanner.AGENT_THREAD_ENV]: input.threadId,
             // Claude keys task lists by session, so /clear would start an empty one.
             CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(
