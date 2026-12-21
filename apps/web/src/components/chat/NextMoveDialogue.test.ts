@@ -100,6 +100,32 @@ describe("NextMoveApi", () => {
     expect(normalizeNextMoveResponse({ ok: true, show: true, options: [] }).show).toBe(false);
   });
 
+  it("keeps the writer's need tags and reports a bar still being written", () => {
+    const res = normalizeNextMoveResponse({
+      ok: true,
+      show: true,
+      impressionId: "imp-w",
+      modelVersion: "next-move-writer-v1",
+      need: "VERIFICATION",
+      options: [
+        { id: "w-1", slot: 0, text: "Screenshot the bar on a real report", kind: "VERIFICATION" },
+        { id: "w-2", slot: 1, text: "Why did 3 moments fail?", kind: "RISK" },
+        { id: "w-3", slot: 2, text: "Untagged option", kind: "BOGUS" as never },
+      ],
+    });
+    expect(res.need).toBe("VERIFICATION");
+    expect(res.options.map((o) => o.kind)).toEqual(["VERIFICATION", "RISK", undefined]);
+    const pending = normalizeNextMoveResponse({
+      ok: true,
+      show: false,
+      pending: true,
+      impressionId: "",
+      options: [],
+    });
+    expect(pending.pending).toBe(true);
+    expect(pending.show).toBe(false);
+  });
+
   it("keeps the last 500 characters (tail) of long assistant replies to match Ettin state_tail", () => {
     const head = "TOP_HEADER_".repeat(60);
     const tail = "END_SUMMARY_WANT_TESTS";

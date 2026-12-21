@@ -79,6 +79,41 @@ describe("NextMoveService", () => {
     }),
   );
 
+  it.effect("passes the writer's need tags through and reports a bar still being written", () =>
+    Effect.gen(function* () {
+      let pending = true;
+      const fetchFn = (async () =>
+        Response.json(
+          pending
+            ? { ok: true, show: false, pending: true, impressionId: "", options: [] }
+            : {
+                ok: true,
+                show: true,
+                impressionId: "imp-w",
+                modelVersion: "next-move-writer-v1",
+                need: "CORRECTION",
+                options: [
+                  {
+                    id: "w-1",
+                    slot: 0,
+                    text: "That's the old bar, swap first",
+                    kind: "CORRECTION",
+                  },
+                  { id: "w-2", slot: 1, text: "Show the screenshot", kind: "VERIFICATION" },
+                ],
+              },
+        )) as typeof fetch;
+      const body = { threadId: "t-1", runId: "r-1", lastAssistantText: "Done." };
+      const first = yield* fetchNextMoveFromEttin(body, { fetchFn });
+      expect(first.data.pending).toBe(true);
+      expect(first.data.show).toBe(false);
+      pending = false;
+      const ready = yield* fetchNextMoveFromEttin(body, { fetchFn });
+      expect(ready.data.need).toBe("CORRECTION");
+      expect(ready.data.options.map((o) => o.kind)).toEqual(["CORRECTION", "VERIFICATION"]);
+    }),
+  );
+
   it.effect("preserves Ettin blind-shuffled option order and forwards feedback payloads", () =>
     Effect.gen(function* () {
       const seen: Array<{ url: string; body: unknown }> = [];

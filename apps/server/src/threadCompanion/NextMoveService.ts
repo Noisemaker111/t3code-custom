@@ -32,10 +32,15 @@ export interface NextMoveRequest {
   readonly facts: NextMoveFacts;
 }
 
+/** What the conversation needs next, as Ettin's writer tagged an option. */
+export const NEXT_MOVE_KINDS = ["CORRECTION", "VERIFICATION", "CONTINUITY", "RISK"] as const;
+export type NextMoveKind = (typeof NEXT_MOVE_KINDS)[number];
+
 export interface NextMoveOption {
   readonly id: string;
   readonly slot: number;
   readonly text: string;
+  readonly kind?: NextMoveKind;
 }
 
 export interface NextMoveResponse {
@@ -44,7 +49,16 @@ export interface NextMoveResponse {
   readonly impressionId: string;
   readonly modelVersion: string;
   readonly options: ReadonlyArray<NextMoveOption>;
+  /** Ettin is still writing this turn's bar; ask again shortly. */
+  readonly pending?: boolean;
+  readonly need?: NextMoveKind;
   readonly error?: string;
+}
+
+function readKind(raw: unknown): NextMoveKind | undefined {
+  return typeof raw === "string" && (NEXT_MOVE_KINDS as readonly string[]).includes(raw)
+    ? (raw as NextMoveKind)
+    : undefined;
 }
 
 export interface NextMoveFeedbackRequest {
@@ -107,7 +121,8 @@ function sanitizeOptions(raw: unknown): ReadonlyArray<NextMoveOption> {
     if (!id || !text) continue;
     const slot =
       typeof obj.slot === "number" && Number.isFinite(obj.slot) ? Math.trunc(obj.slot) : i;
-    out.push({ id, slot, text });
+    const kind = readKind(obj.kind);
+    out.push(kind ? { id, slot, text, kind } : { id, slot, text });
   }
   return out;
 }
@@ -174,26 +189,31 @@ export function fetchNextMoveFromEttin(
       const parsed = (await res.json()) as Record<string, unknown>;
       const opts = sanitizeOptions(parsed.options);
       const show = Boolean(parsed.show) && opts.length > 0;
+      const impressionId = typeof parsed.impressionId === "string" ? parsed.impressionId : "";
+      const modelVersion = typeof parsed.modelVersion === "string" ? parsed.modelVersion : "";
       if (!show) {
         return {
           status: 200,
           data: {
             ok: true,
             show: false,
-            impressionId: typeof parsed.impressionId === "string" ? parsed.impressionId : "",
-            modelVersion: typeof parsed.modelVersion === "string" ? parsed.modelVersion : "",
+            impressionId,
+            modelVersion,
             options: [],
+            ...(parsed.pending === true ? { pending: true } : {}),
           },
         };
       }
+      const need = readKind(parsed.need);
       return {
         status: 200,
         data: {
           ok: true,
           show: true,
-          impressionId: typeof parsed.impressionId === "string" ? parsed.impressionId : "",
-          modelVersion: typeof parsed.modelVersion === "string" ? parsed.modelVersion : "",
+          impressionId,
+          modelVersion,
           options: opts,
+          ...(need ? { need } : {}),
         },
       };
     },

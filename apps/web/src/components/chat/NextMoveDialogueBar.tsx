@@ -4,7 +4,35 @@ import { useEffect, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
-import type { NextMoveOption } from "./NextMoveApi";
+import type { NextMoveKind, NextMoveOption } from "./NextMoveApi";
+
+const KIND_STYLE: Record<NextMoveKind, string> = {
+  CORRECTION: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  VERIFICATION: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  CONTINUITY: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  RISK: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+};
+
+function NextMoveKindTag(props: { readonly kind: NextMoveKind }) {
+  const label = {
+    CORRECTION: <T>Correct</T>,
+    VERIFICATION: <T>Verify</T>,
+    CONTINUITY: <T>Continue</T>,
+    RISK: <T>Hard question</T>,
+  }[props.kind];
+  return (
+    <span
+      data-testid="next-move-kind"
+      data-kind={props.kind}
+      className={cn(
+        "mb-0.5 inline-flex w-fit rounded border px-1 py-px text-3xs font-medium uppercase tracking-wide",
+        KIND_STYLE[props.kind],
+      )}
+    >
+      {label}
+    </span>
+  );
+}
 
 const NEXT_MOVE_CONFIRM_DEBOUNCE_MS = 350;
 
@@ -258,7 +286,10 @@ export function NextMoveDialogueBar(props: {
               >
                 {index + 1}
               </span>
-              <span className="min-w-0 flex-1 break-words leading-snug">{option.text}</span>
+              <span className="flex min-w-0 flex-1 flex-col break-words leading-snug">
+                {option.kind ? <NextMoveKindTag kind={option.kind} /> : null}
+                <span>{option.text}</span>
+              </span>
               {isArmed ? (
                 <CornerDownLeftIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
               ) : null}

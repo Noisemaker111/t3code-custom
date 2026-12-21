@@ -8,6 +8,9 @@ import {
   type NextMoveOption,
 } from "./NextMoveApi";
 
+const NEXT_MOVE_PENDING_RETRY_MS = 1500;
+const NEXT_MOVE_PENDING_MAX_ASKS = 40;
+
 interface NextMoveImpression {
   readonly runKey: string;
   readonly threadId: string;
@@ -80,16 +83,29 @@ export function useNextMoveDialogue(input: UseNextMoveDialogueInput): UseNextMov
     const runId = input.completedRunId;
     const controller = new AbortController();
 
-    void fetchNextMove(
-      {
-        threadId,
-        runId,
-        ...(projectRef.current ? { project: projectRef.current } : {}),
-        lastAssistantText: lastAssistantTextRef.current,
-        facts: factsRef.current,
-      },
-      controller.signal,
-    ).then((res) => {
+    const ask = () =>
+      fetchNextMove(
+        {
+          threadId,
+          runId,
+          ...(projectRef.current ? { project: projectRef.current } : {}),
+          lastAssistantText: lastAssistantTextRef.current,
+          facts: factsRef.current,
+        },
+        controller.signal,
+      );
+    // Ettin writes the bar when the turn ends; while it is still writing, ask again.
+    const askUntilWritten = async () => {
+      for (let attempt = 0; ; attempt += 1) {
+        const res = await ask();
+        if (!res.pending || attempt >= NEXT_MOVE_PENDING_MAX_ASKS || controller.signal.aborted) {
+          return res;
+        }
+        await new Promise((resolve) => setTimeout(resolve, NEXT_MOVE_PENDING_RETRY_MS));
+      }
+    };
+
+    void askUntilWritten().then((res) => {
       if (controller.signal.aborted) return;
       if (!res.ok || res.impressionId === "") {
         setImpression((prev) => (prev?.runKey === activeRunKey ? null : prev));

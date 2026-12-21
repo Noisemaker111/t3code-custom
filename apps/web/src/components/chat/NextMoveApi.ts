@@ -20,10 +20,15 @@ export interface NextMoveRequest {
   readonly facts: NextMoveFacts;
 }
 
+export const NEXT_MOVE_KINDS = ["CORRECTION", "VERIFICATION", "CONTINUITY", "RISK"] as const;
+export type NextMoveKind = (typeof NEXT_MOVE_KINDS)[number];
+
 export interface NextMoveOption {
   readonly id: string;
   readonly slot: number;
   readonly text: string;
+  /** What the conversation needs next, as Ettin's writer tagged this option. */
+  readonly kind?: NextMoveKind;
 }
 
 export interface NextMoveResponse {
@@ -32,6 +37,9 @@ export interface NextMoveResponse {
   readonly impressionId: string;
   readonly modelVersion: string;
   readonly options: ReadonlyArray<NextMoveOption>;
+  /** Ettin is still writing this turn's bar; ask again shortly. */
+  readonly pending?: boolean;
+  readonly need?: NextMoveKind;
   readonly error?: string;
 }
 
@@ -208,6 +216,7 @@ export function normalizeNextMoveResponse(
     impressionId: typeof data.impressionId === "string" ? data.impressionId : "",
     modelVersion: typeof data.modelVersion === "string" ? data.modelVersion : "",
   };
+  if (data.pending === true) return { ...hiddenDecision, pending: true };
   if (!data.show || !Array.isArray(data.options)) return hiddenDecision;
   // Strictly preserve Ettin's blind-shuffled order verbatim; never sort or rank.
   const options: Array<NextMoveOption> = [];
@@ -217,11 +226,10 @@ export function normalizeNextMoveResponse(
     const id = raw.id.trim();
     const text = raw.text.trim();
     if (!id || !text) continue;
-    options.push({
-      id,
-      slot: typeof raw.slot === "number" && Number.isFinite(raw.slot) ? Math.trunc(raw.slot) : i,
-      text,
-    });
+    const slot =
+      typeof raw.slot === "number" && Number.isFinite(raw.slot) ? Math.trunc(raw.slot) : i;
+    const kind = NEXT_MOVE_KINDS.find((k) => k === raw.kind);
+    options.push(kind ? { id, slot, text, kind } : { id, slot, text });
   }
   if (options.length === 0) return hiddenDecision;
   return {
@@ -230,6 +238,7 @@ export function normalizeNextMoveResponse(
     impressionId: typeof data.impressionId === "string" ? data.impressionId : "",
     modelVersion: typeof data.modelVersion === "string" ? data.modelVersion : "",
     options,
+    ...(NEXT_MOVE_KINDS.some((k) => k === data.need) ? { need: data.need } : {}),
   };
 }
 
