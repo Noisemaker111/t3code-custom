@@ -139,6 +139,8 @@ export function EttinPage() {
     hubPeek<EttinStatusResponse>("/api/ettin/status"),
   );
   const [hubDown, setHubDown] = useState(false);
+  // The peeked status can predate an app restart, so its health is not shown as current.
+  const [live, setLive] = useState(false);
   const [loading, setLoading] = useState(false);
   const [showLearning, setShowLearning] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
@@ -153,18 +155,25 @@ export function EttinPage() {
     const next = await fetchEttinStatus(true);
     if (next) setStatus(next);
     setHubDown(next === null);
+    setLive(true);
     setLoading(false);
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the local workspace hub, which reads ettin-serve and its telemetry.
   useEffect(() => {
     let active = true;
-    const poll = () =>
-      void fetchEttinStatus(false).then((next) => {
+    // The hub answers a plain request from its last snapshot, which can be hours old.
+    let force = true;
+    const poll = () => {
+      const fresh = force;
+      force = false;
+      void fetchEttinStatus(fresh).then((next) => {
         if (!active) return;
         if (next) setStatus(next);
         setHubDown(next === null);
+        setLive(true);
       });
+    };
     poll();
     const id = window.setInterval(poll, POLL_MS);
     return () => {
@@ -293,7 +302,7 @@ export function EttinPage() {
             <span
               aria-hidden
               className={`mt-1 size-2 shrink-0 rounded-full ${
-                hubDown || !health
+                !live || hubDown || !health
                   ? "bg-muted-foreground/50"
                   : serveUp && headsDown.length === 0
                     ? "bg-success"
@@ -303,7 +312,9 @@ export function EttinPage() {
               }`}
             />
             <p className="min-w-0 text-muted-foreground">
-              {hubDown || !health ? (
+              {!live ? (
+                <T>Checking…</T>
+              ) : hubDown || !health ? (
                 <T>
                   Can't reach the workspace hub, so Ettin's health is unknown. The switch still
                   works.
