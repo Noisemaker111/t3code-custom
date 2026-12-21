@@ -1,3 +1,19 @@
+// oxlint-disable effecttsgo/node-builtin-import -- vitest runs this setup file before any Effect runtime exists.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+// A machine-wide setting such as core.hooksPath would bypass the hooks fixtures install,
+// so git children read an empty global config unless a test names its own.
+if (process.env.GIT_CONFIG_GLOBAL === undefined) {
+  const emptyGlobal = NodePath.join(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-git-global-")),
+    "gitconfig",
+  );
+  NodeFS.writeFileSync(emptyGlobal, "");
+  process.env.GIT_CONFIG_GLOBAL = emptyGlobal;
+}
+
 // Override inherited autocrlf, signing and init-branch settings through env so every git child gets stable fixtures.
 const entries: ReadonlyArray<readonly [key: string, value: string]> = [
   ["core.autocrlf", "false"],
