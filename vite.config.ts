@@ -346,10 +346,6 @@ export default defineConfig({
         }
       : {}),
   },
-  staged: {
-    // In order, so lint reads the formatted file. CI lint failures cost a full round trip.
-    "*": ["vp fmt --no-error-on-unmatched-pattern", "node scripts/lint-staged.ts"],
-  },
   fmt: {
     ignorePatterns: [
       ".repos/**",

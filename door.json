@@ -1,0 +1,63 @@
+{
+  "trunk": "feat/workspace-tabs",
+  "live": "~/Projects/t3code-custom",
+  "install": [
+    {
+      "dir": ".",
+      "lock": "pnpm-lock.yaml",
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp install --frozen-lockfile && node apps/server/node_modules/playwright-core/cli.js install chromium"
+    }
+  ],
+  "format": [
+    {
+      "name": "format",
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only format"
+    }
+  ],
+  "lint": [
+    {
+      "name": "lint and types of changed files, graphql, unused patches",
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'check,unused patches,graphql'"
+    }
+  ],
+  "typecheck": [
+    {
+      "name": "astro check",
+      "when": ["apps/marketing/**", "packages/**"],
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'astro check'"
+    }
+  ],
+  "tests": [
+    {
+      "name": "tests beside the changed files, react compiler",
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'test,node --test,react compiler'"
+    }
+  ],
+  "leak": { "public": false },
+  "after": [
+    {
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run -r test",
+      "maxMinutes": 45
+    },
+    {
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp test run apps/server/src/vcs/GitVcsDriverCore.test.ts apps/web/src/components/ChatView.browser.test.tsx apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts",
+      "maxMinutes": 20
+    },
+    {
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run check",
+      "maxMinutes": 15
+    },
+    {
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run i18n:check",
+      "maxMinutes": 10
+    },
+    {
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run knip:check",
+      "maxMinutes": 15
+    },
+    {
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run build && node apps/web/scripts/verify-eager-chunks.ts && node apps/desktop/scripts/verify-preload-bundle.mjs",
+      "maxMinutes": 25
+    }
+  ]
+}

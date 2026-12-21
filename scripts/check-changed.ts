@@ -375,6 +375,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly budget: Option.Option<number>;
   readonly compact: boolean;
   readonly format: boolean;
+  readonly only: Option.Option<string>;
 }) {
   const startedAt = yield* Clock.currentTimeMillis;
   const fs = yield* FileSystem.FileSystem;
@@ -478,13 +479,16 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
     return { key: keyHash.digest("hex"), categories };
   });
-  let snapshot = yield* inputSnapshot;
+  // --only runs a subset of the steps (the door runs one stage per call), so its pass is never cached.
+  const only = Option.map(input.only, (names) => names.split(",").filter(Boolean));
+  const useCache = Option.isNone(only);
+  let snapshot = useCache ? yield* inputSnapshot : undefined;
   const cachePath = inRoot("node_modules/.cache/check-changed.json");
   // A missing or unreadable cache is a miss, never a failure.
-  const cached = yield* fs
-    .readFileString(cachePath)
-    .pipe(Effect.flatMap(decodeCacheEntry), Effect.option);
-  if (Option.isSome(cached) && cached.value.key === snapshot.key) {
+  const cached = useCache
+    ? yield* fs.readFileString(cachePath).pipe(Effect.flatMap(decodeCacheEntry), Effect.option)
+    : Option.none();
+  if (snapshot && Option.isSome(cached) && cached.value.key === snapshot.key) {
     yield* Console.log("Nothing changed since the last passing run.\n");
     for (const line of cached.value.summary) yield* Console.log(line);
     yield* Console.log("  cache: hit");
@@ -529,7 +533,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         { concurrency: 1, budgetSeconds: yield* remainingSeconds, compact: input.compact },
       );
       if (!formatted.some((result) => failed(result.outcome))) {
-        snapshot = yield* inputSnapshot;
+        if (useCache) snapshot = yield* inputSnapshot;
         files = yield* listChangedFiles;
         if (files.length === 0) {
           yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
@@ -752,11 +756,18 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...preResults,
     ...(preResults.some((result) => failed(result.outcome))
       ? []
-      : yield* runSteps(steps, {
-          concurrency,
-          budgetSeconds: yield* remainingSeconds,
-          compact: input.compact,
-        })),
+      : yield* runSteps(
+          Option.match(only, {
+            onNone: () => steps,
+            onSome: (names) =>
+              steps.filter((step) => names.some((name) => step.name.startsWith(name))),
+          }),
+          {
+            concurrency,
+            budgetSeconds: yield* remainingSeconds,
+            compact: input.compact,
+          },
+        )),
   ];
   const totalSeconds = budgetSeconds - (yield* remainingSeconds);
 
@@ -793,6 +804,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   yield* Console.log(`\n${summary.join("\n")}`);
 
   if (results.some((result) => failed(result.outcome))) return false;
+  if (!snapshot) return true;
   // Recompute after a passing run so edits made during it are never cached as passing.
   const after = yield* inputSnapshot;
   if (after.key !== snapshot.key) {
@@ -846,6 +858,12 @@ export const checkChangedCommand = Command.make(
         "Format changed files before running checks (opt-in; default is read-only).",
       ),
       Flag.withDefault(false),
+    ),
+    only: Flag.String("only").pipe(
+      Flag.withDescription(
+        "Run only the steps whose names start with one of these comma-separated names (format, check, unused patches, graphql, i18n, astro check, test, node --test, react compiler). Skips the pass cache.",
+      ),
+      Flag.optional,
     ),
   },
   (input) =>
