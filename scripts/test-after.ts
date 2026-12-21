@@ -54,7 +54,7 @@ const results: Array<{
   dir: string;
   exit: number;
   seconds: number;
-  failures: Array<string>;
+  failures: Array<[string, Array<string>]>;
 }> = [];
 for (const dir of packages) {
   console.log(`\n=== ${dir}`);
@@ -78,11 +78,29 @@ for (const dir of packages) {
     dir,
     exit: run.status ?? 1,
     seconds: Math.round((performance.now() - started) / 1000),
-    // Door keeps only the last 80 lines of an after entry, so the failing tests are repeated last.
-    failures: [...new Set(output.split("\n").filter((line) => /^\s*(?:FAIL|×)\s/.test(line)))].map(
-      (line) => line.trim(),
-    ),
+    failures: failingTests(output),
   });
+}
+
+// Door keeps only the last 80 lines of an after entry, so each failing test is repeated last with
+// the first lines of its error (an execFileSync error carries the child's stderr there).
+function failingTests(output: string) {
+  const failures = new Map<string, Array<string>>();
+  let current: Array<string> | undefined;
+  for (const raw of output.split("\n")) {
+    const line = raw.trim();
+    if (/^(?:FAIL|×)\s/.test(line)) {
+      // A × line sits in the test tree; only a FAIL heading is followed by its error.
+      const error = failures.get(line) ?? [];
+      failures.set(line, error);
+      current = line.startsWith("FAIL") ? error : undefined;
+    } else if (current === undefined || /^(?:❯|⎯)/.test(line) || line.startsWith("Test Files")) {
+      current = undefined;
+    } else if (line !== "" && current.length < 6) {
+      current.push(line);
+    }
+  }
+  return [...failures];
 }
 
 console.log("\nseconds  exit  package");
@@ -92,7 +110,10 @@ for (const { dir, exit, seconds } of results.toSorted((a, b) => b.seconds - a.se
 const failed = results.filter((result) => result.exit !== 0);
 for (const { dir, failures } of failed) {
   console.log(`\n${dir}: ${failures.length} failing lines`);
-  for (const line of failures.slice(0, 12)) console.log(`  ${line.slice(0, 200)}`);
+  for (const [index, [line, error]] of failures.slice(0, 12).entries()) {
+    console.log(`  ${line.slice(0, 200)}`);
+    if (index < 3) for (const detail of error) console.log(`      ${detail.slice(0, 200)}`);
+  }
 }
 console.log(
   `${results.length - failed.length}/${results.length} packages passed in ${results.reduce((total, result) => total + result.seconds, 0)} s`,
