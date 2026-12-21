@@ -20,7 +20,7 @@ export interface NextMoveRequest {
   readonly facts: NextMoveFacts;
 }
 
-export const NEXT_MOVE_KINDS = ["CORRECTION", "VERIFICATION", "CONTINUITY", "RISK"] as const;
+const NEXT_MOVE_KINDS = ["CORRECTION", "VERIFICATION", "CONTINUITY", "RISK"] as const;
 export type NextMoveKind = (typeof NEXT_MOVE_KINDS)[number];
 
 export interface NextMoveOption {

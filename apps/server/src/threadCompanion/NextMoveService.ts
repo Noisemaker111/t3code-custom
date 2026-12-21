@@ -33,7 +33,7 @@ export interface NextMoveRequest {
 }
 
 /** What the conversation needs next, as Ettin's writer tagged an option. */
-export const NEXT_MOVE_KINDS = ["CORRECTION", "VERIFICATION", "CONTINUITY", "RISK"] as const;
+const NEXT_MOVE_KINDS = ["CORRECTION", "VERIFICATION", "CONTINUITY", "RISK"] as const;
 export type NextMoveKind = (typeof NEXT_MOVE_KINDS)[number];
 
 export interface NextMoveOption {
