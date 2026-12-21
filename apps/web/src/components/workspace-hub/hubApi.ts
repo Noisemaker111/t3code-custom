@@ -702,13 +702,14 @@ export interface FleetReportResponse {
       source: string;
       lastAt: string;
       windows: Partial<Record<"1h" | "24h" | "7d", FleetLatencyStats>>;
+      row?: boolean;
     }>;
     uptime: {
       up: boolean;
       since: string;
       lastProbeAt: string;
       targets: Array<{ name: string; up: boolean; detail: string }>;
-      windows: Record<"24h" | "7d" | "30d", { pct: number; watchedSeconds: number }>;
+      windows: Record<"24h" | "7d" | "30d", { pct: number; watchedSeconds: number; complete: boolean }>;
       outages: Array<{
         target: string;
         start: string;
@@ -716,7 +717,9 @@ export interface FleetReportResponse {
         seconds: number;
         reason: string;
       }>;
+      foundDown: Array<{ target: string; since: string; until: string | null; reason: string }>;
     } | null;
+    retired: Array<{ address: string; why: string }>;
     deploy: { at: string; version: string; how: string } | null;
     usage: Array<{ label: string; count: number }>;
     errors: Array<{ label: string; count: number }>;

@@ -33,6 +33,7 @@ const project = (name: string, over: Partial<Project>): Project => ({
   errors: [],
   spend: [],
   reasons: {},
+  retired: [],
   ...over,
 });
 
@@ -42,13 +43,14 @@ const site = (up: boolean): NonNullable<Project["uptime"]> => ({
   lastProbeAt: now,
   targets: [{ name: "site.example", up, detail: up ? "HTTP 200" : "timed out" }],
   windows: {
-    "24h": { pct: up ? 100 : 75, watchedSeconds: 3600 },
-    "7d": { pct: up ? 100 : 75, watchedSeconds: 3600 },
-    "30d": { pct: up ? 100 : 75, watchedSeconds: 3600 },
+    "24h": { pct: up ? 100 : 75, watchedSeconds: 1800, complete: false },
+    "7d": { pct: up ? 100 : 75, watchedSeconds: 1800, complete: false },
+    "30d": { pct: up ? 100 : 75, watchedSeconds: 1800, complete: false },
   },
   outages: up
     ? []
     : [{ target: "site.example", start: now, end: null, seconds: 900, reason: "timed out" }],
+  foundDown: [],
 });
 
 describe("FleetProjectsPanel", () => {
@@ -64,10 +66,28 @@ describe("FleetProjectsPanel", () => {
         project("shop", {
           latency: [
             { op: "requests (shop)", source: "Cloudflare", lastAt: now, windows: { "24h": stats } },
+            {
+              op: "production API requests",
+              source: "Cloudflare",
+              lastAt: now,
+              windows: { "24h": stats },
+              row: true,
+            },
           ],
           uptime: site(false),
         }),
         project("old-demo", { inT3: false, uptime: site(true) }),
+        project("cold-site", {
+          uptime: {
+            ...site(false),
+            outages: [],
+            foundDown: [{ target: "cold.example", since: now, until: null, reason: "HTTP 404" }],
+          },
+        }),
+        project("dead-demo", {
+          retired: [{ address: "dead.example", why: "404" }],
+          reasons: { uptime: "Retired: dead.example answered 404.", latency: "Retired." },
+        }),
       ],
     };
     using _storage = { [Symbol.dispose]: () => localStorage.clear() };
@@ -84,9 +104,16 @@ describe("FleetProjectsPanel", () => {
     await expect.element(page.getByText("1.3s", { exact: true })).toBeInTheDocument();
     await expect.element(page.getByText("Notes only; nothing runs.")).toBeInTheDocument();
     await expect.element(page.getByText("Nothing stays up.")).toBeInTheDocument();
-    await expect.element(page.getByText("75.0% · 75.0% · 75.0%")).toBeInTheDocument();
+    // Half an hour of watching is never shown as a whole window's figure.
+    await expect.element(page.getByText("75.0% · 30m of 24h watched").first()).toBeInTheDocument();
+    await expect.element(page.getByText("100%", { exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByText("production API requests")).toBeInTheDocument();
+    await expect
+      .element(page.getByText("cold.example: already down when watching began", { exact: false }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("retired", { exact: true })).toBeInTheDocument();
     // The project that is down leads, and repos outside T3 wait behind their own filter.
-    expect(page.getByRole("row").elements()[1]?.textContent).toContain("shop");
+    expect(page.getByRole("row").elements()[1]?.textContent).toMatch(/shop|cold-site/);
     await expect.element(page.getByText("old-demo")).not.toBeInTheDocument();
 
     await page.getByRole("button", { name: "shop", exact: true }).click();
