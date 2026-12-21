@@ -105,7 +105,7 @@ function readRecentDocs(
   }
 }
 
-export function formatProjectAskPacket(input: {
+function formatProjectAskPacket(input: {
   readonly projectTitle: string;
   readonly agentsMd: string | null;
   readonly commits: ReadonlyArray<string>;

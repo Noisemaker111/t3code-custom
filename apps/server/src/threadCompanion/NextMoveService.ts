@@ -3,9 +3,9 @@ import * as Schema from "effect/Schema";
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-export const DEFAULT_ETTIN_BASE_URL = "http://127.0.0.1:47842";
+const DEFAULT_ETTIN_BASE_URL = "http://127.0.0.1:47842";
 
-export const VALID_NEXT_MOVE_ACTIONS = [
+const VALID_NEXT_MOVE_ACTIONS = [
   "accept",
   "edit",
   "cancel_confirm",

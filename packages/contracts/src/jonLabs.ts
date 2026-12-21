@@ -207,12 +207,6 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
   },
 ];
 
-const JON_LAB_FEATURE_IDS: ReadonlySet<string> = new Set(JON_LAB_FEATURES.map((f) => f.id));
-
-export function isJonLabFeatureId(value: string): value is JonLabFeatureId {
-  return JON_LAB_FEATURE_IDS.has(value);
-}
-
 export function jonLabFeatureById(id: JonLabFeatureId): JonLabFeature {
   const feature = JON_LAB_FEATURES.find((candidate) => candidate.id === id);
   if (feature === undefined) throw new Error(`Unknown Jon Lab feature: ${id}`);
@@ -232,14 +226,6 @@ export function isEttinPlanningEnabled(
   enabled: Readonly<Record<string, boolean>> | null | undefined,
 ): boolean {
   return isJonLabEnabled(enabled, "ettin") && isJonLabEnabled(enabled, "ettin-planning");
-}
-
-export function withJonLabEnabled(
-  enabled: Readonly<Record<string, boolean>>,
-  id: JonLabFeatureId,
-  value: boolean,
-): Record<string, boolean> {
-  return { ...enabled, [id]: value };
 }
 
 export const JON_LABS_GUIDE =

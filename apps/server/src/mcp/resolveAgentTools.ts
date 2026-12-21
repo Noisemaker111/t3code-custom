@@ -26,10 +26,7 @@ import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpS
  * `T3_CHILD_OMITTED_MCP_SERVERS` (comma-separated, empty for none) replaces
  * this default list. Matching is exact.
  */
-export const DEFAULT_CHILD_OMITTED_MCP_SERVERS: ReadonlyArray<string> = [
-  "canvas",
-  "thread-control",
-];
+const DEFAULT_CHILD_OMITTED_MCP_SERVERS: ReadonlyArray<string> = ["canvas", "thread-control"];
 
 export function childOmittedMcpServers(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> {
   if (env.T3_CHILD_MCP_TRIM_OFF === "1") return new Set();

@@ -445,8 +445,8 @@ export function mcpToolResultOutput(result: {
 }
 
 export const TOOL_OUTPUT_MASK_MAX_BYTES = 16_384;
-export const TOOL_OUTPUT_MASK_HEAD_BYTES = 6_144;
-export const TOOL_OUTPUT_MASK_TAIL_BYTES = 6_144;
+const TOOL_OUTPUT_MASK_HEAD_BYTES = 6_144;
+const TOOL_OUTPUT_MASK_TAIL_BYTES = 6_144;
 
 export interface MaskOversizedToolOutputOptions {
   readonly maxBytes?: number | undefined;

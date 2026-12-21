@@ -7,7 +7,6 @@ import {
   scopeCorrection,
   autoRouteModeFor,
   logAutoRouteDecision,
-  logAutoRouteOutcome,
   postAutoRouteLog,
   pickAutoRoute,
   promptWithBriefContext,
@@ -774,7 +773,7 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
     });
 
     // Popped: a second settlement for the same task is a zero-op.
-    const again = await logAutoRouteOutcome(
+    const again = await recordAutoRouteSettlement(
       { taskId: "task-log-settle", outcome: "failed", now: 9_999 },
       { fetchFn, env: {} },
     );

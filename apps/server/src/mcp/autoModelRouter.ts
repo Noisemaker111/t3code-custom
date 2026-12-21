@@ -152,12 +152,12 @@ export interface ResolveAutoModelRouteInput {
   readonly readBriefText?: ReadBriefText | undefined;
 }
 
-export const DEFAULT_AUTO_ROUTER_TIMEOUT_MS = 1_500;
-export const DEFAULT_ETTIN_ROUTE_URL = "http://127.0.0.1:47842/route";
+const DEFAULT_AUTO_ROUTER_TIMEOUT_MS = 1_500;
+const DEFAULT_ETTIN_ROUTE_URL = "http://127.0.0.1:47842/route";
 // Real delegation briefs measured 84 ms p50, 515 ms p95, 742 ms p99, 898 ms max under load
 // (Ettin route-bench --history, Dec 21). 300 ms dropped 1 in 7 routes to the fallback.
-export const DEFAULT_ETTIN_ROUTE_TIMEOUT_MS = 1_000;
-export const DEFAULT_MODEL_ROUTER_PATH =
+const DEFAULT_ETTIN_ROUTE_TIMEOUT_MS = 1_000;
+const DEFAULT_MODEL_ROUTER_PATH =
   "C:\\Users\\Jk101\\Projects\\tokens-and-context\\tools\\model-router.ts";
 
 /**
@@ -368,7 +368,7 @@ function driversForRouterProvider(routerProvider: string): ReadonlyArray<string>
 }
 
 /** Maps router effort onto provider options, validated against the model's descriptors when it declares any. */
-export function effortOptionsFor(
+function effortOptionsFor(
   driver: string,
   effort: AutoRouteEffort,
   matchedModel: AutoRouteModel | undefined,
@@ -476,7 +476,7 @@ function isDecision(value: unknown): value is AutoRouteDecision {
   );
 }
 
-export function runModelRouterCli(request: AutoRouteRequest): Promise<unknown> {
+function runModelRouterCli(request: AutoRouteRequest): Promise<unknown> {
   const runtime = process.env.T3_MODEL_ROUTER_RUNTIME ?? "bun";
   return new Promise((resolve, reject) => {
     const child = NodeChildProcess.spawn(
@@ -690,9 +690,9 @@ export async function resolveAutoModelRoute(
 }
 
 // Send the full decision on settlement so a missed dispatch post loses no fields.
-export const DEFAULT_ROUTE_LOG_URL = "http://127.0.0.1:47842/log-route";
-export const DEFAULT_ROUTE_LOG_TIMEOUT_MS = 200;
-export const MAX_TRACKED_AUTO_ROUTES = 500;
+const DEFAULT_ROUTE_LOG_URL = "http://127.0.0.1:47842/log-route";
+const DEFAULT_ROUTE_LOG_TIMEOUT_MS = 200;
+const MAX_TRACKED_AUTO_ROUTES = 500;
 
 export type AutoRouteOutcome = "completed" | "failed" | "interrupted";
 
@@ -942,6 +942,3 @@ export async function recordAutoRouteSettlement(
     return false;
   }
 }
-
-/** Alias matching the dispatch-side `logAutoRouteDecision` naming. */
-export const logAutoRouteOutcome = recordAutoRouteSettlement;

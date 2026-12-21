@@ -112,7 +112,7 @@ CREATE INDEX IF NOT EXISTS idx_thread_unresolved_asks_thread_status
 ON thread_unresolved_asks (thread_id, status, created_at)
 `;
 
-export const ensureThreadAsksSchema = Effect.fn("ThreadAsksStore.ensureSchema")(function* (
+const ensureThreadAsksSchema = Effect.fn("ThreadAsksStore.ensureSchema")(function* (
   sql: SqlClient.SqlClient,
 ) {
   yield* sql.unsafe(CREATE_ASKS_TABLE_SQL);

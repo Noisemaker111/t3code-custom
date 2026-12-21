@@ -51,9 +51,9 @@ export interface PromptRouteResult {
   readonly cards?: ReadonlyArray<QuickAnswerCard>;
 }
 
-export const DEFAULT_QUICK_ASK_ENDPOINT = "http://127.0.0.1:8319/v1/chat/completions";
-export const DEFAULT_QUICK_ASK_MODEL = "muse-ember-1.1";
-export const DEFAULT_ETTIN_ROUTE_URL = "http://127.0.0.1:47842/route-prompt";
+const DEFAULT_QUICK_ASK_ENDPOINT = "http://127.0.0.1:8319/v1/chat/completions";
+const DEFAULT_QUICK_ASK_MODEL = "muse-ember-1.1";
+const DEFAULT_ETTIN_ROUTE_URL = "http://127.0.0.1:47842/route-prompt";
 const ETTIN_ROUTE_TIMEOUT_MS = 250;
 
 const quickAskUrlConfig = Config.String("T3_QUICK_ASK_URL").pipe(
@@ -86,7 +86,7 @@ CREATE INDEX IF NOT EXISTS idx_thread_quick_answers_thread
 ON thread_quick_answers (thread_id, created_at)
 `;
 
-export const ensureQuickAnswersSchema = Effect.fn("QuickAnswerService.ensureSchema")(function* (
+const ensureQuickAnswersSchema = Effect.fn("QuickAnswerService.ensureSchema")(function* (
   sql: SqlClient.SqlClient,
 ) {
   yield* sql.unsafe(CREATE_QUICK_ANSWERS_SQL);
@@ -427,7 +427,7 @@ export const buildLiveThreadSnapshot = Effect.fn("QuickAnswerService.buildLiveTh
   },
 );
 
-export function formatSnapshotForPrompt(snapshot: ThreadLiveSnapshot): string {
+function formatSnapshotForPrompt(snapshot: ThreadLiveSnapshot): string {
   const lines: string[] = [
     `Snapshot captured: ${snapshot.capturedAt}`,
     `Thread: ${snapshot.threadTitle} | Main run status: ${snapshot.activeRunStatus}`,
@@ -460,7 +460,7 @@ export function formatSnapshotForPrompt(snapshot: ThreadLiveSnapshot): string {
  * Compact pipe-delimited summary matching Ettin's side-lane classifier training
  * format (`run_status=... | workers=... | open_asks=... | errors=... | git=... | last_assistant=...`).
  */
-export function formatSnapshotForEttin(snapshot: ThreadLiveSnapshot): string {
+function formatSnapshotForEttin(snapshot: ThreadLiveSnapshot): string {
   const parts: string[] = [`run_status=${snapshot.activeRunStatus}`];
   if (snapshot.childThreads.length) {
     const running = snapshot.childThreads.filter((c) =>

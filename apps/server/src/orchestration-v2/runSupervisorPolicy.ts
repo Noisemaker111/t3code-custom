@@ -209,7 +209,7 @@ export function parseSupervisorScope(promptText: string): SupervisorScope {
  * Extract normalized failure fingerprints + frontier summary from a shell command + output.
  * Works even when a wrapper script or pipe masks exitCode as 0.
  */
-export function extractFailureFingerprints(input: string, output: string): string[] {
+function extractFailureFingerprints(input: string, output: string): string[] {
   const fps = new Set<string>();
   const out = String(output ?? "");
   const cmd = String(input ?? "");
@@ -250,10 +250,7 @@ export function extractFailureFingerprints(input: string, output: string): strin
 }
 
 /** Extract a specific panic/assertion detail so advancing to a DIFFERENT failure inside the same test counts as progress (R10!). */
-export function extractFailureFrontierKey(
-  output: string,
-  fingerprints: ReadonlyArray<string>,
-): string {
+function extractFailureFrontierKey(output: string, fingerprints: ReadonlyArray<string>): string {
   const out = String(output ?? "");
   const parts: string[] = [...fingerprints].toSorted();
 
