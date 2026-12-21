@@ -11,7 +11,7 @@ const REFRESH_MS = 30_000;
 
 type FleetProject = FleetProjectsResponse["projects"][number];
 
-function isWired(p: FleetProject): boolean {
+function emitsRealEvents(p: FleetProject): boolean {
   return Object.keys(p.events.byEvent).some((e) => e !== "heartbeat");
 }
 
@@ -73,7 +73,7 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
 
   const now = data ? Date.parse(data.generatedAt) : 0;
   const projects = data?.projects ?? [];
-  const wired = projects.filter(isWired);
+  const real = projects.filter(emitsRealEvents);
   const lastHour = projects.reduce((a, p) => a + p.events.countLastHour, 0);
   const probed = projects.filter((p) => p.health);
   const up = probed.filter((p) => p.health?.ok);
@@ -98,9 +98,9 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
           sub="sent at least one event"
         />
         <HubKpiCard
-          label="Real code wire-ins"
-          value={`${wired.length}`}
-          sub={`${projects.length - wired.length} heartbeat only`}
+          label="Real events seen"
+          value={`${real.length}`}
+          sub={`${projects.length - real.length} heartbeat only so far`}
         />
         <HubKpiCard
           label="Events last hour"
@@ -144,8 +144,8 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
                     <td className="px-2 py-2">
                       <div className="font-semibold text-foreground">{p.project}</div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                        <HubBadge tone={isWired(p) ? "ok" : "neutral"}>
-                          {isWired(p) ? "wired" : "heartbeat only"}
+                        <HubBadge tone={emitsRealEvents(p) ? "ok" : "neutral"}>
+                          {emitsRealEvents(p) ? "real events" : "heartbeat only"}
                         </HubBadge>
                         {p.kind ? (
                           <span className="text-2xs text-muted-foreground">{p.kind}</span>

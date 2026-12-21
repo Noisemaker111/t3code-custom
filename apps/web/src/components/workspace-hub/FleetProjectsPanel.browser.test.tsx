@@ -34,7 +34,7 @@ function project(
 }
 
 describe("FleetProjectsPanel", () => {
-  it("shows every project's activity, which ones are really wired, and live health", async () => {
+  it("shows every project's activity, which ones emit real events, and live health", async () => {
     const body: FleetProjectsResponse = {
       generatedAt: now,
       summaryGeneratedAt: now,
@@ -68,8 +68,8 @@ describe("FleetProjectsPanel", () => {
     await using _screen = await render(<FleetProjectsPanel refreshKey={0} />);
 
     await expect.element(page.getByText("Every project (3)")).toBeInTheDocument();
-    await expect.element(page.getByText("2 heartbeat only")).not.toBeInTheDocument();
-    await expect.element(page.getByText("1 heartbeat only")).toBeInTheDocument();
+    await expect.element(page.getByText("2 heartbeat only so far")).not.toBeInTheDocument();
+    await expect.element(page.getByText("1 heartbeat only so far")).toBeInTheDocument();
     await expect.element(page.getByText("up 12ms")).toBeInTheDocument();
     await expect.element(page.getByText("down", { exact: true })).toBeInTheDocument();
     await expect.element(page.getByText("http.request 40 · hub.start 2")).toBeInTheDocument();
