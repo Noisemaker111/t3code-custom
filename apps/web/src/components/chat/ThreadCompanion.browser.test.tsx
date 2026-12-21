@@ -142,6 +142,8 @@ describe("ThreadCompanion UI", () => {
     await screen.getByRole("button", { name: /Send to main chat/i }).click();
     expect(onPromote).toHaveBeenCalledTimes(1);
 
+    // An open ask's actions stay folded until its strip is hovered or focused.
+    await screen.getByText(/Keep track of everything I asked for/i).hover();
     await screen
       .getByRole("button", { name: /^Send$/i })
       .first()

@@ -975,9 +975,14 @@ const SIDEBAR_DRAG_LABEL_HEIGHT = 24;
 
 const threadSearchResultId = (index: number) => `sidebar-thread-search-result-${index}`;
 
-// Continuations that outlive a render read the open thread from the router.
+// Continuations that outlive a render, and handlers that must stay stable across
+// navigations so rows don't re-render, read the open thread from the router.
+function readRouteTarget(router: AnyRouter) {
+  return resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
+}
+
 function readRouteThreadKey(router: AnyRouter): string | null {
-  const target = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
+  const target = readRouteTarget(router);
   const draft =
     target?.kind === "draft"
       ? useComposerDraftStore.getState().getDraftSession(target.draftId)
@@ -1634,7 +1639,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       setOpenMobile(false);
       // Already on this thread: tapping its row just returns to the chat, and a
       // same-route navigation would otherwise leave the drawer open.
-      if (state === undefined && scopedThreadKey(threadRef) === routeThreadKey) {
+      if (state === undefined && scopedThreadKey(threadRef) === readRouteThreadKey(router)) {
         return Promise.resolve();
       }
     }
@@ -1684,7 +1689,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (isMobile) {
       setOpenMobile(false);
       // Already on this draft: tapping its row just returns to the composer.
-      if (routeTarget?.kind === "draft" && routeTarget.draftId === draftId) {
+      const target = readRouteTarget(router);
+      if (target?.kind === "draft" && target.draftId === draftId) {
         return;
       }
     }

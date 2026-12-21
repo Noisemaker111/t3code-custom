@@ -114,7 +114,8 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
   ] as const;
 
   return (
-    <div className="mt-1.5 border-b border-sidebar-border/70 pb-2">
+    // Off fine pointers the header's icon buttons reach 8px below the row; start clear of them.
+    <div className="mt-1.5 border-b border-sidebar-border/70 pb-2 not-pointer-fine:mt-2">
       <SidebarMenu className="gap-0.5">
         {items.map((item) => {
           const Icon = item.icon;

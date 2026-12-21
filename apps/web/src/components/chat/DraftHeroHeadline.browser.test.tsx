@@ -111,6 +111,13 @@ it("lays a right-to-left project name out right to left in the project tooltip",
 
 it("scrolls a long New Chat project picker by touch", async () => {
   await page.viewport(390, 720);
+  const session = cdp();
+  const touch = async (enabled: boolean) => {
+    await session.send("Emulation.setTouchEmulationEnabled", { enabled, maxTouchPoints: 1 });
+  };
+  // The picker chooses its scroller when it opens, so the phone is a touch device first.
+  await touch(true);
+  await using _touch = { [Symbol.asyncDispose]: () => touch(false) };
   const projects = Array.from({ length: 60 }, (_, i) => ({
     id: ProjectId.make("project-scroll-" + i),
     title: "Scroll project " + i,
@@ -140,18 +147,12 @@ it("scrolls a long New Chat project picker by touch", async () => {
   const frame = window.frameElement?.getBoundingClientRect();
   const x = (frame?.left ?? 0) + rect.x + rect.width / 2;
   const y = (frame?.top ?? 0) + rect.y + rect.height * 0.8;
-  const session = cdp();
-  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-  try {
-    for (let i = 0; i <= 10; i++) {
-      await session.send("Input.dispatchTouchEvent", {
-        type: i === 0 ? "touchStart" : "touchMove",
-        touchPoints: [{ x, y: y - i * rect.height * 0.06 }],
-      });
-    }
-    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(20));
-  } finally {
-    await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  for (let i = 0; i <= 10; i++) {
+    await session.send("Input.dispatchTouchEvent", {
+      type: i === 0 ? "touchStart" : "touchMove",
+      touchPoints: [{ x, y: y - i * rect.height * 0.06 }],
+    });
   }
+  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(20));
 });

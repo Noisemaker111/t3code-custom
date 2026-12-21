@@ -3054,8 +3054,8 @@ function OpenCommandPaletteDialog(props: {
     displayedGroups = isBrowsing && !relativePathNeedsActiveProject ? browseGroups : [];
   }
   const resultRows = buildCommandPaletteRows(displayedGroups);
-  const mobile = useMediaQuery("(pointer: coarse), (max-width: 767px)");
-  const nativeScroll = mobile && resultRows.rows.length <= 500;
+  const touch = useMediaQuery("(pointer: coarse)");
+  const nativeScroll = touch && resultRows.rows.length <= 500;
   const autoHighlightsFirstRow =
     !isBrowsing && !isRemoteProjectCloneFlow && newProjectFlow === null;
 

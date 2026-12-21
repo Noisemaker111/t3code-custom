@@ -107,7 +107,8 @@ export interface VirtualizedComboboxController {
  * without storing highlight state in the parent menu.
  */
 export function useVirtualizedCombobox(): VirtualizedComboboxController {
-  const nativeScroll = useMediaQuery("(pointer: coarse), (max-width: 767px)");
+  // Touch only: the native list mounts every row, so narrow mouse windows stay virtualized.
+  const nativeScroll = useMediaQuery("(pointer: coarse)");
   const listRef = useRef<LegendListRef | null>(null);
   const [highlightStore] = useState(() => new VirtualizedComboboxHighlightStore());
 
