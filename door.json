@@ -21,7 +21,7 @@
     },
     {
       "name": "node tests beside the changed files, react compiler",
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --no-browser-tests --only 'test,node --test,react compiler'"
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --no-browser-tests --max-server-tests 2 --only 'test,node --test,react compiler'"
     }
   ],
   "typecheck": [

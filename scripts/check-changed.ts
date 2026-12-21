@@ -408,6 +408,15 @@ export const agentContextTests = (files: ReadonlyArray<string>) =>
     ? ["apps/server/src/provider/AgentContextBudget.test.ts"]
     : [];
 
+// The server runs its test files one at a time (fileParallelism: false) and each imports the
+// server afresh, 5-15 s apiece on the door's loaded runner: the seven beside one Orchestrator
+// change ran the door past 60 s. Keeps the first `max` in the order given; after-land runs the rest.
+export const capServerTests = (tests: ReadonlyArray<string>, max: Option.Option<number>) => {
+  const server = tests.filter((file) => file.startsWith("apps/server/"));
+  const deferred = Option.isSome(max) ? server.slice(max.value) : [];
+  return { run: tests.filter((file) => !deferred.includes(file)), deferred };
+};
+
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
@@ -416,6 +425,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly format: boolean;
   readonly only: Option.Option<string>;
   readonly noBrowserTests: boolean;
+  readonly maxServerTests: Option.Option<number>;
 }) {
   const startedAt = yield* Clock.currentTimeMillis;
   const fs = yield* FileSystem.FileSystem;
@@ -519,9 +529,15 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
     return { key: keyHash.digest("hex"), categories };
   });
-  // --only runs a subset of the steps (the door runs one stage per call), so its pass is never cached.
+  // --only runs a subset of the steps (the door runs one stage per call), and --max-server-tests a
+  // subset of the tests, so neither pass is cached.
   const only = Option.map(input.only, (names) => names.split(",").filter(Boolean));
-  const useCache = Option.isNone(only);
+  const maxServerTests = yield* override(
+    "max-server-tests",
+    input.maxServerTests,
+    "CHECK_CHANGED_MAX_SERVER_TESTS",
+  );
+  const useCache = Option.isNone(only) && Option.isNone(maxServerTests);
   let snapshot = useCache ? yield* inputSnapshot : undefined;
   const cachePath = inRoot("node_modules/.cache/check-changed.json");
   // A missing or unreadable cache is a miss, never a failure.
@@ -590,29 +606,34 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const packages = readWorkspace();
   const { affected, outputs } = decide(files, packages, false);
 
-  // Changed test files, and the test files beside a changed source file
-  // (foo.ts -> foo.test.ts, foo.browser.test.tsx). Vitest's import-graph
-  // `related` reaches most of a package: one leaf server file pulled in 252 of
-  // 406 server test files and took 7 minutes. CI runs the rest.
-  const tests = new Set(code.filter((file) => TEST.test(file)));
+  // Cross-file checks, changed test files, then the ones beside a changed source (foo.ts ->
+  // foo.test.ts), in the order --max-server-tests keeps them. Vitest's import-graph `related`
+  // pulled in 252 of 406 server test files for one leaf file. CI runs the rest.
+  const tests = new Set([
+    ...docReaderTests(files),
+    ...agentContextTests(files),
+    ...code.filter((file) => TEST.test(file)),
+  ]);
   for (const file of code) {
     const dir = path.dirname(file);
     const prefix = `${path.basename(file).replace(CODE, "")}.`;
-    for (const entry of yield* fs.readDirectory(inRoot(dir))) {
+    for (const entry of (yield* fs.readDirectory(inRoot(dir))).toSorted()) {
       if (entry.startsWith(prefix) && TEST.test(entry)) {
         tests.add(path.join(dir, entry).replaceAll("\\", "/"));
       }
     }
   }
-  for (const test of [...docReaderTests(files), ...agentContextTests(files)]) tests.add(test);
   const selected = splitTests(tests);
   // A ChatView browser test file costs 10-15 s of Chromium and transform before its first test, so
   // the 60 s door leaves them to the after-land suite.
   const skippedBrowserTests = input.noBrowserTests
     ? selected.vitestTests.filter((file) => BROWSER_TEST.test(file))
     : [];
-  const vitestTests = selected.vitestTests.filter(
-    (file) => !(file in SLOW_TESTS) && !skippedBrowserTests.includes(file),
+  const { run: vitestTests, deferred: cappedServerTests } = capServerTests(
+    selected.vitestTests.filter(
+      (file) => !(file in SLOW_TESTS) && !skippedBrowserTests.includes(file),
+    ),
+    maxServerTests,
   );
   const slowTests = selected.vitestTests.filter((file) => file in SLOW_TESTS);
   const { nodeTests } = selected;
@@ -831,6 +852,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   for (const file of skippedBrowserTests) {
     summary.push(`  not run here (--no-browser-tests): vp test run ${file}`);
   }
+  if (cappedServerTests.length > 0) {
+    summary.push(`  not run here (--max-server-tests): vp test run ${cappedServerTests.join(" ")}`);
+  }
   const ciOnly = Object.entries({
     "full test suites": outputs.test || outputs.test_web || outputs.test_server,
     build: outputs.build,
@@ -910,6 +934,12 @@ export const checkChangedCommand = Command.make(
         "Leave *.browser.test.* files to the full suite and name them in the summary.",
       ),
       Flag.withDefault(false),
+    ),
+    maxServerTests: Flag.Int("max-server-tests").pipe(
+      Flag.withDescription(
+        "Run at most this many apps/server test files (they run one at a time, each importing the server) and name the rest in the summary; also CHECK_CHANGED_MAX_SERVER_TESTS. Skips the pass cache.",
+      ),
+      Flag.optional,
     ),
   },
   (input) =>
