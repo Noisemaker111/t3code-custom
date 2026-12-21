@@ -4,20 +4,23 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { buildColdCompactHandoff } from "./coldCompactHandoff.ts";
-import { parseMainChatDirective, runProjectAsk } from "./projectAsk.ts";
+import { parseWorkerDirective, runProjectAsk } from "./projectAsk.ts";
 
 describe("projectAsk & coldCompactHandoff", () => {
-  it("parses Main chat needed directives cleanly", () => {
-    const noMain = parseMainChatDirective("Compute is a dynamic pool.\nMain chat needed: no");
-    expect(noMain.answer).toBe("Compute is a dynamic pool.");
-    expect(noMain.needsMainChat).toBe(false);
-    expect(noMain.suggestedMainPrompt).toBeNull();
+  // No project has a main chat any more: work that a question needs goes to a worker. The
+  // briefer may still write the old line, which has to keep parsing.
+  it.each([
+    "Worker needed: yes — Add reserve check to artifact copy",
+    "Main chat needed: yes — Add reserve check to artifact copy",
+  ])("parses a worker directive: %s", (directive) => {
+    const parsed = parseWorkerDirective(`Storage guard needs a patch.\n${directive}`);
+    expect(parsed.answer).toBe("Storage guard needs a patch.");
+    expect(parsed.needsWorker).toBe(true);
+    expect(parsed.suggestedWorkerTask).toBe("Add reserve check to artifact copy");
 
-    const yesMain = parseMainChatDirective(
-      "Storage guard needs a patch.\nMain chat needed: yes — Add reserve check to artifact copy",
-    );
-    expect(yesMain.needsMainChat).toBe(true);
-    expect(yesMain.suggestedMainPrompt).toBe("Add reserve check to artifact copy");
+    const none = parseWorkerDirective("Compute is a dynamic pool.\nWorker needed: no");
+    expect(none.needsWorker).toBe(false);
+    expect(none.suggestedWorkerTask).toBeNull();
   });
 
   it("grounds project ask on AGENTS.md, newest docs, and recent threads", async () => {
@@ -49,7 +52,7 @@ describe("projectAsk & coldCompactHandoff", () => {
                 {
                   message: {
                     content:
-                      "Compute owns dynamic whole-network supervision.\nMain chat needed: no",
+                      "Compute owns dynamic whole-network supervision.\nWorker needed: yes — Pin the pool size",
                   },
                 },
               ],
@@ -60,7 +63,11 @@ describe("projectAsk & coldCompactHandoff", () => {
 
       expect(res.mode).toBe("ember");
       expect(res.answer).toContain("dynamic whole-network supervision");
-      expect(res.needsMainChat).toBe(false);
+      expect(res.needsWorker).toBe(true);
+      expect(res.suggestedWorkerTask).toBe("Pin the pool size");
+      // Earlier callers read the old names.
+      expect(res.needsMainChat).toBe(true);
+      expect(res.suggestedMainPrompt).toBe("Pin the pool size");
       expect(res.threadsChecked).toBe(1);
     } finally {
       rmSync(tmp, { recursive: true, force: true });

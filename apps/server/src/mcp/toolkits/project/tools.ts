@@ -86,7 +86,7 @@ const ProjectReadTool = Tool.make("t3_project_read", {
 const ProjectAskTool = Tool.make("t3_project_ask", {
   ...shared,
   description:
-    "Ask a fast $0 read-only question about any registered project (e.g. compute, thread-control, tokens-and-context, ettin, t3code-custom, voltage, rust-craft) without waking its chat. Grounded in AGENTS.md, recent commits, newest docs, and recent threads; also says if main chat action is needed with a suggested prompt.",
+    "Ask a fast $0 read-only question about any registered project (e.g. compute, thread-control, tokens-and-context, ettin, t3code-custom, voltage, rust-craft) without starting a thread there. Grounded in AGENTS.md, recent commits, newest docs, and recent threads. `needsWorker`: the question needs work done in that project; send `suggestedWorkerTask` with `delegate_task` and `target.projectId`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     project: TrimmedNonEmptyString.annotate({
@@ -100,8 +100,12 @@ const ProjectAskTool = Tool.make("t3_project_ask", {
     projectId: ProjectId,
     projectTitle: Schema.String,
     answer: Schema.String,
-    needsMainChat: Schema.Boolean,
-    suggestedMainPrompt: Schema.NullOr(Schema.String),
+    needsWorker: Schema.Boolean,
+    suggestedWorkerTask: Schema.NullOr(Schema.String),
+    needsMainChat: Schema.Boolean.annotate({ description: "Deprecated: same as `needsWorker`." }),
+    suggestedMainPrompt: Schema.NullOr(Schema.String).annotate({
+      description: "Deprecated: same as `suggestedWorkerTask`.",
+    }),
     mode: Schema.Literals(["ember", "packet-only"]),
     threadsChecked: NonNegativeInt,
   }),
