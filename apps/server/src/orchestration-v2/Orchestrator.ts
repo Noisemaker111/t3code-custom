@@ -2716,13 +2716,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // in the projection: all-success wave-barrier deliveries wait for every such
       // sibling to settle, then wake once merged; failures, `always` tasks, or no live
       // sibling wake at once. The quiet window below still flushes held deliveries.
+      const namedTaskIds = [
+        ...delivery.taskIds,
+        ...(parentRun.delegatedPipeline?.tasks ?? []).map((task) => task.taskId),
+      ];
       const { subagents } = yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
-        subagentRunIds: [parentRunId],
+        subagentIds: namedTaskIds,
       });
       const deliveryTasks = delivery.taskIds.map((taskId) =>
         subagents.find((task) => task.id === taskId),
       );
-      const liveSiblings = liveWaveBarrierSiblings(subagents, parentRunId, delivery.taskIds);
+      // Live siblings are read only when the barrier could hold: all of a run's tasks grow
+      // with the parent's history.
+      const waveBarrierCanHold =
+        deliveryTasks.length > 0 &&
+        deliveryTasks.every(
+          (task) => task !== undefined && isWaveBarrierWake(task) && task.status === "completed",
+        );
+      const liveSiblings = waveBarrierCanHold
+        ? liveWaveBarrierSiblings(
+            (yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
+              subagentRunIds: [parentRunId],
+              subagentStatuses: ["idle", "pending", "running", "waiting"],
+            })).subagents,
+            parentRunId,
+            delivery.taskIds,
+          )
+        : [];
       // Pipeline barrier: successes in a `pipeline` batch park silently while any
       // sibling of the same batch is still live or still queued. The batch's tasks
       // all ride one spawning run, so its cohort merges every wake into one.
