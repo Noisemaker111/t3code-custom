@@ -649,7 +649,7 @@ export const launchRouteRefusal = (reason: string) =>
   `Ettin could not pick a model for this thread (${reason}), and T3 does not fall back to your own model. Name one (orchestrator_capabilities lists them) or retry.`;
 
 /** A target with Ettin's pick filled in; with no pick, `model: "auto"` is dropped so the target resolves as named. */
-export function routedTarget(
+function routedTarget(
   target: OrchestratorMcpTarget | undefined,
   route: AutoRouteResult | undefined,
 ): OrchestratorMcpTarget | undefined {

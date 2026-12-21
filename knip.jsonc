@@ -17,6 +17,8 @@
       ],
       "vite": { "entry": [".github/**/*.test.cjs"] },
       "vitest": { "entry": [".github/**/*.test.cjs"] },
+      // scripts/check-ratchet.ts runs the effect-tsgo CLI by its path in node_modules.
+      "ignoreDependencies": ["@effect/tsgo"],
     },
     "evals": {
       // The grader loads these answers by path, as the server loads a definitions file.

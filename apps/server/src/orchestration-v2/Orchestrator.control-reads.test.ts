@@ -3397,15 +3397,19 @@ it.effect("records a new thread and delegates work without reading the parent's 
     };
     addHistory("nodes", "node_id");
     addHistory("turn_items", "turn_item_id", ["node_id"]);
-    addHistory("subagents", "subagent_id", ["child_thread_id"]);
+    addHistory("subagents", "subagent_id", ["child_thread_id", "run_id"]);
     addHistory("context_transfers", "context_transfer_id", [
       "source_thread_id",
       "target_thread_id",
     ]);
     addHistory("runs", "run_id");
-    // The history's runs have ended; only the parent's own run is still going.
+    // The history's runs have ended and their tasks were delivered; only the parent's own run is
+    // still going.
     copy.exec(`UPDATE orchestration_v2_projection_runs
       SET status = 'completed', completed_at = requested_at WHERE run_id LIKE '%:history:%'`);
+    copy.exec(`UPDATE orchestration_v2_projection_subagents
+      SET status = 'completed', completion_delivery_state = 'delivered'
+      WHERE subagent_id LIKE '%:history:%'`);
     addHistory("run_attempts", "attempt_id", ["run_id"]);
     addHistory("messages", "message_id");
     addHistory("provider_turns", "provider_turn_id", ["run_attempt_id"]);
