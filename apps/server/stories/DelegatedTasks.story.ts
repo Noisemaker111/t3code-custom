@@ -252,9 +252,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
 
         // Server restarts while child is running -> child resumes; parent does NOT prematurely settle it.
         Story.reconcile("startup"),
-        Story.call(Provider.resumeTurn, { threadId: child }),
-        Story.succeed(Provider.resumeTurn),
-        Story.emit(Provider.turnRunning(child)),
+        Story.turnResumes(child),
         Story.projection(parent, (p) => {
           assert.equal(p.subagents[0]?.status, "running");
           assert.equal(p.runs.length, 1);

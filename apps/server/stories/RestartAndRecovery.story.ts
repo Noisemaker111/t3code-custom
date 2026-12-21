@@ -5,6 +5,8 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
   const autoContinueStory = Story.make({
     name: "restart-continuation-on",
     continueThreadsAfterServerUpdate: true,
+    // A restart resumes the cut-short turn natively; it never sends the model a new prompt.
+    providers: { codex: { supportsResumeTurn: true } },
   });
 
   const noContinueStory = Story.make({
@@ -19,9 +21,9 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
       return autoContinueStory(
         Story.runningTurn(t1, "refactor parser"),
 
-        // Server restarts while turn is running -> old run is cancelled, continuation turn starts.
+        // Server restarts while turn is running -> old run is cancelled, its turn resumes natively.
         Story.reconcile("startup"),
-        Story.turnStarts(t1),
+        Story.turnResumes(t1),
         Story.emit(Provider.turnCompleted(t1)),
 
         Story.runs(t1, ["cancelled", "completed"]),
@@ -73,13 +75,13 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
           assert.equal(asyncSub?.completionWake, "always");
         }),
 
-        // Answer continuations spawned by startup recovery.
-        Story.call(Provider.startTurn, { threadId: parent }),
-        Story.succeed(Provider.startTurn),
-        Story.call(Provider.startTurn, { threadId: waited }),
-        Story.succeed(Provider.startTurn),
-        Story.call(Provider.startTurn, { threadId: asyncTask }),
-        Story.succeed(Provider.startTurn),
+        // Answer the native resumes startup recovery started.
+        Story.call(Provider.resumeTurn, { threadId: parent }),
+        Story.succeed(Provider.resumeTurn),
+        Story.call(Provider.resumeTurn, { threadId: waited }),
+        Story.succeed(Provider.resumeTurn),
+        Story.call(Provider.resumeTurn, { threadId: asyncTask }),
+        Story.succeed(Provider.resumeTurn),
       );
     },
   );
@@ -93,9 +95,9 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
         Story.when(Thread.queue(t1, "queued follow-up")),
         Story.runs(t1, ["running", "queued"]),
 
-        // Restart cancels run 1 and runs continuation FIRST while keeping the queued follow-up held.
+        // Restart cancels run 1 and resumes it FIRST while keeping the queued follow-up held.
         Story.reconcile("startup"),
-        Story.turnStarts(t1),
+        Story.turnResumes(t1),
         Story.emit(Provider.turnCompleted(t1)),
 
         Story.projection(t1, (p) => {
@@ -132,13 +134,13 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
 
         Story.advance("8 minutes"),
         Story.reconcile("startup"),
-        Story.turnStarts(t1),
+        Story.turnResumes(t1),
         Story.advance("8 minutes"),
         Story.reconcile("startup"),
-        Story.turnStarts(t1),
+        Story.turnResumes(t1),
         Story.advance("8 minutes"),
         Story.reconcile("startup"),
-        Story.turnStarts(t1),
+        Story.turnResumes(t1),
 
         // The 4th process loss exceeds the continuation cap even outside the 5m loop window.
         Story.advance("8 minutes"),
@@ -304,6 +306,7 @@ describe("Regressions: Restart Continuation", () => {
   const autoContinueStory = Story.make({
     name: "restart-continuation-regressions",
     continueThreadsAfterServerUpdate: true,
+    providers: { codex: { supportsResumeTurn: true } },
   });
 
   it.effect(
@@ -313,14 +316,14 @@ describe("Regressions: Restart Continuation", () => {
       return autoContinueStory(
         Story.runningTurn(t1, "long analysis"),
 
-        // First restart -> continuation #1 starts and is running when a second restart hits.
+        // First restart -> continuation #1 resumes and is running when a second restart hits.
         Story.reconcile("startup"),
-        Story.turnStarts(t1),
+        Story.turnResumes(t1),
 
         // Second restart -> server chains continuation #2 cleanly and completes.
         Story.advance("1 second"),
         Story.reconcile("startup"),
-        Story.turnStarts(t1),
+        Story.turnResumes(t1),
         Story.emit(Provider.turnCompleted(t1)),
 
         // Shutdown/startup after completion never cancels or duplicates the completed run.

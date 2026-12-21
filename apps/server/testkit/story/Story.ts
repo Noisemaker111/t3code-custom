@@ -28,6 +28,7 @@ export const Story = {
   reconcile: Step.reconcile,
   runningTurn: Step.runningTurn,
   turnStarts: Step.turnStarts,
+  turnResumes: Step.turnResumes,
   turnInterrupts: Step.turnInterrupts,
 };
 
