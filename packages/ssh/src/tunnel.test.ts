@@ -1038,7 +1038,8 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
       JSON.stringify({ version: 1, pid: process.pid, port, origin }),
     );
   }
-  console.log(port);
+  // A number would print in color under FORCE_COLOR (set inside vp run tasks); the test parses it.
+  console.log(String(port));
 });
 `;
   const target = { alias: "devbox", hostname: "devbox", username: null, port: null } as const;

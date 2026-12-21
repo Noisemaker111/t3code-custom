@@ -46,7 +46,16 @@ const packages = manifests
   .filter((dir) => testFiles.some((file) => file.startsWith(`${dir}/`)))
   .sort();
 
-const results: Array<{ dir: string; exit: number; seconds: number }> = [];
+// A cached task runs under vp's file-access tracing, where a nested `vp run` cannot start its own
+// tasks ("Failed to spawn process: Invalid argument"); uncached tasks run untraced.
+const UNCACHED = ["scripts/lib/cached-tests.test.ts"];
+
+const results: Array<{
+  dir: string;
+  exit: number;
+  seconds: number;
+  failures: Array<string>;
+}> = [];
 for (const dir of packages) {
   console.log(`\n=== ${dir}`);
   const started = performance.now();
@@ -58,14 +67,21 @@ for (const dir of packages) {
       values.concurrency,
       "--group-size",
       values["group-size"],
+      ...UNCACHED.flatMap((file) => ["--uncached", file]),
       dir,
     ],
-    { cwd: root, stdio: "inherit" },
+    { cwd: root, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 },
   );
+  const output = `${run.stdout ?? ""}${run.stderr ?? ""}`.replace(/\u001b\[[0-9;]*m/g, "");
+  process.stdout.write(output);
   results.push({
     dir,
     exit: run.status ?? 1,
     seconds: Math.round((performance.now() - started) / 1000),
+    // Door keeps only the last 80 lines of an after entry, so the failing tests are repeated last.
+    failures: [...new Set(output.split("\n").filter((line) => /^\s*(?:FAIL|×)\s/.test(line)))].map(
+      (line) => line.trim(),
+    ),
   });
 }
 
@@ -74,6 +90,10 @@ for (const { dir, exit, seconds } of results.toSorted((a, b) => b.seconds - a.se
   console.log(`${String(seconds).padStart(7)}  ${String(exit).padStart(4)}  ${dir}`);
 }
 const failed = results.filter((result) => result.exit !== 0);
+for (const { dir, failures } of failed) {
+  console.log(`\n${dir}: ${failures.length} failing lines`);
+  for (const line of failures.slice(0, 12)) console.log(`  ${line.slice(0, 200)}`);
+}
 console.log(
   `${results.length - failed.length}/${results.length} packages passed in ${results.reduce((total, result) => total + result.seconds, 0)} s`,
 );

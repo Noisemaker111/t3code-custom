@@ -22,7 +22,13 @@ describe("cachedTestTasks", () => {
           {
             cwd: directory,
             env: {
-              ...process.env,
+              // Under a cached run (scripts/test-cached.ts) the outer runner's VP_RUN* IPC variables
+              // would attach this nested `vp run` to it instead of running it standalone.
+              ...Object.fromEntries(
+                Object.entries(process.env).filter(
+                  ([key]) => !key.startsWith("VP_RUN") && !key.startsWith("VITEST"),
+                ),
+              ),
               NODE_OPTIONS: "",
               VP_REMOTE_CACHE: "off",
               T3_CACHED_TESTS: JSON.stringify({
