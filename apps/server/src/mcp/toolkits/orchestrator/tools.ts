@@ -96,7 +96,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Send the child assignment in `task`. Ettin selects the execution settings. Leave `target` out unless the user requests a specific target. The child receives no parent history. Use `isolation:'worktree'` for a separate checkout. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+    "Send the child assignment in `task`. Ettin selects the execution settings. Leave `target` out unless the user requests a specific target. The child receives no parent history. Use `isolation:'worktree'` for a separate checkout. Work that belongs to another project: `target.projectId`, and the child runs there as your child. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -110,7 +110,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const DelegateBatchTool = Tool.make("delegate_batch", {
   description:
-    "Send each child assignment in `task`. Ettin selects the execution settings. Leave `target` out unless the user requests a specific target. At most `maxConcurrent` run at once. The rest start as slots free. `dependsOn` names tasks that must complete first. You wake when the pipeline settles, or immediately on failure, interruption, question or approval. Reuse `clientRequestId` to retrieve the original pipeline.",
+    "Send each child assignment in `task`. Ettin selects the execution settings. Leave `target` out unless the user requests a specific target. A task for another project takes `target.projectId` alone. At most `maxConcurrent` run at once. The rest start as slots free. `dependsOn` names tasks that must complete first. You wake when the pipeline settles, or immediately on failure, interruption, question or approval. Reuse `clientRequestId` to retrieve the original pipeline.",
   parameters: OrchestratorMcpDelegateBatchInput,
   success: OrchestratorMcpDelegateBatchResult,
   failure: OrchestratorMcpFailure,

@@ -722,6 +722,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs ettin worker routing delegation planning subagents")],
   },
   {
+    id: "jon-lab-cross-project-delegation",
+    title: msg("Cross-project delegation"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("jon labs delegate task another project subagents hq orchestrate")],
+  },
+  {
     id: "jon-lab-token-control-page",
     title: msg("Token Control page"),
     to: "/settings/labs",

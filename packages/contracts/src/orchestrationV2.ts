@@ -950,6 +950,8 @@ export const OrchestrationV2SubagentPipeline = Schema.Struct({
   /** Omitted only on tasks admitted before their mode was recorded; admission defaults apply. */
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
+  /** The project a queued task runs in once admitted; absent means the parent's. */
+  projectId: Schema.optional(ProjectId),
 });
 export type OrchestrationV2SubagentPipeline = typeof OrchestrationV2SubagentPipeline.Type;
 
@@ -4099,6 +4101,9 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    // The local project the child runs in; absent means the parent's. Server-set only:
+    // a client's access to the parent thread does not cover other projects.
+    projectId: Schema.optional(ProjectId),
     // Defaults to settled_only; fire-and-forget wakes require always. wave_default is the
     // async default: wakes like always alone, but successful completions batch at the wave
     // barrier when the spawning run has 2+ async siblings.
