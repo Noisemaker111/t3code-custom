@@ -30,7 +30,9 @@ function fmtLength(seconds: number): string {
 
 const fmtPct = (pct: number) => (pct === 100 ? "100%" : `${pct.toFixed(pct > 99 ? 2 : 1)}%`);
 const fmtRate = (stats: Stats) =>
-  stats.perHour >= 10 ? `${fmtCompact(Math.round(stats.perHour))}/h` : `${stats.perHour.toFixed(1)}/h`;
+  stats.perHour >= 10
+    ? `${fmtCompact(Math.round(stats.perHour))}/h`
+    : `${stats.perHour.toFixed(1)}/h`;
 
 /** The first operation with data in the window; the report puts the one that matters first. */
 function keyOp(project: Project, span: Span) {
@@ -251,8 +253,7 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
   ).toSorted(
     (a, b) =>
       Number(isDown(b)) - Number(isDown(a)) ||
-      (keyOp(b, span)?.windows[span]?.n ?? 0) -
-        (keyOp(a, span)?.windows[span]?.n ?? 0) ||
+      (keyOp(b, span)?.windows[span]?.n ?? 0) - (keyOp(a, span)?.windows[span]?.n ?? 0) ||
       a.project.localeCompare(b.project),
   );
   const stale = data?.generatedAt ? now - Date.parse(data.generatedAt) > STALE_MS : false;

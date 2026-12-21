@@ -90,7 +90,9 @@ describe("FleetProjectsPanel", () => {
     await expect.element(page.getByText("old-demo")).not.toBeInTheDocument();
 
     await page.getByRole("button", { name: "shop", exact: true }).click();
-    await expect.element(page.getByText("Outages, last 30 days", { exact: false })).toBeInTheDocument();
+    await expect
+      .element(page.getByText("Outages, last 30 days", { exact: false }))
+      .toBeInTheDocument();
     await expect.element(page.getByText("15m", { exact: false })).toBeInTheDocument();
   });
 });
