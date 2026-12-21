@@ -18,6 +18,10 @@
     {
       "name": "lint and types of changed files, graphql, unused patches",
       "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'check,unused patches,graphql'"
+    },
+    {
+      "name": "node tests beside the changed files, react compiler",
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --no-browser-tests --only 'test,node --test,react compiler'"
     }
   ],
   "typecheck": [
@@ -27,13 +31,9 @@
       "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'astro check'"
     }
   ],
-  "tests": [
-    {
-      "name": "node tests beside the changed files, react compiler",
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --no-browser-tests --only 'test,node --test,react compiler'"
-    }
-  ],
-  "leak": { "public": false },
+  "leak": {
+    "public": false
+  },
   "after": [
     {
       "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run -r test",
