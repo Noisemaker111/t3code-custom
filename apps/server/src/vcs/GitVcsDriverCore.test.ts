@@ -8720,18 +8720,22 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     );
 
     it.effect.each([
-      { location: "root", conflict: false, encoding: "utf8" },
-      { location: "nested", conflict: false, encoding: "utf8" },
+      { location: "root", conflict: false, encoding: "utf8", large: false },
+      { location: "nested", conflict: false, encoding: "utf8", large: false },
       // A project folder that is a symlink to a repository subdirectory.
-      ...(symlinksSupported ? [{ location: "symlinked", conflict: false, encoding: "utf8" }] : []),
-      { location: "worktree", conflict: false, encoding: "utf8" },
-      { location: "root", conflict: true, encoding: "utf8" },
-      { location: "nested", conflict: true, encoding: "utf8" },
-      { location: "worktree", conflict: true, encoding: "utf8" },
-      { location: "root", conflict: true, encoding: "utf16le" },
-      { location: "root", conflict: true, encoding: "utf16le", large: true },
+      ...(symlinksSupported
+        ? [{ location: "symlinked", conflict: false, encoding: "utf8", large: false }]
+        : []),
+      { location: "worktree", conflict: false, encoding: "utf8", large: false },
+      { location: "root", conflict: true, encoding: "utf8", large: false },
+      { location: "nested", conflict: true, encoding: "utf8", large: false },
+      { location: "worktree", conflict: true, encoding: "utf8", large: false },
+      { location: "root", conflict: true, encoding: "utf16le", large: false },
+      // Larger than any output cap. UTF-8, as Git 2.43 re-encodes a UTF-16 file this size for
+      // 6 to 18 s in each of the commit's eight commands, and the cap is the same for both.
+      { location: "root", conflict: true, encoding: "utf8", large: true },
     ])(
-      "rejects selected-file merge commits without mutation ($location, conflict: $conflict, $encoding)",
+      "rejects selected-file merge commits without mutation ($location, conflict: $conflict, $encoding, large: $large)",
       ({ location, conflict, encoding, large }) =>
         Effect.gen(function* () {
           let cwd = yield* makeTmpDir();
