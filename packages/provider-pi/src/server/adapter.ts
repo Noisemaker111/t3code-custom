@@ -7,7 +7,6 @@ import { readToolOutputImage } from "@t3tools/shared/toolOutput";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import * as Predicate from "effect/Predicate";
 import {
-  isDelegatedAppThread,
   ProviderDriverKind,
   type ChatAttachment,
   type ModelSelection,
@@ -48,11 +47,6 @@ import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import {
-  makeLatestPromptSampler,
-  offerablePromptSuggestion,
-  PROMPT_SUGGESTION_INSTRUCTION,
-} from "@t3tools/provider-core/server/promptSuggestion";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -90,8 +84,6 @@ import {
 import {
   PI_FILE_CHANGE_TOOLS,
   PI_T3_COMPACTION_EXTENSION_SOURCE,
-  PI_T3_SUGGESTION_GUARD_EXTENSION_SOURCE,
-  T3_PI_CACHE_SESSION_ID_ENV,
   PI_T3_COMPACTION_POINT_COMMAND,
   PI_T3_COMPACTION_POINT_STATUS,
   PI_T3_PREPARED_COMPACTION_COMMAND,
@@ -113,7 +105,6 @@ const encodePiJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const PI_SESSION_TIMEOUT_MS = 60_000;
 // A compaction of a large session takes minutes; one still running after this is stuck.
 const PI_BACKGROUND_COMPACTION_TIMEOUT_MS = 20 * 60_000;
-const PI_PROMPT_SUGGESTION_TIMEOUT = "2 minutes";
 /** pi refreshes an idle prompt cache only while it runs: first after 270 s, then for up to 30 minutes. */
 const PI_IDLE_CACHE_WARMING_MS = 30 * 60_000;
 const MAX_EXTENSION_STATUSES = 32;
@@ -541,7 +532,6 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
       const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
-      const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
       const provideCacheFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
         effect.pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -2431,21 +2421,6 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             failure: null,
             threadDisposition: "reusable",
           });
-          const sessionFile = state.providerThread.nativeThreadRef?.nativeId;
-          const message = turn.turnInput.message;
-          // Continuations and commands such as /compact are not conversation the user continues.
-          if (
-            !interrupted &&
-            sessionFile != null &&
-            !(message.createdBy === "agent" && message.creationSource === "provider") &&
-            !isDelegatedAppThread(turn.turnInput.appThread) &&
-            !message.text.trim().startsWith("/")
-          ) {
-            yield* runPromptSampler(
-              turn.turnInput.threadId,
-              samplePromptSuggestion(sessionFile, turn.turnInput),
-            );
-          }
         }
       });
 
@@ -3479,57 +3454,6 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         }
         return { copy, reply };
       });
-
-      // Pi has no native prediction, so a copy of the session answers one prompt. The copy loads
-      // what the live Pi does, so its request can reuse the turn's prompt cache, and a guard
-      // extension blocks every tool call before it runs.
-      const samplePromptSuggestion = Effect.fn("PiAdapter.samplePromptSuggestion")(
-        function* (
-          sessionFile: string,
-          source: Pick<
-            ProviderAdapter.ProviderAdapterTurnInput,
-            "message" | "inlineContextLength" | "appThread" | "threadId" | "runId"
-          >,
-        ) {
-          if (!(yield* promptSuggestionsEnabled)) return;
-          const live = yield* request({ type: "get_state" });
-          const model = liveModelOf(live);
-          if (stateSessionFile(live) !== sessionFile || model === undefined) return;
-          const liveSessionId = recordString(live, "sessionId");
-          const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-pi-suggestion-" });
-          const copied = yield* snapshotSessionFile(sessionFile, dir);
-          if (copied === null) return;
-          const guard = path.join(dir, "suggestion-guard.ts");
-          yield* fileSystem.writeFileString(guard, PI_T3_SUGGESTION_GUARD_EXTENSION_SOURCE);
-          const { copy, reply } = yield* openSessionCopy({
-            dir,
-            snapshot: copied.snapshot,
-            extensionArgs: ["--extension", guard],
-            model,
-            liveLike: true,
-            ...(liveSessionId === undefined
-              ? {}
-              : { environment: { [T3_PI_CACHE_SESSION_ID_ENV]: liveSessionId } }),
-          });
-          yield* copy.request({ type: "prompt", message: PROMPT_SUGGESTION_INSTRUCTION });
-          const text = offerablePromptSuggestion(source, (yield* Deferred.await(reply)) ?? "");
-          if (text === null) return;
-          yield* emit({
-            type: "prompt_suggestion.updated",
-            driver: PI_PROVIDER,
-            threadId: source.threadId,
-            runId: source.runId,
-            text,
-          });
-        },
-        Effect.scoped,
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.timeout(PI_PROMPT_SUGGESTION_TIMEOUT),
-      );
-      const runPromptSampler = makeLatestPromptSampler(
-        scope,
-        "orchestration-v2.pi-prompt-suggestion-failed",
-      );
 
       // Pi's own compaction on a copy of the session, handed to T3's extension in the live Pi,
       // which uses it the next time Pi compacts. The live session keeps working meanwhile.

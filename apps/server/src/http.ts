@@ -853,28 +853,40 @@ const decodeBuildManifest = Schema.decodeUnknownEffect(
   ),
 );
 
-const loadImmutableBuildAssets = Effect.gen(function* () {
-  const config = yield* ServerConfig.ServerConfig;
-  const staticDir =
-    config.staticDir ?? (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined);
-  if (!staticDir) return new Set<string>();
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  return yield* fileSystem.readFileString(path.join(staticDir, ".vite", "manifest.json")).pipe(
-    Effect.flatMap(decodeBuildManifest),
-    Effect.map(
-      (manifest) =>
-        new Set(
-          Object.values(manifest).flatMap((entry) => [
-            entry.file,
-            ...(entry.css ?? []),
-            ...(entry.assets ?? []),
-          ]),
-        ),
-    ),
-    Effect.orElseSucceed(() => new Set<string>()),
-  );
-});
+const HASHED_ASSET_PATH_PATTERN = /^assets\/.+-[\w-]{8}\.[^/]+$/;
+
+const makeImmutableBuildAssetsReader = () => {
+  const cache = new Map<string, { readonly key: string; readonly assets: ReadonlySet<string> }>();
+  return Effect.fn("readImmutableBuildAssets")(function* (staticRoot: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const manifestPath = path.join(staticRoot, ".vite", "manifest.json");
+    const info = yield* fileSystem.stat(manifestPath).pipe(Effect.orElseSucceed(() => null));
+    if (info?.type !== "File") {
+      cache.delete(manifestPath);
+      return new Set<string>();
+    }
+    const key = `${Option.getOrUndefined(info.mtime)?.getTime() ?? 0}:${info.size}`;
+    const cached = cache.get(manifestPath);
+    if (cached && cached.key === key) return cached.assets;
+    const loaded = yield* fileSystem.readFileString(manifestPath).pipe(
+      Effect.flatMap(decodeBuildManifest),
+      Effect.map(
+        (manifest) =>
+          new Set(
+            Object.values(manifest).flatMap((entry) => [
+              entry.file,
+              ...(entry.css ?? []),
+              ...(entry.assets ?? []),
+            ]),
+          ),
+      ),
+      Effect.orElseSucceed(() => new Set<string>()),
+    );
+    cache.set(manifestPath, { key, assets: loaded });
+    return loaded;
+  });
+};
 
 const openStaticFile = Effect.fn("openStaticFile")(function* (filePath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -911,7 +923,7 @@ const SPA_FRAME_HEADERS = {
 };
 
 const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
-  function* (immutableBuildAssets: ReadonlySet<string>) {
+  function* (readImmutableBuildAssets: (staticRoot: string) => Effect.Effect<ReadonlySet<string>, never, FileSystem.FileSystem | Path.Path>) {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = requestUrl(request);
 
@@ -979,7 +991,24 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       }
     }
 
+    let servedRoot = staticRoot;
     let opened = yield* openStaticFile(filePath);
+    if (!opened) {
+      const requestedRelative = path.relative(staticRoot, filePath).replaceAll("\\", "/");
+      if (HASHED_ASSET_PATH_PATTERN.test(requestedRelative)) {
+        // Keep hashed chunks from the previous live-client build resolvable during an atomic swap.
+        const previousRoot = path.join(path.dirname(staticRoot), `${path.basename(staticRoot)}-prev`);
+        const previousPath = path.resolve(previousRoot, requestedRelative);
+        if (previousPath.startsWith(previousRoot + path.sep)) {
+          const previousOpened = yield* openStaticFile(previousPath);
+          if (previousOpened) {
+            servedRoot = previousRoot;
+            filePath = previousPath;
+            opened = previousOpened;
+          }
+        }
+      }
+    }
     if (!opened) {
       filePath = path.resolve(staticRoot, "index.html");
       opened = yield* openStaticFile(filePath);
@@ -992,11 +1021,15 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const isHtml = mimeType === "text/html";
 
     // A hash-like name is not enough: custom static files can use the same naming pattern.
-    const relativePath = path.relative(staticRoot, filePath).replaceAll("\\", "/");
+    const relativePath = path.relative(servedRoot, filePath).replaceAll("\\", "/");
+    const immutableBuildAssets =
+      !isHtml && HASHED_ASSET_PATH_PATTERN.test(relativePath)
+        ? yield* readImmutableBuildAssets(servedRoot)
+        : undefined;
     const immutable =
       !isHtml &&
-      /^assets\/.+-[\w-]{8}\.[^/]+$/.test(relativePath) &&
-      immutableBuildAssets.has(relativePath);
+      HASHED_ASSET_PATH_PATTERN.test(relativePath) &&
+      (immutableBuildAssets?.has(relativePath) ?? false);
     const cacheControl = immutable ? "public, max-age=31536000, immutable" : "no-cache";
     const validators = (info: FileSystem.File.Info) => {
       // Deployments can preserve HTML size and mtime while changing its bundle URLs.
@@ -1062,8 +1095,6 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
   }),
 );
 
-export const layerStaticAndDevRoute = Layer.unwrap(
-  loadImmutableBuildAssets.pipe(
-    Effect.map((assets) => HttpRouter.add("GET", "*", handleStaticAndDevRequest(assets))),
-  ),
+export const layerStaticAndDevRoute = Layer.suspend(() =>
+  HttpRouter.add("GET", "*", handleStaticAndDevRequest(makeImmutableBuildAssetsReader())),
 );

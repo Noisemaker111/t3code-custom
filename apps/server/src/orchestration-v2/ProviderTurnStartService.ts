@@ -51,7 +51,6 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
-import { leadPlanningHint } from "../mcp/autoModelRouter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeRestoreMissingWorktree,
@@ -2996,24 +2995,7 @@ export const layer: Layer.Layer<
       });
       let inlineDeliveredHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = [];
       let promptDroppedOnTerminal = false;
-      const planningHint =
-        message.createdBy === "user" &&
-        !isDelegatedAppThread(projection.thread) &&
-        !slashCommand &&
-        !goalCommand &&
-        !manualResume &&
-        !noteContinuation &&
-        !isProviderCommand(providerMessage) &&
-        projection.thread.interactionMode !== "plan" &&
-        run.outputSchema === undefined &&
-        (yield* serverSettings.getSettings.pipe(
-          Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "ettin-planning")),
-          Effect.orElseSucceed(() => false),
-        ))
-          ? yield* Effect.promise(() =>
-              leadPlanningHint(promptText, resolvedRuntimePolicy.cwd ?? ""),
-            )
-          : "";
+      const planningHint = "";
       const inlineDeliveryLock = yield* Semaphore.make(1);
       // A turn recovered in a fresh native session delivers to that session instead.
       let deliveryTarget = {

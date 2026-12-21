@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
-import { BrainCircuitIcon, ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ActivityIcon,
+  AlertTriangleIcon,
+  BrainCircuitIcon,
+  ExternalLinkIcon,
+  RefreshCwIcon,
+} from "lucide-react";
 import {
   HubBadge,
   HubButton,
@@ -17,8 +23,23 @@ import {
   hubGet,
   hubPeek,
 } from "./hubApi";
+import { EttinIncidentsTab } from "./EttinIncidentsTab";
+import { EttinMetricsTab } from "./EttinMetricsTab";
+import type { EttinAnalyticsResponse, EttinIncidentsResponse } from "./ettinTypes";
 
-type EttinTab = "live" | "dashboard";
+type EttinTab = "live" | "metrics" | "incidents" | "dashboard";
+
+function readInitialTab(): EttinTab {
+  try {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t === "metrics" || t === "incidents" || t === "dashboard" || t === "live") {
+      return t;
+    }
+  } catch {
+    // ignore
+  }
+  return "live";
+}
 
 interface EttinLaneInfo {
   availablePermits?: number;
@@ -104,15 +125,20 @@ const HEAD_LABELS: Array<{
 ];
 
 export function EttinPage() {
-  const [tab, setTab] = useState<EttinTab>("live");
+  const [tab, setTab] = useState<EttinTab>(readInitialTab);
   const [status, setStatus] = useState<EttinStatusResponse | null>(() =>
     hubPeek<EttinStatusResponse>("/api/ettin/status"),
+  );
+  const [analytics, setAnalytics] = useState<EttinAnalyticsResponse | null>(() =>
+    hubPeek<EttinAnalyticsResponse>("/api/ettin/analytics"),
+  );
+  const [incidents, setIncidents] = useState<EttinIncidentsResponse | null>(() =>
+    hubPeek<EttinIncidentsResponse>("/api/ettin/incidents"),
   );
   const [loading, setLoading] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
 
-  const load = useCallback(async (force = false) => {
-    setLoading(true);
+  const loadStatus = useCallback(async (force = false) => {
     try {
       const res = await hubGet<EttinStatusResponse>(
         `/api/ettin/status${force ? "?refresh=1" : ""}`,
@@ -121,16 +147,70 @@ export function EttinPage() {
       setStatus(res);
     } catch {
       // keep previous snapshot
-    } finally {
-      setLoading(false);
     }
   }, []);
 
+  const loadAnalytics = useCallback(async (force = false) => {
+    try {
+      const res = await hubGet<EttinAnalyticsResponse>(
+        `/api/ettin/analytics${force ? "?refresh=1" : ""}`,
+        { force },
+      );
+      setAnalytics(res);
+    } catch {
+      // keep previous snapshot
+    }
+  }, []);
+
+  const loadIncidents = useCallback(async (force = false) => {
+    try {
+      const res = await hubGet<EttinIncidentsResponse>(
+        `/api/ettin/incidents${force ? "?refresh=1" : ""}`,
+        { force },
+      );
+      setIncidents(res);
+    } catch {
+      // keep previous snapshot
+    }
+  }, []);
+
+  const loadAll = useCallback(
+    async (force = false) => {
+      setLoading(true);
+      try {
+        await Promise.all([
+          loadStatus(force),
+          loadAnalytics(force),
+          loadIncidents(force),
+        ]);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [loadAnalytics, loadIncidents, loadStatus],
+  );
+
+  // Initial fetch + gentle 15s poll for live health/metrics (never triggers incident scanning)
   useEffect(() => {
-    void load(false);
-    const id = window.setInterval(() => void load(false), 15_000);
+    void loadAll(false);
+    const id = window.setInterval(() => {
+      void loadStatus(false);
+      void loadAnalytics(false);
+    }, 15_000);
     return () => window.clearInterval(id);
-  }, [load]);
+  }, [loadAll, loadAnalytics, loadStatus]);
+
+  const handleTabChange = useCallback((next: EttinTab) => {
+    setTab(next);
+    try {
+      const url = new URL(window.location.href);
+      if (next === "live") url.searchParams.delete("tab");
+      else url.searchParams.set("tab", next);
+      window.history.replaceState({}, "", url.toString());
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const health = status?.health;
   const routing = status?.routing;
@@ -138,7 +218,38 @@ export function EttinPage() {
   const loadedCount = health
     ? Object.values(health.heads).filter(Boolean).length
     : 0;
+  const openIncCount =
+    incidents?.summary?.open ??
+    incidents?.byStatus?.open ??
+    analytics?.incidents?.open ??
+    0;
   const dashboardUrl = `${getHubApiBase()}/api/ettin/dashboard`;
+
+  const tabOptions = useMemo(
+    () => [
+      { value: "live" as const, label: "Live Brain" },
+      { value: "metrics" as const, label: "Live Metrics" },
+      {
+        value: "incidents" as const,
+        label: openIncCount > 0 ? `Incidents (${openIncCount})` : "Incidents",
+      },
+      { value: "dashboard" as const, label: "Learning Dashboard" },
+    ],
+    [openIncCount],
+  );
+
+  const mobileTabOptions = useMemo(
+    () => [
+      { value: "live" as const, label: "Live" },
+      { value: "metrics" as const, label: "Metrics" },
+      {
+        value: "incidents" as const,
+        label: openIncCount > 0 ? `Incidents (${openIncCount})` : "Incidents",
+      },
+      { value: "dashboard" as const, label: "History" },
+    ],
+    [openIncCount],
+  );
 
   return (
     <HubPage
@@ -146,17 +257,10 @@ export function EttinPage() {
       subtitle={
         health?.ok
           ? `${health.modelVersion ?? health.model ?? "ettin"} · ${health.modelStage ?? "live"} · up ${fmtUptime(health.uptimeSec)}`
-          : "Local routing brain & learning history"
+          : "Local routing brain, live metrics & incidents"
       }
       headerCenter={
-        <HubSegmented
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: "live", label: "Live Brain" },
-            { value: "dashboard", label: "Learning Dashboard" },
-          ]}
-        />
+        <HubSegmented value={tab} onChange={handleTabChange} options={tabOptions} />
       }
       headerRight={
         <>
@@ -180,7 +284,7 @@ export function EttinPage() {
               </a>
             </>
           ) : null}
-          <HubButton onClick={() => void load(true)} disabled={loading}>
+          <HubButton onClick={() => void loadAll(true)} disabled={loading}>
             {loading ? "Refreshing..." : "Refresh"}
           </HubButton>
         </>
@@ -188,14 +292,7 @@ export function EttinPage() {
     >
       {/* Mobile switcher */}
       <div className="lg:hidden">
-        <HubSegmented
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: "live", label: "Live Brain" },
-            { value: "dashboard", label: "Learning Dashboard" },
-          ]}
-        />
+        <HubSegmented value={tab} onChange={handleTabChange} options={mobileTabOptions} />
       </div>
 
       {tab === "live" ? (
@@ -230,21 +327,18 @@ export function EttinPage() {
                   ? `${fmtCompact(routing.taggedTotal)} total · ${routing.recentRoutes.length} recent routes`
                   : "telemetry.sqlite unavailable"
               }
+              onClick={() => handleTabChange("metrics")}
             />
             <HubKpiCard
-              label="Telemetry health"
-              value={
-                health?.ok
-                  ? `${health.telemetryDropped ?? 0}`
-                  : "—"
-              }
-              {...(health?.ok ? { unit: "dropped" } : {})}
+              label="Open incidents"
+              value={String(openIncCount)}
               sub={
-                health?.ok
-                  ? `${health.telemetryPending ?? 0} pending · ${health.catalogVectors ?? 0} catalog · ${health.memoryDescriptions ?? 0} mem`
-                  : "Waiting for server"
+                analytics?.incidents
+                  ? `${analytics.incidents.criticalCount} P0/P1 · ${Math.round(analytics.incidents.openWastedMinutes)} min burned`
+                  : "Manual / on-demand board"
               }
-              tone={(health?.telemetryDropped ?? 0) > 0 ? "warn" : "default"}
+              tone={openIncCount > 0 ? "warn" : "default"}
+              onClick={() => handleTabChange("incidents")}
             />
           </section>
 
@@ -254,12 +348,18 @@ export function EttinPage() {
               title="Loaded model heads"
               subtitle={health?.model ? `Active model: ${health.model}` : "Live inference capabilities"}
               right={
-                dashboard?.available ? (
-                  <HubButton onClick={() => setTab("dashboard")}>
-                    <BrainCircuitIcon className="mr-1.5 inline size-3.5" />
-                    View Learning History
+                <div className="flex items-center gap-1.5">
+                  <HubButton onClick={() => handleTabChange("metrics")}>
+                    <ActivityIcon className="mr-1 inline size-3.5" />
+                    Metrics
                   </HubButton>
-                ) : null
+                  {dashboard?.available ? (
+                    <HubButton onClick={() => handleTabChange("dashboard")}>
+                      <BrainCircuitIcon className="mr-1 inline size-3.5" />
+                      History
+                    </HubButton>
+                  ) : null}
+                </div>
               }
             >
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -291,9 +391,12 @@ export function EttinPage() {
                     const hasPermits =
                       typeof lane.availablePermits === "number" &&
                       typeof lane.capacity === "number";
-                    const pct = hasPermits && lane.capacity! > 0
-                      ? Math.round(((lane.capacity! - lane.availablePermits!) / lane.capacity!) * 100)
-                      : 0;
+                    const pct =
+                      hasPermits && lane.capacity! > 0
+                        ? Math.round(
+                            ((lane.capacity! - lane.availablePermits!) / lane.capacity!) * 100,
+                          )
+                        : 0;
                     const tone: HubTone = pct >= 85 ? "err" : pct >= 60 ? "warn" : "ok";
                     return (
                       <div
@@ -332,7 +435,7 @@ export function EttinPage() {
                     </div>
                   </div>
                   {dashboard?.available ? (
-                    <HubButton onClick={() => setTab("dashboard")}>Open</HubButton>
+                    <HubButton onClick={() => handleTabChange("dashboard")}>Open</HubButton>
                   ) : (
                     <HubBadge tone="warn">Missing</HubBadge>
                   )}
@@ -345,6 +448,12 @@ export function EttinPage() {
           <HubPanel
             title="Live routing & drift telemetry"
             subtitle="Recent Ettin routing decisions and 24h drift signals from telemetry.sqlite"
+            right={
+              <HubBadge tone="warn">
+                <AlertTriangleIcon className="size-3" />
+                Tagger ~50% F1
+              </HubBadge>
+            }
           >
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="flex flex-col gap-3">
@@ -463,6 +572,19 @@ export function EttinPage() {
             </div>
           </HubPanel>
         </div>
+      ) : tab === "metrics" ? (
+        <EttinMetricsTab
+          analytics={analytics}
+          loading={loading}
+          projectMap={incidents?.projectMap}
+          onOpenIncidents={() => handleTabChange("incidents")}
+        />
+      ) : tab === "incidents" ? (
+        <EttinIncidentsTab
+          data={incidents}
+          loading={loading}
+          onReload={loadIncidents}
+        />
       ) : dashboard?.available ? (
         <div className="flex min-h-[calc(100dvh-130px)] flex-col overflow-hidden rounded-xl border border-border bg-card">
           <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5 text-[11.5px] text-muted-foreground">

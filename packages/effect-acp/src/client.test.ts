@@ -1319,7 +1319,7 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
     }),
   );
 
-  it.effect("advertises prompt suggestions to ACP v2 agents and passes their updates on", () =>
+  it.effect("ignores client-removed prompt suggestions updates as unknown", () =>
     Effect.gen(function* () {
       const { stdio, input, output } = yield* makeInMemoryStdio();
       const scope = yield* Scope.make();
@@ -1327,14 +1327,14 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
       const initializeFiber = yield* acp.agent
         .initialize({
           protocolVersion: 1,
-          clientCapabilities: { session: { promptSuggestions: {} } },
+          clientCapabilities: { session: {} },
         })
         .pipe(Effect.forkScoped);
       const initializeRequest = yield* Queue.take(output).pipe(
         Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))),
       );
       const params = (initializeRequest as { readonly params: Record<string, unknown> }).params;
-      assert.deepEqual(params["capabilities"], { session: { promptSuggestions: {} } });
+      assert.deepEqual(params["capabilities"], {});
       yield* Queue.offer(
         input,
         yield* encodeJsonl(InitializeResponse, {
@@ -1344,36 +1344,6 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
         }),
       );
       yield* Fiber.join(initializeFiber);
-
-      const malformed = { sessionUpdate: "prompt_suggestions_update", suggestions: null };
-      const update = {
-        sessionUpdate: "prompt_suggestions_update",
-        suggestions: [{ prompt: [{ type: "text", text: "Run the tests" }] }],
-      } as const;
-      for (const sent of [malformed, update]) {
-        yield* Queue.offer(
-          input,
-          yield* encodeJsonl(SessionUpdateNotification, {
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: { sessionId: "session-1", update: sent },
-          }),
-        );
-      }
-      const received = yield* acp.raw.notifications.pipe(Stream.take(2), Stream.runCollect);
-      assert.deepEqual(
-        Array.from(received, (event) =>
-          event._tag === "SessionUpdate" ? event.params.update : undefined,
-        ),
-        [
-          {
-            sessionUpdate: "_t3_unknown",
-            originalSessionUpdate: "prompt_suggestions_update",
-            raw: malformed,
-          },
-          update,
-        ],
-      );
       yield* Scope.close(scope, Exit.void);
     }),
   );

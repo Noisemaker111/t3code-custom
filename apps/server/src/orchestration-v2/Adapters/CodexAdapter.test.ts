@@ -1,4 +1,3 @@
-import * as Path from "effect/Path";
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import { ServerConfig } from "../../config.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
@@ -53,7 +52,6 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
@@ -650,7 +648,6 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     readonly onUsageLimits?: CodexAdapter.CodexAdapterOptions["onUsageLimits"];
     readonly models?: CodexAdapter.CodexAdapterOptions["models"];
     readonly sampleUsage?: CodexAdapter.CodexAdapterOptions["sampleUsage"];
-    readonly promptSuggestions?: Effect.Effect<boolean>;
     readonly backgroundCompaction?: Effect.Effect<boolean>;
     readonly attachmentsDir?: string;
     readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
@@ -710,7 +707,6 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     providerSessionId: ProviderSessionId.make(`provider-session-${scenario}`),
     modelSelection: CODEX_TEST_MODEL_SELECTION,
     runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, ...options.runtimePolicy },
-    promptSuggestions: options.promptSuggestions ?? Effect.succeed(false),
     backgroundCompaction: options.backgroundCompaction ?? Effect.succeed(false),
   });
   const thread =
@@ -1718,109 +1714,6 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       assert.isTrue(Exit.isSuccess(stopped), "Stop must reach the turn Codex accepted");
       const terminal = yield* harness.awaitEventOf("turn.terminal");
       assert.equal(terminal.status, "interrupted");
-    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
-  );
-
-  it.effect("samples a next-prompt suggestion only when enabled for the turn", () =>
-    Effect.gen(function* () {
-      const enabled = yield* Ref.make(true);
-      const { harness, thread, controller, serverConfig, nativeThreadId } = yield* openCodexHarness(
-        {
-          scenario: "prompt-suggestion",
-          promptSuggestions: Ref.get(enabled),
-          client: {
-            onRequest: (method, params, _ctrl, fallback) =>
-              method === "thread/sample"
-                ? Effect.succeed({
-                    sourceTurnId: (params as { readonly expectedTurnId: string }).expectedTurnId,
-                    responseId: "resp-suggest",
-                    text: "  add tests for subtract\n",
-                    inputTokens: 11448,
-                    cachedInputTokens: 11264,
-                    outputTokens: 16,
-                  })
-                : fallback(),
-          },
-        },
-      );
-      const { turn: first } = yield* thread.turn("Add a subtract function.");
-      const suggestion = yield* harness.awaitEventOf("prompt_suggestion.updated");
-      assert.deepEqual(suggestion, {
-        type: "prompt_suggestion.updated",
-        driver: CodexAdapter.CODEX_DRIVER_KIND,
-        threadId: thread.threadId,
-        runId: first.runId,
-        text: "add tests for subtract",
-      });
-
-      const fs = yield* FileSystem.FileSystem;
-      const receipt = yield* fs.readFileString(
-        `${CodexSampleUsage.instanceDirectory(yield* Path.Path, serverConfig.stateDir, CodexAdapter.CODEX_DEFAULT_INSTANCE_ID)}/${encodeURIComponent(nativeThreadId())}.jsonl`,
-      );
-      assert.include(receipt, '"response_id":"resp-suggest"');
-      assert.include(receipt, '"cached_input_tokens":11264');
-      assert.notInclude(receipt, "add tests for subtract");
-
-      yield* Ref.set(enabled, false);
-      yield* thread.turn("Continue the task.");
-      const sampleRequests = controller
-        .requests()
-        .filter((request) => request.method === "thread/sample");
-      assert.lengthOf(sampleRequests, 1);
-      assert.equal(
-        (sampleRequests[0]?.params as { readonly prompt?: string })?.prompt,
-        PROMPT_SUGGESTION_INSTRUCTION,
-      );
-    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
-  );
-
-  it.effect("keeps suggestions when recording usage fails", () =>
-    Effect.gen(function* () {
-      const { harness, thread } = yield* openCodexHarness({
-        scenario: "suggestion-usage-failure",
-        promptSuggestions: Effect.succeed(true),
-        sampleUsage: {
-          record: () =>
-            Effect.fail(
-              new CodexSampleUsage.CodexSampleUsageWriteError({
-                stage: "usage.append",
-                cause: "disk unavailable",
-              }),
-            ),
-        },
-        client: {
-          onRequest: (method, _params, _ctrl, fallback) =>
-            method === "thread/sample" ? Effect.succeed({ text: "Add tests" }) : fallback(),
-        },
-      });
-      yield* thread.turn("Continue the task.");
-      assert.equal((yield* harness.awaitEventOf("prompt_suggestion.updated")).text, "Add tests");
-    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
-  );
-
-  it.effect("records sample usage when the sample has no suggestion", () =>
-    Effect.gen(function* () {
-      const recorded = yield* Deferred.make<unknown>();
-      const response = {
-        text: null,
-        responseId: "empty-sample",
-        inputTokens: 100,
-        cachedInputTokens: 80,
-        outputTokens: 5,
-      };
-      const { thread } = yield* openCodexHarness({
-        scenario: "empty-suggestion",
-        promptSuggestions: Effect.succeed(true),
-        sampleUsage: {
-          record: (sample) => Deferred.succeed(recorded, sample.response).pipe(Effect.asVoid),
-        },
-        client: {
-          onRequest: (method, _params, _ctrl, fallback) =>
-            method === "thread/sample" ? Effect.succeed(response) : fallback(),
-        },
-      });
-      yield* thread.turn("Continue the task.");
-      assert.deepEqual(yield* Deferred.await(recorded), response);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

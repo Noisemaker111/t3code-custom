@@ -46,6 +46,57 @@ Copy-T3Build apps\server\resources apps\server\resources -sourceRoot $(if ($Reus
 foreach ($file in @('apps\desktop\dist-electron\main.cjs','apps\server\dist\bin.mjs','apps\server\dist\client\index.html')) {
     if (!(Test-Path "$release\$file")) { throw "Missing $file" }
 }
+$customT3Root = Join-Path $env:LOCALAPPDATA 'CustomT3'
+$liveClient = Join-Path $customT3Root 'live-client'
+$livePrev = Join-Path $customT3Root 'live-client-prev'
+$clientSource = "$release\apps\server\dist\client"
+if (Test-Path -LiteralPath $liveClient) {
+    $liveItem = Get-Item -LiteralPath $liveClient -Force
+    if ($liveItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "live-client must be a real directory, not a symlink or junction: $liveClient"
+    }
+    if (Test-Path -LiteralPath "$liveClient\index.html") {
+        robocopy $liveClient $livePrev /MIR /R:1 /W:1 /XF *.map /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "Failed to back up previous live-client to $livePrev" }
+    }
+} else {
+    New-Item -ItemType Directory -Path $liveClient | Out-Null
+}
+# Copy new assets and .vite/manifest.json before swapping index.html and release.json so open tabs never 404.
+robocopy $clientSource $liveClient /E /XJ /R:1 /W:1 /XF index.html release.json *.map /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "Failed to stage live-client assets" }
+function Replace-LiveClientFile($name) {
+    $src = Join-Path $clientSource $name
+    if (!(Test-Path -LiteralPath $src)) { return }
+    $dst = Join-Path $liveClient $name
+    $tmp = Join-Path $liveClient (".tmp-" + $name + "-" + [guid]::NewGuid().ToString("N"))
+    Copy-Item -LiteralPath $src -Destination $tmp -Force
+    if (Test-Path -LiteralPath $dst) {
+        [IO.File]::Replace($tmp, $dst, $null)
+    } else {
+        Move-Item -LiteralPath $tmp -Destination $dst -Force
+    }
+}
+Replace-LiveClientFile 'index.html'
+Replace-LiveClientFile 'release.json'
+# Prune files removed from the new build; open tabs fall back to live-client-prev for old hashed chunks.
+$expectedFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+Get-ChildItem -LiteralPath $clientSource -Recurse -File | Where-Object { $_.Extension -ne '.map' } | ForEach-Object {
+    [void]$expectedFiles.Add($_.FullName.Substring($clientSource.Length).TrimStart('\'))
+}
+Get-ChildItem -LiteralPath $liveClient -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($liveClient.Length).TrimStart('\')
+    if (!$expectedFiles.Contains($rel)) {
+        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+    }
+}
+if ((Get-FileHash -LiteralPath "$liveClient\index.html").Hash -ne (Get-FileHash -LiteralPath "$clientSource\index.html").Hash) {
+    throw 'live-client index.html verification failed'
+}
+if ((Test-Path -LiteralPath "$clientSource\release.json") -and
+    ((Get-FileHash -LiteralPath "$liveClient\release.json").Hash -ne (Get-FileHash -LiteralPath "$clientSource\release.json").Hash)) {
+    throw 'live-client release.json verification failed'
+}
 (Get-Content "$PSScriptRoot\CustomT3.cs" -Raw).Replace('SNAPSHOT_ROOT',$release).Replace('RUNTIME_ROOT',$runtime) | Set-Content "$release\launcher.cs" -Encoding utf8
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /r:System.Management.dll "/win32icon:$repo\assets\prod\t3-black-windows.ico" /r:System.Web.Extensions.dll "/out:$release\Custom T3.exe" "$release\launcher.cs"
 if ($LASTEXITCODE) { throw 'Launcher compilation failed' }

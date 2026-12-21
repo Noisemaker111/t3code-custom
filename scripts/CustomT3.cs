@@ -83,16 +83,25 @@ class CustomT3 {
         string raw = File.ReadAllText(file);
         var json = new JavaScriptSerializer();
         var settings = json.Deserialize<Dictionary<string,object>>(raw);
+        string releasesRoot = Path.GetDirectoryName(root);
+        string customT3Root = Path.GetDirectoryName(releasesRoot);
+        string liveClient = Path.Combine(customT3Root, "live-client");
+        string repo = File.ReadAllText(Path.Combine(root, "source.txt")).Trim();
+        bool hasLiveClient = File.Exists(Path.Combine(liveClient, "index.html"));
         bool changed = false;
         foreach (string key in new [] {"customServer", "customFrontend"}) {
             if (!settings.ContainsKey(key)) continue;
             var entry = settings[key] as Dictionary<string,object>;
             if (entry == null || !entry.ContainsKey("directory")) continue;
             string old = (string)entry["directory"];
-            string target = Path.Combine(root, key == "customServer" ? @"apps\server\dist" : @"apps\server\dist\client");
-            if (old == target || !(old.StartsWith(Path.GetDirectoryName(root) + "\\", StringComparison.OrdinalIgnoreCase)
-                || old.Equals(Path.Combine(File.ReadAllText(Path.Combine(root,"source.txt")).Trim(),
-                    key == "customServer" ? @"apps\server\dist" : @"apps\web\dist"), StringComparison.OrdinalIgnoreCase))) continue;
+            string target = key == "customServer"
+                ? Path.Combine(root, @"apps\server\dist")
+                : (hasLiveClient ? liveClient : Path.Combine(root, @"apps\server\dist\client"));
+            bool isManagedOld = old.StartsWith(releasesRoot + "\\", StringComparison.OrdinalIgnoreCase)
+                || (key == "customFrontend" && old.Equals(liveClient, StringComparison.OrdinalIgnoreCase))
+                || old.Equals(Path.Combine(repo,
+                    key == "customServer" ? @"apps\server\dist" : @"apps\web\dist"), StringComparison.OrdinalIgnoreCase);
+            if (old.Equals(target, StringComparison.OrdinalIgnoreCase) || !isManagedOld) continue;
             entry["directory"] = target;
             changed = true;
         }

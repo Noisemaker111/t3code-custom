@@ -6,6 +6,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -715,6 +716,78 @@ it.layer(
       yield* Fiber.interrupt(cancelled);
       yield* Queue.take(closed);
       expect(active.size).toBe(0);
+    }),
+  );
+
+  it.effect("refreshes .vite/manifest.json immutability without restarting and falls back to -prev hashed chunks", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-live-client-parent-" });
+      const liveDir = path.join(parent, "live-client");
+      const prevDir = path.join(parent, "live-client-prev");
+      const liveAssets = path.join(liveDir, "assets");
+      const prevAssets = path.join(prevDir, "assets");
+      const liveVite = path.join(liveDir, ".vite");
+      const prevVite = path.join(prevDir, ".vite");
+      for (const dir of [liveAssets, prevAssets, liveVite, prevVite]) {
+        yield* fs.makeDirectory(dir, { recursive: true });
+      }
+      yield* fs.writeFileString(path.join(liveDir, "index.html"), "<html>live</html>");
+      yield* fs.writeFileString(path.join(liveAssets, "chunk-aaaa1111.js"), "export const v = 2;");
+      yield* fs.writeFileString(path.join(prevAssets, "chunk-bbbb2222.js"), "export const v = 1;");
+      yield* fs.writeFileString(path.join(prevDir, "unhashed.txt"), "prev-only");
+      yield* fs.writeFileString(
+        path.join(prevVite, "manifest.json"),
+        JSON.stringify({ "index.html": { file: "assets/chunk-bbbb2222.js" } }),
+      );
+      const request = yield* makeStaticRequest(liveDir);
+
+      // Before live manifest lists the chunk, it stays revalidatable.
+      const beforeManifest = yield* request("/assets/chunk-aaaa1111.js");
+      expect(beforeManifest.status).toBe(200);
+      expect(beforeManifest.headers["cache-control"]).toBe("no-cache");
+
+      // After live manifest updates, the same server instance serves it as immutable.
+      const liveManifestPath = path.join(liveVite, "manifest.json");
+      yield* fs.writeFileString(
+        liveManifestPath,
+        JSON.stringify({ "index.html": { file: "assets/chunk-aaaa1111.js" } }),
+      );
+      const afterManifest = yield* request("/assets/chunk-aaaa1111.js");
+      expect(afterManifest.status).toBe(200);
+      expect(afterManifest.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+
+      // Missing hashed chunk falls back to live-client-prev and uses its manifest.
+      const fromPrev = yield* request("/assets/chunk-bbbb2222.js");
+      expect(fromPrev.status).toBe(200);
+      expect(yield* fromPrev.text).toBe("export const v = 1;");
+      expect(fromPrev.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+
+      // Non-hashed files never fall back to live-client-prev (SPA fallback serves live index.html).
+      const unhashed = yield* request("/unhashed.txt");
+      expect(unhashed.status).toBe(200);
+      expect(yield* unhashed.text).toBe("<html>live</html>");
+    }),
+  );
+
+  it.effect("resolveStaticDir prefers an absolute T3CODE_STATIC_DIR containing index.html", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-env-" });
+      yield* fs.writeFileString(path.join(dir, "index.html"), "<html>env</html>");
+      const fromEnv = yield* ServerConfig.resolveStaticDir().pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_STATIC_DIR: dir } }))),
+      );
+      expect(fromEnv).toBe(path.resolve(dir));
+
+      const fromRelative = yield* ServerConfig.resolveStaticDir().pipe(
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_STATIC_DIR: "relative/path" } })),
+        ),
+      );
+      expect(fromRelative).not.toBe("relative/path");
     }),
   );
 });

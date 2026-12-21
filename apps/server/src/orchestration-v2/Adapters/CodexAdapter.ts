@@ -15,10 +15,6 @@ import {
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import {
-  offerablePromptSuggestion,
-  PROMPT_SUGGESTION_INSTRUCTION,
-} from "@t3tools/provider-core/server/promptSuggestion";
-import {
   mcpToolPresentation,
   type McpToolPresentation,
 } from "../../provider/CodexToolPresentation.ts";
@@ -61,7 +57,6 @@ import {
   ProviderSetupError,
   type ServerProviderCompatibilityAdvisory,
   type ServerProviderModel,
-  isDelegatedAppThread,
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -372,8 +367,6 @@ const decodeCodexBackgroundTerminalsListResponse = Schema.decodeUnknownEffect(
 );
 // Initialize normally answers in under a second; leave room for a slow first launch.
 const CODEX_INITIALIZE_TIMEOUT = "30 seconds";
-const CodexThreadSampleResponse = Schema.Struct({ text: Schema.NullOr(Schema.String) });
-const decodeCodexThreadSampleResponse = Schema.decodeUnknownEffect(CodexThreadSampleResponse);
 const CODEX_CLIENT_CAPABILITIES = {
   experimentalApi: true,
   optOutNotificationMethods: ["turn/diff/updated"],
@@ -3004,64 +2997,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }),
             ),
           );
-
-        const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
-        // Best effort: older Codex lacks thread/sample, and a sample fails once the user sends again.
-        // Delegated threads share this session but have no one typing, so they never sample.
-        const samplePromptSuggestion = Effect.fn("CodexAdapter.samplePromptSuggestion")(
-          function* (
-            context: ActiveCodexTurnContext,
-            nativeThreadId: string,
-            nativeTurnId: string,
-          ) {
-            if (
-              isDelegatedAppThread(context.input.appThread) ||
-              !(yield* promptSuggestionsEnabled)
-            ) {
-              return;
-            }
-            const response = yield* client.raw.request("thread/sample", {
-              threadId: nativeThreadId,
-              expectedTurnId: nativeTurnId,
-              prompt: PROMPT_SUGGESTION_INSTRUCTION,
-              effort: "low",
-            });
-            yield* adapterOptions.sampleUsage
-              .record({
-                instanceId: adapterOptions.instanceId,
-                nativeThreadId,
-                nativeTurnId,
-                model: context.input.modelSelection.model,
-                serviceTier:
-                  context.appliedServiceTier ??
-                  getCodexServiceTierOptionValue(context.input.modelSelection),
-                response,
-              })
-              .pipe(
-                Effect.catchTags({
-                  CodexSampleUsageWriteError: (error) =>
-                    Effect.logWarning("orchestration-v2.codex-sample-usage-write-failed", {
-                      error,
-                    }),
-                }),
-              );
-            const suggestion = offerablePromptSuggestion(
-              context.input,
-              (yield* decodeCodexThreadSampleResponse(response)).text ?? "",
-            );
-            if (suggestion === null) return;
-            yield* emitProviderEvent({
-              type: "prompt_suggestion.updated",
-              driver: CODEX_PROVIDER,
-              threadId: context.projectionThreadId,
-              runId: context.input.runId,
-              text: suggestion,
-            });
-          },
-          Effect.catchCause((cause) =>
-            Effect.logDebug("orchestration-v2.codex-prompt-suggestion-failed", { cause }),
-          ),
-        );
 
         const emitImageWorkState =
           /* Provider events include streaming deltas; avoid a span for each update. */
@@ -7859,14 +7794,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           });
           yield* emitRootTerminal(hold.context, { ...hold.event, status });
           yield* Deferred.succeed(hold.next, undefined);
-          const nativeThreadId = hold.context.providerThread.nativeThreadRef?.nativeId;
-          if (status === "completed" && nativeThreadId != null) {
-            yield* samplePromptSuggestion(
-              hold.context,
-              nativeThreadId,
-              hold.context.nativeTurnId,
-            ).pipe(Effect.forkIn(scope));
-          }
         });
 
         const releaseGoalHold = Effect.fnUntraced(function* (
@@ -8276,20 +8203,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const retainSettledContext =
                 input.status === "completed" &&
                 (yield* turnHasRetainedBackgroundWork(input.nativeTurnId));
-              // A held goal predicts when settleGoalHold completes it.
-              if (
-                input.status === "completed" &&
-                input.context.subagent === null &&
-                !input.continueRun &&
-                !holdsForGoal &&
-                nativeThreadId != null
-              ) {
-                yield* samplePromptSuggestion(
-                  input.context,
-                  nativeThreadId,
-                  input.nativeTurnId,
-                ).pipe(Effect.forkIn(scope));
-              }
               if (retainSettledContext) {
                 yield* Ref.update(settledTurns, (current) => {
                   const updated = new Map(current);

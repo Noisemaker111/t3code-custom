@@ -18,14 +18,9 @@ export interface ThreadUnresolvedAsk {
   readonly resolvedNote: string | null;
 }
 
-const PEER_OR_SYSTEM_RE =
-  /^\s*(?:\[T3 Code:\s*the agent in T3 thread|Delegated task\s+\S+|Act as the [^\n]{1,60} sub-agent|You are a subagent|Hey,\s*(?:can you )?take a look at this brief|You're jumping in on the |<CONTEXT_SUMMARY>|\[SYSTEM_MESSAGE\])/i;
-
-const PURE_ACK_OR_CHATTER_RE =
-  /^\s*(?:ok(?:ay)?|k|yes|yeah|yep|yup|no|nope|nah|go|go ahead|do it|ship it|sounds good|looks good|lgtm|nice|cool|great|thanks|thank you|thx|keep going|continue|proceed|perfect|got it|bet|sure|alright)[.!\s]*$/i;
-
-const ACTION_OR_FEATURE_RE =
-  /\b(?:fix|build|add|remove|delete|drop|change|update|make|wire|move|clean|sweep|keep|prevent|stop|never|always|want|need|should|let'?s|please|check|test|verify|prove|rebuild|restart|ask|run|create|replace|rename|refactor|implement|show|hide|strip|split|merge|commit)\b/i;
+// Structural envelope markers only — never classify human prose with word-list regexes.
+const PEER_OR_SYSTEM_PREFIX_RE =
+  /^\s*(?:\[T3 Code:\s*the agent in T3 thread|Delegated task\s+\S+|<CONTEXT_SUMMARY>|\[SYSTEM_MESSAGE\])/i;
 
 /** Strip wrapper XML and pull user comments from <assistant_citations> so only genuine human words enter the asks store. */
 export function extractHumanAskText(raw: string): string {
@@ -58,20 +53,19 @@ export function extractHumanAskText(raw: string): string {
   return [body, ...comments].filter(Boolean).join("\n").trim();
 }
 
-/** True only when a message is genuinely authored by the human user (never peer agents, subagents, or system wakeups). */
+/** True only when a message is structurally authored by the human user (never peer agents, delegates, or system envelopes). */
 export function isGenuineHumanAskMessage(text: string, createdBy?: string | null): boolean {
   if (createdBy && createdBy !== "user") return false;
   const clean = extractHumanAskText(text);
-  if (!clean || clean.length < 10) return false;
+  if (!clean) return false;
   if (clean.startsWith("/")) return false;
-  if (PEER_OR_SYSTEM_RE.test(clean)) return false;
-  if (PURE_ACK_OR_CHATTER_RE.test(clean)) return false;
-  return ACTION_OR_FEATURE_RE.test(clean);
+  if (PEER_OR_SYSTEM_PREFIX_RE.test(clean)) return false;
+  return true;
 }
 
 /**
  * Extract individual asks from a human message while keeping every item tied to the full original passage.
- * Splits numbered/bulleted lists into distinct items; preserves prose whole so nothing gets silently dropped.
+ * Splits numbered/bulleted lists structurally without verb-list regex guessing; preserves prose whole.
  */
 export function splitHumanAsks(
   rawText: string,
@@ -85,7 +79,7 @@ export function splitHumanAsks(
     .filter(Boolean);
   const listItems = lines
     .map((l) => /^(?:[-*•]|\d+[.)])\s+(.+)$/.exec(l)?.[1]?.trim() ?? null)
-    .filter((x): x is string => Boolean(x && x.length >= 8 && ACTION_OR_FEATURE_RE.test(x)));
+    .filter((x): x is string => Boolean(x && x.length >= 2));
 
   if (listItems.length >= 2) {
     return listItems.map((quote) => ({ quote, fullSourceText }));

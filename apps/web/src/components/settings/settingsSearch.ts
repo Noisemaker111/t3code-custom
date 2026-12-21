@@ -713,6 +713,15 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs ettin worker routing delegation planning subagents")],
   },
   {
+    id: "jon-lab-next-move-dialogue",
+    title: msg("Next-move dialogue bar"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("jon labs fallout dialogue 4 options next move ettin bandit blind ab composer"),
+    ],
+  },
+  {
     id: "jon-lab-token-control-page",
     title: msg("Token Control page"),
     to: "/settings/labs",
@@ -1199,17 +1208,6 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/threads",
     scope: "project-defaults",
     searchTerms: [msg("generated thread titles source control content default provider")],
-  },
-  {
-    id: "prompt-suggestions",
-    title: msg("Suggest next prompt"),
-    to: "/settings/threads",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg(
-        "tab complete autocomplete completion predict next prompt message claude codex ghost text",
-      ),
-    ],
   },
   {
     id: "thread-title-instructions",

@@ -12,6 +12,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { authenticateRawRouteWithScope } from "../http.ts";
 import {
+  fetchNextMoveFromEttin,
+  postNextMoveFeedbackToEttin,
+} from "./NextMoveService.ts";
+import {
   askQuickAnswer,
   dismissQuickAnswer,
   listQuickAnswers,
@@ -273,6 +277,34 @@ const postDrainForUpdateRoute = HttpRouter.add(
   ),
 );
 
+const postNextMoveRoute = HttpRouter.add(
+  "POST",
+  "/api/ettin/next-move",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* readBodyRecord(request);
+      const res = yield* fetchNextMoveFromEttin(body);
+      return jsonOk(res.data, res.status);
+    }),
+  ),
+);
+
+const postNextMoveFeedbackRoute = HttpRouter.add(
+  "POST",
+  "/api/ettin/next-move/feedback",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* readBodyRecord(request);
+      const res = yield* postNextMoveFeedbackToEttin(body);
+      return jsonOk(res.data, res.status);
+    }),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   getAsksRoute,
   postAsksRoute,
@@ -284,4 +316,6 @@ export const layer = Layer.mergeAll(
   postRoutePromptRoute,
   getActiveRunsRoute,
   postDrainForUpdateRoute,
+  postNextMoveRoute,
+  postNextMoveFeedbackRoute,
 );

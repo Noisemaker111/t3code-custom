@@ -17,6 +17,7 @@ export const JonLabFeatureId = Schema.Literals([
   "subagent-robot-dock",
   "chat-swipe-sidebar",
   "ettin-planning",
+  "next-move-dialogue",
   "run-supervisor",
   "mobile-build-updates",
 ]);
@@ -139,13 +140,22 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     defaultEnabled: true,
   },
   {
-    id: "run-supervisor",
-    title: "Run supervisor",
+    id: "next-move-dialogue",
+    title: "Next-move dialogue bar",
     description:
-      "A server reactor that steers threads out of ruts: it interrupts repeated polling, repeated identical failures with no new hypothesis, stale-baseline debugging, and commands silent for minutes, and escalates to the parent thread when a delegate keeps spinning.",
+      "After a turn completes, show up to 4 short prompts from the local Ettin bandit in a blind shuffled 4-choice layout above the composer (zero extra LLM calls). Two-click confirm with a 350 ms debounce prevents accidental sends, and feedback logs back to Ettin.",
     offDescription:
-      "The reactor ignores every turn item and stops its silent-command sweep. Threads run unsupervised, exactly as stock; the moves it would have made simply never happen.",
-    defaultEnabled: true,
+      "No dialogue options appear after turns and no /next-move calls or feedback requests are sent to Ettin.",
+    defaultEnabled: false,
+  },
+  {
+    id: "run-supervisor",
+    title: "Run supervisor (observation only)",
+    description:
+      "Logs deterministic observation facts (repeated tool polls, repeated identical command failures with no intervening edit, and long-silent commands) without steering or messaging threads. Off by default; Ettin owns all judgment and intervention.",
+    offDescription:
+      "Run supervisor ignores every turn item and stops its silent-command observation sweep.",
+    defaultEnabled: false,
   },
   {
     id: "mobile-build-updates",

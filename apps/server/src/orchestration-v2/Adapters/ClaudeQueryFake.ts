@@ -462,17 +462,6 @@ export const ClaudeSdkFrames = {
       session_id: o.sessionId ?? DEFAULT_SESSION_ID,
     }),
 
-  promptSuggestion: (
-    suggestion: string,
-    o: { readonly uuid?: string; readonly sessionId?: string } = {},
-  ): SDKMessage =>
-    asFrame({
-      type: "prompt_suggestion",
-      suggestion,
-      uuid: o.uuid ?? nextFrameUuid(),
-      session_id: o.sessionId ?? DEFAULT_SESSION_ID,
-    }),
-
   raw: (frame: Record<string, unknown>): SDKMessage =>
     ({ uuid: nextFrameUuid(), session_id: DEFAULT_SESSION_ID, ...frame }) as unknown as SDKMessage,
 } as const;
