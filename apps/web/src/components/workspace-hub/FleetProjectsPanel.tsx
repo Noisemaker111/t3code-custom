@@ -89,7 +89,7 @@ function Status({ project }: { project: Project }) {
 
 function UptimeCell({ project }: { project: Project }) {
   const uptime = project.uptime;
-  if (!uptime) return <span className="text-muted-foreground">—</span>;
+  if (!uptime) return <span className="text-muted-foreground">not watched</span>;
   return (
     <>
       <div className="tabular-nums text-foreground">
@@ -266,14 +266,14 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
         </div>
       ) : null}
       {stale ? (
-        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs">
+        <div className="rounded-xl border border-warning/40 bg-warning-surface px-4 py-2.5 text-xs">
           These numbers are old: the report was last built {fmtDetroit(data!.generatedAt)}.
         </div>
       ) : null}
       {data?.notes.map((note) => (
         <div
           key={note}
-          className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs"
+          className="rounded-xl border border-warning/40 bg-warning-surface px-4 py-2.5 text-xs"
         >
           {note}
         </div>
@@ -374,9 +374,7 @@ export function FleetProjectsPanel({ refreshKey }: { refreshKey: number }) {
                       {op ? (
                         <>
                           <td className="max-w-[210px] px-2 py-2">
-                            <div className="truncate text-foreground" title={op.op}>
-                              {op.op}
-                            </div>
+                            <div className="truncate text-foreground">{op.op}</div>
                             <div className="truncate text-2xs text-muted-foreground">
                               {op.source}
                             </div>

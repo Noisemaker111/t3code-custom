@@ -54,7 +54,7 @@ const site = (up: boolean): NonNullable<Project["uptime"]> => ({
 describe("FleetProjectsPanel", () => {
   it("shows percentiles, uptime, the reason where neither applies, and outages on demand", async () => {
     const body: FleetReportResponse = {
-      generatedAt: new Date().toISOString(),
+      generatedAt: now,
       proberAt: now,
       notes: [],
       projects: [
