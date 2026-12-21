@@ -465,6 +465,7 @@ import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import { SubagentRobotDock } from "./chat/SubagentRobotDock";
+import { WorkerSecretRequests } from "./chat/WorkerSecretRequests";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
@@ -3611,6 +3612,7 @@ export default function ChatView(props: ChatViewProps) {
   const threadCompanionEnabled = useJonLabEnabled("thread-companion");
   const openAsksEnabled = useJonLabEnabled("open-asks-bar");
   const subagentRobotDockEnabled = useJonLabEnabled("subagent-robot-dock");
+  const workerSecretCardsEnabled = useJonLabEnabled("worker-secret-cards");
   const companionThreadId =
     isServerThread && (threadCompanionEnabled || openAsksEnabled) ? activeThreadId : null;
   const threadCompanion = useThreadCompanion(companionThreadId);
@@ -4459,6 +4461,12 @@ export default function ChatView(props: ChatViewProps) {
                           />
                         ) : null}
                       </>
+                    ) : null}
+                    {workerSecretCardsEnabled && subagentsOwnerRef !== null ? (
+                      <WorkerSecretRequests
+                        threadRef={subagentsOwnerRef}
+                        descendants={rawChildSubagentShells}
+                      />
                     ) : null}
                     <div className="relative">
                       {(companionThreadId === null || !threadCompanionEnabled) &&
