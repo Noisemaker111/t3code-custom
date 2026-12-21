@@ -230,6 +230,8 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
   const autoContinueStory = Story.make({
     name: "delegated-restart-regressions-on",
     continueThreadsAfterServerUpdate: true,
+    // A restart resumes the cut-short turn natively; it never sends the model a new prompt.
+    providers: { codex: { supportsResumeTurn: true } },
   });
 
   const noContinueStory = Story.make({
@@ -248,9 +250,11 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         Story.turnStarts(child, /deep audit/),
         Story.emit(Provider.turnCompleted(parent)),
 
-        // Server restarts while child is running -> child continues; parent does NOT prematurely settle it.
+        // Server restarts while child is running -> child resumes; parent does NOT prematurely settle it.
         Story.reconcile("startup"),
-        Story.turnStarts(child),
+        Story.call(Provider.resumeTurn, { threadId: child }),
+        Story.succeed(Provider.resumeTurn),
+        Story.emit(Provider.turnRunning(child)),
         Story.projection(parent, (p) => {
           assert.equal(p.subagents[0]?.status, "running");
           assert.equal(p.runs.length, 1);
