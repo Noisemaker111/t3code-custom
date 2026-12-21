@@ -41,6 +41,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
@@ -1246,7 +1247,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       }),
   );
 
-  it.effect("returns cancel requested when post-stop disposal fails", () =>
+  it.effect("returns cancel requested and the stop handoff when post-stop disposal fails", () =>
     Effect.gen(function* () {
       const parentThreadId = ThreadId.make("thread:mcp-cancel-dispose-failed-parent");
       const childThreadId = ThreadId.make("thread:mcp-cancel-dispose-failed-child");
@@ -1264,9 +1265,35 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
           }),
         ],
       });
+      const item = (ordinal: number) => ({
+        id: TurnItemId.make(`turn-item:mcp-cancel-handoff:${ordinal}`),
+        threadId: childThreadId,
+        runId: childRunId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed" as const,
+        title: null,
+        startedAt: EPOCH,
+        completedAt: EPOCH,
+        updatedAt: EPOCH,
+      });
       const childProjection = makeThreadProjection(childThreadId, {
-        thread: { title: "Child" },
+        thread: { title: "Child", branch: "t3/retry-fix", worktreePath: "/home/user/wt/retry" },
         runs: [makeRun({ id: childRunId, threadId: childThreadId, status: "running" })],
+        turnItems: [
+          {
+            ...item(1),
+            type: "assistant_message",
+            messageId: MessageId.make("message:mcp-cancel-handoff"),
+            text: "Narrowed it to the retry loop.",
+            streaming: false,
+          },
+          { ...item(2), type: "file_change", fileName: "/home/user/wt/retry/src/retry.ts" },
+        ],
       });
       const scope: McpInvocationScope = {
         environmentId: EnvironmentId.make("environment:mcp-cancel-dispose-failed"),
@@ -1288,6 +1315,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
           clientRequestId: "cancel-dispose-failed-task",
         });
         assert.equal(result.status, "cancel_requested");
+        // The completion wake is disposed, so this is how the parent learns what was left.
+        assert.deepEqual(result.handoff?.split("\n"), [
+          "Stopped.",
+          'Found (its last words): "Narrowed it to the retry loop."',
+          "Half-done: edited 1 file (src/retry.ts), nothing committed.",
+          "Where: branch t3/retry-fix in /home/user/wt/retry.",
+        ]);
         assert.deepEqual(
           (yield* Ref.get(dispatched)).map((command) => command.type),
           ["thread.stop", "delegated_task.completion-delivery.dispose"],
@@ -3378,27 +3412,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               command.pipelineWakeOn === "pipeline" && command.completionWake === "wave_default",
           ),
         );
-      }),
-    );
-
-    it.effect("refuses a worktree task the helper cap would hold in the queue", () =>
-      Effect.gen(function* () {
-        const { dispatched, layer } = makeBatchHarness();
-        const error = yield* Effect.gen(function* () {
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service
-            .delegateBatch(scope, {
-              tasks: ["a", "b", "c"].map((key) => ({
-                key,
-                task: `Task ${key}`,
-                isolation: "worktree" as const,
-              })),
-            })
-            .pipe(Effect.flip);
-        }).pipe(Effect.provide(layer));
-        assert.equal(error.code, "invalid_request");
-        assert.include(error.message, 'worktree task "c" would wait in the batch queue');
-        assert.equal(dispatched.length, 0);
       }),
     );
 

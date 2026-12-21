@@ -2169,12 +2169,37 @@ const make = Effect.gen(function* () {
       ),
     );
     const stoppedChildThreadIds = new Set<ThreadId>();
-    for (const task of subagents) {
+    // Waiting tasks end first, so a slot a stopped child frees cannot start one.
+    const waitingFirst = subagents.toSorted(
+      (a, b) =>
+        Number(b.childThreadId === null && b.remoteChild === undefined) -
+        Number(a.childThreadId === null && a.remoteChild === undefined),
+    );
+    for (const task of waitingFirst) {
       if (task.origin !== "app_owned") continue;
       if (task.childThreadId === null) {
+        if (task.remoteChild === undefined) {
+          // A task still waiting for a slot would otherwise start after this Stop.
+          if (task.status !== "pending" || task.runId === null) continue;
+          yield* dispatch({
+            type: "subagent.stop",
+            commandId: CommandId.make(`${input.commandId}:stop:${task.id}`),
+            threadId: input.threadId,
+            runId: task.runId,
+            subagentId: task.id,
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Unable to cancel a waiting delegated task", {
+                parentThreadId: input.threadId,
+                taskId: task.id,
+                error,
+              }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
+            ),
+          );
+          continue;
+        }
         // A task in a linked environment ends here; its follower then stops it there.
         // One with its result keeps it, but its thread there may run follow-up work.
-        if (task.remoteChild === undefined) continue;
         const commandId = CommandId.make(`${input.commandId}:stop:${task.id}`);
         yield* (input.remoteDispatch ?? dispatch)(
           task.result === null

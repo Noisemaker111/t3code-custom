@@ -217,6 +217,24 @@ export function subagentStopNotice(
   );
 }
 
+/** The signal of the handoff T3 writes into a stopped delegated run. */
+export const STOP_HANDOFF_SIGNAL = "stop-handoff";
+
+export const stopHandoffTurnItemId = (runId: OrchestrationV2Run["id"]) =>
+  derive.runSignalTurnItem({ runId, signal: STOP_HANDOFF_SIGNAL });
+
+function stopHandoffNotice(
+  projection: Pick<OrchestrationV2ThreadProjection, "turnItems">,
+  run: OrchestrationV2Run,
+) {
+  if (run.status !== "interrupted" && run.status !== "cancelled") return undefined;
+  const id = stopHandoffTurnItemId(run.id);
+  return projection.turnItems.find(
+    (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "system_notice" }> =>
+      item.id === id && item.type === "system_notice",
+  );
+}
+
 function withStopNotice(
   projection: Pick<OrchestrationV2ThreadProjection, "turnItems">,
   run: OrchestrationV2Run,
@@ -309,6 +327,9 @@ export function subagentResultForRun(
   },
   run: OrchestrationV2Run,
 ) {
+  const handoff = stopHandoffNotice(projection, run);
+  if (handoff !== undefined)
+    return { text: handoff.message, messageId: null, turnItemId: handoff.id };
   const result = resultOfRun(projection, run);
   const checkoutOnly = run.delegatedTaskId != null && isCheckoutUpdate(result.text);
   if (
