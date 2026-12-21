@@ -421,6 +421,7 @@ export function PromptCopyDrawer({
         },
       );
       if (res.ok && res.threadId && primaryEnvId) {
+        setLaunching(false);
         onClose();
         void navigate({
           to: "/$environmentId/$threadId",
@@ -443,9 +444,9 @@ export function PromptCopyDrawer({
       setActionMessage(
         "Thread launcher unavailable. Prompt copied to clipboard — paste into a new T3 thread.",
       );
-    } finally {
-      setLaunching(false);
     }
+    // React Compiler skips a component with try/finally, so each exit clears the flag.
+    setLaunching(false);
   };
 
   const detectedBadges =
