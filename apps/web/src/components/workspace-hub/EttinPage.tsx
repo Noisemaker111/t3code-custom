@@ -126,7 +126,7 @@ function routeTokens(route: EttinRoute): number | null {
  * objective that picked the model, and the first extra reason (quota, override).
  * Effort and execution mode are already on the row.
  */
-export function reasonSummary(why: ReadonlyArray<string> | null | undefined): string | null {
+function reasonSummary(why: ReadonlyArray<string> | null | undefined): string | null {
   if (!why || why.length === 0) return null;
   const parts: string[] = [];
   for (const line of why) {
