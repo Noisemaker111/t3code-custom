@@ -38,6 +38,11 @@ export interface ProjectAskResult {
   readonly projectId: string;
   readonly projectTitle: string;
   readonly answer: string;
+  /** Whether the question needs work done in the project, which a worker does. */
+  readonly needsWorker: boolean;
+  /** A short task for that worker (`delegate_task` with `target.projectId`). */
+  readonly suggestedWorkerTask: string | null;
+  /** Old names of `needsWorker` and `suggestedWorkerTask`, kept for earlier callers. */
   readonly needsMainChat: boolean;
   readonly suggestedMainPrompt: string | null;
   readonly mode: "ember" | "packet-only";
@@ -54,7 +59,10 @@ function readCappedFile(filePath: string, maxChars: number): string | null {
   }
 }
 
-async function readRecentCommits(workspaceRoot: string, limit = 12): Promise<ReadonlyArray<string>> {
+async function readRecentCommits(
+  workspaceRoot: string,
+  limit = 12,
+): Promise<ReadonlyArray<string>> {
   try {
     const { stdout } = await execFileAsync(
       "git",
@@ -117,7 +125,10 @@ export function formatProjectAskPacket(input: {
   if (input.threads.length > 0) {
     const rendered = input.threads.map((thread) => {
       const msgs = thread.messages
-        .map((m) => `  [${m.role}] ${m.text.length > 900 ? `${m.text.slice(0, 900)}...[truncated]` : m.text}`)
+        .map(
+          (m) =>
+            `  [${m.role}] ${m.text.length > 900 ? `${m.text.slice(0, 900)}...[truncated]` : m.text}`,
+        )
         .join("\n");
       const age = thread.idleMinutes === null ? "" : `, ${thread.idleMinutes}m idle`;
       return `### Thread "${thread.title}" (${thread.provider}/${thread.model}${age})\n${msgs}`;
@@ -127,31 +138,41 @@ export function formatProjectAskPacket(input: {
   return sections.join("\n\n");
 }
 
-export function parseMainChatDirective(raw: string): {
+// The briefer model may still end with the old "Main chat needed" line; both mean the same.
+const WORKER_DIRECTIVE = /^\s*(?:Worker|Main chat) needed:\s*(yes|no)\b(?:\s*[—:-]\s*(.+))?$/i;
+
+export function parseWorkerDirective(raw: string): {
   readonly answer: string;
-  readonly needsMainChat: boolean;
-  readonly suggestedMainPrompt: string | null;
+  readonly needsWorker: boolean;
+  readonly suggestedWorkerTask: string | null;
 } {
   const lines = raw.trim().split(/\r?\n/);
-  let needsMainChat = false;
-  let suggestedMainPrompt: string | null = null;
+  let needsWorker = false;
+  let suggestedWorkerTask: string | null = null;
   const kept: Array<string> = [];
   for (const line of lines) {
-    const match = /^\s*Main chat needed:\s*(yes|no)\b(?:\s*[—:-]\s*(.+))?$/i.exec(line);
+    const match = WORKER_DIRECTIVE.exec(line);
     if (match) {
-      needsMainChat = match[1]?.toLowerCase() === "yes";
-      const prompt = match[2]?.trim();
-      suggestedMainPrompt = needsMainChat && prompt ? prompt : null;
+      needsWorker = match[1]?.toLowerCase() === "yes";
+      const task = match[2]?.trim();
+      suggestedWorkerTask = needsWorker && task ? task : null;
     } else {
       kept.push(line);
     }
   }
   return {
     answer: kept.join("\n").trim() || raw.trim(),
-    needsMainChat,
-    suggestedMainPrompt,
+    needsWorker,
+    suggestedWorkerTask,
   };
 }
+
+const withOldNames = (needsWorker: boolean, suggestedWorkerTask: string | null) => ({
+  needsWorker,
+  suggestedWorkerTask,
+  needsMainChat: needsWorker,
+  suggestedMainPrompt: suggestedWorkerTask,
+});
 
 export async function runProjectAsk(input: ProjectAskInput): Promise<ProjectAskResult> {
   const agentsMd = readCappedFile(path.join(input.workspaceRoot, "AGENTS.md"), 2800);
@@ -182,7 +203,7 @@ export async function runProjectAsk(input: ProjectAskInput): Promise<ProjectAskR
           {
             role: "system",
             content:
-              "You are a fast, read-only $0 project briefer inside T3 Code. Answer the question accurately from the provided repo + recent-thread snapshot in <=180 words of plain English. Never invent facts not in the snapshot; state gaps plainly. End with one final line: `Main chat needed: no` (for read-only Q&A) or `Main chat needed: yes — <1-2 line delta prompt for that project's main chat>`.",
+              "You are a fast, read-only $0 project briefer inside T3 Code. Answer the question accurately from the provided repo + recent-thread snapshot in <=180 words of plain English. Never invent facts not in the snapshot; state gaps plainly. End with one final line: `Worker needed: no` when the answer is enough, or `Worker needed: yes: <1-2 line task for a worker sent into that project>` when the question needs work done there.",
           },
           {
             role: "user",
@@ -197,13 +218,12 @@ export async function runProjectAsk(input: ProjectAskInput): Promise<ProjectAskR
     };
     const content = String(payload.choices?.[0]?.message?.content ?? "").trim();
     if (!content) throw new Error("empty response");
-    const parsed = parseMainChatDirective(content);
+    const parsed = parseWorkerDirective(content);
     return {
       projectId: input.projectId,
       projectTitle: input.projectTitle,
       answer: parsed.answer,
-      needsMainChat: parsed.needsMainChat,
-      suggestedMainPrompt: parsed.suggestedMainPrompt,
+      ...withOldNames(parsed.needsWorker, parsed.suggestedWorkerTask),
       mode: "ember",
       threadsChecked: input.threads.length,
     };
@@ -212,8 +232,7 @@ export async function runProjectAsk(input: ProjectAskInput): Promise<ProjectAskR
       projectId: input.projectId,
       projectTitle: input.projectTitle,
       answer: packet.length > 6000 ? `${packet.slice(0, 6000)}\n...[truncated]` : packet,
-      needsMainChat: false,
-      suggestedMainPrompt: null,
+      ...withOldNames(false, null),
       mode: "packet-only",
       threadsChecked: input.threads.length,
     };
