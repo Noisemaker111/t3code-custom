@@ -25,6 +25,7 @@ export const JonLabFeatureId = Schema.Literals([
   "no-fable-agents",
   "worker-secret-cards",
   "helper-cap",
+  "stop-handoff",
 ]);
 export type JonLabFeatureId = typeof JonLabFeatureId.Type;
 
@@ -210,9 +211,18 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "helper-cap",
     title: "2 helpers per chat",
     description:
-      "A chat runs at most 2 delegated helpers at once (delegate_task and delegate_batch children, here or on a linked machine). A third is refused with an error that names the two running helpers and says to wait for one or stop one with task_cancel. Batch tasks past the cap wait in the batch's queue and start as a slot frees. A provider's own built-in subagents are not counted.",
+      "A chat runs at most 2 delegated helpers at once (delegate_task and delegate_batch children, here or on a linked machine). A third local helper waits in the chat's queue, separate checkout included, and starts by itself when one finishes or is stopped; task_cancel removes a waiting one before it starts. Stopping the chat cancels its waiting helpers. A third helper for a linked machine is still refused, naming the two running. A provider's own built-in subagents are not counted.",
     offDescription:
-      "No per-chat limit: every delegate_task child starts at once and a batch runs up to its own maxConcurrent, as in stock T3. Helpers already running are unaffected.",
+      "No per-chat limit: every delegate_task child starts at once and a batch runs up to its own maxConcurrent, as in stock T3. Helpers already waiting start when the next running helper finishes.",
+    defaultEnabled: true,
+  },
+  {
+    id: "stop-handoff",
+    title: "Stop handoffs",
+    description:
+      "When a delegated helper is stopped, T3 writes a Stop handoff into its thread from what it recorded: who stopped it and why, the helper's last words, the files it edited, whether it committed, its last command, and its branch and checkout. task_cancel returns that handoff to the chat that stopped it, and any other stop delivers it as the helper's result.",
+    offDescription:
+      "A stopped helper's result is only its last message, as in stock T3, and task_cancel returns just the task's status.",
     defaultEnabled: true,
   },
 ];

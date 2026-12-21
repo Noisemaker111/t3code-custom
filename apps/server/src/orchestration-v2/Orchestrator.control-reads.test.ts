@@ -11,6 +11,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
   PlanId,
   ProjectId,
   ProviderDriverKind,
@@ -44,7 +45,6 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
-import { helperCapFullDetail } from "./helperCap.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -2656,7 +2656,7 @@ const setupHelperCap = Effect.fn("test.setupHelperCap")(function* (name: string)
     creationSource: "web",
   });
   const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
-  const delegate = (key: string, options?: { readonly batch?: true }) =>
+  const delegate = (key: string, options?: { readonly batch?: true; readonly worktree?: true }) =>
     orchestrator.dispatch({
       type: "delegated_task.request",
       commandId: CommandId.make(`delegate-${name}-${key}`),
@@ -2671,6 +2671,9 @@ const setupHelperCap = Effect.fn("test.setupHelperCap")(function* (name: string)
       interactionMode: "default",
       createdBy: "agent",
       creationSource: "mcp",
+      ...(options?.worktree === undefined
+        ? {}
+        : { workspaceStrategy: { type: "worktree" as const, baseRef: "main" } }),
       ...(options?.batch === undefined
         ? {}
         : {
@@ -2687,21 +2690,37 @@ const setupHelperCap = Effect.fn("test.setupHelperCap")(function* (name: string)
       projections.getThreadRecords(parentThreadId, ["subagents"]),
       ({ subagents }) => new Map(subagents.map((task) => [task.title ?? "", task] as const)),
     );
-  const completeChild = (task: OrchestrationV2Subagent) =>
+  // A stopped child's run ends interrupted, after the work it recorded.
+  const completeChild = (
+    task: OrchestrationV2Subagent,
+    options?: {
+      readonly status?: "completed" | "interrupted";
+      readonly items?: (run: OrchestrationV2Run) => ReadonlyArray<OrchestrationV2TurnItem>;
+    },
+  ) =>
     Effect.gen(function* () {
       const completedAt = yield* DateTime.now;
       const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"]))
         .runs[0]!;
+      const items = options?.items?.(childRun) ?? [];
       yield* eventSink.write({
         commandId: CommandId.make(`command:runtime-reconcile:${name}:${task.id}`),
         events: [
+          ...items.map((item) => ({
+            id: EventId.make(`event:${name}:${item.id}`),
+            type: "turn-item.updated" as const,
+            threadId: task.childThreadId!,
+            runId: childRun.id,
+            occurredAt: completedAt,
+            payload: item,
+          })),
           {
             id: EventId.make(`event:${name}:${task.id}:completed`),
             type: "run.updated",
             threadId: task.childThreadId!,
             runId: childRun.id,
             occurredAt: completedAt,
-            payload: { ...childRun, status: "completed", completedAt },
+            payload: { ...childRun, status: options?.status ?? "completed", completedAt },
           },
         ],
       });
@@ -2715,46 +2734,140 @@ const setupHelperCap = Effect.fn("test.setupHelperCap")(function* (name: string)
       parentThreadId,
       taskId: task.id,
     });
-  return { delegate, helpers, completeChild, cancel };
+  // task_cancel on a task still waiting for a slot.
+  const stopWaiting = (task: OrchestrationV2Subagent) =>
+    orchestrator.dispatch({
+      type: "subagent.stop",
+      commandId: CommandId.make(`stop-waiting-${name}-${task.id}`),
+      threadId: parentThreadId,
+      runId: task.runId!,
+      subagentId: task.id,
+    });
+  return { delegate, helpers, completeChild, cancel, stopWaiting };
 });
 
 it.effect(
-  "helper cap: a third live helper is refused while two run, and a freed slot admits the next",
+  "helper cap: helpers past two wait for a slot, start oldest first, and one cancelled first never starts",
   () =>
     Effect.gen(function* () {
       const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
       yield* withWaveFlushMs(
         undefined,
         Effect.gen(function* () {
-          const { delegate, helpers, completeChild, cancel } = yield* setupHelperCap("helper-cap");
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const { delegate, helpers, completeChild, stopWaiting } =
+            yield* setupHelperCap("helper-cap");
           yield* delegate("a");
           yield* delegate("b");
-          const refusal = helperCapFullDetail(yield* Effect.flip(delegate("c"))) ?? "";
+          yield* delegate("c", { worktree: true });
+          yield* delegate("d");
           let tasks = yield* helpers();
           const a = tasks.get("Helper a")!;
           const b = tasks.get("Helper b")!;
-          assert.include(refusal, `"Helper a" (task ${a.id}, running)`);
-          assert.include(refusal, `"Helper b" (task ${b.id}, running)`);
-          assert.include(refusal, "task_cancel");
-          assert.isFalse(tasks.has("Helper c"), "the refused helper left no task behind");
+          const c = tasks.get("Helper c")!;
+          const d = tasks.get("Helper d")!;
           assert.deepEqual([a.status, b.status], ["running", "running"]);
+          for (const waiting of [c, d]) {
+            assert.equal(waiting.status, "pending", "a helper past the cap waits");
+            assert.isNull(waiting.childThreadId, "a waiting helper has no thread yet");
+          }
+
+          yield* stopWaiting(d);
+          assert.equal((yield* helpers()).get("Helper d")?.status, "cancelled");
 
           yield* delegate("p", { batch: true });
-          tasks = yield* helpers();
-          assert.isNull(tasks.get("Helper p")?.childThreadId, "a batch task past the cap waits");
+          assert.isNull((yield* helpers()).get("Helper p")?.childThreadId, "a batch task waits");
 
           yield* completeChild(a);
           tasks = yield* helpers();
-          assert.isNotNull(tasks.get("Helper p")?.childThreadId, "a's slot admits the batch task");
-          assert.equal(tasks.get("Helper p")?.status, "running");
+          assert.equal(tasks.get("Helper c")?.status, "running", "a's slot starts the oldest");
+          assert.equal(tasks.get("Helper c")?.id, c.id, "under the task id its parent holds");
+          const started = yield* projections.getThreadRecords(
+            tasks.get("Helper c")!.childThreadId!,
+            ["runs"],
+          );
+          assert.equal(
+            started.runs[0]?.workspacePreparation?.type,
+            "worktree",
+            "it starts in its own checkout, not the parent's",
+          );
+          assert.isNull(tasks.get("Helper p")?.childThreadId, "the batch task still waits");
 
-          yield* cancel(b);
-          yield* delegate("c");
+          yield* completeChild(b);
           tasks = yield* helpers();
-          assert.equal(tasks.get("Helper c")?.status, "running", "the same request, once b stops");
+          assert.equal(tasks.get("Helper p")?.status, "running", "b's slot admits the batch task");
+          assert.equal(tasks.get("Helper d")?.status, "cancelled", "a cancelled one never starts");
+          assert.isNull(tasks.get("Helper d")?.childThreadId);
         }).pipe(Effect.provide(waveFlushLayer("helper-cap", offers))),
       );
     }),
+);
+
+it.effect("stop handoff: a stopped helper's result says what it did and left half-done", () =>
+  Effect.gen(function* () {
+    const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+    yield* withWaveFlushMs(
+      undefined,
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const { delegate, helpers, completeChild } = yield* setupHelperCap("stop-handoff");
+        yield* delegate("a");
+        const a = (yield* helpers()).get("Helper a")!;
+        const now = yield* DateTime.now;
+        const item = (run: OrchestrationV2Run, ordinal: number) => ({
+          id: TurnItemId.make(`turn-item:stop-handoff:${ordinal}`),
+          threadId: a.childThreadId!,
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          providerThreadId: run.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1_000 + ordinal,
+          status: "completed" as const,
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        });
+        yield* completeChild(a, {
+          status: "interrupted",
+          items: (run) => [
+            {
+              ...item(run, 1),
+              type: "assistant_message",
+              messageId: MessageId.make("message:stop-handoff:said"),
+              text: "Found the flaky wait in the door script; patching it now.",
+              streaming: false,
+            },
+            { ...item(run, 2), type: "file_change", fileName: "scripts/door.ts" },
+            {
+              ...item(run, 3),
+              status: "interrupted",
+              type: "command_execution",
+              input: "vp test run scripts/door.test.ts",
+            },
+            {
+              ...item(run, 4),
+              type: "run_interrupt_request",
+              message: "Stopped by an agent: Jon changed direction",
+            },
+          ],
+        });
+        const settled = (yield* helpers()).get("Helper a")!;
+        assert.equal(settled.status, "interrupted");
+        assert.deepEqual(settled.result?.split("\n"), [
+          "Stopped by an agent: Jon changed direction.",
+          'Found (its last words): "Found the flaky wait in the door script; patching it now."',
+          "Half-done: edited 1 file (scripts/door.ts), nothing committed; last command `vp test run scripts/door.test.ts` (interrupted).",
+          "Where: no branch.",
+        ]);
+        const child = yield* projections.getThreadRecords(a.childThreadId!, ["turnItems"]);
+        const notice = child.turnItems.find((candidate) => candidate.type === "system_notice");
+        assert.equal(notice?.title, "Stop handoff", "the child's thread shows the handoff too");
+      }).pipe(Effect.provide(waveFlushLayer("stop-handoff", offers))),
+    );
+  }),
 );
 
 it.effect("helper cap off: a chat starts every helper it asks for", () =>

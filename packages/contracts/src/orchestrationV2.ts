@@ -952,8 +952,24 @@ export const OrchestrationV2SubagentPipeline = Schema.Struct({
   interactionMode: Schema.optional(ProviderInteractionMode),
   /** The project a queued task runs in once admitted; absent means the parent's. */
   projectId: Schema.optional(ProjectId),
+  /** The checkout a queued task starts in once admitted; absent means the parent's. */
+  workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
 });
 export type OrchestrationV2SubagentPipeline = typeof OrchestrationV2SubagentPipeline.Type;
+
+/**
+ * A `delegate_task` that found its chat's helper slots full: stored with no thread, it starts
+ * when a slot frees by re-dispatching `<commandId>:admit`, which lands on this same task. It
+ * stays on the task once started, naming the command its checkout is prepared under.
+ */
+export const OrchestrationV2SubagentQueuedStart = Schema.Struct({
+  commandId: CommandId,
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+  projectId: Schema.optional(ProjectId),
+  workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+});
+export type OrchestrationV2SubagentQueuedStart = typeof OrchestrationV2SubagentQueuedStart.Type;
 
 /** The queued→admitted state of one pipeline; persisted by its own command events. */
 export const OrchestrationV2DelegatedPipelineTask = Schema.Struct({
@@ -1211,6 +1227,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   childThreadId: Schema.NullOr(ThreadId),
   remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
   pipeline: Schema.optional(OrchestrationV2SubagentPipeline),
+  queuedStart: Schema.optional(OrchestrationV2SubagentQueuedStart),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),

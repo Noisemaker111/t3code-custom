@@ -757,7 +757,16 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [
-      msg("jon labs helper cap limit subagents delegate task batch concurrent two max"),
+      msg("jon labs helper cap limit subagents delegate task batch concurrent two max queue"),
+    ],
+  },
+  {
+    id: "jon-lab-stop-handoff",
+    title: msg("Stop handoffs"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("jon labs stop handoff cancel subagent delegate task summary interrupted helper"),
     ],
   },
   {

@@ -245,8 +245,15 @@ import {
   delegatedTaskProgress,
   delegatedTaskReportRuns,
   monitorUpdateRunIds,
+  stopHandoffTurnItemId,
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
+import {
+  STOP_HANDOFF_TITLE,
+  STOP_HANDOFF_TURN_ITEM_TYPES,
+  stopHandoffEnabled,
+  stopHandoffText,
+} from "./stopHandoff.ts";
 import {
   forkableSourceRunStatusError,
   isForkableSourceRunStatus,
@@ -2534,6 +2541,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       runtimeMode: task.pipeline.runtimeMode ?? "full-access",
       interactionMode: task.pipeline.interactionMode ?? "default",
       ...(task.pipeline.projectId === undefined ? {} : { projectId: task.pipeline.projectId }),
+      ...(task.pipeline.workspaceStrategy === undefined
+        ? {}
+        : { workspaceStrategy: task.pipeline.workspaceStrategy }),
       completionWake: task.completionWake ?? "wave_default",
       pipelineKey: task.pipeline.key,
       pipelineId: task.pipeline.pipelineId,
@@ -2719,22 +2729,88 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return helperCapRefusal(subagents);
   });
 
-  /** A slot freed outside a batch can admit any batch of the chat; callers hold the parent lock. */
-  const admitPipelinesWaitingOnHelpers = Effect.fn("Orchestrator.admitPipelinesWaitingOnHelpers")(
+  /** The start a waiting `delegate_task` was stored for; its task id derives from this id. */
+  const queuedHelperAdmission = (
+    parentThreadId: ThreadId,
+    task: OrchestrationV2Subagent,
+  ): Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }> | undefined => {
+    const start = task.queuedStart;
+    if (start === undefined || task.runId === null || task.modelSelection === undefined) {
+      return undefined;
+    }
+    return {
+      type: "delegated_task.request",
+      createdBy: task.createdBy,
+      creationSource: "mcp",
+      commandId: CommandId.make(`${start.commandId}:admit`),
+      parentThreadId,
+      parentRunId: task.runId,
+      parentNodeId: task.parentNodeId,
+      task: task.prompt,
+      ...(task.title === null ? {} : { title: task.title }),
+      modelSelection: task.modelSelection,
+      runtimeMode: start.runtimeMode,
+      interactionMode: start.interactionMode,
+      ...(start.projectId === undefined ? {} : { projectId: start.projectId }),
+      ...(start.workspaceStrategy === undefined
+        ? {}
+        : { workspaceStrategy: start.workspaceStrategy }),
+      ...(task.completionWake === undefined ? {} : { completionWake: task.completionWake }),
+    };
+  };
+
+  const isWaitingHelper = (task: OrchestrationV2Subagent) =>
+    task.queuedStart !== undefined && task.childThreadId === null && task.status === "pending";
+
+  /**
+   * A freed slot starts the chat's waiting helpers, oldest first, then any batch of the chat that
+   * waits on one. With the cap off, every waiting helper starts. Callers hold the parent lock.
+   */
+  const admitTasksWaitingOnHelpers = Effect.fn("Orchestrator.admitTasksWaitingOnHelpers")(
     function* (parentThreadId: ThreadId, except?: PipelineId) {
       const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-      if (!helperCapEnabled(settings.jonLabsEnabled)) return;
+      const capped = helperCapEnabled(settings.jonLabsEnabled);
       const { subagents } = yield* projectionStore.getThreadRecords(parentThreadId, ["subagents"], {
-        subagentStatuses: ["pending"],
+        subagentStatuses: UNSETTLED_SUBAGENT_STATUSES,
       });
-      const waiting = new Set<PipelineId>();
+      const waiting = subagents
+        .filter(isWaitingHelper)
+        .toSorted(
+          (a, b) =>
+            DateTime.toEpochMillis(a.updatedAt) - DateTime.toEpochMillis(b.updatedAt) ||
+            a.id.localeCompare(b.id),
+        );
+      let free = capped
+        ? LIVE_HELPER_CAP - subagents.filter(isLiveHelper).length
+        : Number.POSITIVE_INFINITY;
+      for (const task of waiting) {
+        if (free <= 0) break;
+        const command = queuedHelperAdmission(parentThreadId, task);
+        if (command === undefined) continue;
+        free -= 1;
+        yield* dispatchWithReceiptEffect(command).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to start a waiting helper", {
+              parentThreadId,
+              taskId: task.id,
+              cause,
+            }),
+          ),
+        );
+      }
+      if (!capped || free <= 0) return;
+      const pipelines = new Set<PipelineId>();
       for (const task of subagents) {
-        if (task.pipeline !== undefined && task.childThreadId === null) {
-          waiting.add(task.pipeline.pipelineId);
+        if (
+          task.pipeline !== undefined &&
+          task.childThreadId === null &&
+          task.status === "pending"
+        ) {
+          pipelines.add(task.pipeline.pipelineId);
         }
       }
-      if (except !== undefined) waiting.delete(except);
-      for (const pipelineId of waiting) yield* admitPipelineTasks(parentThreadId, pipelineId);
+      if (except !== undefined) pipelines.delete(except);
+      for (const pipelineId of pipelines) yield* admitPipelineTasks(parentThreadId, pipelineId);
     },
   );
 
@@ -11552,11 +11628,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.pipelineId !== undefined &&
         parentRun !== undefined &&
         parentRun.delegatedPipeline?.pipelineId === command.pipelineId;
+      // A waiting helper outlives its spawning run the same way.
+      const waitingHelper = yield* storedWaitingHelper(command);
       if (
         parentRun === undefined ||
         !(
           isActiveRun(parentRun) ||
           knownPipelineAdmission ||
+          waitingHelper !== undefined ||
           (yield* backgroundSubagentOutlivesRun(parentRun))
         )
       ) {
@@ -11633,6 +11712,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             targetAdapter,
           );
         }
+        // A new helper waits in the chat's queue; starting a waiting one is refused and retried.
+        if (command.pipelineId === undefined && waitingHelper === undefined) {
+          return yield* dispatchWaitingHelper(command, events, parentRun, targetAdapter);
+        }
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -11705,6 +11788,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
+        ...(waitingHelper?.queuedStart === undefined
+          ? {}
+          : { queuedStart: waitingHelper.queuedStart }),
         ...(command.pipelineId === undefined || command.pipelineKey === undefined
           ? {}
           : {
@@ -11908,6 +11994,77 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /** The waiting helper an admission (`<id>:admit`) starts; undefined for any other request. */
+  const storedWaitingHelper = Effect.fn("Orchestrator.storedWaitingHelper")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
+  ) {
+    if (command.pipelineId !== undefined || !command.commandId.endsWith(":admit")) return undefined;
+    const taskId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });
+    const { subagents } = yield* projectionStore
+      .getThreadRecords(command.parentThreadId, ["subagents"], { subagentIds: [taskId] })
+      .pipe(mapDispatchError(command));
+    return subagents.find((task) => task.id === taskId && isWaitingHelper(task));
+  });
+
+  /** Stores a `delegate_task` past the helper cap with no thread; a freed slot starts it. */
+  const dispatchWaitingHelper = Effect.fn("orchestrationV2.dispatch.waitingHelper")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    parentRun: OrchestrationV2Run,
+    targetAdapter: { readonly driver: OrchestrationV2Subagent["driver"] },
+  ) {
+    const now = command.createdAt ?? (yield* DateTime.now);
+    // The admission command lands on this same task id, which the caller already holds.
+    const taskId = idAllocator.derive.delegatedTaskNode({
+      commandId: CommandId.make(`${command.commandId}:admit`),
+    });
+    const waiting: OrchestrationV2Subagent = {
+      id: taskId,
+      threadId: command.parentThreadId,
+      runId: parentRun.id,
+      parentNodeId: command.parentNodeId,
+      origin: "app_owned",
+      createdBy: command.createdBy,
+      driver: targetAdapter.driver,
+      providerInstanceId: command.modelSelection.instanceId,
+      providerThreadId: null,
+      childThreadId: null,
+      nativeTaskRef: null,
+      prompt: command.task,
+      title: command.title ?? null,
+      model: command.modelSelection.model,
+      modelSelection: command.modelSelection,
+      ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
+      queuedStart: {
+        commandId: command.commandId,
+        runtimeMode: command.runtimeMode,
+        interactionMode: command.interactionMode,
+        ...(command.projectId === undefined ? {} : { projectId: command.projectId }),
+        ...(command.workspaceStrategy === undefined
+          ? {}
+          : { workspaceStrategy: command.workspaceStrategy }),
+      },
+      status: "pending",
+      result: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: now,
+    };
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "subagent.updated",
+      threadId: command.parentThreadId,
+      runId: parentRun.id,
+      nodeId: taskId,
+      driver: targetAdapter.driver,
+      providerInstanceId: command.modelSelection.instanceId,
+      occurredAt: now,
+      payload: waiting,
+    });
+  });
+
   /** Stores a not-yet-admitted batch task; admission re-dispatches its plain command. */
   const dispatchQueuedPipelineTask = Effect.fn("orchestrationV2.dispatch.queuedPipelineTask")(
     function* (
@@ -11968,6 +12125,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           runtimeMode: command.runtimeMode,
           interactionMode: command.interactionMode,
           ...(command.projectId === undefined ? {} : { projectId: command.projectId }),
+          ...(command.workspaceStrategy === undefined
+            ? {}
+            : { workspaceStrategy: command.workspaceStrategy }),
         },
         // `pending`: the subagent status union has no `queued`; the pipeline state
         // record above is what marks this task as not yet admitted.
@@ -16269,6 +16429,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ]);
     const run = projection.runs.find((candidate) => candidate.id === command.runId);
     const subagent = projection.subagents.find((candidate) => candidate.id === command.subagentId);
+    // A task still waiting for a slot has nothing running: it ends here, before it starts.
+    if (
+      subagent?.origin === "app_owned" &&
+      subagent.childThreadId === null &&
+      subagent.remoteChild === undefined &&
+      subagent.runId === command.runId &&
+      (subagent.queuedStart !== undefined || subagent.pipeline !== undefined)
+    ) {
+      if (subagent.status !== "pending") return;
+      const now = yield* DateTime.now;
+      const pipelineRun =
+        subagent.pipeline === undefined
+          ? undefined
+          : projection.runs.find(
+              (candidate) =>
+                candidate.delegatedPipeline?.pipelineId === subagent.pipeline?.pipelineId,
+            );
+      if (pipelineRun?.delegatedPipeline !== undefined) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "run.updated",
+          threadId: command.threadId,
+          runId: pipelineRun.id,
+          providerInstanceId: pipelineRun.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...pipelineRun,
+            delegatedPipeline: {
+              ...pipelineRun.delegatedPipeline,
+              tasks: pipelineRun.delegatedPipeline.tasks.map((task) =>
+                task.taskId === subagent.id ? { ...task, state: "cancelled" as const } : task,
+              ),
+            },
+          },
+        });
+      }
+      return yield* writeAppOwnedTask({
+        command,
+        events,
+        task: { ...cancelledAppOwnedTask(subagent, now), result: "Cancelled before it started." },
+        nodes: [],
+        turnItems: [],
+        now,
+      });
+    }
     // User Stop cancels app-owned tasks with no bound child run unless they are the child's
     // original task, regardless of other child work. Bound runs keep their settlement path
     // because results may still arrive; the client's next child stop interrupts the run.
@@ -18068,8 +18275,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
 
+      const handoff = yield* writeStopHandoff(childControls.thread, {
+        ...childRun,
+        status: outcome,
+      });
       const now = yield* DateTime.now;
-      const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const result = subagentResultForRun(
+        handoff === undefined
+          ? childProjection
+          : { ...childProjection, turnItems: [...childProjection.turnItems, handoff] },
+        { ...childRun, status: outcome },
+      );
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,
@@ -18239,7 +18455,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         );
       }
-      yield* admitPipelinesWaitingOnHelpers(parentThreadId, task.pipeline?.pipelineId).pipe(
+      yield* admitTasksWaitingOnHelpers(parentThreadId, task.pipeline?.pipelineId).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to admit batch tasks into a freed helper slot", {
             parentThreadId,
@@ -18253,6 +18469,54 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     },
   );
+
+  /** A stopped delegated run gets its handoff once; the notice then is its result. */
+  const writeStopHandoff = Effect.fn("Orchestrator.writeStopHandoff")(function* (
+    thread: OrchestrationV2AppThread,
+    run: OrchestrationV2Run,
+  ) {
+    if (run.status !== "interrupted" && run.status !== "cancelled") return undefined;
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    if (!stopHandoffEnabled(settings.jonLabsEnabled)) return undefined;
+    const id = stopHandoffTurnItemId(run.id);
+    const { turnItems } = yield* projectionStore.getThreadRecords(thread.id, ["turnItems"], {
+      turnItemRunIds: [run.id],
+      turnItemTypes: [...STOP_HANDOFF_TURN_ITEM_TYPES, "system_notice"],
+    });
+    const existing = turnItems.find((item) => item.id === id);
+    if (existing !== undefined) return existing;
+    const now = yield* DateTime.now;
+    const notice: OrchestrationV2TurnItem = {
+      id,
+      threadId: thread.id,
+      runId: run.id,
+      nodeId: run.rootNodeId,
+      providerThreadId: run.providerThreadId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: yield* nextTurnItemOrdinal({ thread, turnItems }),
+      status: "completed",
+      title: STOP_HANDOFF_TITLE,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "system_notice",
+      message: stopHandoffText(turnItems, thread),
+    };
+    yield* writeSystemEvents([
+      {
+        type: "turn-item.updated",
+        threadId: thread.id,
+        runId: run.id,
+        ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: notice,
+      },
+    ]);
+    return notice;
+  });
 
   // A waiting run has ended its turn, so its task waits only on the work it left.
   const progressAfterTurn = (child: Parameters<typeof delegatedTaskProgress>[0]) =>
@@ -19935,7 +20199,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Effect.tap((result) =>
               result.replayed
                 ? Effect.void
-                : admitPipelinesWaitingOnHelpers(command.parentThreadId).pipe(
+                : admitTasksWaitingOnHelpers(command.parentThreadId).pipe(
                     Effect.catchCause((cause) =>
                       Effect.logWarning("Failed to admit batch tasks into a freed helper slot", {
                         parentThreadId: command.parentThreadId,

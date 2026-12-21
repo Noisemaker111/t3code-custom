@@ -161,6 +161,11 @@ import {
   helperCapRefusal,
   isLiveHelper,
 } from "../orchestration-v2/helperCap.ts";
+import {
+  STOP_HANDOFF_TURN_ITEM_TYPES,
+  stopHandoffEnabled,
+  stopHandoffText,
+} from "../orchestration-v2/stopHandoff.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -1986,6 +1991,11 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
 
+  const stopHandoffOn = serverSettings.getSettings.pipe(
+    Effect.map((settings) => stopHandoffEnabled(settings.jonLabsEnabled)),
+    Effect.orElseSucceed(() => true),
+  );
+
   // The orchestrator enforces the cap on each child it creates; these checks only
   // refuse earlier, where waiting for it would launch work it then has to drop.
   const liveHelpers = (threadId: ThreadId) =>
@@ -2498,8 +2508,12 @@ const make = Effect.gen(function* () {
         candidate.origin === "app_owned" &&
         candidate.threadId === scope.thread.threadId,
     );
-    if (task !== undefined && task.childThreadId === null && task.pipeline !== undefined) {
-      // Stored-queued pipeline task: no child thread exists until admission.
+    if (
+      task !== undefined &&
+      task.childThreadId === null &&
+      (task.pipeline !== undefined || task.queuedStart !== undefined)
+    ) {
+      // Stored-queued task: no child thread exists until admission.
       return {
         taskId: task.id,
         childThreadId: null,
@@ -2522,7 +2536,12 @@ const make = Effect.gen(function* () {
         hasPendingQuestion: false,
         pendingApproval: null,
         waitTimedOut,
-        next: "Queued in its pipeline: it starts automatically when a slot frees. Completion wakes this thread. Do not poll.",
+        next:
+          task.status !== "pending"
+            ? "It ended before it started."
+            : task.pipeline === undefined
+              ? `Queued: this chat already runs ${LIVE_HELPER_CAP} helpers, the most at once. It starts automatically when one finishes; task_cancel removes it. Completion wakes this thread. Do not poll or delegate it again.`
+              : "Queued in its pipeline: it starts automatically when a slot frees. Completion wakes this thread. Do not poll.",
       } satisfies OrchestratorMcpDelegateTaskResult;
     }
     if (task === undefined || (task.childThreadId === null && task.remoteChild === undefined)) {
@@ -4058,27 +4077,6 @@ const make = Effect.gen(function* () {
           return admitted;
         };
         const launchAdmitted = admitsAtLaunch(0);
-        // Tasks past the helper cap wait in the queue, which does not keep worktree
-        // isolation: admitted later, such a task would start in this checkout.
-        if (
-          input.tasks.some((task) => task.isolation === "worktree") &&
-          !(yield* threadManagement.hasReceipt(
-            stableCommandId({ scope, requestKey: perTaskKey(0), operation: "delegate-task" }),
-          ))
-        ) {
-          const live = yield* liveHelpers(scope.thread.threadId);
-          const free = live === null ? launchAdmitted.size : LIVE_HELPER_CAP - live.length;
-          const held = [...launchAdmitted]
-            .slice(Math.max(0, free))
-            .filter((index) => input.tasks[index]!.isolation === "worktree");
-          if (held.length > 0) {
-            return yield* failure(
-              "invalid_request",
-              `This chat runs at most ${LIVE_HELPER_CAP} helpers at once and has ${Math.max(0, free)} free, so worktree task${held.length === 1 ? "" : "s"} ${held.map((index) => `"${keys[index]}"`).join(", ")} would wait in the batch queue, and a queued task does not keep isolation "worktree" yet: it would start in this checkout. Send at most ${Math.max(0, free)} worktree tasks now and the rest as helpers finish (task_cancel stops one).`,
-            );
-          }
-        }
-
         const results: Array<{
           key: string;
           taskId: NodeId | null;
@@ -4330,8 +4328,42 @@ const make = Effect.gen(function* () {
       const current = yield* readTask(scope, input.taskId);
       const childThreadId = current.childThreadId;
       if (childThreadId === null) {
-        // The task runs in a linked environment: its thread there is stopped through the link.
         const subagents = yield* loadTasks(scope.thread.threadId, [input.taskId]);
+        const queued = subagents.find(
+          (task) =>
+            task.id === input.taskId &&
+            task.origin === "app_owned" &&
+            task.remoteChild === undefined &&
+            (task.pipeline !== undefined || task.queuedStart !== undefined),
+        );
+        if (queued !== undefined) {
+          if (queued.status === "pending" && queued.runId !== null) {
+            yield* threadManagement
+              .dispatch({
+                type: "subagent.stop",
+                commandId: stableCommandId({
+                  scope,
+                  requestKey: yield* requestKey(input.clientRequestId),
+                  operation: "cancel-queued-task",
+                }),
+                threadId: scope.thread.threadId,
+                runId: queued.runId,
+                subagentId: queued.id,
+              })
+              .pipe(Effect.mapError(threadManagementFailure));
+          }
+          return {
+            taskId: input.taskId,
+            status: "cancelled",
+            ...((yield* stopHandoffOn)
+              ? {
+                  handoff:
+                    "Stopped before it started: it was waiting for a helper slot, so nothing ran.",
+                }
+              : {}),
+          } satisfies OrchestratorMcpTaskCancelResult;
+        }
+        // The task runs in a linked environment: its thread there is stopped through the link.
         const remoteTask = subagents.find(
           (task) =>
             task.id === input.taskId &&
@@ -4531,6 +4563,10 @@ const make = Effect.gen(function* () {
           `Delegated task ${input.taskId} has no interruptible child run.`,
         );
       }
+      const stoppedRunId =
+        ThreadManagementService.latestActiveRun(child)?.id ??
+        current.childRunId ??
+        child.runs.at(-1)?.id;
       yield* stopWithinLimit;
       yield* disposeCompletionDelivery.pipe(
         Effect.catchCause((cause) =>
@@ -4540,10 +4576,29 @@ const make = Effect.gen(function* () {
           }),
         ),
       );
+      // Cancelling disposes the completion wake, so the handoff reaches the parent only here.
+      const handoff =
+        stoppedRunId === undefined || !(yield* stopHandoffOn)
+          ? undefined
+          : yield* threadManagement
+              .getThreadRecords(childThreadId, ["turnItems"], {
+                turnItemRunIds: [stoppedRunId],
+                turnItemTypes: STOP_HANDOFF_TURN_ITEM_TYPES,
+              })
+              .pipe(
+                Effect.map((records) => stopHandoffText(records.turnItems, records.thread)),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("orchestrator-mcp.cancel-task.handoff-read-failed", {
+                    taskId: input.taskId,
+                    cause,
+                  }).pipe(Effect.as(undefined)),
+                ),
+              );
       return {
         taskId: input.taskId,
         status: "cancel_requested",
-      };
+        ...(handoff === undefined ? {} : { handoff }),
+      } satisfies OrchestratorMcpTaskCancelResult;
     }),
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {

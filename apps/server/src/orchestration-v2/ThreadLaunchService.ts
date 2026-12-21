@@ -2035,6 +2035,54 @@ const make = Effect.gen(function* () {
       return repositories;
     });
 
+  // A helper that waited for a slot starts long after its delegate call returned, so the
+  // command that started it (`<id>:admit`) is the only one left to schedule its checkout.
+  const prepareStartedHelper = Effect.fn("ThreadLaunchService.prepareStartedHelper")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    const child = yield* projections.getThread(threadId);
+    const parentThreadId = child.lineage.parentThreadId;
+    if (
+      parentThreadId === null ||
+      child.lineage.relationshipToParent !== "subagent" ||
+      child.forkedFrom?.type !== "node"
+    )
+      return;
+    const taskId = child.forkedFrom.nodeId;
+    const { subagents } = yield* projections.getThreadRecords(parentThreadId, ["subagents"], {
+      subagentIds: [taskId],
+    });
+    const task = subagents.find((candidate) => candidate.id === taskId);
+    const commandId =
+      task?.queuedStart !== undefined
+        ? CommandId.make(`${task.queuedStart.commandId}:admit`)
+        : task?.pipeline?.pipelineCommandId.endsWith(":admit") === true
+          ? task.pipeline.pipelineCommandId
+          : undefined;
+    if (commandId !== undefined) yield* prepareRun({ commandId, threadId, runId });
+  });
+  yield* threads.streamDomainEvents.pipe(
+    Stream.runForEach((event) =>
+      event.type === "run.created" &&
+      event.payload.status === "preparing" &&
+      event.payload.workspacePreparation !== undefined
+        ? prepareStartedHelper(event.threadId, event.payload.id).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Preparing the checkout of a started helper failed", {
+                threadId: event.threadId,
+                cause,
+              }),
+            ),
+          )
+        : Effect.void,
+    ),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("The started-helper checkout stream failed", { cause }),
+    ),
+    Effect.forkIn(preparationScope),
+  );
+
   return ThreadLaunchService.of({
     launch,
     checkWorktreeBase,
