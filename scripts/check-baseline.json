@@ -1,0 +1,165 @@
+{
+  "apps/desktop/src/backend/DesktopBackendManager.test.ts": {
+    "effecttsgo(process-env-in-effect)": 7,
+    "t3code(no-global-process-runtime)": 1
+  },
+  "apps/desktop/src/backend/DesktopBackendManager.ts": {
+    "effecttsgo(node-builtin-import)": 2,
+    "t3code(namespace-node-imports)": 3,
+    "t3code(no-global-process-runtime)": 1,
+    "t3code(no-low-value-comments)": 1
+  },
+  "apps/server/src/mcp/OrchestratorMcpService.activity.test.ts": {
+    "effecttsgo(global-date)": 1,
+    "effecttsgo(global-date-in-effect)": 1
+  },
+  "apps/server/src/mcp/OrchestratorMcpService.test.ts": {
+    "effecttsgo(node-builtin-import)": 2,
+    "effecttsgo(process-env-in-effect)": 6,
+    "t3code(namespace-node-imports)": 2
+  },
+  "apps/server/src/mcp/OrchestratorMcpService.ts": {
+    "t3code(prefer-effect-fn)": 1
+  },
+  "apps/server/src/mcp/autoModelRouter.test.ts": {
+    "effecttsgo(global-date)": 5
+  },
+  "apps/server/src/mcp/autoModelRouter.ts": {
+    "effecttsgo(global-date)": 1,
+    "effecttsgo(global-timers)": 3,
+    "effecttsgo(node-builtin-import)": 3,
+    "t3code(namespace-node-imports)": 1,
+    "t3code(no-low-value-comments)": 1
+  },
+  "apps/server/src/mcp/coldCompactHandoff.ts": {
+    "effecttsgo(global-date)": 1,
+    "effecttsgo(node-builtin-import)": 2,
+    "t3code(namespace-node-imports)": 3,
+    "t3code(no-em-dash-copy)": 2
+  },
+  "apps/server/src/mcp/delegatedTaskModes.ts": {
+    "t3code(no-low-value-comments)": 2
+  },
+  "apps/server/src/mcp/projectAsk.test.ts": {
+    "effecttsgo(node-builtin-import)": 2,
+    "t3code(namespace-node-imports)": 3
+  },
+  "apps/server/src/mcp/projectAsk.ts": {
+    "effecttsgo(node-builtin-import)": 3,
+    "t3code(namespace-node-imports)": 4
+  },
+  "apps/server/src/mcp/resolveAgentTools.ts": {
+    "t3code(no-low-value-comments)": 2
+  },
+  "apps/server/src/mcp/toolkits/project/handlers.ts": {
+    "effecttsgo(node-builtin-import)": 1,
+    "t3code(namespace-node-imports)": 1
+  },
+  "apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts": {
+    "effecttsgo(process-env-in-effect)": 5,
+    "t3code(no-polling-loop-in-tests)": 2
+  },
+  "apps/server/src/orchestration-v2/Orchestrator.ts": {
+    "t3code(no-low-value-comments)": 1
+  },
+  "apps/web/src/components/workspace-hub/ComputePage.tsx": {
+    "react(purity)": 2,
+    "react(set-state-in-effect)": 1,
+    "shadcn(no-arbitrary-values)": 93,
+    "shadcn(no-raw-colors)": 3,
+    "t3code(no-em-dash-copy)": 8,
+    "t3code(no-low-value-comments)": 1,
+    "t3code(no-manual-memo)": 12,
+    "t3code(no-native-title-tooltip)": 2,
+    "t3code(no-unreasoned-state-sync)": 2,
+    "typescript(no-unnecessary-template-expression)": 1
+  },
+  "apps/web/src/components/workspace-hub/DashboardPulseStrip.tsx": {
+    "react(set-state-in-effect)": 1,
+    "shadcn(no-arbitrary-values)": 71,
+    "shadcn(no-raw-colors)": 42,
+    "t3code(no-em-dash-copy)": 5,
+    "t3code(no-manual-memo)": 13,
+    "t3code(no-native-title-tooltip)": 3,
+    "t3code(no-unreasoned-state-sync)": 2
+  },
+  "apps/web/src/components/workspace-hub/DesignPage.tsx": {
+    "react(iframe-missing-sandbox)": 1,
+    "react(set-state-in-effect)": 1,
+    "shadcn(no-arbitrary-values)": 14,
+    "shadcn(no-raw-colors)": 2,
+    "shadcn(no-restyle)": 1,
+    "t3code(no-em-dash-copy)": 1,
+    "t3code(no-manual-memo)": 3,
+    "t3code(no-native-title-tooltip)": 1,
+    "t3code(no-unreasoned-state-sync)": 1
+  },
+  "apps/web/src/components/workspace-hub/PromptCopyDrawer.tsx": {
+    "react(no-array-index-key)": 1,
+    "react(set-state-in-effect)": 1,
+    "shadcn(no-arbitrary-values)": 16,
+    "t3code(no-em-dash-copy)": 4,
+    "t3code(no-manual-memo)": 2,
+    "t3code(no-native-title-tooltip)": 1,
+    "t3code(no-unreasoned-state-sync)": 2
+  },
+  "apps/web/src/components/workspace-hub/TelemetryAnalyticsPage.tsx": {
+    "react(no-array-index-key)": 1,
+    "react(no-deriving-state-in-effects)": 1,
+    "react(purity)": 1,
+    "react(set-state-in-effect)": 2,
+    "shadcn(no-arbitrary-values)": 30,
+    "shadcn(no-raw-colors)": 14,
+    "t3code(no-em-dash-copy)": 4,
+    "t3code(no-manual-memo)": 1,
+    "t3code(no-native-title-tooltip)": 4,
+    "t3code(no-unreasoned-state-sync)": 2
+  },
+  "apps/web/src/components/workspace-hub/TokenControlPage.tsx": {
+    "eslint(no-unused-vars)": 1,
+    "react(no-array-index-key)": 3,
+    "react(purity)": 1,
+    "react(set-state-in-effect)": 1,
+    "shadcn(no-arbitrary-values)": 33,
+    "shadcn(no-raw-colors)": 4,
+    "t3code(no-em-dash-copy)": 10,
+    "t3code(no-manual-memo)": 6,
+    "t3code(no-native-title-tooltip)": 7,
+    "t3code(no-unreasoned-state-sync)": 1
+  },
+  "apps/web/src/components/workspace-hub/WorkspaceSidebarTabs.tsx": {
+    "shadcn(no-arbitrary-values)": 1,
+    "shadcn(no-restyle)": 6,
+    "t3code(no-unreasoned-state-sync)": 1
+  },
+  "apps/web/src/components/workspace-hub/hubApi.ts": {
+    "t3code(no-em-dash-copy)": 1
+  },
+  "apps/web/src/components/workspace-hub/ui/HubCharts.tsx": {
+    "react(no-array-index-key)": 2,
+    "shadcn(no-arbitrary-values)": 4,
+    "shadcn(no-raw-colors)": 6,
+    "t3code(no-native-title-tooltip)": 2
+  },
+  "apps/web/src/components/workspace-hub/ui/HubPrimitives.tsx": {
+    "react(purity)": 1,
+    "shadcn(no-arbitrary-values)": 23,
+    "shadcn(no-raw-colors)": 9,
+    "shadcn(no-restyle)": 2,
+    "t3code(no-native-title-tooltip)": 3,
+    "t3code(require-centered-scroll-gutter)": 1
+  },
+  "packages/provider-acp/src/server/adapter.test.ts": {
+    "effecttsgo(crypto-random-uuid-in-effect)": 1,
+    "effecttsgo(prefer-succeed-some-or-none)": 1
+  },
+  "packages/provider-acp/src/server/adapter.ts": {
+    "effecttsgo(effect-fn-opportunity)": 1,
+    "effecttsgo(node-builtin-import)": 1,
+    "t3code(namespace-node-imports)": 1
+  },
+  "scripts/dev-ui.mjs": {
+    "t3code(namespace-node-imports)": 1,
+    "t3code(no-global-process-runtime)": 2
+  }
+}

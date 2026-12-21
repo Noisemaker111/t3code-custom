@@ -687,16 +687,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       ? [
           {
             // Lint rules, type errors and the Effect rules, which only this build of Oxlint has.
-            // Only the changed files: older findings elsewhere must not block a new change.
-            ...command("check", [
-              "exec",
-              "effect-tsgo",
-              "vp",
-              "check",
-              "--no-fmt",
-              "--no-error-on-unmatched-pattern",
-              ...code,
-            ]),
+            // Only the changed files, and only errors beyond the checked-in baseline.
+            ...command("check", ["exec", "node", "scripts/check-ratchet.ts", ...code]),
             weight: concurrency,
           },
         ]
