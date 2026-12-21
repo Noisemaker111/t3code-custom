@@ -5,6 +5,7 @@
  */
 import {
   EnvironmentId,
+  type OrchestratorMcpFinishedBackgroundTask,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadProjection,
   ProviderDriverKind,
@@ -47,9 +48,13 @@ const providerSessionId = ProviderSessionId.make("provider-session:mcp-tool-use-
 const providerInstanceId = ProviderInstanceId.make("claudeAgent");
 const driver = ProviderDriverKind.make("claudeAgent");
 
-/** Calls T3's `t3_background_wait` with `running` as the session's running background task IDs. */
+/**
+ * Calls T3's `t3_background_wait` with `running` as the session's running background task IDs and
+ * `finished` as the work that already ended, as Claude's adapter remembers it.
+ */
 export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWait")(function* (
   running: ReadonlyArray<string>,
+  finished: ReadonlyArray<OrchestratorMcpFinishedBackgroundTask> = [],
 ) {
   const now = yield* DateTime.now;
   const providerThread = {
@@ -67,7 +72,10 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
     driver,
     providerSessionId,
     awaitBackgroundTasks: (input: { readonly taskIds: ReadonlyArray<string> }) =>
-      Effect.succeed({ matched: [...new Set(input.taskIds)].filter((id) => running.includes(id)) }),
+      Effect.succeed({
+        matched: [...new Set(input.taskIds)].filter((id) => running.includes(id)),
+        finished: finished.filter((task) => input.taskIds.includes(task.taskId)),
+      }),
   } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
   const real = yield* Layer.build(
     ThreadManagementService.layer.pipe(

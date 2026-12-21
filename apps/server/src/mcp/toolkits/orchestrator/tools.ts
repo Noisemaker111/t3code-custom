@@ -21,6 +21,7 @@ import {
   OrchestratorMcpRequestSecretInput,
   OrchestratorMcpRequestSecretResult,
   OrchestratorMcpFailure,
+  OrchestratorMcpFinishedBackgroundTask,
   OrchestratorMcpListScheduledTasksInput,
   OrchestratorMcpListScheduledTasksResult,
   OrchestratorMcpSaveScheduledTaskInput,
@@ -166,7 +167,7 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
 
 const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
-    "Keep thread Working for background shells/Monitors (not subagents, dev servers). `waiting=false` clears.",
+    "The one way to wait on a background shell/Monitor (not subagents, dev servers): keeps the thread Working and shows its progress; you resume when it ends. Call even if it may have ended: a finished id returns its result in `finished`. `waiting=false` clears.",
   parameters: Schema.Struct({
     taskIds: Schema.Array(TrimmedNonEmptyString).check(
       Schema.isMinLength(1),
@@ -178,6 +179,7 @@ const BackgroundWaitTool = Tool.make("t3_background_wait", {
   success: Schema.Struct({
     matched: Schema.Array(Schema.String),
     unmatched: Schema.Array(Schema.String),
+    finished: Schema.optional(Schema.Array(OrchestratorMcpFinishedBackgroundTask)),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",

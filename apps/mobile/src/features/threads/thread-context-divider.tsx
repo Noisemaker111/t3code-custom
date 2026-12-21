@@ -1,9 +1,11 @@
-import { useGT } from "gt-react-native";
+import { formatLiveDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { ShimmeringWorkContent } from "./thread-work-log";
+import { useVisibleElapsedClock } from "./use-visible-second-clock";
 
 export function ThreadContextDivider(props: {
   label: string;
@@ -56,6 +58,10 @@ export interface ThreadStatusLineModel {
   readonly icon: AppSymbolName;
   readonly label: string;
   readonly accessibilityLabel?: string;
+  /** A second line saying where the work is, such as a command's last output line. */
+  readonly detail?: string;
+  /** Shows a live elapsed time after the label. */
+  readonly startedAt?: string;
   /** Tapping the label opens the state's detail. */
   readonly onOpen?: () => void;
   readonly action?: {
@@ -75,12 +81,29 @@ export function ThreadStatusLine(props: {
   const gt = useGT();
   const { line } = props;
   const { action } = line;
+  const label = (
+    <Text className="shrink font-t3-medium text-xs text-foreground-muted" numberOfLines={1}>
+      {line.label}
+    </Text>
+  );
   const body = (
     <>
       <SymbolView name={line.icon} size={13} tintColor={props.iconColor} type="monochrome" />
-      <Text className="shrink font-t3-medium text-xs text-foreground-muted" numberOfLines={1}>
-        {line.label}
-      </Text>
+      {line.detail === undefined && line.startedAt === undefined ? (
+        label
+      ) : (
+        <View className="shrink">
+          <View className="flex-row items-center gap-1.5">
+            {label}
+            {line.startedAt === undefined ? null : <LineElapsed startedAt={line.startedAt} />}
+          </View>
+          {line.detail === undefined ? null : (
+            <Text className="shrink font-mono text-[11px] text-foreground-muted" numberOfLines={1}>
+              {line.detail}
+            </Text>
+          )}
+        </View>
+      )}
     </>
   );
   return (
@@ -137,5 +160,17 @@ export function ThreadStatusLine(props: {
         </>
       ) : null}
     </View>
+  );
+}
+
+function LineElapsed(props: { readonly startedAt: string }) {
+  const messages = useMessages();
+  const startedAtMs = Date.parse(props.startedAt);
+  const nowMs = useVisibleElapsedClock(Number.isNaN(startedAtMs) ? null : startedAtMs);
+  if (Number.isNaN(startedAtMs)) return null;
+  return (
+    <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
+      {formatLiveDuration(Math.max(0, nowMs - startedAtMs), messages)}
+    </Text>
   );
 }

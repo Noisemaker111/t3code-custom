@@ -17,7 +17,10 @@ import { useEffect, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
+import { formatLiveDuration } from "@t3tools/shared/orchestrationTimingCopy";
+
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { useElapsedClock } from "../../lib/useSecondClock.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads.ts";
@@ -50,6 +53,19 @@ function usePendingBackgroundWork(threadRef: ScopedThreadRef, resolve: MessageRe
   return { tasks: tasks ?? [], presentation: presentPendingBackgroundWork(tasks ?? [], resolve) };
 }
 
+/** Only this text re-renders each second while the work runs. */
+function RowElapsed(props: { readonly startedAt: string }) {
+  const m = useMessages();
+  const startedAtMs = Date.parse(props.startedAt);
+  const nowMs = useElapsedClock(Number.isNaN(startedAtMs) ? null : startedAtMs);
+  const theme = useTheme();
+  return Number.isNaN(startedAtMs) ? null : (
+    <Text fontSize={12} color={theme.muted}>
+      {formatLiveDuration(Math.max(0, nowMs - startedAtMs), m)}
+    </Text>
+  );
+}
+
 function BackgroundWorkRow(props: {
   readonly item: PendingBackgroundWorkItem;
   readonly onOpen: (item: PendingBackgroundWorkItem) => void;
@@ -76,11 +92,19 @@ function BackgroundWorkRow(props: {
         <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
           {item.label}
         </Text>
-        <Text fontSize={12} color={theme.muted}>
-          {item.needsUserAction
-            ? m(msg`Waiting on you · ${{ kind: m(KIND_LABELS[item.kind]) }}`)
-            : m(KIND_LABELS[item.kind])}
-        </Text>
+        <View layout={{ flexDirection: "row", gap: 6 }}>
+          <Text fontSize={12} color={theme.muted}>
+            {item.needsUserAction
+              ? m(msg`Waiting on you · ${{ kind: m(KIND_LABELS[item.kind]) }}`)
+              : m(KIND_LABELS[item.kind])}
+          </Text>
+          {item.startedAt === null ? null : <RowElapsed startedAt={item.startedAt} />}
+        </View>
+        {item.latestOutput === null ? null : (
+          <Text fontSize={12} color={theme.muted} numberOfLines={1}>
+            {item.latestOutput}
+          </Text>
+        )}
       </View>
       {item.childThreadId === undefined ? null : (
         <Icon name="chevron.right" size={12} color={theme.iconSubtle} />

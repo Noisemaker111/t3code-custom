@@ -826,6 +826,9 @@ export interface PendingBackgroundWorkItem {
   readonly childThreadId: ThreadId | undefined;
   /** Only the user can finish it, such as unlocking a phone; listed first. */
   readonly needsUserAction: boolean;
+  readonly startedAt: string | null;
+  /** The last line a command printed, so a wait shows where it is. */
+  readonly latestOutput: string | null;
 }
 
 export interface PendingBackgroundWorkPresentation {
@@ -917,6 +920,8 @@ export function presentPendingBackgroundWork(
             : label,
         childThreadId: task.kind === "subagent" ? task.childThreadId : undefined,
         needsUserAction: task.needsUserAction === true,
+        startedAt: task.startedAt ?? null,
+        latestOutput: task.latestOutput ?? null,
       };
     })
     // `map` returned a new array; Hermes has no `toSorted`.

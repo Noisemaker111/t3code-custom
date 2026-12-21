@@ -144,9 +144,11 @@ it("waits for nested work and retains the report across monitor acknowledgements
       "result_available",
     );
   }
-  for (const [awaited, state] of [
-    [true, "waiting_for_children"],
-    [false, "result_available"],
+  // An ended command whose wake has not run yet: its run completed, but the agent runs again.
+  for (const [mark, state] of [
+    [{ awaited: true }, "waiting_for_children"],
+    [{ wakeOwed: true }, "waiting_for_children"],
+    [{}, "result_available"],
   ] as const) {
     assert.equal(
       delegatedTaskProgress({
@@ -154,7 +156,7 @@ it("waits for nested work and retains the report across monitor acknowledgements
         providerThreads: [
           {
             pendingBackgroundTasks: [
-              { taskId: "background-audit", kind: "command", ...(awaited ? { awaited } : {}) },
+              { taskId: "background-audit", kind: "command", ...mark },
               { taskId: "log-watcher", kind: "monitor" },
             ],
           },

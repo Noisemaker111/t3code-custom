@@ -294,7 +294,9 @@ export function BackgroundWorkDetails(props: {
                               startedAt: DateTime.formatIso(item.startedAt),
                               completedAt: null,
                             }
-                          : null
+                          : task.startedAt
+                            ? { status: "running", startedAt: task.startedAt, completedAt: null }
+                            : null
                       }
                     />
                   );
@@ -304,6 +306,11 @@ export function BackgroundWorkDetails(props: {
                         <div className="flex items-baseline gap-2">
                           <span className="font-medium wrap-anywhere">{title}</span>
                           {status}
+                        </div>
+                      ) : null}
+                      {!outputItemId && task.latestOutput ? (
+                        <div className="truncate font-mono text-xs text-muted-foreground">
+                          {task.latestOutput}
                         </div>
                       ) : null}
                       {command || outputItemId ? (

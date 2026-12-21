@@ -1235,12 +1235,13 @@ const pendingBackgroundTasksNeedStamps = (
   tasks.some(
     (task) =>
       task.runId === undefined ||
+      task.startedAt === undefined ||
       (task.needsUserAction === true && task.needsUserActionAt === undefined),
   );
 
 /**
- * Adapters resend whole rosters without runs, so a task keeps the run it first appeared under.
- * A wait that needs the user keeps the time it was marked, so a snooze outlasts later runs.
+ * Adapters resend whole rosters without runs, so a task keeps the run and start it first appeared
+ * under. A wait that needs the user keeps the time it was marked, so a snooze outlasts later runs.
  */
 function attributePendingBackgroundTasks(
   next: OrchestrationV2ProviderThread,
@@ -1257,6 +1258,7 @@ function attributePendingBackgroundTasks(
     pendingBackgroundTasks: tasks.map((task) => {
       const prior = known.get(task.taskId);
       const owner = task.runId ?? (prior === undefined ? event.runId : prior.runId);
+      const startedAt = task.startedAt ?? prior?.startedAt ?? DateTime.formatIso(event.occurredAt);
       const markedAt =
         task.needsUserAction !== true
           ? undefined
@@ -1266,6 +1268,7 @@ function attributePendingBackgroundTasks(
       return {
         ...task,
         ...(owner === undefined ? {} : { runId: owner }),
+        startedAt,
         ...(markedAt === undefined ? {} : { needsUserActionAt: markedAt }),
       };
     }),
