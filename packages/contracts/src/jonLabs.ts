@@ -143,7 +143,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "next-move-dialogue",
     title: "Next-move dialogue bar",
     description:
-      'After an agent reply, a Fallout-style bar above the composer offers up to 4 one-line replies in your own words ("Keep going", "Do it"...). Click one twice (or press its number twice) to send it. Ettin\'s local ranker picks them with no LLM calls and learns from what you click, edit, dismiss or type instead. The bar stays hidden when Ettin has nothing confident to offer or is not running.',
+      'After an agent reply, a Fallout-style bar above the composer offers up to 4 one-line replies in your own words ("Keep going", "Do it"...). Click one twice (or press its number twice) to send it. Ettin picks them locally with no LLM calls and learns from your real next move: the option you click or edit, or what you type instead, even when the bar stayed hidden. No rating buttons. The bar stays hidden when Ettin has nothing confident to offer or is not running.',
     offDescription:
       "No bar appears after replies, and T3 sends nothing to Ettin for it: no option requests and no click or typing feedback.",
     defaultEnabled: true,

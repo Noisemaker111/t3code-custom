@@ -91,7 +91,7 @@ export function useNextMoveDialogue(input: UseNextMoveDialogueInput): UseNextMov
       controller.signal,
     ).then((res) => {
       if (controller.signal.aborted) return;
-      if (!res.ok || !res.show || res.options.length === 0) {
+      if (!res.ok || res.impressionId === "") {
         setImpression((prev) => (prev?.runKey === activeRunKey ? null : prev));
         return;
       }
@@ -185,7 +185,7 @@ export function useNextMoveDialogue(input: UseNextMoveDialogueInput): UseNextMov
   };
 
   const dismiss = () => {
-    if (!activeImpression) return;
+    if (!activeImpression || activeImpression.options.length === 0) return;
     sendFeedback(activeImpression, "dismiss");
     setDismissedRunKey(activeImpression.runKey);
   };
@@ -208,7 +208,7 @@ export function useNextMoveDialogue(input: UseNextMoveDialogueInput): UseNextMov
   };
 
   return {
-    visible: currentImpression !== null,
+    visible: currentImpression !== null && currentImpression.options.length > 0,
     options: currentImpression?.options ?? [],
     impressionId: currentImpression?.impressionId ?? null,
     acceptOption,
