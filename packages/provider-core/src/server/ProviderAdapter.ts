@@ -202,14 +202,6 @@ export const ProviderAdapterEvent = Schema.Union([
     /** Replace any retained live tail before appending (e.g., cursor-zero shell recovery). */
     replace: Schema.optional(Schema.Boolean),
   }),
-  /** Unpersisted predicted next prompt for the run; empty `text` withdraws it. */
-  Schema.Struct({
-    type: Schema.Literal("prompt_suggestion.updated"),
-    driver: ProviderDriverKind,
-    threadId: ThreadId,
-    runId: RunId,
-    text: Schema.String,
-  }),
   Schema.Struct({
     type: Schema.Literal("runtime_request.updated"),
     driver: ProviderDriverKind,
@@ -578,8 +570,6 @@ export interface ProviderAdapterOpenSessionInput {
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterRuntimePolicy;
-  /** Labs flag, read live: emit `prompt_suggestion.updated` after completed turns, where the provider can. */
-  readonly promptSuggestions?: Effect.Effect<boolean>;
   /** Labs flag, read live: compact a thread's context beside the turn, where the provider can. */
   readonly backgroundCompaction?: Effect.Effect<boolean>;
   readonly resumeFromSession?: OrchestrationV2ProviderSession;

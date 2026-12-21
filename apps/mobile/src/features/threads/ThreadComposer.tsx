@@ -150,8 +150,6 @@ export interface ThreadComposerProps {
   readonly isDraft?: boolean;
   readonly canOperateThread: boolean;
   readonly placeholder: string;
-  /** The provider's predicted next prompt; a space typed into the empty composer inserts it. */
-  readonly promptSuggestion?: string | null;
   readonly contentMaxWidth?: number;
   readonly draftControls?: ReactNode;
   readonly bottomInset?: number;
@@ -554,11 +552,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     isExpanded ||
     stripAttachments.some((attachment) => voiceMessageDuration(attachment) !== null) ||
     queuedEditAttachments.some((attachment) => voiceMessageDuration(attachment) !== null);
-  const offeredPromptSuggestion =
-    draftMessage.length === 0 ? (props.promptSuggestion ?? null) : null;
   const firstLineHeight = Math.ceil(bodyText.lineHeight);
-  const editorPlaceholder = offeredPromptSuggestion ?? props.placeholder;
-  const editorPlaceholderHint = offeredPromptSuggestion === null ? undefined : gt`Space to use`;
   const { usesLargeControls, paddingVertical: surfacePaddingVertical } = useComposerChrome();
   const showsCommandMenu =
     !isSubmissionLocked &&
@@ -580,7 +574,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   // Animate only while typing; a thread switch or restored draft lands in place.
   const compactEditor = useCompactComposerEditor(
     bodyText,
-    draftMessage.length > 0 || offeredPromptSuggestion !== null,
+    draftMessage.length > 0,
     Platform.OS === "ios" && isFocused,
   );
   const hasEditingAttachments =
@@ -1013,7 +1007,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 // The editor is locked here, so the label names the dictation state, not a typing hint.
                 accessibilityLabel={
                   dictationCoversDraft
-                    ? (voicePresentation.statusLabel ?? editorPlaceholder)
+                    ? (voicePresentation.statusLabel ?? props.placeholder)
                     : undefined
                 }
                 style={compactEditor.editorStyle}
@@ -1059,16 +1053,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     onChangeText={(text) => {
                       perfProbe?.key();
                       if (isSubmissionLocked) return;
-                      // Mobile has no Tab key; a leading space has no other use in an empty draft.
-                      if (offeredPromptSuggestion !== null && text === " ") {
-                        const end = offeredPromptSuggestion.length;
-                        props.onChangeDraftMessage(offeredPromptSuggestion);
-                        // UIKit places its caret after the typed space once this edit returns.
-                        requestAnimationFrame(() =>
-                          inputRef.current?.setSelection({ start: end, end }),
-                        );
-                        return;
-                      }
                       props.onChangeDraftMessage(text);
                     }}
                     onSelectionChange={composerMenu.onSelectionChange}
@@ -1150,8 +1134,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       }
                       insertPaste();
                     }}
-                    placeholder={editorPlaceholder}
-                    placeholderHint={editorPlaceholderHint}
+                    placeholder={props.placeholder}
                     onFocus={handleFocus}
                     onBlur={handleBlur}
                     onSubmit={(alternate) =>

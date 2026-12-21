@@ -5,7 +5,6 @@ import {
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
-import { repeatsAttachmentPrompt } from "@t3tools/provider-core/server/promptSuggestion";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
 import {
   dynamicToolTitle,
@@ -159,7 +158,6 @@ import {
   type ResolvedMcpServer,
   type ThreadId,
   resolveIdleCompaction,
-  isDelegatedAppThread,
 } from "@t3tools/contracts";
 
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
@@ -2861,7 +2859,6 @@ export function makeClaudeQueryOptions(input: {
   readonly workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"];
   readonly attachmentsDir?: string;
   readonly settings?: ClaudeSettings;
-  readonly promptSuggestions?: boolean;
   readonly sdkSettings?: string | ClaudeSdkSettings;
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
@@ -2996,7 +2993,8 @@ export function makeClaudeQueryOptions(input: {
         ? "bypassPermissions"
         : (input.permissionMode ?? "default")),
     includePartialMessages: true,
-    promptSuggestions: input.promptSuggestions === true,
+    // Always disabled so Claude never emits or bills for predicted next-prompt messages.
+    promptSuggestions: false,
     ...(compiledSelection.effort === undefined
       ? {}
       : {
@@ -7103,7 +7101,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     }),
     openSession: Effect.fn("ClaudeAdapter.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterOpenSessionInput) {
-        const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const sessionScope = yield* Effect.scope;
         const now = yield* DateTime.now;
@@ -12716,25 +12713,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
           const message = input.message;
           if (message.type === "prompt_suggestion") {
-            // Arrives after `result`; offer it only while the completed turn is still the latest.
-            // A continuation can settle from buffered frames first, so its suggestion may be a user turn's.
-            const settled = settledTurnByNativeThread.get(liveQuery.nativeThreadId);
-            const text = message.suggestion.trim();
-            if (
-              settled !== undefined &&
-              !isClaudeProviderContinuationTurn(settled.input) &&
-              text.length > 0 &&
-              !repeatsAttachmentPrompt(settled.input, text) &&
-              (yield* Ref.get(activeTurn)) === null
-            ) {
-              yield* emitProviderEvent({
-                type: "prompt_suggestion.updated",
-                driver: CLAUDE_PROVIDER,
-                threadId: settled.input.threadId,
-                runId: settled.input.runId,
-                text,
-              });
-            }
             return;
           }
           // Track before routing: idle-wake Monitors report tasks before replaying their tool calls.
@@ -15701,9 +15679,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : { workspace: turnInput.runtimePolicy.workspace }),
             attachmentsDir,
             settings: adapterOptions.settings,
-            // Delegated threads have no one typing, so they never ask for suggestions.
-            promptSuggestions:
-              !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: claudeQueryEnvironment(
               adapterOptions.environment,

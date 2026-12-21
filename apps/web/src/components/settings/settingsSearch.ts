@@ -1201,17 +1201,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("generated thread titles source control content default provider")],
   },
   {
-    id: "prompt-suggestions",
-    title: msg("Suggest next prompt"),
-    to: "/settings/threads",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg(
-        "tab complete autocomplete completion predict next prompt message claude codex ghost text",
-      ),
-    ],
-  },
-  {
     id: "thread-title-instructions",
     title: msg("Thread title instructions"),
     to: "/settings/threads",

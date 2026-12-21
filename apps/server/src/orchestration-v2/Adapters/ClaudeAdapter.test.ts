@@ -190,7 +190,6 @@ interface ClaudeHarnessOptions {
   readonly title?: string;
   readonly modelSelection?: ModelSelection;
   readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
-  readonly promptSuggestions?: boolean;
   readonly backgroundCompaction?: boolean;
 }
 
@@ -266,7 +265,6 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
     providerSessionId: ProviderSessionId.make("provider-session-claude-test"),
     modelSelection: baseModelSelection,
     runtimePolicy: baseRuntimePolicy,
-    promptSuggestions: Effect.succeed(options.promptSuggestions === true),
     backgroundCompaction: Effect.succeed(options.backgroundCompaction === true),
   });
   const thread = yield* harness.ensureThread({
@@ -5691,50 +5689,6 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each(["root", "mcp", "subagent", "remote"] as const)(
-    "asks Claude for prompt suggestions only on user-driven threads (%s)",
-    (lineage) =>
-      Effect.gen(function* () {
-        const h = yield* makeClaudeHarness({ promptSuggestions: true });
-        const parentThreadId = ThreadId.make("thread-claude-suggestion-parent");
-        const offered = lineage === "root" || lineage === "mcp";
-        const turn = yield* h.startTurn("Add a subtract function.", {
-          appThread:
-            lineage === "mcp"
-              ? { delegatedFrom: null as unknown as undefined }
-              : lineage === "subagent"
-                ? {
-                    lineage: {
-                      parentThreadId,
-                      relationshipToParent: "subagent",
-                      rootThreadId: parentThreadId,
-                    },
-                  }
-                : lineage === "remote"
-                  ? {
-                      delegatedFrom: {
-                        environmentId: EnvironmentId.make("environment-claude-suggestion-parent"),
-                        threadId: parentThreadId,
-                        title: "Parent",
-                      },
-                    }
-                  : {},
-        });
-        yield* h.finishTurn();
-        assert.equal(h.claude.latestOptions()?.promptSuggestions, offered);
-        if (!offered) return;
-        yield* h.claude.emit(F.promptSuggestion("  add tests for subtract\n"));
-        const suggestion = yield* h.harness.awaitEventOf("prompt_suggestion.updated");
-        assert.deepEqual(suggestion, {
-          type: "prompt_suggestion.updated",
-          driver: ClaudeAdapter.CLAUDE_PROVIDER,
-          threadId: h.threadId,
-          runId: turn.runId,
-          text: "add tests for subtract",
-        });
-      }).pipe(Effect.provide(layerAdapterTest)),
-  );
-
   it.effect.each([
     {
       name: "default unset",
@@ -8335,7 +8289,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
   );
 
   it.effect(
-    "leaves buffered wake messages queued behind an intervening user turn and tracks late prompt suggestions",
+    "leaves buffered wake messages queued behind an intervening user turn",
     () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -8378,17 +8332,6 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             ),
         );
         assert.isFalse(yield* h.hasPendingBackgroundWork);
-
-        // Late suggestion after wake settles without its own result is ignored; next user turn gets its suggestion.
-        yield* h.claude.emitAndWait(F.promptSuggestion("Check the build logs"));
-        const userTurn = yield* h.startTurn("Ship it.", { providerTurnOrdinal: 4 });
-        yield* h.finishTurn("Shipped.");
-        yield* h.claude.emit(F.promptSuggestion("Open the release notes"));
-        yield* h.harness.awaitEventOf("prompt_suggestion.updated");
-        assert.deepEqual(
-          h.harness.eventsOf("prompt_suggestion.updated").map((e) => [e.runId, e.text]),
-          [[userTurn.runId, "Open the release notes"]],
-        );
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
