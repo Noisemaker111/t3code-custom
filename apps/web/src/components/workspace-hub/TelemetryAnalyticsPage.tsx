@@ -245,18 +245,14 @@ export function TelemetryAnalyticsPage({
   const handleProbe = async () => {
     if (sites.length === 0) return;
     setProbing(true);
-    try {
-      const res = await hubPost<{ results: SiteProbeResult[] }>("/api/telemetry/probe", {
-        domains: sites.map((s) => s.domain),
-      });
-      setProbes((prev) => {
-        const next = new Map(prev);
-        for (const r of res.results ?? []) next.set(r.domain, r);
-        return next;
-      });
-    } finally {
-      setProbing(false);
-    }
+    const res = await hubPost<{ results: SiteProbeResult[] }>("/api/telemetry/probe", {
+      domains: sites.map((s) => s.domain),
+    }).finally(() => setProbing(false));
+    setProbes((prev) => {
+      const next = new Map(prev);
+      for (const r of res.results ?? []) next.set(r.domain, r);
+      return next;
+    });
   };
 
   const handleSaveDatabuddy = async (e: FormEvent) => {

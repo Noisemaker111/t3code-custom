@@ -251,7 +251,7 @@ export function DashboardPulseStrip({ projectId }: { projectId: string | null })
 
     let failedCount = 0;
     const onErr = () => {
-      failedCount++;
+      failedCount += 1;
       if (!cancelled && failedCount >= 8 && !hasAnyCached) {
         setOffline(true);
       }

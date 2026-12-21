@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({ showBootError: vi.fn().mockName("showBootError") }));
 
@@ -58,8 +58,12 @@ describe("bootstrap", () => {
   });
 
   it("shows the boot error when the main chunk fails again after the reload", async () => {
+    const reloadedAt = 1_700_000_000_000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => void vi.useRealTimers());
+    vi.setSystemTime(reloadedAt + 1_000);
     const { reload, showBootError } = await bootWithFailingMainChunk(
-      createStorageStub({ "t3code:chunk-load-reloaded": import.meta.env.APP_VERSION }),
+      createStorageStub({ "t3code:chunk-load-reloaded": String(reloadedAt) }),
     );
 
     expect(reload).not.toHaveBeenCalled();

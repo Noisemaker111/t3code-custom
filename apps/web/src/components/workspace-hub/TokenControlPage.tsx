@@ -106,26 +106,23 @@ export function TokenControlPage() {
       setLoading(true);
       const q = force ? "&refresh=1" : "";
       const q1 = force ? "?refresh=1" : "";
-      try {
-        const [qRes, gRes, hRes, iRes, rRes, eRes] = await Promise.allSettled([
-          hubGet<QuotasResponse>(`/api/tokens/quotas${q1}`, { force }),
-          hubGet<GcpCreditsQuotaResponse>("/api/usage/gcp-credits", { force }),
-          hubGet<TokenHistoryResponse>(`/api/tokens/history?days=${Math.max(days, 14)}${q}`, {
-            force,
-          }),
-          hubGet<InsightsReport>(`/api/tokens/insights?days=${days}${q}`, { force }),
-          hubGet<RoutingTelemetry>(`/api/tokens/routing${q1}`, { force }),
-          hubGet<EttinStatusResponse>(`/api/ettin/status${q1}`, { force }),
-        ]);
-        if (qRes.status === "fulfilled") setQuotas(qRes.value);
-        if (gRes.status === "fulfilled") setGcpCredits(gRes.value);
-        if (hRes.status === "fulfilled") setHistory(hRes.value);
-        if (iRes.status === "fulfilled") setInsights(iRes.value);
-        if (rRes.status === "fulfilled") setRouting(rRes.value);
-        if (eRes.status === "fulfilled") setEttinStatus(eRes.value);
-      } finally {
-        setLoading(false);
-      }
+      const [qRes, gRes, hRes, iRes, rRes, eRes] = await Promise.allSettled([
+        hubGet<QuotasResponse>(`/api/tokens/quotas${q1}`, { force }),
+        hubGet<GcpCreditsQuotaResponse>("/api/usage/gcp-credits", { force }),
+        hubGet<TokenHistoryResponse>(`/api/tokens/history?days=${Math.max(days, 14)}${q}`, {
+          force,
+        }),
+        hubGet<InsightsReport>(`/api/tokens/insights?days=${days}${q}`, { force }),
+        hubGet<RoutingTelemetry>(`/api/tokens/routing${q1}`, { force }),
+        hubGet<EttinStatusResponse>(`/api/ettin/status${q1}`, { force }),
+      ]);
+      if (qRes.status === "fulfilled") setQuotas(qRes.value);
+      if (gRes.status === "fulfilled") setGcpCredits(gRes.value);
+      if (hRes.status === "fulfilled") setHistory(hRes.value);
+      if (iRes.status === "fulfilled") setInsights(iRes.value);
+      if (rRes.status === "fulfilled") setRouting(rRes.value);
+      if (eRes.status === "fulfilled") setEttinStatus(eRes.value);
+      setLoading(false);
     },
     [days],
   );
