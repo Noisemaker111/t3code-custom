@@ -17,6 +17,7 @@ export const JonLabFeatureId = Schema.Literals([
   "subagent-robot-dock",
   "chat-swipe-sidebar",
   "ettin-planning",
+  "next-move-dialogue",
   "run-supervisor",
   "mobile-build-updates",
 ]);
@@ -136,6 +137,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "Suggest independent checks before substantial work, route unassigned workers locally and return inline or oversized briefs to the lead.",
     offDescription:
       "Skip planning hints and scope checks. Routing still follows explicit auto requests and server environment settings.",
+    defaultEnabled: true,
+  },
+  {
+    id: "next-move-dialogue",
+    title: "Next-move dialogue bar",
+    description:
+      'After an agent reply, a Fallout-style bar above the composer offers up to 4 one-line replies in your own words ("Keep going", "Do it"...). Click one twice (or press its number twice) to send it. Ettin\'s local ranker picks them with no LLM calls and learns from what you click, edit, dismiss or type instead. The bar stays hidden when Ettin has nothing confident to offer or is not running.',
+    offDescription:
+      "No bar appears after replies, and T3 sends nothing to Ettin for it: no option requests and no click or typing feedback.",
     defaultEnabled: true,
   },
   {

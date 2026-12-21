@@ -713,6 +713,15 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs ettin worker routing delegation planning subagents")],
   },
   {
+    id: "jon-lab-next-move-dialogue",
+    title: msg("Next-move dialogue bar"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("jon labs fallout dialogue wheel quick reply next move suggestions ettin composer"),
+    ],
+  },
+  {
     id: "jon-lab-token-control-page",
     title: msg("Token Control page"),
     to: "/settings/labs",
