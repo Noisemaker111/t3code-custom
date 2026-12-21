@@ -469,7 +469,7 @@ describe("server browser snapshot screenshot", () => {
     ];
     const pixels = (await page.evaluate(`(async () => {
       const bytes = Uint8Array.from(atob(${JSON.stringify(screenshot.data)}), (char) => char.charCodeAt(0));
-      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: ${JSON.stringify(screenshot.mimeType)} }));
       const canvas = document.createElement("canvas");
       canvas.width = bitmap.width;
       canvas.height = bitmap.height;
@@ -498,11 +498,16 @@ describe("server browser snapshot screenshot", () => {
     const metadata = await ServerBrowserPage.snapshotMetadata(input);
 
     expect({
+      // The agent's copy is a JPEG; the saved full capture stays PNG.
+      mimeType: screenshot.mimeType,
+      fullIsPng: fullScreenshot?.data.startsWith("iVBORw0KGgo"),
       size: [screenshot.width, screenshot.height],
       fullSize: [fullScreenshot?.width, fullScreenshot?.height],
       metadataSize: metadata.screenshot,
       colors: pixels.map(colorOf),
     }).toEqual({
+      mimeType: "image/jpeg",
+      fullIsPng: true,
       size: [1280, 800],
       fullSize: [2560, 1600],
       metadataSize: { width: 1280, height: 800 },

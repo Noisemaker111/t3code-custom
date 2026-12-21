@@ -797,7 +797,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
               const snapshot = encodedResult as SnapshotMetadata & {
                 readonly url: string;
                 readonly screenshot: {
-                  readonly mimeType?: "image/png";
+                  readonly mimeType?: "image/png" | "image/jpeg";
                   readonly data?: string;
                   readonly width: number;
                   readonly height: number;
@@ -807,23 +807,28 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
               const { screenshot, fullScreenshot, ...page } = snapshot;
               const includeImage = payload?.includeImage === true;
               const needsPixels = payload?.save === true || includeImage;
-              if (needsPixels && (screenshot.mimeType !== "image/png" || !screenshot.data)) {
+              const mimeType = screenshot.mimeType;
+              // The saved file is a .png, so it needs PNG pixels: the full capture or a PNG screenshot.
+              const savedData =
+                fullScreenshot?.data ?? (mimeType === "image/png" ? screenshot.data : undefined);
+              if (
+                (needsPixels && (mimeType === undefined || !screenshot.data)) ||
+                (payload?.save === true && !savedData)
+              ) {
                 return yield* new OrchestratorMcpFailure({
                   code: "invalid_request",
-                  message: "Preview snapshot did not contain requested PNG pixels.",
+                  message: "Preview snapshot did not contain the requested pixels.",
                 });
               }
-              const png =
+              const image =
                 needsPixels && screenshot.data
                   ? new Uint8Array(Buffer.from(screenshot.data, "base64"))
                   : undefined;
               const screenshotPath =
-                payload?.save === true && png
+                payload?.save === true && savedData
                   ? yield* saveScreenshot(
                       snapshot.url,
-                      fullScreenshot
-                        ? new Uint8Array(Buffer.from(fullScreenshot.data, "base64"))
-                        : png,
+                      new Uint8Array(Buffer.from(savedData, "base64")),
                     )
                   : undefined;
               // Providers replay images on later requests, and some reject them; include images only when requested.
@@ -841,7 +846,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
               const metadata = {
                 ...page,
                 screenshot: {
-                  mimeType: "image/png" as const,
+                  mimeType: mimeType ?? ("image/png" as const),
                   width: screenshot.width,
                   height: screenshot.height,
                 },
@@ -870,8 +875,8 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
                           text: `Snapshot text was bounded. Omitted: ${bounded.omitted.join("; ")}.`,
                         },
                       ]),
-                  ...(includeImage && png
-                    ? [{ type: "image" as const, data: png, mimeType: "image/png" as const }]
+                  ...(includeImage && image && mimeType
+                    ? [{ type: "image" as const, data: image, mimeType }]
                     : []),
                 ],
               });

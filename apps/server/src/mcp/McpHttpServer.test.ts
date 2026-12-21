@@ -436,7 +436,7 @@ it.effect("saves the uncapped screenshot while the agent sees the capped one", (
           ok: true,
           result: {
             ...snapshotResult,
-            screenshot: { mimeType: "image/png", data: capped, width: 1, height: 1 },
+            screenshot: { mimeType: "image/jpeg", data: capped, width: 1, height: 1 },
             fullScreenshot: { data: full, width: 2, height: 2 },
           },
         });
@@ -457,9 +457,10 @@ it.effect("saves the uncapped screenshot while the agent sees the capped one", (
 
       expect(Buffer.from(saved).toString("base64")).toBe(full);
       expect(snapshot.structuredContent).not.toHaveProperty("fullScreenshot");
+      // The agent gets the capped JPEG; the file keeps the full PNG.
       expect(snapshot.content.at(-1)).toEqual({
         type: "image",
-        mimeType: "image/png",
+        mimeType: "image/jpeg",
         data: new Uint8Array(Buffer.from(capped, "base64")),
       });
     }),

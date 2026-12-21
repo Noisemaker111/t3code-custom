@@ -32,6 +32,7 @@ const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 const MAX_EVALUATION_BYTES = 64_000;
 const MAX_VISIBLE_TEXT_LENGTH = 20_000;
 const MAX_SCREENSHOT_WIDTH = 1280;
+const AGENT_JPEG_QUALITY = 0.8;
 // Two attempts must fit in a snapshot's 10-second deadline.
 const SCREENSHOT_TIMEOUT_MS = 3_000;
 // Bound isolated-world JPEG shrinking so a JS dialog or busy page falls back instead of dropping stills.
@@ -551,7 +552,7 @@ const readPageMetrics = async (cdp: CDPSession) => {
 };
 
 /** Runs in the page's own isolated world, as the server has no image library. */
-const SHRINK_IMAGE = `async function (encoded, mimeType, width, height, quality) {
+const SHRINK_IMAGE = `async function (encoded, mimeType, width, height, quality, outType = mimeType) {
   const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
   const bitmap = await createImageBitmap(new Blob([bytes], { type: mimeType }));
   // Namespaced, as an XML document's createElement makes a plain element with no getContext.
@@ -562,8 +563,8 @@ const SHRINK_IMAGE = `async function (encoded, mimeType, width, height, quality)
   context.imageSmoothingQuality = "high";
   context.drawImage(bitmap, 0, 0, width, height);
   bitmap.close();
-  const prefix = "data:" + mimeType + ";base64,";
-  const url = quality === undefined ? canvas.toDataURL(mimeType) : canvas.toDataURL(mimeType, quality);
+  const prefix = "data:" + outType + ";base64,";
+  const url = quality === undefined ? canvas.toDataURL(outType) : canvas.toDataURL(outType, quality);
   return url.slice(prefix.length);
 }`;
 
@@ -574,6 +575,7 @@ const shrinkImage = async (
   width: number,
   height: number,
   quality?: number,
+  outType: "image/png" | "image/jpeg" = mimeType,
 ) => {
   const { frameTree } = await cdp.send("Page.getFrameTree");
   const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
@@ -588,7 +590,8 @@ const shrinkImage = async (
       { value: mimeType },
       { value: width },
       { value: height },
-      ...(quality === undefined ? [] : [{ value: quality }]),
+      { value: quality },
+      { value: outType },
     ],
     awaitPromise: true,
     returnByValue: true,
@@ -700,7 +703,9 @@ export const captureFinalRecordingFrame = (cdp: CDPSession, quality: number) =>
       .then(() => captureViewport(cdp, { format: "jpeg", quality })),
   );
 
-const shrinkPng = (cdp: CDPSession, png: string, scale: number) => {
+// The agent's copy is a JPEG: about a fifth of the PNG's bytes (430 KB to 94 KB for a 1280x800
+// app page), and providers replay every image on each later request.
+const agentJpeg = (cdp: CDPSession, png: string, scale: number) => {
   const size = pngSize(png);
   return shrinkImage(
     cdp,
@@ -708,6 +713,8 @@ const shrinkPng = (cdp: CDPSession, png: string, scale: number) => {
     "image/png",
     Math.round(size.width * scale),
     Math.round(size.height * scale),
+    AGENT_JPEG_QUALITY,
+    "image/jpeg",
   );
 };
 
@@ -786,14 +793,10 @@ const capture = async (
             data,
             full: undefined,
           }))
-        : captureViewport(input.cdp, { format: "png" }).then(async (full) =>
-            scale < 1
-              ? {
-                  data: await shrinkPng(input.cdp, full, scale),
-                  full: input.fullScreenshot ? full : undefined,
-                }
-              : { data: full, full: undefined },
-          ),
+        : captureViewport(input.cdp, { format: "png" }).then(async (full) => ({
+            data: await agentJpeg(input.cdp, full, scale),
+            full: input.fullScreenshot ? full : undefined,
+          })),
     ),
   ]);
   void pageAndScreenshot.catch(constVoid);
@@ -844,10 +847,10 @@ const capture = async (
     consoleEntries: [...input.consoleEntries],
     networkEntries: [...input.networkEntries],
     actionTimeline: [...input.actionTimeline],
-    // Reports the size the PNG path would have shrunk to.
+    // Reports the size the pixel path would have shrunk to.
     screenshot: metadataOnly
       ? scaledSize(jpegSize(data), scale)
-      : { mimeType: "image/png" as const, data, ...pngSize(data) },
+      : { mimeType: "image/jpeg" as const, data, ...jpegSize(data) },
     ...(full !== undefined ? { fullScreenshot: { data: full, ...pngSize(full) } } : {}),
   };
 };

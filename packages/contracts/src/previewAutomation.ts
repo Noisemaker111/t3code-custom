@@ -551,12 +551,12 @@ export const PreviewAutomationSnapshot = Schema.Struct({
   networkEntries: Schema.Array(PreviewAutomationNetworkEntry),
   actionTimeline: Schema.Array(PreviewAutomationActionEvent),
   screenshot: Schema.Struct({
-    mimeType: Schema.Literal("image/png"),
+    mimeType: Schema.Literals(["image/png", "image/jpeg"]),
     data: Schema.String,
     width: Schema.Int,
     height: Schema.Int,
   }),
-  /** The capture before `screenshot` was capped for the agent, when requested and larger. */
+  /** The full-resolution PNG, when requested: `screenshot` is the agent's capped copy. */
   fullScreenshot: Schema.optional(
     Schema.Struct({ data: Schema.String, width: Schema.Int, height: Schema.Int }),
   ),
