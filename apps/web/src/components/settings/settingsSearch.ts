@@ -736,6 +736,15 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs worker subagent secret card password token hq")],
   },
   {
+    id: "jon-lab-next-move-dialogue",
+    title: msg("Next-move dialogue bar"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("jon labs fallout dialogue wheel quick reply next move suggestions ettin composer"),
+    ],
+  },
+  {
     id: "jon-lab-token-control-page",
     title: msg("Token Control page"),
     to: "/settings/labs",

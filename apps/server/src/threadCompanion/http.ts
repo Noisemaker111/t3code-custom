@@ -16,6 +16,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { authenticateRawRouteWithScope } from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { fetchNextMoveFromEttin, postNextMoveFeedbackToEttin } from "./NextMoveService.ts";
 import {
   askQuickAnswer,
   dismissQuickAnswer,
@@ -288,6 +289,46 @@ const postDrainForUpdateRoute = HttpRouter.add(
   ),
 );
 
+// Server-side gate so a stale or remote client cannot make T3 call ettin-serve while the lab is off.
+const nextMoveLabEnabled = Effect.gen(function* () {
+  const settingsService = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  if (settingsService._tag === "None") return true;
+  const settings = yield* settingsService.value.getSettings.pipe(Effect.orElseSucceed(() => null));
+  return settings === null || isJonLabEnabled(settings.jonLabsEnabled, "next-move-dialogue");
+});
+
+const postNextMoveRoute = HttpRouter.add(
+  "POST",
+  "/api/ettin/next-move",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      if (!(yield* nextMoveLabEnabled)) {
+        return jsonOk({ ok: true, show: false, impressionId: "", modelVersion: "", options: [] });
+      }
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* readBodyRecord(request);
+      const res = yield* fetchNextMoveFromEttin(body);
+      return jsonOk(res.data, res.status);
+    }),
+  ),
+);
+
+const postNextMoveFeedbackRoute = HttpRouter.add(
+  "POST",
+  "/api/ettin/next-move/feedback",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      if (!(yield* nextMoveLabEnabled)) return jsonOk({ ok: true });
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* readBodyRecord(request);
+      const res = yield* postNextMoveFeedbackToEttin(body);
+      return jsonOk(res.data, res.status);
+    }),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   getAsksRoute,
   postAsksRoute,
@@ -299,4 +340,6 @@ export const layer = Layer.mergeAll(
   postRoutePromptRoute,
   getActiveRunsRoute,
   postDrainForUpdateRoute,
+  postNextMoveRoute,
+  postNextMoveFeedbackRoute,
 );

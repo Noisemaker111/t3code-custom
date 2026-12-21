@@ -18,6 +18,7 @@ export const JonLabFeatureId = Schema.Literals([
   "chat-swipe-sidebar",
   "ettin",
   "ettin-planning",
+  "next-move-dialogue",
   "run-supervisor",
   "mobile-build-updates",
   "cross-project-delegation",
@@ -148,6 +149,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "While Ettin is on: suggest independent checks before substantial work and return inline or oversized briefs to the lead.",
     offDescription:
       "Skip planning hints and scope checks. Ettin still routes delegated workers while it is on.",
+    defaultEnabled: true,
+  },
+  {
+    id: "next-move-dialogue",
+    title: "Next-move dialogue bar",
+    description:
+      'After an agent reply, a Fallout-style bar above the composer offers up to 4 one-line replies in your own words ("Keep going", "Do it"...). Click one twice (or press its number twice) to send it. Ettin\'s local ranker picks them with no LLM calls and learns from what you click, edit, dismiss or type instead. The bar stays hidden when Ettin has nothing confident to offer or is not running.',
+    offDescription:
+      "No bar appears after replies, and T3 sends nothing to Ettin for it: no option requests and no click or typing feedback.",
     defaultEnabled: true,
   },
   {
