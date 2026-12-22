@@ -108,6 +108,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
             <Button
               size="icon-xs"
               variant="ghost-muted"
+              className="pointer-coarse:size-9"
               onClick={(event) => {
                 event.stopPropagation();
                 props.onToggleFavorite(props.instanceId, props.slug);

@@ -61,31 +61,36 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
         ))
     );
   };
+  const isCoarsePointer = ownerWindow.matchMedia("(pointer: coarse)").matches;
   const preventBackgroundWheel = (event: WheelEvent) => {
     if (shouldAllowOverlayScroll(event.target)) {
       return;
     }
     event.preventDefault();
   };
+  ownerDocument.addEventListener("wheel", preventBackgroundWheel, {
+    capture: true,
+    passive: false,
+  });
+  // On touch, the Popover backdrop uses touch-action: none so scrolling stays off the main thread.
   const preventBackgroundTouchMove = (event: TouchEvent) => {
     if (shouldAllowOverlayScroll(event.target)) {
       return;
     }
     event.preventDefault();
   };
-
-  ownerDocument.addEventListener("wheel", preventBackgroundWheel, {
-    capture: true,
-    passive: false,
-  });
-  ownerDocument.addEventListener("touchmove", preventBackgroundTouchMove, {
-    capture: true,
-    passive: false,
-  });
+  if (!isCoarsePointer) {
+    ownerDocument.addEventListener("touchmove", preventBackgroundTouchMove, {
+      capture: true,
+      passive: false,
+    });
+  }
 
   return () => {
     ownerDocument.removeEventListener("wheel", preventBackgroundWheel, { capture: true });
-    ownerDocument.removeEventListener("touchmove", preventBackgroundTouchMove, { capture: true });
+    if (!isCoarsePointer) {
+      ownerDocument.removeEventListener("touchmove", preventBackgroundTouchMove, { capture: true });
+    }
     documentElement.style.overscrollBehavior = previousDocumentOverscrollBehavior;
     body.style.overflow = previousBodyOverflow;
     body.style.paddingRight = previousBodyPaddingRight;
@@ -489,25 +494,25 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         }}
         initialFocus={isCoarsePointer ? popupRef : searchInputRef}
         align={props.popupAlign ?? "start"}
-        // Docked, the popup opens above the composer and slides over it when that space is short,
-        // so a short window gets its full height (Floating UI sizes to the viewport) instead of a sliver.
+        // Docked, the popup opens above the composer and stays bounded to the available viewport height.
         {...(docked
           ? { side: "top" as const, collisionAvoidance: { side: "shift", align: "shift" } as const }
           : {})}
-        className="before:hidden"
+        className="before:hidden max-h-[min(var(--available-height),calc(100dvh-1rem))] overflow-hidden"
         padding="none"
+        scroll="none"
         touchBackdrop
       >
         {props.effortColumn ? (
           <DockedPickerContext value={{ modelLabel: triggerTitle }}>
-            <div className="flex max-h-[min(var(--available-height),calc(100dvh-2rem))] flex-col max-sm:w-[min(24rem,calc(100vw-1rem))]">
-              {/* One fixed height, so a model with more options never resizes the popup. Short
-                  windows shrink it and keep the footer. */}
-              <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:min-h-0 max-sm:flex-1 max-sm:flex-col">
+            <div className="flex max-h-[min(var(--available-height),calc(100dvh-1.5rem))] flex-col overflow-hidden max-sm:w-[min(24rem,calc(100vw-1rem))]">
+              {/* One fixed height on desktop so switching models never resizes the popup. On
+                  phones, flex bounds keep search and footer inside the viewport. */}
+              <div className="flex h-86.5 min-h-0 overflow-hidden max-sm:h-auto max-sm:min-h-0 max-sm:flex-1 max-sm:flex-col">
                 {picker}
                 <div
                   data-model-picker-effort
-                  className="flex min-h-0 w-48 flex-col [touch-action:pan-y] sm:shrink-0 border-l border-border/70 bg-muted/40 max-sm:h-auto max-sm:max-h-[min(13rem,36dvh)] max-sm:w-full max-sm:shrink-0 max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:border-t max-sm:border-l-0"
+                  className="flex min-h-0 w-48 flex-col [touch-action:pan-y] sm:shrink-0 border-l border-border/70 bg-muted/40 max-sm:h-auto max-sm:max-h-[min(10rem,28dvh)] max-sm:w-full max-sm:shrink-0 max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:border-t max-sm:border-l-0"
                   onKeyDown={(event) => {
                     if (event.key !== "ArrowLeft" || event.altKey || event.ctrlKey || event.metaKey)
                       return;

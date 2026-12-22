@@ -48,8 +48,8 @@ export function ThreadOpenAsksBar(props: {
               <p className="min-w-0 flex-1 truncate text-xs leading-tight font-medium text-foreground/90">
                 {ask.sourceQuote}
               </p>
-              <span className="relative shrink-0 text-right">
-                <span className="text-2xs text-muted-foreground tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 pointer-coarse:opacity-0">
+              <span className="relative flex shrink-0 items-center text-right">
+                <span className="text-2xs text-muted-foreground tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 pointer-coarse:hidden">
                   {age}
                 </span>
                 <button
@@ -57,9 +57,9 @@ export function ThreadOpenAsksBar(props: {
                   disabled={busy}
                   onClick={() => props.onDismiss(ask.askId)}
                   aria-label={gt`Remove ask`}
-                  className="absolute -top-[13px] right-[-5px] p-0.5 text-destructive opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:scale-125 focus-visible:opacity-100 disabled:pointer-events-none pointer-coarse:opacity-100"
+                  className="absolute -top-[13px] right-[-5px] p-0.5 text-destructive opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:scale-125 focus-visible:opacity-100 disabled:pointer-events-none pointer-coarse:static pointer-coarse:inline-flex pointer-coarse:size-8 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:rounded pointer-coarse:opacity-100"
                 >
-                  <XIcon className="size-3.5" />
+                  <XIcon className="size-3.5 pointer-coarse:size-4" />
                 </button>
               </span>
             </div>

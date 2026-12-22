@@ -149,4 +149,15 @@ describe("ChatSwipeSidebar", () => {
 
     await expect.element(trigger).toHaveAttribute("aria-pressed", "false");
   });
+
+  it("keeps the sidebar open when pointercancel fires after crossing the trigger distance", async () => {
+    await using screen = await renderChat();
+    const chat = screen.getByText("Chat").element();
+
+    chat.dispatchEvent(touchEvent("pointerdown", 120, 200));
+    chat.dispatchEvent(touchEvent("pointermove", 240, 200));
+    chat.dispatchEvent(touchEvent("pointercancel", 0, 0));
+
+    await expect.element(screen.getByText("Thread list")).toBeVisible();
+  });
 });

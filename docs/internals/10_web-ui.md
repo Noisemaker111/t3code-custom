@@ -137,3 +137,36 @@ that calls no hook. Lint misses some bailouts, notably `try` with `finally` and
 compiles every file and fails on any skip. Async handlers rarely need `try`: an
 atom command settles into a result, so cleanup can follow the `await`. `useStableCallback` still
 marks handlers that leave a large component, as described above.
+
+## Phone web (PWA)
+
+Touch input and mobile WebKit behave differently enough from desktop tests to hide real bugs:
+
+- **Synthetic `PointerEvent` tests miss native `pointercancel`.** Real browser touch dragging on a
+  vertical scroll container fires `pointercancel` after ~15–20 px unless the horizontal gesture
+  claims `touchmove` (`passive: false`) during the active drag and the timeline sets
+  `touch-action: pan-y`. [`ChatSwipeSidebar.tsx`](../../apps/web/src/components/ChatSwipeSidebar.tsx)
+  also commits on `pointercancel` when the drag already passed the trigger distance, keeps gesture
+  listeners mounted across `openMobile` flips via a ref (detaching `touchmove` mid-drag caused
+  Chromium to swallow the very next tap's `click`), and moves `getComputedStyle` horizontal-scroller
+  checks off `pointerdown` to axis-lock.
+- **Keep touch pickers on one native scroll owner.** Switching only `VirtualizedComboboxList` to
+  native scroll left raw `<LegendList>` inside `ModelPickerContent`, `BranchPicker`, and
+  `FontFamilyPicker`. On `(pointer: coarse)`, render a single native `overflow-y-auto` list without
+  `LegendList` recycling or scroll-fade masks, pass `scroll="none"` to `PopoverPopup` when the
+  picker owns scrolling, and cap docked popup height to `min(var(--available-height), calc(100dvh - ...))`
+  so tall provider lists never push search and favorites off the top of the viewport.
+- **Skip blur, SVG grain, and scroll masks on `(pointer: coarse)`.** `backdrop-filter`, SVG
+  `feTurbulence` grain, and masked scroll containers stall phone compositors; `index.css` disables
+  them on coarse pointers and `ProviderModelPicker` skips its document-level `passive: false`
+  `touchmove` lock in favor of the backdrop.
+- **Inputs under 16 px trigger iOS Safari auto-zoom.** Compact inputs and phone reply inputs use
+  `text-base` on small/coarse viewports.
+- **Hold detected PWA updates until idle.** `MobileBuildUpdates` keeps the pending entry when the
+  user is typing or in a dialog and retries when idle elapses instead of waiting for the next poll.
+
+Open gaps left out of this pass: initial bundle parse still dominates cold phone loads under CPU
+throttling; `DashboardPulseStrip` cards overflow/truncate at 390 px when hub data loads; `hubApi`
+targets `http://127.0.0.1:3775`; and verification used emulated Chromium (touch + 4× CPU throttle)
+rather than WebKit (local `webkit-2287` mismatches `playwright-core`'s expected `webkit-2370`) or a
+real iPhone Safari PWA.

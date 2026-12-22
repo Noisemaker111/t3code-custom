@@ -1,4 +1,5 @@
 import { useLegendListRef } from "~/hooks/useLegendListRef";
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import type { VcsRef } from "@t3tools/contracts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -62,6 +63,7 @@ export function BranchPicker({
   children: ReactNode;
 }) {
   const gt = useGT();
+  const nativeScroll = useMediaQuery("(pointer: coarse)");
   const highlightedValueRef = useRef<string | null>(null);
   const startFromOriginSwitchId = useId();
   const handleOpenChange = (nextOpen: boolean) => {
@@ -136,31 +138,47 @@ export function BranchPicker({
             </ComboboxEmpty>
           ) : null}
           <div className="relative flex min-h-0 w-full max-h-56 flex-1 flex-col overflow-hidden">
-            <ComboboxListVirtualized className="flex size-full min-h-0 min-w-0 flex-col">
-              <LegendList<string>
-                ref={branchScrollRef}
-                data={filteredItems}
-                initialScrollOffset={0}
-                keyExtractor={(item) => item}
-                {...(getItemType ? { getItemType } : {})}
-                renderItem={({ item, index }) => renderItem(item, index)}
-                extraData={renderItem}
-                estimatedItemSize={28}
-                drawDistance={336}
-                onScroll={updateBranchListScrollFades}
-                onLayout={updateBranchListScrollFades}
-                onReady={updateBranchListScrollFades}
-                onEndReached={fetchNextBranchPage}
-                onEndReachedThreshold={0.5}
-                className={cn(
-                  "min-h-0 max-h-56 scrollbar-gutter-stable overflow-x-hidden overscroll-y-contain [touch-action:pan-y] ps-1 pe-0 py-2",
-                  getVirtualizedScrollFadeClassName({
-                    top: showTopBranchScrollFade,
-                    bottom: showBottomBranchScrollFade,
-                  }),
-                )}
-              />
-            </ComboboxListVirtualized>
+            {nativeScroll ? (
+              <ComboboxListVirtualized
+                className="flex h-auto max-h-56 min-h-0 w-full flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain touch-pan-y"
+                onScroll={(event) => {
+                  const target = event.currentTarget;
+                  if (target.scrollHeight - target.scrollTop - target.clientHeight < 120) {
+                    fetchNextBranchPage();
+                  }
+                }}
+              >
+                <div className="flex flex-col">
+                  {filteredItems.map((item, index) => renderItem(item, index))}
+                </div>
+              </ComboboxListVirtualized>
+            ) : (
+              <ComboboxListVirtualized className="flex size-full min-h-0 min-w-0 flex-col">
+                <LegendList<string>
+                  ref={branchScrollRef}
+                  data={filteredItems}
+                  initialScrollOffset={0}
+                  keyExtractor={(item) => item}
+                  {...(getItemType ? { getItemType } : {})}
+                  renderItem={({ item, index }) => renderItem(item, index)}
+                  extraData={renderItem}
+                  estimatedItemSize={28}
+                  drawDistance={336}
+                  onScroll={updateBranchListScrollFades}
+                  onLayout={updateBranchListScrollFades}
+                  onReady={updateBranchListScrollFades}
+                  onEndReached={fetchNextBranchPage}
+                  onEndReachedThreshold={0.5}
+                  className={cn(
+                    "min-h-0 max-h-56 scrollbar-gutter-stable overflow-x-hidden overscroll-y-contain [touch-action:pan-y] ps-1 pe-0 py-2",
+                    getVirtualizedScrollFadeClassName({
+                      top: showTopBranchScrollFade,
+                      bottom: showBottomBranchScrollFade,
+                    }),
+                  )}
+                />
+              </ComboboxListVirtualized>
+            )}
           </div>
           {originControl ? (
             <SharedTooltipTrigger

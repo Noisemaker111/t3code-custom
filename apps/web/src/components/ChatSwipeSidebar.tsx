@@ -33,12 +33,15 @@ type SwipeState = {
   readonly startFromLeftEdge: number;
   readonly mainWidth: number;
   readonly wasOpen: boolean;
+  readonly path: readonly EventTarget[];
   horizontal: boolean;
   ignored: boolean;
+  ignoredChecked: boolean;
   direction: SwipeDirection;
   previewActive: boolean;
   preview: SheetPreview | null;
   lastMoveX: number;
+  lastMoveY: number;
   lastMoveTime: number;
 };
 
@@ -206,16 +209,21 @@ function settleSheetPreviewClosed(
 export function ChatSwipeSidebar() {
   const enabled = useJonLabEnabled("chat-swipe-sidebar");
   const { isMobile, open, openMobile, setOpen, setOpenMobile } = useSidebar();
+  const sidebarStateRef = useRef({ isMobile, open, openMobile, setOpen, setOpenMobile });
   const swipeRef = useRef<SwipeState | null>(null);
   const pendingCleanupRef = useRef<{
     timer: ReturnType<typeof setTimeout> | null;
     preview: SheetPreview;
   } | null>(null);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest sidebar state readable from long-lived gesture listeners without tearing down mid-drag
+  useEffect(() => {
+    sidebarStateRef.current = { isMobile, open, openMobile, setOpen, setOpenMobile };
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window pointer listeners track a touch gesture outside React state
   useEffect(() => {
     if (!enabled) return;
-    const sidebarOpen = isMobile ? openMobile : open;
 
     const flushPendingCleanup = () => {
       const pending = pendingCleanupRef.current;
@@ -236,20 +244,33 @@ export function ChatSwipeSidebar() {
         }, SHEET_CLOSE_SETTLE_MS),
       };
     };
-    // The release that ends a preview drag must not also read as an outside press
-    // dismissing the sheet it just opened, or as a tap on the row under the finger.
+    // Suppress only the single synthetic click emitted by the swipe release,
+    // and drop the guard immediately on the next tap so rapid follow-up taps work.
+    let activeClickGuard: { clear: () => void } | null = null;
+    const clearClickGuard = () => {
+      activeClickGuard?.clear();
+      activeClickGuard = null;
+    };
     const engageClickGuard = () => {
+      clearClickGuard();
       const stopClick = (event: Event) => {
         event.stopPropagation();
         event.preventDefault();
+        clearClickGuard();
       };
+      const timer = setTimeout(clearClickGuard, 300);
       window.addEventListener("click", stopClick, { capture: true });
-      setTimeout(() => window.removeEventListener("click", stopClick, { capture: true }), 400);
+      activeClickGuard = {
+        clear: () => {
+          clearTimeout(timer);
+          window.removeEventListener("click", stopClick, { capture: true });
+        },
+      };
     };
     const applyPreview = (swipe: SwipeState, dx: number) => {
-      if (swipe.preview === null) swipe.preview = findSheetPreview();
+      if (swipe.preview === null || swipe.preview.width === 0) swipe.preview = findSheetPreview();
       const preview = swipe.preview;
-      if (!preview) return;
+      if (!preview || preview.width === 0) return;
       const revealed = swipe.wasOpen
         ? preview.width - Math.min(preview.width, Math.max(0, -dx))
         : Math.min(preview.width, Math.max(0, swipe.direction * dx));
@@ -259,17 +280,84 @@ export function ChatSwipeSidebar() {
       const preview = swipe.preview;
       settleSheetPreviewClosed(
         preview,
-        () => setOpenMobile(false),
+        () => sidebarStateRef.current.setOpenMobile(false),
         (sheet) => schedulePreviewCleanup(sheet),
       );
       if (!preview) flushPendingCleanup();
     };
+    // Claim horizontal touchmoves so Chromium and iOS Safari do not cancel an active sidebar
+    // drag into a native scroll pan; vertical scrolls stay untouched.
+    let touchMoveAttached = false;
+    const detachTouchMove = () => {
+      if (!touchMoveAttached) return;
+      touchMoveAttached = false;
+      window.removeEventListener("touchmove", onTouchMove, { capture: true });
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      const swipe = swipeRef.current;
+      if (swipe === null || swipe.ignored || event.touches.length !== 1) return;
+      const touch = event.touches[0]!;
+      const dx = touch.clientX - swipe.startX;
+      const dy = touch.clientY - swipe.startY;
+      if (swipe.horizontal) {
+        if (event.cancelable) event.preventDefault();
+        return;
+      }
+      if (!swipeAxisLocked(dx, dy)) return;
+      if (!swipe.ignoredChecked) {
+        swipe.ignoredChecked = true;
+        swipe.ignored = swipe.wasOpen
+          ? isIgnoredCloseSwipePath(swipe.path)
+          : isIgnoredSwipePath(swipe.path);
+        if (swipe.ignored) {
+          detachTouchMove();
+          return;
+        }
+      }
+      const state = sidebarStateRef.current;
+      if (!swipe.wasOpen) {
+        if (dx > 0 && swipe.startFromLeftEdge <= openEdgeZoneWidth(swipe.mainWidth)) {
+          swipe.direction = 1;
+        } else if (dx < 0) {
+          swipe.direction = -1;
+        } else {
+          swipe.ignored = true;
+          detachTouchMove();
+          return;
+        }
+      } else if (!state.isMobile || dx >= 0) {
+        swipe.ignored = true;
+        detachTouchMove();
+        return;
+      } else {
+        swipe.direction = -1;
+      }
+      swipe.horizontal = true;
+      if (event.cancelable) event.preventDefault();
+      if (state.isMobile) {
+        swipe.previewActive = true;
+        if (!swipe.wasOpen) state.setOpenMobile(true);
+      }
+      swipe.lastMoveX = touch.clientX;
+      swipe.lastMoveY = touch.clientY;
+      swipe.lastMoveTime = event.timeStamp;
+      if (swipe.previewActive) applyPreview(swipe, dx);
+    };
+    const attachTouchMove = () => {
+      if (touchMoveAttached) return;
+      touchMoveAttached = true;
+      window.addEventListener("touchmove", onTouchMove, { capture: true, passive: false });
+    };
 
     const onPointerDown = (event: PointerEvent) => {
+      clearClickGuard();
       if (event.pointerType !== "touch" || swipeRef.current !== null) return;
       if (!document.querySelector("[data-app-sidebar]")) return;
       flushPendingCleanup();
+      const state = sidebarStateRef.current;
+      const sidebarOpen = state.isMobile ? state.openMobile : state.open;
       const bounds = mainContentBounds();
+      const path = event.composedPath();
       swipeRef.current = {
         pointerId: event.pointerId,
         startX: event.clientX,
@@ -277,24 +365,37 @@ export function ChatSwipeSidebar() {
         startFromLeftEdge: event.clientX - bounds.left,
         mainWidth: bounds.width,
         wasOpen: sidebarOpen,
+        path,
         horizontal: false,
-        ignored: sidebarOpen
-          ? isIgnoredCloseSwipePath(event.composedPath())
-          : isIgnoredSwipePath(event.composedPath()),
+        ignored: false,
+        ignoredChecked: false,
         direction: 0,
         previewActive: false,
         preview: null,
         lastMoveX: event.clientX,
+        lastMoveY: event.clientY,
         lastMoveTime: event.timeStamp,
       };
+      attachTouchMove();
     };
     const onPointerMove = (event: PointerEvent) => {
       const swipe = swipeRef.current;
       if (swipe === null || swipe.pointerId !== event.pointerId || swipe.ignored) return;
       const dx = event.clientX - swipe.startX;
       const dy = event.clientY - swipe.startY;
+      const state = sidebarStateRef.current;
       if (!swipe.horizontal) {
         if (swipeAxisLocked(dx, dy)) {
+          if (!swipe.ignoredChecked) {
+            swipe.ignoredChecked = true;
+            swipe.ignored = swipe.wasOpen
+              ? isIgnoredCloseSwipePath(swipe.path)
+              : isIgnoredSwipePath(swipe.path);
+            if (swipe.ignored) {
+              detachTouchMove();
+              return;
+            }
+          }
           if (!swipe.wasOpen) {
             if (dx > 0 && swipe.startFromLeftEdge <= openEdgeZoneWidth(swipe.mainWidth)) {
               swipe.direction = 1;
@@ -302,26 +403,30 @@ export function ChatSwipeSidebar() {
               swipe.direction = -1;
             } else {
               swipe.ignored = true;
+              detachTouchMove();
               return;
             }
           } else {
-            if (!isMobile || dx >= 0) {
+            if (!state.isMobile || dx >= 0) {
               swipe.ignored = true;
+              detachTouchMove();
               return;
             }
             swipe.direction = -1;
           }
           swipe.horizontal = true;
-          if (isMobile) {
+          if (state.isMobile) {
             swipe.previewActive = true;
-            if (!swipe.wasOpen) setOpenMobile(true);
+            if (!swipe.wasOpen) state.setOpenMobile(true);
           }
         } else if (Math.abs(dy) >= SWIPE_AXIS_LOCK_DISTANCE && Math.abs(dy) > Math.abs(dx)) {
           swipe.ignored = true;
+          detachTouchMove();
           return;
         }
       }
       swipe.lastMoveX = event.clientX;
+      swipe.lastMoveY = event.clientY;
       swipe.lastMoveTime = event.timeStamp;
       if (swipe.previewActive) applyPreview(swipe, dx);
     };
@@ -336,6 +441,7 @@ export function ChatSwipeSidebar() {
       const swipe = swipeRef.current;
       if (swipe === null || swipe.pointerId !== event.pointerId) return;
       swipeRef.current = null;
+      detachTouchMove();
       if (swipe.ignored || !swipe.horizontal) return;
       const dx = event.clientX - swipe.startX;
       const dy = event.clientY - swipe.startY;
@@ -353,8 +459,9 @@ export function ChatSwipeSidebar() {
           return;
         }
         if (!commits) return;
-        if (isMobile) setOpenMobile(true);
-        else setOpen(true);
+        const state = sidebarStateRef.current;
+        if (state.isMobile) state.setOpenMobile(true);
+        else state.setOpen(true);
         return;
       }
       const commits =
@@ -371,9 +478,20 @@ export function ChatSwipeSidebar() {
       const swipe = swipeRef.current;
       if (swipe === null || swipe.pointerId !== event.pointerId) return;
       swipeRef.current = null;
+      detachTouchMove();
       if (!swipe.previewActive) return;
-      if (swipe.wasOpen) settleSheetPreviewOpen(swipe.preview);
-      else settleClosed(swipe);
+      const lastDx = swipe.lastMoveX - swipe.startX;
+      const lastDy = swipe.lastMoveY - swipe.startY;
+      const dominated = Math.abs(lastDx) >= SWIPE_HORIZONTAL_DOMINANCE * Math.abs(lastDy);
+      if (swipe.wasOpen) {
+        const shouldClose = dominated && isSidebarCloseSwipe(lastDx, lastDy);
+        if (shouldClose) settleClosed(swipe);
+        else settleSheetPreviewOpen(swipe.preview);
+      } else {
+        const shouldOpen = dominated && swipe.direction * lastDx >= SWIPE_TRIGGER_DISTANCE;
+        if (shouldOpen) settleSheetPreviewOpen(swipe.preview);
+        else settleClosed(swipe);
+      }
     };
 
     window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
@@ -381,12 +499,14 @@ export function ChatSwipeSidebar() {
     window.addEventListener("pointerup", onPointerUp, { capture: true });
     window.addEventListener("pointercancel", onPointerCancel, { capture: true });
     return () => {
+      detachTouchMove();
+      clearClickGuard();
       window.removeEventListener("pointerdown", onPointerDown, { capture: true });
       window.removeEventListener("pointermove", onPointerMove, { capture: true });
       window.removeEventListener("pointerup", onPointerUp, { capture: true });
       window.removeEventListener("pointercancel", onPointerCancel, { capture: true });
     };
-  }, [enabled, isMobile, open, openMobile, setOpen, setOpenMobile]);
+  }, [enabled]);
 
   return null;
 }

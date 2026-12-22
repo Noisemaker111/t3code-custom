@@ -1,4 +1,5 @@
 import { useLegendListRef } from "~/hooks/useLegendListRef";
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { T, useGT } from "gt-react";
 import { CheckIcon } from "lucide-react";
@@ -100,6 +101,7 @@ export function FontFamilyPicker({
   onSelect: (family: string) => void;
 }) {
   const gt = useGT();
+  const nativeScroll = useMediaQuery("(pointer: coarse)");
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   // Base UI needs an initial closed commit; mounting open loses exit transitionend and leaves the popup
@@ -217,26 +219,32 @@ export function FontFamilyPicker({
           </ComboboxEmpty>
           {/* Short windows cap the popup; every level down to the list must shrink or rows are clipped unreachably. */}
           <div className="relative flex min-h-0 max-h-72 w-full flex-1 flex-col overflow-hidden">
-            <ComboboxListVirtualized className="flex min-h-0 flex-col">
-              <LegendList<string>
-                ref={scrollRef}
-                data={items}
-                dataKey={query}
-                initialScrollOffset={0}
-                // Base UI selects virtualized rows by index; rerender surviving items when filtering changes
-                // their indices.
-                extraData={extraData}
-                keyExtractor={(item) => item}
-                renderItem={({ item, index }) => renderItem(item, index)}
-                estimatedItemSize={30}
-                drawDistance={360}
-                onScroll={handleMetricsChange}
-                onLayout={handleMetricsChange}
-                onReady={handleMetricsChange}
-                className="min-h-0 [touch-action:pan-y]"
-                style={{ height: listHeight }}
-              />
-            </ComboboxListVirtualized>
+            {nativeScroll ? (
+              <ComboboxListVirtualized className="flex h-auto max-h-72 min-h-0 w-full flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain touch-pan-y">
+                {items.map((item, index) => renderItem(item, index))}
+              </ComboboxListVirtualized>
+            ) : (
+              <ComboboxListVirtualized className="flex min-h-0 flex-col">
+                <LegendList<string>
+                  ref={scrollRef}
+                  data={items}
+                  dataKey={query}
+                  initialScrollOffset={0}
+                  // Base UI selects virtualized rows by index; rerender surviving items when filtering changes
+                  // their indices.
+                  extraData={extraData}
+                  keyExtractor={(item) => item}
+                  renderItem={({ item, index }) => renderItem(item, index)}
+                  estimatedItemSize={30}
+                  drawDistance={360}
+                  onScroll={handleMetricsChange}
+                  onLayout={handleMetricsChange}
+                  onReady={handleMetricsChange}
+                  className="min-h-0 [touch-action:pan-y]"
+                  style={{ height: listHeight }}
+                />
+              </ComboboxListVirtualized>
+            )}
           </div>
         </div>
       </ComboboxPopup>

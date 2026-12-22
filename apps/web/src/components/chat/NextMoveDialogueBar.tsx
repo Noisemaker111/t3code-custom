@@ -212,7 +212,7 @@ export function NextMoveDialogueBar(props: {
                           aria-pressed={selected}
                           onClick={() => props.onToggleQuestionOption?.(question.id, option)}
                           className={cn(
-                            "inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-left text-xs leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-7",
+                            "inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-left text-xs leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-9 pointer-coarse:px-2.5",
                             selected
                               ? "border-primary/70 bg-primary/15 font-medium text-foreground"
                               : "border-border/70 bg-muted/35 text-foreground/90 hover:border-primary/45 hover:bg-accent/55",
@@ -251,7 +251,7 @@ export function NextMoveDialogueBar(props: {
                             props.onSubmitSelected();
                           }
                         }}
-                        className="h-6 min-w-28 flex-1 rounded-md border border-border/75 bg-background/80 px-2 text-xs text-foreground placeholder:text-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:max-w-48"
+                        className="h-6 min-w-28 flex-1 rounded-md border border-border/75 bg-background/80 px-2 text-xs text-foreground placeholder:text-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-sm:h-9 max-sm:text-base pointer-coarse:h-9 pointer-coarse:text-base sm:max-w-48"
                       />
                     ) : (
                       <button
@@ -259,7 +259,7 @@ export function NextMoveDialogueBar(props: {
                         data-testid={`next-move-q${index}-other`}
                         aria-label={gt`Type your own answer for ${{ label: question.label }}`}
                         onClick={() => toggleCustomOpen(question.id)}
-                        className="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-2xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:min-h-7"
+                        className="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-2xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:min-h-9 pointer-coarse:px-2.5"
                       >
                         <PencilIcon className="size-3" />
                         <span>{gt`Other`}</span>
@@ -275,7 +275,7 @@ export function NextMoveDialogueBar(props: {
                       : props.onDismiss()
                   }
                   aria-label={gt`Dismiss ${{ label: question.label }}`}
-                  className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/75 transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:size-6"
+                  className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/75 transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:size-8"
                 >
                   <XIcon className="size-3" />
                 </button>
@@ -315,7 +315,7 @@ export function NextMoveDialogueBar(props: {
                 aria-pressed={isArmed}
                 onClick={() => handleFlatClick(option)}
                 className={cn(
-                  "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-left text-xs leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-7",
+                  "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-left text-xs leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-9 pointer-coarse:px-2.5",
                   isArmed
                     ? "border-primary bg-primary/14 font-medium text-foreground"
                     : "border-border/70 bg-muted/35 text-foreground/90 hover:border-primary/45 hover:bg-accent/55",
@@ -346,7 +346,7 @@ export function NextMoveDialogueBar(props: {
                 setArmedId(null);
                 props.onEdit?.(armedOption);
               }}
-              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-2xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:min-h-7"
+              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-2xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:min-h-9 pointer-coarse:px-2.5"
             >
               <PencilIcon className="size-3" />
               <span>{gt`Edit`}</span>
@@ -362,7 +362,7 @@ export function NextMoveDialogueBar(props: {
             props.onDismiss();
           }}
           aria-label={gt`Dismiss reply options`}
-          className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/75 transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:size-6"
+          className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/75 transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:size-8"
         >
           <XIcon className="size-3" />
         </button>

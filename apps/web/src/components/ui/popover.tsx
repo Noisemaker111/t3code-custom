@@ -53,6 +53,7 @@ function PopoverPopup({
   keepMounted = false,
   anchor,
   touchBackdrop,
+  scroll = "auto",
   ...props
 }: PopoverPrimitive.Popup.Props & {
   padding?: keyof typeof popoverViewportPaddingClassName;
@@ -67,6 +68,7 @@ function PopoverPopup({
   anchor?: PopoverPrimitive.Positioner.Props["anchor"];
   width?: keyof typeof popoverPopupWidthClassName;
   touchBackdrop?: boolean;
+  scroll?: "auto" | "none";
 }) {
   // Viewport rekeys on close; persistent single-trigger forms need stable containers for drafts and submit
   // guards.
@@ -77,9 +79,9 @@ function PopoverPopup({
       {/* A kept-mounted portal stays mounted while closed, so it cannot tell when it is open. */}
       {keepMounted ? null : <OpenPopupRegistration />}
       {resolvedTouchBackdrop ? (
-        // On touch, the backdrop consumes outside taps so closing cannot also activate the control beneath.
+        // On touch, the backdrop consumes outside taps and blocks background touch scrolling on the compositor.
         <PopoverPrimitive.Backdrop
-          className="fixed inset-0 z-[130] hidden pointer-coarse:block"
+          className="fixed inset-0 z-[130] hidden touch-none overscroll-none pointer-coarse:block"
           data-slot="popover-backdrop"
         />
       ) : null}
@@ -133,7 +135,9 @@ function PopoverPopup({
               tooltipStyle && padding === "default"
                 ? "py-1 [--viewport-inline-padding:--spacing(2)]"
                 : popoverViewportPaddingClassName[padding],
-              !tooltipStyle && "not-data-transitioning:overflow-y-auto overscroll-contain",
+              !tooltipStyle &&
+                scroll === "auto" &&
+                "not-data-transitioning:overflow-y-auto overscroll-contain",
               variant === "panel" &&
                 "overflow-visible py-2 [--viewport-inline-padding:--spacing(2)]",
             )}

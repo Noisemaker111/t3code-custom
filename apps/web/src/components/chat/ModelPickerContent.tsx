@@ -63,6 +63,7 @@ import {
   useToggleEnvironmentModelFavorite,
 } from "~/hooks/useSettings";
 import { announce } from "~/lib/announce";
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import { TooltipProvider } from "../ui/tooltip";
@@ -286,6 +287,8 @@ function ModelPickerList({
   extraData: unknown;
   renderItem: (props: { item: string; index: number }) => ReactNode;
 }) {
+  // Touch devices get one native scroll owner with no virtualizer recycling or scroll mask.
+  const nativeScroll = useMediaQuery("(pointer: coarse)");
   const [showTopScrollFade, setShowTopScrollFade] = useState(false);
   const [showBottomScrollFade, setShowBottomScrollFade] = useState(false);
   const updateScrollFades = () => {
@@ -295,6 +298,21 @@ function ModelPickerList({
     setShowBottomScrollFade(!metrics.isAtEnd);
   };
   const scrollRef = useLegendListRef(listRef, updateScrollFades);
+
+  if (nativeScroll) {
+    return (
+      <div className={cn("relative min-h-0 pr-px", itemKeys.length > 0 ? "flex-1" : "h-0")}>
+        <ComboboxListVirtualized
+          flush
+          className="h-full max-h-full min-h-0 overflow-x-hidden overflow-y-auto overscroll-y-contain touch-pan-y"
+        >
+          <div className="flex flex-col gap-0.5 py-1.5 pr-1 pl-2">
+            {itemKeys.map((item, index) => renderItem({ item, index }))}
+          </div>
+        </ComboboxListVirtualized>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -970,7 +988,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         className={cn(
           "relative flex w-[min(22.5rem,calc(100vw-1rem))] flex-row overflow-hidden",
           props.docked
-            ? "max-sm:h-[min(16rem,42dvh)] max-sm:min-h-36 max-sm:flex-1 max-sm:w-full max-sm:max-w-none"
+            ? "max-sm:min-h-0 max-sm:flex-1 max-sm:w-full max-sm:max-w-none max-sm:max-h-[min(22rem,52dvh)]"
             : "max-h-[min(21.625rem,var(--available-height),calc(100dvh-2rem))]",
         )}
         // Docked, the popup sets the height; a minimum here would overflow short windows.

@@ -16,12 +16,57 @@ export function watchMobileBuild(reload: () => void, request: typeof fetch = fet
   if (!current) return;
   let checking = false;
   let disposed = false;
+  let pendingEntry: string | null = null;
+  let retryTimer: number | null = null;
   let lastActivity = Date.now();
+
+  const clearRetry = () => {
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+  const tryReloadPending = () => {
+    if (disposed || !pendingEntry || document.hidden) return;
+    const waitMs = 5000 - (Date.now() - lastActivity);
+    if (waitMs > 0) {
+      clearRetry();
+      retryTimer = window.setTimeout(tryReloadPending, waitMs + 50);
+      return;
+    }
+    if (
+      document.querySelector('[role="dialog"],[role="listbox"],[role="menu"]') ||
+      document.activeElement?.matches('input:focus,textarea:focus,[contenteditable="true"]:focus')
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (now - Number(sessionStorage.getItem(guardKey)) < 120000) return;
+    sessionStorage.setItem(guardKey, String(now));
+    pendingEntry = null;
+    clearRetry();
+    reload();
+  };
   const activity = () => {
     lastActivity = Date.now();
+    if (pendingEntry) {
+      clearRetry();
+      retryTimer = window.setTimeout(tryReloadPending, 5050);
+    }
+  };
+  const onFocusOut = () => {
+    if (pendingEntry) {
+      clearRetry();
+      retryTimer = window.setTimeout(tryReloadPending, 100);
+    }
   };
   const check = async () => {
-    if (checking || disposed || document.hidden || !navigator.onLine) return;
+    if (disposed || document.hidden || !navigator.onLine) return;
+    if (pendingEntry) {
+      tryReloadPending();
+      return;
+    }
+    if (checking) return;
     checking = true;
     try {
       const response = await request("/", {
@@ -40,18 +85,9 @@ export function watchMobileBuild(reload: () => void, request: typeof fetch = fet
         signal: AbortSignal.timeout(10000),
       });
       if (!asset.ok || !asset.headers.get("content-type")?.includes("javascript")) return;
-      if (
-        disposed ||
-        document.hidden ||
-        Date.now() - lastActivity < 5000 ||
-        document.querySelector('[role="dialog"],[role="listbox"],[role="menu"]') ||
-        document.activeElement?.matches('input:focus,textarea:focus,[contenteditable="true"]:focus')
-      )
-        return;
-      const now = Date.now();
-      if (now - Number(sessionStorage.getItem(guardKey)) < 120000) return;
-      sessionStorage.setItem(guardKey, String(now));
-      reload();
+      if (disposed) return;
+      pendingEntry = next;
+      tryReloadPending();
     } catch {
       // Offline, auth redirects and interrupted deployments leave this session usable.
     } finally {
@@ -62,6 +98,7 @@ export function watchMobileBuild(reload: () => void, request: typeof fetch = fet
   const options = { signal: controller.signal, passive: true, capture: true };
   for (const event of ["input", "pointerdown", "keydown", "touchmove"])
     window.addEventListener(event, activity, options);
+  window.addEventListener("focusout", onFocusOut, options);
   for (const event of ["online", "pageshow", "focus"])
     window.addEventListener(event, check, options);
   document.addEventListener("visibilitychange", check, options);
@@ -69,6 +106,7 @@ export function watchMobileBuild(reload: () => void, request: typeof fetch = fet
   const first = window.setTimeout(check, 6000);
   return () => {
     disposed = true;
+    clearRetry();
     controller.abort();
     window.clearInterval(interval);
     window.clearTimeout(first);

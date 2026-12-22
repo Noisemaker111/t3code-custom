@@ -557,6 +557,13 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
     background: var(--dropdown-glass-surface) !important;
   }
+
+  /* Avoid expensive per-frame GPU blur over scrolling chats on phones/touch devices. */
+  @media (pointer: coarse) {
+    background: var(--dropdown-glass-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 @utility topbar-scroll-fade {
@@ -596,6 +603,12 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     100% calc(var(--workspace-titlebar-scroll-fade-height) + 1px),
     100% calc(100% - var(--workspace-titlebar-scroll-fade-height)),
     var(--app-scrollbar-width) 100%;
+
+  /* Keep touch scrolling on the compositor without a full-pane mask layer. */
+  @media (pointer: coarse) {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
 }
 
 /* Virtualizers own their native scroll element, so they cannot use ScrollArea's
@@ -1204,6 +1217,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   background-image: var(--surface-grain);
   background-repeat: repeat;
   background-size: var(--surface-grain-size);
+
+  @media (pointer: coarse) {
+    background-image: none;
+  }
 }
 
 /* Suppress all transitions during theme changes */
@@ -1938,6 +1955,10 @@ body {
   background-image: var(--surface-grain);
   background-repeat: repeat;
   background-size: var(--surface-grain-size);
+
+  @media (pointer: coarse) {
+    background-image: none;
+  }
 }
 
 pre,
