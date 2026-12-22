@@ -354,6 +354,8 @@ export const Strip = memo(function Strip({
   );
 }, sameValue);
 
+const asIs = (label: string) => label;
+
 /** Ranked labels with their share; the bar sits behind the row so no height is spent on it. */
 export function BarList({
   rows,
@@ -362,7 +364,7 @@ export function BarList({
   format = fmtCount,
   color = "var(--viz-1)",
   signal,
-  label = (l) => l,
+  label = asIs,
 }: {
   rows: ReadonlyArray<readonly [string, number]>;
   total?: number | undefined;
