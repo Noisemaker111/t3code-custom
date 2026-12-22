@@ -91,11 +91,10 @@
     "t3code(no-unreasoned-state-sync)": 2
   },
   "apps/web/src/components/workspace-hub/TokenControlPage.tsx": {
-    "eslint(no-unused-vars)": 1,
     "react(no-array-index-key)": 3,
     "react(purity)": 1,
     "react(set-state-in-effect)": 1,
-    "shadcn(no-arbitrary-values)": 33,
+    "shadcn(no-arbitrary-values)": 26,
     "shadcn(no-raw-colors)": 4,
     "t3code(no-em-dash-copy)": 10,
     "t3code(no-manual-memo)": 6,
