@@ -3152,6 +3152,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const activeSessionId = yield* Ref.make<string | null>(null);
         // Tracks a session reopened via `session/resume` until its first non-continuation prompt.
         const resumedSessionAwaitingFirstPrompt = yield* Ref.make<string | null>(null);
+        // Preserves restart-continuation intent across `noteContinuation`, which strips `restartContinuationOfRunId`.
+        const resumedSessionForRestart = yield* Ref.make<string | null>(null);
         // Reported through hasPendingBackgroundWorkForThread so the run keeps ingesting their replies.
         const trailingTranscriptDrains = new Set<ActiveAcpSubagent>();
         // Outliving subagents (e.g. swarm workers) that parked at idle and may wake in a later turn.
@@ -10709,6 +10711,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* reportStartupPhase(undefined);
             yield* Ref.set(activeSessionId, candidate.sessionId);
             yield* Ref.set(resumedSessionAwaitingFirstPrompt, null);
+            yield* Ref.set(resumedSessionForRestart, null);
             yield* setActiveSessionSetup(candidate);
             yield* Ref.set(activeSelection, null);
             yield* Ref.set(activeInteractionMode, null);
@@ -12214,6 +12217,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
         });
 
+        const ACP_RESUME_PROMPT = "Continue from where you left off.";
+        const ACP_RESTART_RESUME_PROMPT =
+          "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
+
         const resolvePromptParts = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           sessionId: string,
@@ -12227,8 +12234,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
           } satisfies T3AcpInstructionState;
-          const userText =
-            flavor.rewriteUserText === undefined
+          // ACP rejects empty session/prompt payloads; resume turns send a continuation prompt.
+          const isSyntheticResume =
+            turnInput.resume === true &&
+            turnInput.message.text.trim().length === 0 &&
+            turnInput.message.attachments.length === 0;
+          const userText = isSyntheticResume
+            ? turnInput.restartContinuationOfRunId !== undefined
+              ? ACP_RESTART_RESUME_PROMPT
+              : ACP_RESUME_PROMPT
+            : flavor.rewriteUserText === undefined
               ? turnInput.message.text
               : yield* flavor
                   .rewriteUserText(turnInput.message.text, turnInput)
@@ -12340,6 +12355,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* Ref.set(runtimeRestartRequired, false);
           yield* Ref.set(activeSessionId, null);
           yield* Ref.set(resumedSessionAwaitingFirstPrompt, null);
+          yield* Ref.set(resumedSessionForRestart, null);
           yield* Ref.set(activeSessionSetup, null);
           yield* resetPublishedCatalogKey;
           yield* Ref.set(activeSelection, null);
@@ -12885,10 +12901,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 (sessionId) =>
                   sessionId === requestedSessionId ? [true, null] : [false, sessionId],
               );
+              const resumedForRestart = yield* Ref.modify(resumedSessionForRestart, (sessionId) =>
+                sessionId === requestedSessionId ? [true, null] : [false, sessionId],
+              );
               if (
                 freshlyResumed &&
                 flavor.cancelResumedSessionBeforeRestartContinuation === true &&
-                turnInput.restartContinuationOfRunId !== undefined
+                (turnInput.restartContinuationOfRunId !== undefined || resumedForRestart)
               ) {
                 const detachedSubagents =
                   flavor.outlivingSubagentsAtWork === undefined
@@ -13084,26 +13103,28 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               driver,
               providerThread: activeProviderThread,
             });
-            yield* rememberSnapshotMessage({
-              createdBy: turnInput.message.createdBy,
-              creationSource: turnInput.message.creationSource,
-              ...(turnInput.message.scheduledTaskId === undefined
-                ? {}
-                : { scheduledTaskId: turnInput.message.scheduledTaskId }),
-              ...(turnInput.message.senderThreadId === undefined
-                ? {}
-                : { senderThreadId: turnInput.message.senderThreadId }),
-              id: turnInput.message.messageId,
-              threadId: turnInput.threadId,
-              runId: turnInput.runId,
-              nodeId: turnInput.rootNodeId,
-              role: "user",
-              text: turnInput.message.text,
-              attachments: [...turnInput.message.attachments],
-              streaming: false,
-              createdAt: startedAt,
-              updatedAt: startedAt,
-            });
+            if (!turnInput.resume) {
+              yield* rememberSnapshotMessage({
+                createdBy: turnInput.message.createdBy,
+                creationSource: turnInput.message.creationSource,
+                ...(turnInput.message.scheduledTaskId === undefined
+                  ? {}
+                  : { scheduledTaskId: turnInput.message.scheduledTaskId }),
+                ...(turnInput.message.senderThreadId === undefined
+                  ? {}
+                  : { senderThreadId: turnInput.message.senderThreadId }),
+                id: turnInput.message.messageId,
+                threadId: turnInput.threadId,
+                runId: turnInput.runId,
+                nodeId: turnInput.rootNodeId,
+                role: "user",
+                text: turnInput.message.text,
+                attachments: [...turnInput.message.attachments],
+                streaming: false,
+                createdAt: startedAt,
+                updatedAt: startedAt,
+              });
+            }
             yield* emitSkippedMcpServersNotice(context);
             if (followsAgentWorkState)
               yield* runtimeCallbackPermit.withPermit(syncNativeChildren(context));
@@ -13815,11 +13836,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ),
           ),
           resumeThread: Effect.fn("AcpAdapter.resumeThread")(
-            function* (threadInput: {
-              readonly providerThread: OrchestrationV2ProviderThread;
-              readonly modelSelection?: ModelSelection;
-              readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
-            }) {
+            function* (
+              threadInput: Parameters<
+                ProviderAdapter.ProviderAdapterSessionRuntime["resumeThread"]
+              >[0],
+            ) {
               if (threadInput.providerThread.status === "error") {
                 // A broken turn left this native history unusable; the caller recovers in a fresh session.
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -13856,6 +13877,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     yield* Ref.set(activeSelection, nextSelection);
                     yield* Ref.set(activeInteractionMode, nextRuntimePolicy.interactionMode);
                   }
+                  yield* Ref.set(
+                    resumedSessionForRestart,
+                    threadInput.restartContinuationRunId === undefined ? null : sessionId,
+                  );
                   const now = yield* DateTime.now;
                   return {
                     ...threadInput.providerThread,
@@ -13880,6 +13905,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ),
           ),
           startTurn,
+          resumeTurn: (resumeInput) => startTurn(ProviderAdapter.resumeTurnInput(resumeInput)),
           ...(compactsContext
             ? {
                 compactThread: Effect.fn("AcpAdapter.compactThread")(function* (

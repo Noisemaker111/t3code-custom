@@ -10,11 +10,13 @@ import {
   EnvironmentId,
   MessageId,
   type ModelSelection,
+  NodeId,
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  RunAttemptId,
   RunId,
   type RuntimeMode,
   ThreadId,
@@ -3334,5 +3336,101 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
       );
       assert.deepEqual(ops, [...expectedOps]);
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "implements session.resumeTurn with restart auto-cancel and non-duplication prompt",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-resume-turn-");
+        const ops: Array<"cancel" | "prompt"> = [];
+        const prompts: Array<string> = [];
+        const agy = yield* openAgyHarness({
+          profileDirectory: profile.dir,
+          initialNativeThreadId: SESSION_ID,
+          runtime: {
+            onCancel: () => Effect.sync(() => void ops.push("cancel")),
+            onPrompt: (payload) =>
+              Effect.sync(() => {
+                ops.push("prompt");
+                const text = payload.prompt
+                  .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                  .join("\n");
+                prompts.push(text);
+                return END_TURN;
+              }),
+          },
+        });
+        assert.isDefined(agy.harness.session.resumeTurn);
+        const modelSelection: ModelSelection = {
+          instanceId: agy.harness.session.instanceId,
+          model: "gemini-test-low",
+        };
+        yield* agy.harness.session.resumeTurn!({
+          appThread: agy.thread.appThread,
+          threadId: agy.thread.threadId,
+          runId: RunId.make("run:resume-1"),
+          runOrdinal: 2,
+          providerTurnOrdinal: 1,
+          restartContinuationOfRunId: RunId.make("run:cut-short"),
+          attemptId: RunAttemptId.make("attempt:resume-1"),
+          rootNodeId: NodeId.make("node:resume-1"),
+          providerThread: agy.thread.currentProviderThread(),
+          modelSelection,
+          runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
+          messageId: MessageId.make("message:resume-1"),
+        });
+        yield* agy.harness.awaitEventOf("turn.terminal", (event) => event.runOrdinal === 2);
+        assert.deepEqual(ops, ["cancel", "prompt"]);
+        assert.include(prompts[0] ?? "", "Before you repeat one that changes state");
+
+        yield* agy.harness.session.resumeTurn!({
+          appThread: agy.thread.appThread,
+          threadId: agy.thread.threadId,
+          runId: RunId.make("run:resume-2"),
+          runOrdinal: 3,
+          providerTurnOrdinal: 2,
+          attemptId: RunAttemptId.make("attempt:resume-2"),
+          rootNodeId: NodeId.make("node:resume-2"),
+          providerThread: agy.thread.currentProviderThread(),
+          modelSelection,
+          runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
+          messageId: MessageId.make("message:resume-2"),
+        });
+        yield* agy.harness.awaitEventOf("turn.terminal", (event) => event.runOrdinal === 3);
+        assert.deepEqual(ops, ["cancel", "prompt", "prompt"]);
+        assert.include(prompts[1] ?? "", "Continue from where you left off.");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "cancels auto-resume for a note continuation whose restartContinuationOfRunId was stripped",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-note-resume-");
+        const ops: Array<"cancel" | "prompt"> = [];
+        const agy = yield* openAgyHarness({
+          profileDirectory: profile.dir,
+          initialNativeThreadId: SESSION_ID,
+          runtime: {
+            onCancel: () => Effect.sync(() => void ops.push("cancel")),
+            onPrompt: () =>
+              Effect.sync(() => {
+                ops.push("prompt");
+                return END_TURN;
+              }),
+          },
+        });
+        yield* agy.thread.resume({
+          restartContinuationRunId: RunId.make("run:note-continuation"),
+        });
+        assert.equal(
+          (yield* agy.thread.turn(
+            "Note: the T3 server restarted, and this background work was cancelled.",
+          )).terminal.status,
+          "completed",
+        );
+        assert.deepEqual(ops, ["cancel", "prompt"]);
+      }).pipe(Effect.provide(layerSession)),
   );
 });

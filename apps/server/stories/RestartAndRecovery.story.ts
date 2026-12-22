@@ -149,6 +149,34 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
       );
     },
   );
+
+  it.effect(
+    "wakes a settled thread waiting on an awaited background command with a cancellation note",
+    () => {
+      const t1 = Thread.ref("restart-bg-cmd");
+      return autoContinueStory(
+        Story.runningTurn(t1, "run long build in background"),
+        Story.emit(
+          Provider.commandItem(t1, {
+            id: "bg-cmd-awaited",
+            command: "bun run build",
+            status: "running",
+            completionWake: "always",
+          }),
+        ),
+        Story.emit(Provider.turnCompleted(t1)),
+
+        // Restart kills the provider process and its awaited background command -> wakes thread with note.
+        Story.reconcile("startup"),
+        Story.turnStarts(
+          t1,
+          /background work was cancelled before it finished[\s\S]*bun run build/,
+        ),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "completed"]),
+      );
+    },
+  );
 });
 
 describe("Spec: Provider Runtime Recovery", () => {

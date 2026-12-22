@@ -408,6 +408,8 @@ export const isProviderTurnStartRunStateMissingError = Schema.is(
 );
 
 const RESUME_PROMPT = "Continue where you left off.";
+const RESTART_RESUME_PROMPT =
+  "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
 
 const START_GAVE_UP_MESSAGE =
   "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.";
@@ -2759,9 +2761,11 @@ export const layer: Layer.Layer<
         restartNote !== "" ||
         noteContinuation;
       const restartResume =
-        run.restartContinuationOfRunId !== undefined && attempt.reason !== "steering_restart";
-      // Automatic recovery must never replace an interrupted turn with a new prompt.
-      if (restartResume && (session.resumeTurn === undefined || carriesPendingContext)) {
+        run.restartContinuationOfRunId !== undefined &&
+        attempt.reason !== "steering_restart" &&
+        !noteContinuation;
+      // Pending context turns a restart resume into a prompted turn, which needs no native resume.
+      if (restartResume && session.resumeTurn === undefined && !carriesPendingContext) {
         yield* settleStartFailure({
           signal: "resume-unsupported",
           title: "This thread needs a manual resume",
@@ -3020,6 +3024,7 @@ export const layer: Layer.Layer<
         ettinEnabled &&
         !slashCommand &&
         !restartResume &&
+        !noteContinuation &&
         !(manualResume && unsentResumeMessage === undefined);
       const projectTitle =
         ettinEnabled && (sentByPerson || shouldFetchMemoryRulings)
@@ -3114,10 +3119,6 @@ export const layer: Layer.Layer<
           ]
             .filter((part) => part !== "")
             .join("\n\n");
-          const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
-          const startInput = noteContinuation ? promptedInput : turnInput;
-          const { resume: _resume, ...contextInput } = startInput;
-          const { message: resumeMessage, resume: _resumeIntent, ...resumeInput } = startInput;
           const missedAttachments =
             compact || slashCommand
               ? []
@@ -3127,12 +3128,22 @@ export const layer: Layer.Layer<
                 );
           // Like pending history, pending images need a prompt; native resume carries none.
           const prompted = context !== "" || missedAttachments.length > 0;
+          const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
+          const startInput = noteContinuation || prompted ? promptedInput : turnInput;
+          const { resume: _resume, ...contextInput } = startInput;
+          const { message: resumeMessage, resume: _resumeIntent, ...resumeInput } = startInput;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
-            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
+            turnInput.resume &&
+            prompted &&
+            (userText === "" || run.restartContinuationOfRunId !== undefined)
+              ? run.restartContinuationOfRunId !== undefined
+                ? RESTART_RESUME_PROMPT
+                : RESUME_PROMPT
+              : userText;
           const text = slashCommand ? userText : withInlineContext(context, requestText);
           const rulingsBlock =
-            ettinEnabled && !compact && !slashCommand && !turnInput.resume
+            ettinEnabled && !compact && !slashCommand && !turnInput.resume && !noteContinuation
               ? yield* Effect.promise(() =>
                   fetchTurnMemoryRulings({
                     prompt: promptText,
