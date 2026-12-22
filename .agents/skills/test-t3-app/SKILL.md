@@ -31,8 +31,7 @@ Press `Ctrl+Alt+Shift+R` for a picker (GNOME takes that key for screen
 recording), call `window.t3dev.replay("showcase")`
 with `preview_evaluate`, or run
 `node apps/server/src/bin.ts thread start --base-dir .t3 --provider devReplay --model showcase <project> "go"`.
-When the test needs real provider behavior, use that provider's cheapest
-model, such as Haiku for Claude or Luna for Codex.
+When the test needs real provider behavior, leave model selection unset so Ettin picks it (or follow the user's explicit model choice).
 
 ## Use the Browser panel
 
