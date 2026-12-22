@@ -951,6 +951,10 @@ const waitFlag = Flag.Boolean("wait").pipe(
   ),
   Flag.withDefault(false),
 );
+const noAnswerFlag = Flag.Boolean("no-answer").pipe(
+  Flag.withDescription("Queue as a normal message even if the thread is waiting on a question."),
+  Flag.withDefault(false),
+);
 const outputSchemaFlag = Flag.String("output-schema").pipe(
   Flag.withDescription(
     "File holding a JSON Schema. The agent must return data matching it; --wait --json prints it as `output`.",
@@ -1172,11 +1176,12 @@ const threadSendCommand = Command.make("send", {
   thread: threadArgument,
   message: messageArgument,
   outputSchema: outputSchemaFlag,
+  noAnswer: noAnswerFlag,
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer.",
+    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer unless --no-answer is passed.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -1188,7 +1193,9 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message);
+          const requestId = flags.noAnswer
+            ? null
+            : yield* answerPendingQuestion(tools, threadId, message);
           if (requestId !== null) {
             if (flags.wait) {
               const { thread } = yield* tools.call(
