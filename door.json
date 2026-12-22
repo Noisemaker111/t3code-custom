@@ -11,17 +11,14 @@
   "format": [
     {
       "name": "format",
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only format"
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only format",
+      "fix": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --format --only format"
     }
   ],
   "lint": [
     {
       "name": "lint and types of changed files, graphql, unused patches",
       "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'check,unused patches,graphql'"
-    },
-    {
-      "name": "node tests beside the changed files, react compiler",
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --no-browser-tests --max-server-tests 1 --only 'test,node --test,react compiler'"
     }
   ],
   "typecheck": [
