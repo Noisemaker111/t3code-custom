@@ -1,7 +1,7 @@
 // The limits that keep the Telemetry page from fetching more than it needs.
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { sectionSnapshot, watchSection } from "./feed";
+import { sectionSnapshot, telemetryPath, watchSection } from "./feed";
 
 const asked: string[] = [];
 let visibility: DocumentVisibilityState = "visible";
@@ -36,10 +36,11 @@ afterEach(() => {
 });
 
 it("asks once for everyone, no faster than the feed moves, and not at all unseen", async () => {
-  const stops = [watchSection("", () => {}), watchSection("", () => {})];
+  const fleet = telemetryPath("");
+  const stops = [watchSection(fleet, () => {}), watchSection(fleet, () => {})];
   await minutes(0);
   expect(asked).toEqual([""]);
-  expect(sectionSnapshot("").value).toEqual({ of: "all" });
+  expect(sectionSnapshot(fleet).value).toEqual({ of: "all" });
 
   await vi.advanceTimersByTimeAsync(59_000);
   expect(asked).toHaveLength(1);
@@ -60,7 +61,7 @@ it("asks once for everyone, no faster than the feed moves, and not at all unseen
   expect(asked).toHaveLength(7);
 
   // A project is read only while it is open.
-  const close = watchSection("Two Words & One", () => {});
+  const close = watchSection(telemetryPath("Two Words & One"), () => {});
   await minutes(0);
   expect(asked.at(-1)).toBe("?project=Two+Words+%26+One");
   close();

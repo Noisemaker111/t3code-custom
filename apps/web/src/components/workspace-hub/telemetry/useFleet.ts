@@ -1,10 +1,17 @@
 // The page's one view of the data: the fleet section, with the open project's detail laid over it.
-import { refresh, useSection, withDetail, type FleetSection, type ProjectSection } from "./feed";
+import {
+  refresh,
+  telemetryPath,
+  useSection,
+  withDetail,
+  type FleetSection,
+  type ProjectSection,
+} from "./feed";
 import { buildFleet, type Fleet } from "./model";
 
 export function useFleet(selected: string | null) {
-  const all = useSection("");
-  const detail = useSection(selected);
+  const all = useSection(telemetryPath(""));
+  const detail = useSection(selected === null ? null : telemetryPath(selected));
   const section = all.value as FleetSection | null;
   const open = detail.value as ProjectSection | null;
   const merged = section && withDetail(section, open);

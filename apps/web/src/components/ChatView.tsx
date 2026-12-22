@@ -4952,7 +4952,7 @@ export default function ChatView(props: ChatViewProps) {
                 </div>
               </div>
               {isDraftHeroState ? (
-                <div className="mx-auto mt-6 w-full max-w-[1160px] px-4 sm:px-6">
+                <div className="mx-auto mt-6 w-full max-w-[1800px] px-4 sm:px-6">
                   <DashboardPulseStrip projectId={activeProject?.id ?? null} />
                 </div>
               ) : null}

@@ -1,23 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  CheckIcon,
-  CopyIcon,
-  ExternalLinkIcon,
-  InfoIcon,
-  PenToolIcon,
-  PlayIcon,
-  RefreshCwIcon,
-  SquareIcon,
-  FolderSyncIcon,
-} from "lucide-react";
-import { isElectron } from "../../env";
-import { useProjects } from "../../state/entities";
-import { SidebarInset } from "../ui/sidebar";
-import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { HubBadge, HubButton } from "./ui";
-import { hubGet, hubPost } from "./hubApi";
+// The design canvas (Quilt, run by the hub) with every project's boards beside it; while it is
+// stopped, everything known about it instead.
+import { ExternalLinkIcon, FolderSyncIcon, PlayIcon, SquareIcon } from "lucide-react";
+import { useState } from "react";
 
-interface QuiltProjectSummary {
+import { useProjects } from "../../state/entities";
+import { copyTextToClipboard } from "../../hooks/useCopyToClipboard";
+import { cn } from "../../lib/utils";
+import { Button } from "../ui/button";
+import { hubPost, isHubProxied } from "./hubApi";
+import { Panel, Board } from "./telemetry/bits";
+import { refresh } from "./telemetry/feed";
+import { ago, stampOf } from "./telemetry/format";
+import { DataTable, Facts, Flags, GroupHead, TextButton, type Flag } from "./wall/parts";
+import { usePage } from "./wall/usePage";
+import { WallPage } from "./wall/WallPage";
+import { HubSegmented } from "./ui";
+
+interface Board_ {
   id: string;
   name: string;
   deviceType: string;
@@ -27,9 +26,8 @@ interface QuiltProjectSummary {
   url: string;
 }
 
-interface DesignStatusResponse {
-  fetchedAt: string;
-  engine: "quilt";
+interface DesignSection {
+  engine: string;
   installed: boolean;
   built: boolean;
   installDir: string;
@@ -39,338 +37,290 @@ interface DesignStatusResponse {
   url: string;
   previewUrl: string;
   mcpUrl: string;
-  health?: {
-    llm?: string;
-    model?: string;
-    database?: string;
-    version?: string;
-  };
+  health?: { llm?: string; model?: string; database?: string; version?: string };
   error?: string;
-  projects: QuiltProjectSummary[];
+  projects: Board_[];
 }
 
 const ALTERNATIVES = [
   {
-    name: "Quilt (Active)",
+    name: "Quilt (in use)",
     license: "Apache-2.0",
-    why: "Single local process, zero login wall, embedded Postgres (PGlite), real multi-screen HTML canvas, clickable prototypes, design systems, and 57 MCP tools on loopback.",
-    badge: "Embedded",
+    cost: "free",
+    why: "One local process, no sign-in, built-in Postgres, multi-screen HTML canvas, clickable prototypes, design systems, 57 MCP tools.",
   },
   {
     name: "Doop",
     license: "AGPL-3.0",
-    why: "Most popular open-source Paper.design alternative (2.8k★) with multiplayer cursors, HTML frames, and design memory — heavier SaaS stack with OAuth/auth walls.",
-    badge: "Team/Self-host",
+    cost: "team or self-host",
+    why: "Popular open-source Paper.design alternative with live cursors and design memory; heavier, with sign-in walls.",
   },
   {
     name: "OP Studio",
     license: "MIT",
-    why: "Native Rust vector + prototype + editable 3D GLB editor (7.7k★) with .op JSON files in git and built-in MCP. Great companion for native vector/3D work.",
-    badge: "Desktop + 3D",
+    cost: "desktop",
+    why: "Native vector, prototype and editable 3D editor with files in git and built-in MCP. Good companion for 3D work.",
   },
   {
     name: "pen.dev",
     license: "Proprietary",
-    why: "Closed-source polished editor (formerly pencil.dev), but Free plan caps agent/MCP designing at 5 days/month ($16/user/mo Pro for daily agent use).",
-    badge: "5 free days/mo",
+    cost: "5 free days a month, then $16",
+    why: "Polished closed editor; the free plan caps agent designing.",
   },
 ];
 
+const DEFAULT_MCP = "http://127.0.0.1:3100/mcp";
+
+function useDesignActions() {
+  const [busy, setBusy] = useState<"start" | "stop" | "sync" | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const run = async (what: "start" | "stop" | "sync", path: string, body: unknown) => {
+    setBusy(what);
+    setProblem(null);
+    try {
+      const result = await hubPost<{ error?: string }>(path, body);
+      if (result.error) setProblem(result.error);
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : "The design server did not answer");
+    }
+    refresh();
+    setBusy(null);
+  };
+  return { busy, problem, run };
+}
+
 export function DesignPage() {
   const t3Projects = useProjects();
-  const [status, setStatus] = useState<DesignStatusResponse | null>(null);
-  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
-  const [starting, setStarting] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [copiedMcp, setCopiedMcp] = useState(false);
-  const [showAlternatives, setShowAlternatives] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { data, notices, checkedAt, now } = usePage<DesignSection>("/api/page/design");
+  const { busy, problem, run } = useDesignActions();
+  const [selected, setSelected] = useState<string | null>(null);
+  const [view, setView] = useState<"canvas" | "details">("canvas");
+  const [opened, setOpened] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
+  const readOnly = isHubProxied();
 
-  const loadStatus = useCallback(async () => {
-    try {
-      const res = await hubGet<DesignStatusResponse>("/api/design/status", { force: true });
-      setStatus(res);
-      setError(res.error ?? null);
-      if (res.running && res.projects.length > 0) {
-        setSelectedProjectId((cur) => {
-          if (cur && res.projects.some((p) => p.id === cur)) return cur;
-          return res.projects[0]!.id;
-        });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not reach customize hub");
-    }
-  }, []);
+  const boards = data?.projects ?? [];
+  const active = boards.find((p) => p.id === selected) ?? boards[0] ?? null;
+  const has = new Set(boards.map((p) => p.name.trim().toLowerCase()));
+  const titles = t3Projects.map((p) => p.title).filter((t) => t?.trim());
+  const missing = titles.filter((t) => !has.has(t.trim().toLowerCase()));
+  const mcp = data?.mcpUrl ?? DEFAULT_MCP;
+  const src = active?.url ?? (data?.url ? `${data.url}/` : "http://127.0.0.1:3100/");
+  const canvas = Boolean(data?.running) && view === "canvas" && !readOnly;
 
-  useEffect(() => {
-    void loadStatus();
-  }, [loadStatus]);
-
-  const handleStart = async () => {
-    setStarting(true);
-    setError(null);
-    try {
-      const res = await hubPost<DesignStatusResponse>("/api/design/start", {});
-      setStatus(res);
-      if (res.error) setError(res.error);
-      if (res.running && res.projects.length > 0 && !selectedProjectId) {
-        setSelectedProjectId(res.projects[0]!.id);
-      }
-      setIframeKey((k) => k + 1);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to start design server");
-    }
-    setStarting(false);
+  const copyMcp = async () => {
+    if (await copyTextToClipboard(`claude mcp add --transport http quilt ${mcp}`)) setCopied(true);
   };
 
-  const handleStop = async () => {
-    try {
-      await hubPost("/api/design/stop", {});
-      await loadStatus();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to stop design server");
-    }
-  };
+  const flags: Flag[] = [];
+  const failure = problem ?? data?.error;
+  if (failure) flags.push({ tone: "err", who: "Design server", text: failure });
+  if (data && !data.installed) flags.push({ tone: "warn", who: "Quilt", text: `not installed at ${data.installDir}` });
+  else if (data && !data.built) flags.push({ tone: "warn", who: "Quilt", text: "installed, still needs building" });
 
-  const handleSyncProjects = async () => {
-    setSyncing(true);
-    setError(null);
-    try {
-      const names = t3Projects.map((p) => p.title).filter((n) => n && n.trim().length > 0);
-      await hubPost("/api/design/sync-projects", { names });
-      await loadStatus();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to sync projects");
-    }
-    setSyncing(false);
-  };
-
-  const handleCopyMcp = async () => {
-    const mcpUrl = status?.mcpUrl ?? "http://127.0.0.1:3100/mcp";
-    const snippet = `claude mcp add --transport http quilt ${mcpUrl}`;
-    try {
-      await navigator.clipboard.writeText(snippet);
-      setCopiedMcp(true);
-      window.setTimeout(() => setCopiedMcp(false), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
-
-  const unsyncedCount = useMemo(() => {
-    if (!status?.running) return t3Projects.length;
-    const existing = new Set(status.projects.map((p) => p.name.trim().toLowerCase()));
-    return t3Projects.filter((p) => p.title && !existing.has(p.title.trim().toLowerCase())).length;
-  }, [status, t3Projects]);
-
-  const activeProject = useMemo(
-    () => status?.projects.find((p) => p.id === selectedProjectId) ?? status?.projects[0] ?? null,
-    [status, selectedProjectId],
-  );
-
-  const iframeSrc = activeProject
-    ? activeProject.url
-    : status?.url
-      ? `${status.url}/`
-      : "http://127.0.0.1:3100/";
+  const list = data ? (
+    <div className="pb-4">
+      <div className="flex h-8 items-center justify-between px-3 text-xs font-semibold">
+        <span>Boards</span>
+        <span className="text-2xs font-normal text-muted-foreground">
+          {data.running ? `${boards.length} · ${missing.length} projects without one` : "server stopped"}
+        </span>
+      </div>
+      <div data-signal="design.boards" data-filled={titles.length || boards.length ? "true" : "false"}>
+        {boards.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            aria-current={active?.id === p.id}
+            onClick={() => {
+              setSelected(p.id);
+              setView("canvas");
+              setOpened(true);
+            }}
+            className={cn(
+              "grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] gap-x-2 px-3 py-0.5 text-left text-2xs hover:bg-muted",
+              active?.id === p.id && "bg-accent",
+            )}
+          >
+            <span className="truncate font-medium">{p.name}</span>
+            <span className="text-muted-foreground">
+              {p.screenCount ?? 0} screens · {p.deviceType}
+              {p.updatedAt ? ` · ${ago(Date.parse(p.updatedAt), now)}` : ""}
+            </span>
+          </button>
+        ))}
+        <GroupHead>
+          {data.running ? "Projects without a board" : "T3 projects"} · {(data.running ? missing : titles).length}
+        </GroupHead>
+        {(data.running ? missing : titles).map((title) => (
+          <div key={title} className="truncate px-3 py-0.5 text-2xs text-muted-foreground">
+            {title}
+          </div>
+        ))}
+      </div>
+    </div>
+  ) : undefined;
 
   return (
-    <SidebarInset className="flex h-dvh min-w-0 flex-col bg-background">
-      <WorkspacePageHeader
-        electron={isElectron}
-        className="justify-between gap-2 border-b border-border/70 px-3"
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <PenToolIcon className="size-4 shrink-0 text-foreground" />
-          <span className="text-[13.5px] font-semibold text-foreground">Design</span>
-          <HubBadge tone={status?.running ? "ok" : starting ? "warn" : "neutral"}>
-            {status?.running ? "Quilt live" : starting ? "Starting…" : "Stopped"}
-          </HubBadge>
-
-          {status?.running && status.projects.length > 0 ? (
-            <select
-              aria-label="Select design project"
-              value={activeProject?.id ?? ""}
-              onChange={(e) => {
-                setSelectedProjectId(e.target.value);
-              }}
-              className="h-7 max-w-[220px] rounded-md border border-border bg-card px-2 text-[12px] text-foreground outline-none focus:border-foreground/40"
-            >
-              {status.projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          {status?.running ? (
+    <WallPage
+      page="design"
+      title="Design"
+      nav={
+        data?.running && !readOnly ? (
+          <HubSegmented
+            value={view}
+            onChange={(v) => {
+              setView(v);
+              setOpened(true);
+            }}
+            options={[
+              { value: "canvas", label: "Canvas" },
+              { value: "details", label: "Details" },
+            ]}
+          />
+        ) : undefined
+      }
+      controls={
+        data && !readOnly ? (
+          data.running ? (
             <>
-              <HubButton
-                onClick={() => void handleSyncProjects()}
-                disabled={syncing}
-                title="Create matching Quilt design boards for every T3 project"
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy !== null || !missing.length}
+                title="Make a board for every T3 project"
+                onClick={() => void run("sync", "/api/design/sync-projects", { names: titles })}
               >
-                <FolderSyncIcon className="mr-1 inline size-3.5" />
-                {syncing
-                  ? "Syncing…"
-                  : unsyncedCount > 0
-                    ? `Sync ${unsyncedCount} ${unsyncedCount === 1 ? "project" : "projects"}`
-                    : "Synced"}
-              </HubButton>
-              <HubButton onClick={() => void handleCopyMcp()} title="Copy MCP connect command">
-                {copiedMcp ? (
-                  <>
-                    <CheckIcon className="mr-1 inline size-3.5" />
-                    Copied MCP
-                  </>
-                ) : (
-                  <>
-                    <CopyIcon className="mr-1 inline size-3.5" />
-                    MCP
-                  </>
-                )}
-              </HubButton>
-              <HubButton onClick={() => setIframeKey((k) => k + 1)} title="Reload design canvas">
-                <RefreshCwIcon className="size-3.5" />
-              </HubButton>
-              <a
-                href={iframeSrc}
-                target="_blank"
-                rel="noreferrer"
-                title="Open Quilt in browser"
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-card px-2 text-[12px] font-medium text-foreground transition-colors hover:bg-muted"
+                <FolderSyncIcon />
+                <span className="max-sm:sr-only">
+                  {busy === "sync" ? "Syncing" : missing.length ? `Sync ${missing.length}` : "Synced"}
+                </span>
+              </Button>
+              <Button size="icon-xs" variant="outline" aria-label="Open in the browser" render={<a href={src} target="_blank" rel="noreferrer" />}>
+                <ExternalLinkIcon />
+              </Button>
+              <Button
+                size="icon-xs"
+                variant="outline"
+                aria-label="Stop the design server"
+                disabled={busy !== null}
+                onClick={() => void run("stop", "/api/design/stop", {})}
               >
-                <ExternalLinkIcon className="size-3.5" />
-              </a>
-              <HubButton onClick={() => void handleStop()} title="Stop local Quilt server">
-                <SquareIcon className="size-3.5" />
-              </HubButton>
+                <SquareIcon />
+              </Button>
             </>
           ) : (
-            <HubButton onClick={() => void handleStart()} disabled={starting || !status?.built}>
-              <PlayIcon className="mr-1 inline size-3.5" />
-              {starting ? "Starting…" : "Start Quilt"}
-            </HubButton>
-          )}
-          <HubButton
-            onClick={() => setShowAlternatives((s) => !s)}
-            title="Compare open-source Paper & pen.dev alternatives"
-          >
-            <InfoIcon className="size-3.5" />
-          </HubButton>
-        </div>
-      </WorkspacePageHeader>
-
-      {showAlternatives ? (
-        <div className="border-b border-border/70 bg-muted/30 px-4 py-3">
-          <div className="mb-2 flex items-center justify-between">
-            <div className="text-[12.5px] font-semibold text-foreground">
-              Open-source design canvas research (Paper.design / pen.dev alternatives)
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowAlternatives(false)}
-              className="text-[11.5px] text-muted-foreground hover:text-foreground"
+            <Button
+              size="xs"
+              disabled={busy !== null || !data.built}
+              onClick={() => void run("start", "/api/design/start", {})}
             >
-              Close
-            </button>
-          </div>
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-4">
-            {ALTERNATIVES.map((alt) => (
-              <div
-                key={alt.name}
-                className="rounded-lg border border-border/70 bg-card p-2.5 text-[12px]"
-              >
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <span className="font-semibold text-foreground">{alt.name}</span>
-                  <HubBadge tone={alt.name.startsWith("Quilt") ? "ok" : "neutral"}>
-                    {alt.badge}
-                  </HubBadge>
-                </div>
-                <div className="mb-1 text-[10.5px] font-medium text-muted-foreground">
-                  {alt.license}
-                </div>
-                <p className="text-[11.5px] leading-snug text-muted-foreground">{alt.why}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
-
-      {error ? (
-        <div className="border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-[12px] text-destructive">
-          {error}
-        </div>
-      ) : null}
-
-      {status?.running ? (
-        <div className="relative min-h-0 flex-1 bg-background">
-          <iframe
-            key={`${iframeKey}:${iframeSrc}`}
-            title="Quilt Design Canvas"
-            src={iframeSrc}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals"
-            className="h-full w-full border-0 bg-background"
-            allow="clipboard-read; clipboard-write"
-          />
-        </div>
+              <PlayIcon />
+              {busy === "start" ? "Starting" : "Start canvas"}
+            </Button>
+          )
+        ) : undefined
+      }
+      onRefresh={() => {
+        refresh();
+        setIframeKey((k) => k + 1);
+      }}
+      notices={notices}
+      list={list}
+      opened={opened}
+      onBack={() => setOpened(false)}
+      footer={data ? <span>checked {ago(checkedAt, now)} ago</span> : undefined}
+    >
+      {!data ? (
+        <p className="p-6 text-sm text-muted-foreground">Asking the design server…</p>
+      ) : canvas ? (
+        <iframe
+          key={`${iframeKey}:${src}`}
+          title="Quilt design canvas"
+          src={src}
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals"
+          allow="clipboard-read; clipboard-write"
+          className="h-full w-full border-0 bg-background"
+        />
       ) : (
-        <div className="flex flex-1 items-center justify-center p-6">
-          <div className="w-full max-w-xl rounded-2xl border border-border bg-card p-6 shadow-xs">
-            <div className="mb-3 flex items-center gap-3">
-              <div className="flex size-10 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                <PenToolIcon className="size-5" />
-              </div>
-              <div>
-                <h1 className="text-[17px] font-semibold text-foreground">Quilt Design Canvas</h1>
-                <p className="text-[12.5px] text-muted-foreground">
-                  Open-source (Apache-2.0) local alternative to Paper.design &amp; pen.dev with 57
-                  MCP tools and multi-screen HTML prototypes.
-                </p>
-              </div>
-            </div>
-
-            <div className="mb-4 rounded-lg border border-border/70 bg-muted/30 p-3 text-[12px] text-muted-foreground">
-              <div className="mb-1 font-medium text-foreground">Hooked up to your projects</div>
-              <p>
-                Once running, click <strong>Sync projects</strong> to create a design workspace for
-                all <strong>{t3Projects.length}</strong> T3 projects. Every agent (Claude Code,
-                OpenCode, Codex) connects over loopback MCP at{" "}
-                <code className="rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground">
-                  {status?.mcpUrl ?? "http://127.0.0.1:3100/mcp"}
-                </code>{" "}
-                with zero logins or monthly day caps.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <HubButton
-                onClick={() => void handleStart()}
-                disabled={starting || status === null || !status.built}
-              >
-                <PlayIcon className="mr-1.5 inline size-3.5" />
-                {starting ? "Starting Quilt…" : "Start Design Canvas"}
-              </HubButton>
-              <HubButton onClick={() => void handleCopyMcp()}>
-                {copiedMcp ? "Copied MCP command" : "Copy MCP command"}
-              </HubButton>
-              <HubButton onClick={() => void loadStatus()}>Recheck status</HubButton>
-            </div>
-
-            {status && !status.built ? (
-              <p className="mt-3 text-[12px] text-amber-600 dark:text-amber-400">
-                {status.installed
-                  ? `Quilt is installed at ${status.installDir} and still needs to finish building.`
-                  : `Quilt is not installed yet at ${status.installDir}.`}
-              </p>
-            ) : null}
+        <div className="@container">
+          <div className="flex flex-wrap items-baseline gap-x-2 px-3 pt-2">
+            <h2 className="text-base font-semibold tracking-tight">Quilt design canvas</h2>
+            <span className={cn("text-2xs", data.running ? "text-foreground" : "text-muted-foreground")}>
+              {data.running ? "running" : busy === "start" ? "starting" : "stopped"}
+              {readOnly ? " · the canvas opens on the PC only" : ""}
+            </span>
           </div>
+          <Flags flags={flags} />
+          <Board>
+            <Panel title="Server">
+              <Facts
+                signal="design.server"
+                items={[
+                  ["State", data.running ? "running" : "stopped"],
+                  ["Installed", data.installed ? "yes" : "no", data.installed ? "ok" : "warn"],
+                  ["Built", data.built ? "yes" : "no", data.built ? "ok" : "warn"],
+                  ["Process", data.managedPid ? String(data.managedPid) : "none started from here"],
+                  ["Canvas", data.url],
+                  ["Previews", data.previewUrl],
+                  ["Code", data.installDir],
+                  ["Data", data.homeDir],
+                  ["Version", data.health?.version ?? "–"],
+                  ["Database", data.health?.database ?? "–"],
+                  ["Model", data.health?.model ?? "–"],
+                  ["Model link", data.health?.llm ?? "–"],
+                ]}
+              />
+            </Panel>
+            <Panel
+              title="Connect an agent"
+              right={<TextButton onClick={() => void copyMcp()}>{copied ? "Copied" : "Copy command"}</TextButton>}
+            >
+              <Facts
+                signal="design.mcp"
+                items={[
+                  ["MCP address", mcp],
+                  ["Command", `claude mcp add --transport http quilt ${mcp}`],
+                  ["Sign-in", "none, this computer only"],
+                ]}
+              />
+            </Panel>
+            <Panel title="Boards" right={`${boards.length} of ${titles.length} projects`}>
+              <DataTable
+                signal="design.table"
+                rows={boards}
+                rowKey={(p) => p.id}
+                empty={data.running ? "No boards yet. Sync makes one per project." : "Boards are listed while the server runs."}
+                columns={[
+                  { head: "Board", cell: (p) => p.name },
+                  { head: "For", num: true, cell: (p) => p.deviceType },
+                  { head: "Kind", num: true, cell: (p) => p.kind ?? "–" },
+                  { head: "Screens", num: true, cell: (p) => p.screenCount ?? 0 },
+                  {
+                    head: "Changed",
+                    num: true,
+                    cell: (p) => (p.updatedAt ? stampOf(Date.parse(p.updatedAt)) : "–"),
+                  },
+                ]}
+              />
+            </Panel>
+            <Panel title="Other canvases looked at" className="@3xl:!w-full">
+              <DataTable
+                signal="design.alternatives"
+                rows={ALTERNATIVES}
+                rowKey={(a) => a.name}
+                columns={[
+                  { head: "Tool", width: "w-28", cell: (a) => <span className="font-semibold">{a.name}</span> },
+                  { head: "License", width: "w-24", cell: (a) => a.license },
+                  { head: "Cost", width: "w-28", cell: (a) => a.cost },
+                  { head: "What it is", cell: (a) => a.why },
+                ]}
+              />
+            </Panel>
+          </Board>
         </div>
       )}
-    </SidebarInset>
+    </WallPage>
   );
 }

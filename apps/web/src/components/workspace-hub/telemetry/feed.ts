@@ -1,6 +1,6 @@
-// Everything the Telemetry page reads. One section holds the list and the all-projects view, and
-// each project's detail is its own, fetched when it is opened. What is kept shows at once; the hub
-// answers with nothing, a patch or the section; nothing is asked while the page is hidden or closed.
+// Everything the wall pages read. A page is one section (the Telemetry page's projects each add one
+// while open). What is kept shows at once; the hub answers with nothing, a patch or the section;
+// nothing is asked while the page is hidden or closed.
 import { useSyncExternalStore } from "react";
 
 import { getHubApiBase, hubRequestInit, type FleetReportResponse } from "../hubApi";
@@ -8,11 +8,13 @@ import { applyPatch, type Patch } from "./patch";
 import { recall, remember } from "./store";
 import type { FleetSeries, ProjectSeries, RumSeries, SiteSeries, WorkerSeries } from "./types";
 
-/** The telemetry loop rewrites its files about once a minute, so asking sooner only finds nothing. */
+/** The collectors rewrite about once a minute, so asking sooner only finds nothing. */
 export const REFRESH_MS = 60_000;
-/** After this many answers of "unchanged" the loop is probably stopped. */
+/** After this many answers of "unchanged" nothing is moving, so asking slows to a fifth. */
 const QUIET_AFTER = 3;
-export const QUIET_REFRESH_MS = 5 * 60_000;
+export const QUIET_SLOWDOWN = 5;
+/** A page that moves every few seconds is saved no more often than this. */
+const KEEP_EVERY_MS = 50_000;
 
 export interface Alert {
   from: string;
@@ -41,6 +43,8 @@ export interface Snapshot {
   /** The clock when this snapshot was made. */
   now: number;
   failed: boolean;
+  /** The hub answered, but does not serve this page: it is older than the app. */
+  missing: boolean;
 }
 
 interface Entry {
@@ -51,14 +55,17 @@ interface Entry {
   unchanged: number;
   pending: boolean;
   recalled: Promise<void>;
+  /** How often a watched section is asked for. */
+  everyMs: number;
+  keptAt: number;
 }
 
-const EMPTY: Snapshot = { value: null, checkedAt: 0, now: 0, failed: false };
+const EMPTY: Snapshot = { value: null, checkedAt: 0, now: 0, failed: false, missing: false };
 const entries = new Map<string, Entry>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 const dueAt = (entry: Entry) =>
-  entry.askedAt + (entry.unchanged >= QUIET_AFTER ? QUIET_REFRESH_MS : REFRESH_MS);
+  entry.askedAt + entry.everyMs * (entry.unchanged >= QUIET_AFTER ? QUIET_SLOWDOWN : 1);
 
 const watched = () => [...entries].filter(([, e]) => e.listeners.size > 0);
 
@@ -72,17 +79,15 @@ async function ask(key: string, entry: Entry): Promise<void> {
   entry.pending = true;
   await entry.recalled;
   entry.askedAt = Date.now();
-  const query = new URLSearchParams();
-  if (key) query.set("project", key);
-  if (entry.rev) query.set("have", entry.rev);
+  const have = entry.rev ? `${key.includes("?") ? "&" : "?"}have=${entry.rev}` : "";
   try {
-    const response = await fetch(`${getHubApiBase()}/api/telemetry/page?${query}`, {
+    const response = await fetch(`${getHubApiBase()}${key}${have}`, {
       cache: "no-store",
       ...hubRequestInit(),
     });
     if (response.status === 204) {
       entry.unchanged += 1;
-      publish(entry, { checkedAt: Date.now(), failed: false });
+      publish(entry, { checkedAt: Date.now(), failed: false, missing: false });
     } else if (response.ok) {
       const body = (await response.json()) as
         | { rev: string; full: unknown }
@@ -91,16 +96,20 @@ async function ask(key: string, entry: Entry): Promise<void> {
       const value = "full" in body ? body.full : applyPatch(entry.snapshot.value, body.patch);
       entry.rev = body.rev;
       entry.unchanged = 0;
-      publish(entry, { value, checkedAt: Date.now(), failed: false });
-      void remember({
-        key,
-        rev: body.rev,
-        value,
-        checkedAt: Date.now(),
-        usedAt: Date.now(),
-        bytes: JSON.stringify(value).length,
-      });
+      publish(entry, { value, checkedAt: Date.now(), failed: false, missing: false });
+      if (Date.now() - entry.keptAt >= KEEP_EVERY_MS) {
+        entry.keptAt = Date.now();
+        void remember({
+          key,
+          rev: body.rev,
+          value,
+          checkedAt: Date.now(),
+          usedAt: Date.now(),
+          bytes: JSON.stringify(value).length,
+        });
+      }
     } else {
+      publish(entry, { missing: response.status === 404 });
       throw new Error(`hub ${response.status}`);
     }
   } catch {
@@ -138,7 +147,7 @@ function onVisibility(): void {
   schedule();
 }
 
-function entryFor(key: string): Entry {
+function entryFor(key: string, everyMs = REFRESH_MS): Entry {
   let entry = entries.get(key);
   if (entry) return entry;
   const fresh: Entry = {
@@ -149,6 +158,8 @@ function entryFor(key: string): Entry {
     unchanged: 0,
     pending: false,
     recalled: Promise.resolve(),
+    everyMs,
+    keptAt: 0,
   };
   fresh.recalled = recall(key).then((kept) => {
     if (!kept) return;
@@ -161,8 +172,9 @@ function entryFor(key: string): Entry {
 }
 
 /** Keeps a section current for as long as someone watches it. */
-export function watchSection(key: string, listener: () => void): () => void {
-  const entry = entryFor(key);
+export function watchSection(key: string, listener: () => void, everyMs = REFRESH_MS): () => void {
+  const entry = entryFor(key, everyMs);
+  entry.everyMs = everyMs;
   entry.listeners.add(listener);
   if (!listening) {
     document.addEventListener("visibilitychange", onVisibility);
@@ -190,25 +202,30 @@ export function refresh(): void {
 
 const none = () => () => {};
 const subscribers = new Map<string, (listener: () => void) => () => void>();
-const subscriberFor = (key: string) => {
-  let known = subscribers.get(key);
+const subscriberFor = (key: string, everyMs: number) => {
+  const id = `${everyMs} ${key}`;
+  let known = subscribers.get(id);
   if (!known) {
-    known = (listener) => watchSection(key, listener);
-    subscribers.set(key, known);
+    known = (listener) => watchSection(key, listener, everyMs);
+    subscribers.set(id, known);
   }
   return known;
 };
 
 export const sectionSnapshot = (key: string): Snapshot => entryFor(key).snapshot;
 
-/** `""` is the whole fleet, a project's name its detail, null nothing. */
-export function useSection(key: string | null): Snapshot {
+/** A section by its path on the hub, null for nothing. */
+export function useSection(key: string | null, everyMs = REFRESH_MS): Snapshot {
   return useSyncExternalStore(
-    key === null ? none : subscriberFor(key),
-    () => (key === null ? EMPTY : sectionSnapshot(key)),
+    key === null ? none : subscriberFor(key, everyMs),
+    () => (key === null ? EMPTY : entryFor(key, everyMs).snapshot),
     () => EMPTY,
   );
 }
+
+/** The whole fleet, or one project's detail. */
+export const telemetryPath = (project: string) =>
+  project ? `/api/telemetry/page?${new URLSearchParams({ project })}` : "/api/telemetry/page";
 
 /** The fleet with one project's full detail in place of its summary. */
 export function withDetail(fleet: FleetSection, detail: ProjectSection | null): FleetSection {
