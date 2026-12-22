@@ -20284,6 +20284,8 @@
   "7baaab2a42772ee2": "jon labs custom fork token control 에이전트 할당량 ettin 원격 측정 탭",
   "8c2519faf5c54811": "디자인 페이지",
   "f076e076ceef9db4": "jon labs custom fork 디자인 캔버스 quilt paper mcp 프로젝트 탭",
+  "2159f1e6a29b0648": "New-thread dashboard",
+  "cab56f032d516e11": "jon labs custom fork dashboard new thread composer pulse numbers",
   "500df68a3fbc2252": "Thread companion (quick-ask)",
   "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
   "3b6c1df1569373b6": "Subagent robot dock",
@@ -22634,5 +22636,7 @@
   "7756044d44ad3956": "채팅당 도우미 2개",
   "568bacdb4760abd5": "jon labs 도우미 제한 하위 에이전트 작업 위임 배치 동시 2 최대 대기열",
   "bcbb28d8de4e73df": "중지 인계",
-  "71f3e05d73df2626": "jon labs 중지 인계 취소 하위 에이전트 작업 위임 요약 중단 도우미"
+  "71f3e05d73df2626": "jon labs 중지 인계 취소 하위 에이전트 작업 위임 요약 중단 도우미",
+  "528aa9e1153abe38": "Isolated agent preview",
+  "0e9605549fc694da": "jon labs preview browser incognito google sign in oauth popup isolated agent profile"
 }

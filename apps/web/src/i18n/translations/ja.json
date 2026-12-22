@@ -20424,6 +20424,8 @@
   "7baaab2a42772ee2": "jon labs custom fork token control エージェント クォータ ettin テレメトリ タブ",
   "8c2519faf5c54811": "デザインページ",
   "f076e076ceef9db4": "jon labs custom fork デザイン キャンバス quilt paper mcp プロジェクト タブ",
+  "2159f1e6a29b0648": "New-thread dashboard",
+  "cab56f032d516e11": "jon labs custom fork dashboard new thread composer pulse numbers",
   "500df68a3fbc2252": "Thread companion (quick-ask)",
   "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
   "3b6c1df1569373b6": "Subagent robot dock",
@@ -22799,5 +22801,7 @@
   "7756044d44ad3956": "チャットごとにヘルパー 2 つまで",
   "568bacdb4760abd5": "jon labs ヘルパー 上限 サブエージェント タスク 委任 バッチ 同時 2 最大 待ち行列",
   "bcbb28d8de4e73df": "停止時の引き継ぎ",
-  "71f3e05d73df2626": "jon labs 停止 引き継ぎ キャンセル サブエージェント タスク 委任 要約 中断 ヘルパー"
+  "71f3e05d73df2626": "jon labs 停止 引き継ぎ キャンセル サブエージェント タスク 委任 要約 中断 ヘルパー",
+  "528aa9e1153abe38": "Isolated agent preview",
+  "0e9605549fc694da": "jon labs preview browser incognito google sign in oauth popup isolated agent profile"
 }

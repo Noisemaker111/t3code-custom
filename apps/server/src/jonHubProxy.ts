@@ -1,4 +1,4 @@
-// Jon's Telemetry pages read a data service on this machine. A browser here asks it directly; a
+// Jon's pages read a data service on this machine. A browser here asks it directly; a
 // phone cannot, so this passes its reads through the T3 server it is already signed in to.
 import { AuthOrchestrationReadScope, isJonLabEnabled } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -15,9 +15,9 @@ import * as ServerSettings from "./serverSettings.ts";
 
 export const HUB_PROXY_PREFIX = "/api/hub";
 const HUB_ORIGIN = "http://127.0.0.1:3775";
-/** Reads only, and only the telemetry pages': nothing here can start, stop or change anything. */
+/** Reads only, and only what Jon's pages show: nothing here can start, stop or change anything. */
 const READABLE =
-  /^\/api\/(telemetry\/[a-z-]+|analytics\/[a-z]+|projects\/audit|bootstrap)(\?[\w=&%+.*-]*)?$/;
+  /^\/api\/(page\/(tokens|compute|design|home)|telemetry\/[a-z-]+|analytics\/[a-z]+|projects\/audit|bootstrap)(\?[\w=&%+.*-]*)?$/;
 
 export const hubTarget = (url: string): string | null => {
   if (!url.startsWith(`${HUB_PROXY_PREFIX}/`)) return null;

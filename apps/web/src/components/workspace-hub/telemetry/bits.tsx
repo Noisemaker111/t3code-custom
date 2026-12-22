@@ -84,7 +84,9 @@ export function Figure({
         {value}
       </div>
       {sub ? (
-        <div className="line-clamp-2 text-3xs break-all text-muted-foreground">{sub}</div>
+        <div className="line-clamp-2 text-3xs [overflow-wrap:anywhere] text-muted-foreground">
+          {sub}
+        </div>
       ) : null}
     </div>
   );

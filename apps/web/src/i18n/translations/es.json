@@ -21321,6 +21321,8 @@
   "7baaab2a42772ee2": "jon labs custom fork token control agentes cuotas ettin telemetría pestaña",
   "8c2519faf5c54811": "Página de diseño",
   "f076e076ceef9db4": "jon labs custom fork diseño lienzo quilt paper mcp proyectos pestaña",
+  "2159f1e6a29b0648": "New-thread dashboard",
+  "cab56f032d516e11": "jon labs custom fork dashboard new thread composer pulse numbers",
   "500df68a3fbc2252": "Thread companion (quick-ask)",
   "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
   "3b6c1df1569373b6": "Subagent robot dock",
@@ -23848,5 +23850,7 @@
   "7756044d44ad3956": "2 ayudantes por chat",
   "568bacdb4760abd5": "jon labs límite ayudantes subagentes delegar tarea lote simultáneos dos máximo cola",
   "bcbb28d8de4e73df": "Traspasos al detener",
-  "71f3e05d73df2626": "jon labs traspaso detener cancelar subagente delegar tarea resumen interrumpido ayudante"
+  "71f3e05d73df2626": "jon labs traspaso detener cancelar subagente delegar tarea resumen interrumpido ayudante",
+  "528aa9e1153abe38": "Isolated agent preview",
+  "0e9605549fc694da": "jon labs preview browser incognito google sign in oauth popup isolated agent profile"
 }

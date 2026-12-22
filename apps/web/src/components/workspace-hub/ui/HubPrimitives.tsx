@@ -101,57 +101,6 @@ export function HubPanel({
   );
 }
 
-export function HubKpiCard({
-  label,
-  value,
-  unit,
-  sub,
-  right,
-  tone,
-  onClick,
-}: {
-  label: string;
-  value: string;
-  unit?: string;
-  sub?: string;
-  right?: ReactNode;
-  tone?: "default" | "err" | "warn";
-  onClick?: () => void;
-}) {
-  const valueColor =
-    tone === "err"
-      ? "text-destructive"
-      : tone === "warn"
-        ? "text-amber-600 dark:text-amber-400"
-        : "text-foreground";
-  const Tag = onClick ? "button" : "div";
-  return (
-    <Tag
-      type={onClick ? "button" : undefined}
-      onClick={onClick}
-      className={`flex min-w-0 flex-col gap-1 rounded-xl border border-border/85 bg-card px-3.5 py-3 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] ${
-        onClick ? "cursor-pointer transition-colors hover:border-foreground/25" : ""
-      }`}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[12px] font-medium text-muted-foreground">{label}</span>
-        {right}
-      </div>
-      <div className="flex items-baseline gap-1.5">
-        <span
-          className={`text-[22px] font-bold leading-tight tracking-tight tabular-nums ${valueColor}`}
-        >
-          {value}
-        </span>
-        {unit ? (
-          <span className="text-[12.5px] font-medium text-muted-foreground">{unit}</span>
-        ) : null}
-      </div>
-      {sub ? <div className="truncate text-[11.5px] text-muted-foreground">{sub}</div> : null}
-    </Tag>
-  );
-}
-
 export type HubTone = "neutral" | "ok" | "warn" | "err" | "info" | "accent";
 
 const TONE_CLS: Record<HubTone, string> = {
@@ -213,24 +162,6 @@ export function HubSegmented<T extends string | number>({
   );
 }
 
-export function HubDateRangePill({ days }: { days: number }) {
-  const now = new Date();
-  const start = new Date(now.getTime() - (days - 1) * 86400e3);
-  const fmt = (d: Date) =>
-    new Intl.DateTimeFormat("en-US", {
-      timeZone: "America/New_York",
-      month: "short",
-      day: "numeric",
-    }).format(d);
-  return (
-    <span className="hidden items-center gap-1.5 rounded-lg border border-border/80 bg-card px-2.5 py-1 text-[11.5px] font-medium tabular-nums text-muted-foreground sm:inline-flex">
-      <span>{fmt(start)}</span>
-      <span>–</span>
-      <span>{fmt(now)}</span>
-    </span>
-  );
-}
-
 export function HubButton({
   variant = "outline",
   disabled,
@@ -258,88 +189,5 @@ export function HubButton({
     >
       {children}
     </button>
-  );
-}
-
-export function HubQuotaSegments({
-  label,
-  valueLabel,
-  pct,
-  status,
-  segments = 16,
-}: {
-  label: string;
-  valueLabel: string;
-  pct: number;
-  status?: string;
-  segments?: number;
-}) {
-  const clamped = Math.min(100, Math.max(0, pct));
-  const filled = Math.round((clamped / 100) * segments);
-  const fillCls = clamped >= 90 ? "bg-red-500" : clamped >= 70 ? "bg-amber-500" : "bg-blue-500";
-  return (
-    <div className="grid grid-cols-[minmax(0,118px)_56px_minmax(0,1fr)_52px] items-center gap-2 text-[11.5px]">
-      <span className="truncate font-medium text-foreground" title={label}>
-        {label}
-      </span>
-      <span className="text-right tabular-nums text-muted-foreground">{valueLabel}</span>
-      <div
-        className="grid h-2 gap-0.5"
-        style={{ gridTemplateColumns: `repeat(${segments}, minmax(0, 1fr))` }}
-      >
-        {Array.from({ length: segments }, (_, i) => (
-          <span key={i} className={`rounded-[2px] ${i < filled ? fillCls : "bg-muted"}`} />
-        ))}
-      </div>
-      <span
-        className={`text-right font-medium ${
-          clamped >= 90
-            ? "text-destructive"
-            : clamped >= 70
-              ? "text-amber-600 dark:text-amber-400"
-              : "text-emerald-600 dark:text-emerald-400"
-        }`}
-      >
-        {status ?? (clamped >= 90 ? "Limited" : clamped >= 70 ? "High" : "OK")}
-      </span>
-    </div>
-  );
-}
-
-export function HubShareBar({
-  label,
-  detail,
-  pct,
-  color,
-  rightText,
-}: {
-  label: string;
-  detail?: string;
-  pct: number;
-  color: string;
-  rightText: string;
-}) {
-  return (
-    <div className="grid grid-cols-[118px_minmax(0,1fr)_66px] items-center gap-2.5 text-[12px]">
-      <span className="truncate font-medium text-foreground" title={label}>
-        {label}
-      </span>
-      <div className="flex items-center gap-2">
-        <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted/80">
-          <div
-            className="h-full rounded-full"
-            style={{ width: `${Math.max(3, Math.min(100, pct))}%`, background: color }}
-          />
-        </div>
-        {detail ? (
-          <span className="hidden max-w-28 truncate text-[11px] text-muted-foreground 2xl:inline">
-            {detail}
-          </span>
-        ) : null}
-      </div>
-      <span className="whitespace-nowrap text-right font-semibold tabular-nums text-foreground">
-        {rightText}
-      </span>
-    </div>
   );
 }

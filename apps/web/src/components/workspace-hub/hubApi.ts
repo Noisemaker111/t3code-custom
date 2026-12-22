@@ -20,7 +20,8 @@ export function getHubApiBase(): string {
   return isHubProxied() ? `${window.location.origin}${HUB_PROXY_PATH}` : DEFAULT_HUB_API_URL;
 }
 
-function isHubProxied(): boolean {
+/** True when this browser reaches the hub only through the T3 server, which passes reads and nothing else. */
+export function isHubProxied(): boolean {
   if (typeof window === "undefined" || window.desktopBridge) return false;
   const { protocol, hostname } = window.location;
   return protocol.startsWith("http") && !LOOPBACK.has(hostname);
@@ -96,33 +97,6 @@ export async function hubGet<T>(
     });
   inFlightReq.set(path, req);
   return req;
-}
-
-let bootstrapPromise: Promise<void> | null = null;
-export function prefetchHubBootstrap(force = false): Promise<void> {
-  if (bootstrapPromise && !force) return bootstrapPromise;
-  bootstrapPromise = fetch(`${getHubApiBase()}/api/bootstrap${force ? "?refresh=1" : ""}`, {
-    cache: "no-store",
-    ...hubRequestInit(),
-  })
-    .then(async (res) => {
-      if (!res.ok) return;
-      const b = (await res.json()) as HubBootstrapResponse;
-      if (b.sites7d) hubSeedCache("/api/telemetry/sites?days=7", b.sites7d);
-      if (b.workers) hubSeedCache("/api/telemetry/workers", b.workers);
-      if (b.spend) hubSeedCache("/api/telemetry/spend", b.spend);
-      if (b.fleet) hubSeedCache("/api/telemetry/fleet", b.fleet);
-      if (b.databuddy) hubSeedCache("/api/analytics/databuddy?days=7", b.databuddy);
-      if (b.projectsAudit) hubSeedCache("/api/projects/audit", b.projectsAudit);
-      if (b.quotas) hubSeedCache("/api/tokens/quotas", b.quotas);
-      if (b.history) hubSeedCache("/api/tokens/history", b.history);
-      if (b.insights3d) hubSeedCache("/api/tokens/insights?days=3", b.insights3d);
-    })
-    .catch(() => {})
-    .finally(() => {
-      bootstrapPromise = null;
-    });
-  return bootstrapPromise;
 }
 
 export async function hubPost<T>(path: string, body: unknown): Promise<T> {
@@ -538,20 +512,6 @@ export interface CloudflareWorkersResponse {
     errors7d: number;
     subrequests7d: number;
   };
-}
-
-export interface HubBootstrapResponse {
-  generatedAt: string;
-  cachedMs: number;
-  sites7d?: CloudflareSitesResponse;
-  workers?: CloudflareWorkersResponse;
-  spend?: SpendResponse;
-  fleet?: FleetResponse;
-  databuddy?: DatabuddySummary;
-  projectsAudit?: ProjectsAuditResponse;
-  quotas?: QuotasResponse;
-  history?: TokenHistoryResponse;
-  insights3d?: InsightsReport;
 }
 
 export interface TokenHistoryResponse {

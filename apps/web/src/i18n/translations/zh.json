@@ -19944,6 +19944,8 @@
   "7baaab2a42772ee2": "jon labs custom fork token control 智能体 配额 ettin 遥测 标签页",
   "8c2519faf5c54811": "设计页面",
   "f076e076ceef9db4": "jon labs custom fork 设计 画布 quilt paper mcp 项目 标签页",
+  "2159f1e6a29b0648": "New-thread dashboard",
+  "cab56f032d516e11": "jon labs custom fork dashboard new thread composer pulse numbers",
   "500df68a3fbc2252": "Thread companion (quick-ask)",
   "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
   "3b6c1df1569373b6": "Subagent robot dock",
@@ -22253,5 +22255,7 @@
   "7756044d44ad3956": "每个聊天最多 2 个助手",
   "568bacdb4760abd5": "jon labs 助手 上限 子代理 委派 任务 批量 并发 两个 最多 排队",
   "bcbb28d8de4e73df": "停止交接",
-  "71f3e05d73df2626": "jon labs 停止 交接 取消 子代理 委派 任务 摘要 中断 助手"
+  "71f3e05d73df2626": "jon labs 停止 交接 取消 子代理 委派 任务 摘要 中断 助手",
+  "528aa9e1153abe38": "Isolated agent preview",
+  "0e9605549fc694da": "jon labs preview browser incognito google sign in oauth popup isolated agent profile"
 }

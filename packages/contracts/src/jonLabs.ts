@@ -13,6 +13,7 @@ export const JonLabFeatureId = Schema.Literals([
   "hub-remote-pages",
   "token-control-page",
   "design-page",
+  "dashboard-strip",
   "festive-themes",
   "thread-companion",
   "open-asks-bar",
@@ -81,7 +82,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "hub-remote-pages",
     title: "Jon's pages on phone and other computers",
     description:
-      "A phone or another browser signed in to this T3 server can load the data behind Telemetry & Analytics, read-only, through the server.",
+      "A phone or another browser signed in to this T3 server can load the data behind Telemetry & Analytics, Token Control, Compute, Design and the new-thread dashboard, read-only, through the server.",
     offDescription:
       "Only a browser on this computer can load that data; elsewhere the pages stay empty.",
     defaultEnabled: true,
@@ -111,6 +112,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "The Design tab (replaces Whiteboard): embeds Quilt, a local open-source infinite canvas for multi-screen HTML designs, prototypes, design systems, and MCP agent editing across all projects.",
     offDescription:
       "The Design tab disappears, and /design shows a turned-off notice instead of the page.",
+    defaultEnabled: true,
+  },
+  {
+    id: "dashboard-strip",
+    title: "New-thread dashboard",
+    description:
+      "Under the composer of a new thread: running threads, plan limits, token burn, where agent time goes, sites, workers and projects, read from the local Customize hub.",
+    offDescription:
+      "A new thread shows only the composer, and nothing is read from the hub for it.",
     defaultEnabled: true,
   },
   {

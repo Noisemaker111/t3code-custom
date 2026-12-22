@@ -10,8 +10,8 @@
     "t3code(no-low-value-comments)": 1
   },
   "apps/server/src/mcp/OrchestratorMcpService.activity.test.ts": {
-    "effecttsgo(global-date)": 1,
-    "effecttsgo(global-date-in-effect)": 1
+    "effecttsgo(global-date-in-effect)": 1,
+    "effecttsgo(global-date)": 1
   },
   "apps/server/src/mcp/autoModelRouter.test.ts": {
     "effecttsgo(global-date)": 5
@@ -37,37 +37,8 @@
   "apps/server/src/orchestration-v2/Orchestrator.ts": {
     "t3code(no-low-value-comments)": 1
   },
-  "apps/web/src/components/workspace-hub/ComputePage.tsx": {
-    "react(purity)": 2,
-    "react(set-state-in-effect)": 1,
-    "shadcn(no-arbitrary-values)": 93,
-    "shadcn(no-raw-colors)": 3,
-    "t3code(no-em-dash-copy)": 8,
-    "t3code(no-low-value-comments)": 1,
-    "t3code(no-manual-memo)": 12,
-    "t3code(no-native-title-tooltip)": 2,
-    "t3code(no-unreasoned-state-sync)": 2,
-    "typescript(no-unnecessary-template-expression)": 1
-  },
-  "apps/web/src/components/workspace-hub/DashboardPulseStrip.tsx": {
-    "react(set-state-in-effect)": 1,
-    "shadcn(no-arbitrary-values)": 71,
-    "shadcn(no-raw-colors)": 42,
-    "t3code(no-em-dash-copy)": 5,
-    "t3code(no-manual-memo)": 13,
-    "t3code(no-native-title-tooltip)": 3,
-    "t3code(no-unreasoned-state-sync)": 2
-  },
   "apps/web/src/components/workspace-hub/DesignPage.tsx": {
-    "react(iframe-missing-sandbox)": 1,
-    "react(set-state-in-effect)": 1,
-    "shadcn(no-arbitrary-values)": 14,
-    "shadcn(no-raw-colors)": 2,
-    "shadcn(no-restyle)": 1,
-    "t3code(no-em-dash-copy)": 1,
-    "t3code(no-manual-memo)": 3,
-    "t3code(no-native-title-tooltip)": 1,
-    "t3code(no-unreasoned-state-sync)": 1
+    "react(iframe-missing-sandbox)": 1
   },
   "apps/web/src/components/workspace-hub/PromptCopyDrawer.tsx": {
     "react(no-array-index-key)": 1,
@@ -78,21 +49,9 @@
     "t3code(no-native-title-tooltip)": 1,
     "t3code(no-unreasoned-state-sync)": 2
   },
-  "apps/web/src/components/workspace-hub/TokenControlPage.tsx": {
-    "react(no-array-index-key)": 3,
-    "react(purity)": 1,
-    "react(set-state-in-effect)": 1,
-    "shadcn(no-arbitrary-values)": 26,
-    "shadcn(no-raw-colors)": 4,
-    "t3code(no-em-dash-copy)": 10,
-    "t3code(no-manual-memo)": 6,
-    "t3code(no-native-title-tooltip)": 7,
-    "t3code(no-unreasoned-state-sync)": 1
-  },
   "apps/web/src/components/workspace-hub/WorkspaceSidebarTabs.tsx": {
     "shadcn(no-arbitrary-values)": 1,
-    "shadcn(no-restyle)": 6,
-    "t3code(no-unreasoned-state-sync)": 1
+    "shadcn(no-restyle)": 6
   },
   "apps/web/src/components/workspace-hub/hubApi.ts": {
     "t3code(no-em-dash-copy)": 1
@@ -104,11 +63,9 @@
     "t3code(no-native-title-tooltip)": 2
   },
   "apps/web/src/components/workspace-hub/ui/HubPrimitives.tsx": {
-    "react(purity)": 1,
-    "shadcn(no-arbitrary-values)": 23,
-    "shadcn(no-raw-colors)": 9,
+    "shadcn(no-arbitrary-values)": 13,
     "shadcn(no-restyle)": 2,
-    "t3code(no-native-title-tooltip)": 3,
+    "t3code(no-native-title-tooltip)": 1,
     "t3code(require-centered-scroll-gutter)": 1
   },
   "packages/provider-acp/src/server/adapter.test.ts": {

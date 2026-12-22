@@ -807,6 +807,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs custom fork design canvas quilt paper mcp projects tab")],
   },
   {
+    id: "jon-lab-dashboard-strip",
+    title: msg("New-thread dashboard"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("jon labs custom fork dashboard new thread composer pulse numbers")],
+  },
+  {
     id: "jon-lab-thread-companion",
     title: msg("Thread companion (quick-ask)"),
     to: "/settings/labs",
