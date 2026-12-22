@@ -5,26 +5,27 @@ import { useState } from "react";
 const watchers = new WeakMap<Element, (near: boolean) => void>();
 let observer: IntersectionObserver | undefined;
 
+function watch(box: Element, setNear: (near: boolean) => void): (() => void) | void {
+  if (typeof IntersectionObserver === "undefined") return setNear(true);
+  observer ??= new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) watchers.get(entry.target)?.(entry.isIntersecting);
+    },
+    // scrollMargin reaches past the pane's own scroller, which rootMargin does not.
+    { rootMargin: "300px", scrollMargin: "300px" } as IntersectionObserverInit,
+  );
+  watchers.set(box, setNear);
+  observer.observe(box);
+  return () => {
+    watchers.delete(box);
+    observer?.unobserve(box);
+  };
+}
+
 /** Ref for a chart's box. The box keeps its size; only what is inside it comes and goes. */
 export function useNearScreen(): [(box: Element | null) => (() => void) | void, boolean] {
   const [near, setNear] = useState(false);
-  const [ref] = useState(() => (box: Element | null) => {
-    if (!box) return;
-    if (typeof IntersectionObserver === "undefined") return setNear(true);
-    observer ??= new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) watchers.get(entry.target)?.(entry.isIntersecting);
-      },
-      // scrollMargin reaches past the pane's own scroller, which rootMargin does not.
-      { rootMargin: "300px", scrollMargin: "300px" } as IntersectionObserverInit,
-    );
-    watchers.set(box, setNear);
-    observer.observe(box);
-    return () => {
-      watchers.delete(box);
-      observer?.unobserve(box);
-    };
-  });
+  const [ref] = useState(() => (box: Element | null) => (box ? watch(box, setNear) : undefined));
   return [ref, near];
 }
 
