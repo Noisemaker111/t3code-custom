@@ -504,7 +504,7 @@ export function TokenControlPage() {
                           : "warn"
                         : entry.atZero === "stops"
                           ? "ok"
-                          : "default";
+                          : "neutral";
                     return (
                       <div
                         key={entry.id}
@@ -586,7 +586,7 @@ export function TokenControlPage() {
                               : "warn"
                             : entry.atZero === "stops"
                               ? "ok"
-                              : "default";
+                              : "neutral";
                         return (
                           <tr key={entry.id} className="align-top hover:bg-muted/40">
                             <td className="py-2 pr-3">
