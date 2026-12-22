@@ -927,7 +927,11 @@ describe("nonOpusFallback (Ettin down, slow, and up)", () => {
     provider({
       instanceId: "claudeAgent",
       driver: "claudeAgent",
-      models: [{ slug: "claude-opus-5-6" }, { slug: "claude-fable-1" }, { slug: "claude-sonnet-5-6" }],
+      models: [
+        { slug: "claude-opus-5-6" },
+        { slug: "claude-fable-1" },
+        { slug: "claude-sonnet-5-6" },
+      ],
     }),
     provider({
       instanceId: "antigravity",
