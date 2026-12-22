@@ -13,18 +13,26 @@ param(
     [switch] $DryRun,
     [switch] $Detach,
     [switch] $SkipEttin,
+    [switch] $Rollback,
+    [string] $Reason = '',
+    [switch] $NoFetch,
     [ValidateSet('', 'ettin', 'quit', 'start', 'health')][string] $SimulateFailure = '',
     [ValidateRange(30, 900)][int] $HealthTimeoutSec = 240,
     [ValidateRange(1, 65535)][int] $Port = 3773,
     [string] $LogPath,
-    [string] $EttinHelper
+    [string] $EttinHelper,
+    [string] $RepoRoot
 )
 
 $ErrorActionPreference = 'Stop'
 if (!$EttinHelper) { $EttinHelper = Join-Path $PSScriptRoot 'restart-custom-t3-ettin.ps1' }
+if (!$RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 $root = Join-Path $env:LOCALAPPDATA 'CustomT3'
 $releases = Join-Path $root 'releases'
 $logDir = Join-Path $root 'restart-logs'
+$t3Repo = $RepoRoot
+$liveGuard = if ($env:LIVE_GUARD_SCRIPT) { $env:LIVE_GUARD_SCRIPT } else { Join-Path $env:USERPROFILE 'Projects\tokens-and-context\tools\live-guard.ts' }
+$t3GuardChecked = $null
 $launcher = Join-Path ([Environment]::GetFolderPath('Desktop')) 'T3 Code.exe'
 $ettin = Join-Path $env:USERPROFILE 'Projects\ettin'
 $ettinSwap = Join-Path $ettin 'tools\swap-daemon.ps1'
@@ -60,6 +68,7 @@ if ($Detach) {
     $helperCopy = [IO.Path]::ChangeExtension($LogPath, '.ettin.ps1')
     Copy-Item -LiteralPath $EttinHelper -Destination $helperCopy
     $PSBoundParameters['EttinHelper'] = $helperCopy
+    $PSBoundParameters['RepoRoot'] = $RepoRoot
     $forward = foreach ($entry in $PSBoundParameters.GetEnumerator()) {
         if ($entry.Key -in 'Detach', 'LogPath') { continue }
         if ($entry.Value -is [switch]) { if ($entry.Value) { "-$($entry.Key)" } }
@@ -169,6 +178,28 @@ function Invoke-Preflight {
     if ($Previous -eq $Release) { throw "T3 already runs release $Release." }
     Assert-Release $Release
     Assert-Release $Previous
+    $newRevFile = Join-Path (Get-ReleaseDir $Release) 'revision.txt'
+    $prevRevFile = Join-Path (Get-ReleaseDir $Previous) 'revision.txt'
+    $newSrcFile = Join-Path (Get-ReleaseDir $Release) 'source.txt'
+    if ((Test-Path -LiteralPath $newSrcFile) -and !(Test-Path -LiteralPath (Join-Path $t3Repo '.git'))) {
+        $t3Repo = (Get-Content -LiteralPath $newSrcFile -Raw).Trim()
+    }
+    $newRev = if (Test-Path -LiteralPath $newRevFile) { (Get-Content -LiteralPath $newRevFile -Raw).Trim() } else { '' }
+    $prevRev = if (Test-Path -LiteralPath $prevRevFile) { (Get-Content -LiteralPath $prevRevFile -Raw).Trim() } else { '' }
+    if (!$newRev) { throw "Release $Release has no revision.txt; refusing to switch live T3 onto an unstamped build." }
+    if (!(Get-Command bun -ErrorAction SilentlyContinue)) { throw 'bun is not on PATH; live-guard needs it.' }
+    $guardArgs = @($liveGuard, 'check', '--repo', $t3Repo, '--target', 't3code-custom/desktop', '--commit', $newRev, '--json')
+    if ($prevRev) { $guardArgs += @('--live-sha', $prevRev) }
+    if ($NoFetch) { $guardArgs += '--no-fetch' }
+    if ($Rollback) { $guardArgs += '--rollback'; if ($Reason) { $guardArgs += @('--reason', $Reason) } }
+    $guardOut = & bun @guardArgs 2>&1 | Out-String
+    $guardCode = $LASTEXITCODE
+    $script:t3GuardChecked = try { $guardOut | ConvertFrom-Json } catch { $null }
+    if ($guardCode -ne 0 -or !$t3GuardChecked -or $t3GuardChecked.ok -ne $true) {
+        $msg = if ($t3GuardChecked -and $t3GuardChecked.errors) { $t3GuardChecked.errors -join '; ' } else { $guardOut.Trim() }
+        throw $msg
+    }
+    Log 'preflight' "live-guard ok: $($t3GuardChecked.action) $($t3GuardChecked.candidate.Substring(0, 9)) (live $(if ($t3GuardChecked.live) { $t3GuardChecked.live.Substring(0, 9) } else { 'none' }))"
     Log 'preflight' "launcher $launcher sha256 $(Get-Hash $launcher)"
     if (!(Get-Command watch-run -ErrorAction SilentlyContinue)) { throw 'watch-run is not on PATH.' }
 
@@ -336,6 +367,12 @@ try {
         Assert-NoSimulatedFailure 'start'
         Wait-Healthy $Release 'health' $true
         Assert-NoSimulatedFailure 'health'
+        if (!$DryRun -and $t3GuardChecked -and $t3GuardChecked.candidate) {
+            $recArgs = @($liveGuard, 'record', '--repo', $t3Repo, '--target', 't3code-custom/desktop', '--commit', $t3GuardChecked.candidate, '--action', $(if ($Rollback) { 'rollback' } else { 'deploy' }))
+            if ($t3GuardChecked.live) { $recArgs += @('--prev', $t3GuardChecked.live) }
+            if ($Reason) { $recArgs += @('--reason', $Reason) }
+            & bun @recArgs | Out-Null
+        }
         $result = 'ok'
     } catch {
         Log 'failure' "$_"
@@ -346,6 +383,9 @@ try {
             $script:launcherProcess = $null
             Start-T3 $Previous 'rollback'
             Wait-Healthy $Previous 'rollback-health' $false
+            if (!$DryRun -and $t3GuardChecked -and $t3GuardChecked.live) {
+                & bun $liveGuard record --repo $t3Repo --target t3code-custom/desktop --commit $t3GuardChecked.live --prev $t3GuardChecked.candidate --action auto-rollback --reason "restart failed: $_" | Out-Null
+            }
             $result = 'rolled-back'
         } catch {
             Log 'rollback' "ROLLBACK FAILED: $_"

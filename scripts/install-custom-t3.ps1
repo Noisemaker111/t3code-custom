@@ -1,7 +1,42 @@
 # Run after a completed custom build. Never overwrite a running release.
-param([ValidatePattern('^\d{8}-\d{6}$')][string]$ReuseServerRelease)
+param(
+    [ValidatePattern('^\d{8}-\d{6}$')][string]$ReuseServerRelease,
+    [switch]$Rollback,
+    [string]$Reason = '',
+    [switch]$NoFetch
+)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
+$liveGuard = if ($env:LIVE_GUARD_SCRIPT) { $env:LIVE_GUARD_SCRIPT } else { Join-Path $env:USERPROFILE 'Projects\tokens-and-context\tools\live-guard.ts' }
+$desktop = [Environment]::GetFolderPath('Desktop')
+$liveTargetExe = "$desktop\T3 Code.exe"
+$liveRev = ''
+if (Test-Path -LiteralPath $liveTargetExe) {
+    $liveHash = (Get-FileHash -LiteralPath $liveTargetExe).Hash
+    $liveDir = Get-ChildItem "$env:LOCALAPPDATA\CustomT3\releases\*\Custom T3.exe" -File -ErrorAction SilentlyContinue |
+        Where-Object { (Get-FileHash -LiteralPath $_.FullName).Hash -eq $liveHash } |
+        Select-Object -First 1
+    if ($liveDir -and (Test-Path -LiteralPath (Join-Path $liveDir.Directory.FullName 'revision.txt'))) {
+        $liveRev = (Get-Content -LiteralPath (Join-Path $liveDir.Directory.FullName 'revision.txt') -Raw).Trim()
+    }
+}
+$candidateRev = if ($ReuseServerRelease) {
+    $rf = Join-Path $env:LOCALAPPDATA "CustomT3\releases\$ReuseServerRelease\revision.txt"
+    if (Test-Path -LiteralPath $rf) { (Get-Content -LiteralPath $rf -Raw).Trim() } else { (& git -C $repo rev-parse HEAD).Trim() }
+} else {
+    (& git -C $repo rev-parse HEAD).Trim()
+}
+$guardArgs = @($liveGuard, 'check', '--repo', $repo, '--target', 't3code-custom/desktop-install', '--commit', $candidateRev, '--require-clean', '--json')
+if ($liveRev) { $guardArgs += @('--live-sha', $liveRev) }
+if ($NoFetch) { $guardArgs += '--no-fetch' }
+if ($Rollback) { $guardArgs += '--rollback'; if ($Reason) { $guardArgs += @('--reason', $Reason) } }
+$guardOut = & bun @guardArgs 2>&1 | Out-String
+$guardCode = $LASTEXITCODE
+$checked = try { $guardOut | ConvertFrom-Json } catch { $null }
+if ($guardCode -ne 0 -or !$checked -or $checked.ok -ne $true) {
+    $msg = if ($checked -and $checked.errors) { $checked.errors -join "`n" } else { $guardOut.Trim() }
+    throw $msg
+}
 # An older supervisor loses Electron's bootstrap and control descriptors.
 $native = Join-Path $HOME 'Projects\compute\tools\native.mjs'
 if ((Test-Path -LiteralPath $native) -and !$env:T3_COMPUTE_GUARD_EXE -and $env:T3_COMPUTE_GUARD -ne '0') {
@@ -74,3 +109,9 @@ if ($previous -eq $legacy -and (Test-Path -LiteralPath $legacy)) {
     Move-Item -LiteralPath $legacy -Destination "$release\previous-launcher.exe"
 }
 Write-Output $release
+if ($checked -and $checked.candidate) {
+    $recArgs = @($liveGuard, 'record', '--repo', $repo, '--target', 't3code-custom/desktop-install', '--commit', $checked.candidate, '--action', $(if ($Rollback) { 'rollback' } else { 'deploy' }))
+    if ($checked.live) { $recArgs += @('--prev', $checked.live) }
+    if ($Reason) { $recArgs += @('--reason', $Reason) }
+    & bun @recArgs | Out-Null
+}
