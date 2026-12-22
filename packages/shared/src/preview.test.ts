@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isBlockedAgentSignInUrl,
   normalizePreviewUrl,
   PreviewUrlNormalizationError,
   resolveAddressBarInput,
@@ -204,5 +205,32 @@ describe("normalizePreviewUrl", () => {
     }
     expect(normalizePreviewUrl("localhost:3000")).toBe("http://localhost:3000/");
     expect(normalizePreviewUrl("devbox:8080")).toBe("https://devbox:8080/");
+  });
+});
+
+describe("isBlockedAgentSignInUrl", () => {
+  it("blocks Google sign-in hosts and known OAuth entry paths", () => {
+    expect(
+      isBlockedAgentSignInUrl(
+        "https://accounts.google.com/v3/signin/identifier?prompt=select_account",
+      ),
+    ).toBe(true);
+    expect(isBlockedAgentSignInUrl("https://accounts.google.com/o/oauth2/v2/auth")).toBe(true);
+    expect(isBlockedAgentSignInUrl("https://gameservers.noisemakerjon.com/auth/google")).toBe(true);
+    expect(isBlockedAgentSignInUrl("https://gameservers.noisemakerjon.com/auth/google/start")).toBe(
+      true,
+    );
+    expect(isBlockedAgentSignInUrl("http://127.0.0.1:8080/api/auth/signin/google?next=/")).toBe(
+      true,
+    );
+  });
+
+  it("allows normal app pages, Google fonts, and non-Google auth routes", () => {
+    expect(isBlockedAgentSignInUrl("https://gameservers.noisemakerjon.com/ark#rates")).toBe(false);
+    expect(isBlockedAgentSignInUrl("http://127.0.0.1:3775/")).toBe(false);
+    expect(isBlockedAgentSignInUrl("https://fonts.googleapis.com/css2?family=Inter")).toBe(false);
+    expect(isBlockedAgentSignInUrl("https://example.com/auth/google-docs")).toBe(false);
+    expect(isBlockedAgentSignInUrl("https://accounts.google.com.example.test/login")).toBe(false);
+    expect(isBlockedAgentSignInUrl("not a url")).toBe(false);
   });
 });

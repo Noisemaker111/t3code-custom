@@ -251,3 +251,26 @@ export function normalizePreviewUrl(rawUrl: string): string {
   }
   return parsed.href;
 }
+
+export const AGENT_SIGN_IN_BLOCKED_MESSAGE =
+  "Blocked: agent preview tabs cannot open Google sign-in or pop a sign-in window on the user's screen. Use the app's isolated dev/test identity instead (for example, `openark server` or an origin-scoped owner Bearer token for gameservers, `bun scripts/test-company/agent-signin.mjs` for App for Gutters, or a local dev copy). Only use go-get-it via `browse` in Chrome when the user asked for a real account sign-in.";
+
+/** Matches Google sign-in/OAuth hosts and known `/auth/google` redirect starts. */
+export function isBlockedAgentSignInUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  const host = normalizeHostname(parsed.hostname);
+  if (host === "accounts.google.com") return true;
+  const path = parsed.pathname.toLowerCase();
+  return (
+    path === "/auth/google" ||
+    path.startsWith("/auth/google/") ||
+    path === "/api/auth/signin/google" ||
+    path.startsWith("/api/auth/signin/google/")
+  );
+}

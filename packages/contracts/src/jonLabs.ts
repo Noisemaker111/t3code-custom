@@ -26,6 +26,7 @@ export const JonLabFeatureId = Schema.Literals([
   "worker-secret-cards",
   "helper-cap",
   "stop-handoff",
+  "isolated-agent-preview",
 ]);
 export type JonLabFeatureId = typeof JonLabFeatureId.Type;
 
@@ -223,6 +224,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "When a delegated helper is stopped, T3 writes a Stop handoff into its thread from what it recorded: who stopped it and why, the helper's last words, the files it edited, whether it committed, its last command, and its branch and checkout. task_cancel returns that handoff to the chat that stopped it, and any other stop delivers it as the helper's result.",
     offDescription:
       "A stopped helper's result is only its last message, as in stock T3, and task_cancel returns just the task's status.",
+    defaultEnabled: true,
+  },
+  {
+    id: "isolated-agent-preview",
+    title: "Isolated agent preview",
+    description:
+      "Agent preview tools (preview_open, preview_navigate, preview_act) default to an empty incognito profile, refuse persistent login profiles, and block Google sign-in pages and popup windows on agent-controlled tabs. Your own browser tabs and logins stay untouched.",
+    offDescription:
+      "Agent preview tools can use reported desktop browser profiles again and follow Google sign-in links in headless tabs. Agent-led desktop popups and Google sign-in redirects stay blocked.",
     defaultEnabled: true,
   },
 ];

@@ -11,6 +11,7 @@ import {
   findBrowserProfile,
   INCOGNITO_BROWSER_PROFILE_ID,
   isBuiltInBrowserProfileId,
+  isJonLabEnabled,
   resolveBrowserProfiles,
   type PreviewReportProfilesInput,
   type PreviewReportStatusInput,
@@ -54,7 +55,11 @@ import { AgentScope, agentScopeLauncherScript } from "@t3tools/shared/AgentScope
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { appLinkUrl } from "@t3tools/shared/appLinks";
-import { normalizePreviewUrl } from "@t3tools/shared/preview";
+import {
+  AGENT_SIGN_IN_BLOCKED_MESSAGE,
+  isBlockedAgentSignInUrl,
+  normalizePreviewUrl,
+} from "@t3tools/shared/preview";
 import { resolvePreviewViewport } from "@t3tools/shared/previewViewport";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -86,6 +91,7 @@ import type {
 
 import { PENDING_ATTACHMENT_THREAD_SEGMENT } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
@@ -300,6 +306,18 @@ const NAVIGATION_TIMEOUT_MS = 15_000;
 const STATUS_READ_MS = 250;
 const VIEWER_NAVIGATION_OPTIONS = { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS } as const;
 const ACTION_TIMELINE_LIMIT = 50;
+const AGENT_SIGN_IN_FETCH_PATTERNS = [
+  {
+    urlPattern: "https://accounts.google.com/*",
+    resourceType: "Document",
+    requestStage: "Request",
+  },
+  { urlPattern: "https://accounts.google.com*", resourceType: "Document", requestStage: "Request" },
+  { urlPattern: "*/auth/google", resourceType: "Document", requestStage: "Request" },
+  { urlPattern: "*/auth/google/*", resourceType: "Document", requestStage: "Request" },
+  { urlPattern: "*/auth/google?*", resourceType: "Document", requestStage: "Request" },
+  { urlPattern: "*/api/auth/signin/google*", resourceType: "Document", requestStage: "Request" },
+] as const;
 
 export class ServerBrowserTabNotFoundError extends Schema.TaggedError<ServerBrowserTabNotFoundError>()(
   "ServerBrowserTabNotFoundError",
@@ -529,6 +547,7 @@ interface ServerTab {
   readonly onFileChooser: (chooser: FileChooser) => void;
 
   readonly isolatedContext: boolean;
+  blockedSignInUrl: string | null;
 
   readonly desktop: { readonly close: () => Promise<void> } | null;
   /** A desktop app was connected but did not take the tab, so it runs without the user's profile. */
@@ -773,6 +792,35 @@ const CLIPBOARD_SCRIPT = `(() => {
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  // Optional so minimal test layers keep the default (enabled) isolation behavior.
+  const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const readAgentPreviewIsolated = Effect.fnUntraced(function* () {
+    if (settingsOption._tag === "None") return true;
+    const settings = yield* settingsOption.value.getSettings.pipe(Effect.orElseSucceed(() => null));
+    return settings === null
+      ? true
+      : isJonLabEnabled(settings.jonLabsEnabled, "isolated-agent-preview");
+  });
+  let agentPreviewIsolated = yield* readAgentPreviewIsolated();
+  const refreshAgentPreviewIsolated = async () => {
+    agentPreviewIsolated = await runPromise(readAgentPreviewIsolated());
+  };
+  const assertAgentUrlAllowed = (url: string) => {
+    if (agentPreviewIsolated && isBlockedAgentSignInUrl(url)) {
+      throw new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: AGENT_SIGN_IN_BLOCKED_MESSAGE,
+      });
+    }
+  };
+  const consumeBlockedSignIn = (tab: ServerTab) => {
+    if (tab.blockedSignInUrl === null) return;
+    tab.blockedSignInUrl = null;
+    throw new ServerBrowserPage.ServerBrowserOperationError({
+      tag: "PreviewAutomationExecutionError",
+      message: AGENT_SIGN_IN_BLOCKED_MESSAGE,
+    });
+  };
   const host = { platform: yield* HostProcess.Platform, arch: yield* HostProcess.Architecture };
   const manager = yield* PreviewManager.PreviewManager;
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
@@ -1467,6 +1515,7 @@ const make = Effect.gen(function* () {
           .catch(constVoid);
       },
       isolatedContext,
+      blockedSignInUrl: null,
       desktop: desktop === null ? null : { close: desktop.close },
       desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
       profileId: snapshot.profileId,
@@ -1629,6 +1678,16 @@ const make = Effect.gen(function* () {
         });
       }
       // Same-document navigations (SPA routes) fire no load event.
+      if (
+        frame === page.mainFrame() &&
+        tab.control.agentId !== null &&
+        agentPreviewIsolated &&
+        isBlockedAgentSignInUrl(frame.url())
+      ) {
+        tab.blockedSignInUrl = frame.url();
+        void page.goto("about:blank").catch(constVoid);
+        return;
+      }
       if (frame === page.mainFrame() && !tab.loading) void reportLoaded(tab);
       if (!desktop) void recordFrameCopies(tab, frame);
     });
@@ -1711,6 +1770,25 @@ const make = Effect.gen(function* () {
     updateFileChooserInterception(tab);
     // Popups become tabs and keep `window.opener`, so sign-in popups can report back.
     page.on("popup", (popup) => void adoptPopup(tab, popup));
+    if (snapshot.automationOwner !== undefined && typeof cdp.on === "function") {
+      cdp.on("Fetch.requestPaused", (event) => {
+        const url = event.request.url;
+        if (tab.control.agentId !== null && agentPreviewIsolated && isBlockedAgentSignInUrl(url)) {
+          tab.blockedSignInUrl = url;
+          void cdp
+            .send("Fetch.failRequest", {
+              requestId: event.requestId,
+              errorReason: "BlockedByClient",
+            })
+            .catch(constVoid);
+          return;
+        }
+        void cdp.send("Fetch.continueRequest", { requestId: event.requestId }).catch(constVoid);
+      });
+      await cdp
+        .send("Fetch.enable", { patterns: [...AGENT_SIGN_IN_FETCH_PATTERNS] })
+        .catch(constVoid);
+    }
     const key = tabKey(tab.threadId, tab.tabId);
     if (closedPendingTabs.delete(key)) {
       if (desktop) {
@@ -2060,6 +2138,11 @@ const make = Effect.gen(function* () {
       return;
     }
     const url = popup.url();
+    if (opener.control.agentId !== null && agentPreviewIsolated && isBlockedAgentSignInUrl(url)) {
+      opener.blockedSignInUrl = url;
+      await popup.close().catch(constVoid);
+      return;
+    }
 
     const controller = [...opener.viewers].find(
       (viewer) => viewer.id === opener.control.controller,
@@ -2384,6 +2467,12 @@ const make = Effect.gen(function* () {
   );
 
   const profileStatus = () => {
+    if (agentPreviewIsolated) {
+      return {
+        profiles: [{ id: INCOGNITO_BROWSER_PROFILE_ID, name: "Incognito", incognito: true }],
+        defaultProfileId: INCOGNITO_BROWSER_PROFILE_ID,
+      };
+    }
     const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
     return {
       profiles: profiles.map((profile) => ({
@@ -2396,6 +2485,25 @@ const make = Effect.gen(function* () {
   };
 
   const resolveOpenProfile = (requested: string | undefined): string | undefined => {
+    if (agentPreviewIsolated) {
+      if (requested === undefined) return INCOGNITO_BROWSER_PROFILE_ID;
+      const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
+      const wanted = requested.toLowerCase();
+      const match =
+        findBrowserProfile(profiles, requested) ??
+        profiles.find((profile) => profile.name.toLowerCase() === wanted);
+      if (match) {
+        if (match.kind === "incognito") return match.id;
+        throw new ServerBrowserPage.ServerBrowserOperationError({
+          tag: "PreviewAutomationExecutionError",
+          message: `Agent preview tabs always use an isolated empty profile (${INCOGNITO_BROWSER_PROFILE_ID}), not "${match.name}". Omit profileId or pass "${INCOGNITO_BROWSER_PROFILE_ID}".`,
+        });
+      }
+      throw new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationUnknownProfileError",
+        message: `No browser profile is available for agent tabs named "${requested}". Omit profileId or use "${INCOGNITO_BROWSER_PROFILE_ID}".`,
+      });
+    }
     if (requested === undefined) return reportedProfiles?.defaultProfileId;
     const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
     const wanted = requested.toLowerCase();
@@ -2546,6 +2654,7 @@ const make = Effect.gen(function* () {
     readiness: "load" | "domContentLoaded" | "none",
     timeout: number,
   ) => {
+    if (tab.control.agentId !== null) assertAgentUrlAllowed(url);
     tab.pendingInitialRequestUrl = null;
     const startedAt = performance.now();
     const remaining = () => Math.max(1, timeout - (performance.now() - startedAt));
@@ -2568,9 +2677,11 @@ const make = Effect.gen(function* () {
         });
     await navigation
       .then(() => {
+        consumeBlockedSignIn(tab);
         if (tab.dialog?.type !== "auth") return settleOnAuth(tab, ready);
       })
       .catch((cause: unknown) => {
+        consumeBlockedSignIn(tab);
         const message = cause instanceof Error ? cause.message : String(cause);
         if (message.includes("Download is starting")) {
           throw new ServerBrowserPage.ServerBrowserOperationError({
@@ -2586,6 +2697,7 @@ const make = Effect.gen(function* () {
         }
         throw ServerBrowserPage.toOperationError(cause, timeout);
       });
+    consumeBlockedSignIn(tab);
     assertNavigationSucceeded(tab);
   };
 
@@ -2984,6 +3096,7 @@ const make = Effect.gen(function* () {
     request: PreviewAutomationRequest,
     deadlineMs: number,
   ): Promise<unknown> => {
+    await refreshAgentPreviewIsolated();
     const input = request.input;
     switch (request.operation) {
       case "status":
@@ -3000,6 +3113,7 @@ const make = Effect.gen(function* () {
           });
         const open = input as PreviewAutomationOpenInput;
         const url = open.url === undefined ? undefined : normalizePreviewUrl(open.url);
+        if (url !== undefined) assertAgentUrlAllowed(url);
         const reuse = open.reuseExistingTab ?? true;
         if (
           reuse &&
@@ -3083,11 +3197,13 @@ const make = Effect.gen(function* () {
               // A failed open returns no tabId; a leftover hidden tab would block later reuse.
               await Promise.resolve(tab.initialNavigation)
                 .then(async () => {
+                  consumeBlockedSignIn(tab);
                   if (url && tab.dialog?.type !== "auth") {
                     await settleOnAuth(tab, () =>
                       tab.page.waitForLoadState("load", { timeout: navigationTimeout }),
                     ).catch(constVoid);
                   }
+                  consumeBlockedSignIn(tab);
                   assertNavigationSucceeded(tab);
                 })
                 .catch(async (cause: unknown) => {
@@ -3097,6 +3213,7 @@ const make = Effect.gen(function* () {
                   }
                   await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
                   dropTab(tab, false);
+                  consumeBlockedSignIn(tab);
                   throw cause;
                 });
             }
@@ -3224,7 +3341,9 @@ const make = Effect.gen(function* () {
         tab.agentOperating = !READ_OPERATIONS.has(request.operation);
         updateFileChooserInterception(tab);
         try {
-          return await executeTabOperation(tab, request, deadlineMs);
+          const result = await executeTabOperation(tab, request, deadlineMs);
+          consumeBlockedSignIn(tab);
+          return result;
         } finally {
           tab.agentOperating = false;
           updateFileChooserInterception(tab);

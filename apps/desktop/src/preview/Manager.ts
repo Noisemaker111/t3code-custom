@@ -29,7 +29,7 @@ import type {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { matchesKeybindingShortcut } from "@t3tools/shared/keybindings";
-import { normalizePreviewUrl } from "@t3tools/shared/preview";
+import { isBlockedAgentSignInUrl, normalizePreviewUrl } from "@t3tools/shared/preview";
 import {
   BrowserWindow,
   ClipboardItem,
@@ -1339,6 +1339,20 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (event.isMainFrame) leavingGuests.delete(wc.id);
       if (event.isMainFrame && !event.isSameDocument) cancelFaviconCapture();
     };
+    const blockAgentSignInNavigation = (
+      event: Electron.Event<Electron.WebContentsWillNavigateEventParams>,
+    ) => {
+      if (event.isMainFrame && browserHost.agentLedPage(wc) && isBlockedAgentSignInUrl(event.url)) {
+        event.preventDefault();
+      }
+    };
+    const blockAgentSignInRedirect = (
+      event: Electron.Event<Electron.WebContentsWillRedirectEventParams>,
+    ) => {
+      if (event.isMainFrame && browserHost.agentLedPage(wc) && isBlockedAgentSignInUrl(event.url)) {
+        event.preventDefault();
+      }
+    };
     // Electron drops a blocked unload unless this prevents the default before it returns, so the
     // box is synchronous. Only for this window's own toolbar: a viewer or agent is asked by the server.
     const unloadBlocked = (event: Electron.Event): void => {
@@ -1742,6 +1756,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         cancelFaviconCapture();
         leavingGuests.delete(wc.id);
         wc.off("did-start-navigation", navigationStarted);
+        wc.off("will-navigate", blockAgentSignInNavigation);
+        wc.off("will-redirect", blockAgentSignInRedirect);
         wc.off("will-prevent-unload", unloadBlocked);
         wc.off("did-navigate", syncNavigation);
         wc.off("did-navigate-in-page", syncInPageNavigation);
@@ -1766,6 +1782,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       yield* attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
         wc.setIgnoreMenuShortcuts(true);
         wc.on("did-start-navigation", navigationStarted);
+        wc.on("will-navigate", blockAgentSignInNavigation);
+        wc.on("will-redirect", blockAgentSignInRedirect);
         wc.on("will-prevent-unload", unloadBlocked);
         wc.on("did-navigate", syncNavigation);
         wc.on("did-navigate-in-page", syncInPageNavigation);
@@ -1783,6 +1801,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         detachPasskeys = passkeys.attachGuest(wc);
         wc.setWindowOpenHandler((details) => {
           const action = previewWindowOpenAction(details);
+          if (
+            browserHost.agentLedPage(wc) &&
+            (action === "popup" || isBlockedAgentSignInUrl(details.url))
+          ) {
+            return { action: "deny" };
+          }
           if (action === "popup") {
             return { action: "allow", overrideBrowserWindowOptions: POPUP_WINDOW_OPTIONS };
           }

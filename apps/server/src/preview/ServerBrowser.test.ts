@@ -6,6 +6,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { AGENT_SIGN_IN_BLOCKED_MESSAGE } from "@t3tools/shared/preview";
 import { it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -33,6 +34,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from "playwrig
 import { beforeEach, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopChannel from "./DesktopBrowserChannel.ts";
@@ -481,6 +483,14 @@ const dependencies = Layer.mergeAll(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 const layer = ServerBrowser.layer.pipe(Layer.provideMerge(dependencies));
+const layerWithoutIsolation = ServerBrowser.layer.pipe(
+  Layer.provide(
+    ServerSettings.ServerSettingsService.layerTest({
+      jonLabsEnabled: { "isolated-agent-preview": false },
+    }),
+  ),
+  Layer.provideMerge(dependencies),
+);
 const ready = Effect.gen(function* () {
   const browser = yield* ServerBrowser.ServerBrowser;
   const broker = yield* Broker.PreviewAutomationBroker;
@@ -2655,7 +2665,7 @@ it.effect("closing a tab with an unsaved-changes guard still closes it", () =>
       expect(page.isClosed()).toBe(true);
       expect(page.unloadEvents).toEqual(["beforeunload", "pagehide", "visibilitychange"]);
     }),
-  ).pipe(Effect.provide(layer)),
+  ).pipe(Effect.provide(layerWithoutIsolation)),
 );
 
 it.effect("a request whose frame is not available yet is not a main navigation", () =>
@@ -3617,6 +3627,94 @@ it.effect(
             'No browser profile is named "Personal". Use one of: Default (id default), Incognito (id incognito), Work (id profile-work).',
         });
       }),
+    ).pipe(Effect.provide(layerWithoutIsolation)),
+);
+
+it.effect(
+  "preview_open isolates agent tabs to incognito and blocks Google sign-in by default",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const browser = yield* ServerBrowser.ServerBrowser;
+        const broker = yield* Broker.PreviewAutomationBroker;
+        const manager = yield* Manager.PreviewManager;
+        yield* Effect.yieldNow;
+        const reportProfiles = yield* browser.profileReporter;
+        yield* reportProfiles({
+          profiles: [{ id: "profile-work", name: "Work", kind: "persistent" }],
+          defaultProfileId: "profile-work",
+        });
+        const openWith = (input: Record<string, unknown>) =>
+          broker.invoke<PreviewAutomationStatus>({
+            scope,
+            operation: "open",
+            input: { reuseExistingTab: false, show: false, ...input },
+          });
+
+        const opened = yield* openWith({});
+        const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+        expect(sessions.find((s) => s.tabId === opened.tabId)?.profileId).toBe("incognito");
+        expect(contextRequests).toEqual([{ profileId: "incognito", isolated: true }]);
+        expect(opened).toMatchObject({
+          defaultProfileId: "incognito",
+          profiles: [{ id: "incognito", name: "Incognito", incognito: true }],
+        });
+
+        const refusedWork = yield* openWith({ profileId: "WORK" }).pipe(Effect.flip);
+        expect(refusedWork).toMatchObject({
+          _tag: "PreviewAutomationExecutionError",
+          reason: expect.stringContaining("isolated empty profile (incognito)"),
+        });
+        const refusedDefault = yield* openWith({ profileId: "default" }).pipe(Effect.flip);
+        expect(refusedDefault).toMatchObject({
+          _tag: "PreviewAutomationExecutionError",
+          reason: expect.stringContaining("isolated empty profile (incognito)"),
+        });
+
+        const blockedGoogle = yield* openWith({
+          url: "https://accounts.google.com/v3/signin/identifier?prompt=select_account",
+        }).pipe(Effect.flip);
+        expect(blockedGoogle).toMatchObject({
+          _tag: "PreviewAutomationExecutionError",
+          reason: AGENT_SIGN_IN_BLOCKED_MESSAGE,
+        });
+        const blockedAuthRoute = yield* broker
+          .invoke<PreviewAutomationStatus>({
+            scope,
+            tabId: PreviewTabId.make(opened.tabId!),
+            operation: "navigate",
+            input: { url: "https://gameservers.noisemakerjon.com/auth/google" },
+          })
+          .pipe(Effect.flip);
+        expect(blockedAuthRoute).toMatchObject({
+          _tag: "PreviewAutomationExecutionError",
+          reason: AGENT_SIGN_IN_BLOCKED_MESSAGE,
+        });
+
+        const cdp = contexts[0]!.sessions[0]!;
+        yield* Effect.promise(() =>
+          cdp.emitAsync("Fetch.requestPaused", {
+            requestId: "req-oauth-1",
+            request: { url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=test" },
+          }),
+        );
+        expect(cdp.send).toHaveBeenCalledWith("Fetch.failRequest", {
+          requestId: "req-oauth-1",
+          errorReason: "BlockedByClient",
+        });
+        const blockedClick = yield* broker
+          .invoke<PreviewAutomationStatus>({
+            scope,
+            tabId: PreviewTabId.make(opened.tabId!),
+            operation: "press",
+            input: { key: "Enter" },
+          })
+          .pipe(Effect.flip);
+        expect(blockedClick).toMatchObject({
+          _tag: "PreviewAutomationExecutionError",
+          reason: AGENT_SIGN_IN_BLOCKED_MESSAGE,
+        });
+      }),
     ).pipe(Effect.provide(layer)),
 );
 
@@ -3712,7 +3810,17 @@ it.effect(
           operation: "open",
           input: { reuseExistingTab: false, show: false, profileId: "Work" },
         });
-      }).pipe(Effect.provide(Layer.fresh(ServerBrowser.layer)));
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(ServerBrowser.layer).pipe(
+            Layer.provide(
+              ServerSettings.ServerSettingsService.layerTest({
+                jonLabsEnabled: { "isolated-agent-preview": false },
+              }),
+            ),
+          ),
+        ),
+      );
 
       expect(contextRequests).toEqual([{ profileId: "profile-work", isolated: false }]);
       expect(restarted.tabs).toMatchObject([{ profileId: "profile-work" }]);

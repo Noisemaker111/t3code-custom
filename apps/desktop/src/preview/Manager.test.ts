@@ -1684,6 +1684,119 @@ describe("PreviewManager", () => {
       }).pipe(Effect.provide(managerLayer()), Effect.scoped),
   );
 
+  effectIt.effect("blocks agent-led Google sign-in navigations, redirects, and popups", () =>
+    Effect.gen(function* () {
+      const host = yield* DesktopBrowserHost.DesktopBrowserHost;
+      const manager = yield* PreviewManager.PreviewManager;
+      const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+      const contents = Object.assign(
+        makeTestPreviewWebContents(
+          async () => ({
+            toJPEG: () => Buffer.from("jpeg"),
+            getSize: () => ({ width: 100, height: 80 }),
+          }),
+          42,
+        ),
+        {
+          isDevToolsOpened: () => false,
+          getUserAgent: () => "Electron",
+          once: vi.fn(),
+          on: (event: string, listener: (...args: unknown[]) => void) => {
+            const list = listeners.get(event) ?? [];
+            list.push(listener);
+            listeners.set(event, list);
+          },
+          off: vi.fn(),
+          ipc: { on: vi.fn(), off: vi.fn() },
+          hostWebContents: null,
+          debugger: {
+            isAttached: () => false,
+            attach: vi.fn(),
+            detach: vi.fn(),
+            on: vi.fn(),
+            off: vi.fn(),
+            sendCommand: vi.fn(async () => ({ targetId: "t1" })),
+          },
+          setWindowOpenHandler: vi.fn(),
+        },
+      );
+      fromId.mockReturnValue(contents as unknown as Electron.WebContents);
+      const serverTab = { threadId: "thread-1", tabId: "server-tab-guard" };
+      const attached = yield* Deferred.make<void>();
+      yield* host.events.pipe(
+        Stream.runForEach((line) =>
+          new TextDecoder().decode(line).includes('"type":"attached"')
+            ? Deferred.succeed(attached, undefined)
+            : Effect.void,
+        ),
+        Effect.forkScoped,
+      );
+      yield* manager.createTab("tab_guard", { serverTab });
+      yield* manager.registerWebview("tab_guard", 42);
+      yield* Deferred.await(attached);
+
+      const openWindow = vi.mocked(contents.setWindowOpenHandler).mock.calls[0]![0];
+      const willNavigate = listeners.get("will-navigate")![0]!;
+      const willRedirect = listeners.get("will-redirect")![0]!;
+
+      // Human-driven popup and Google sign-in stay allowed.
+      expect(
+        openWindow({
+          url: "https://accounts.google.com/v3/signin/identifier",
+          disposition: "new-window",
+        } as Electron.HandlerDetails),
+      ).toMatchObject({ action: "allow" });
+      const humanNav = {
+        url: "https://accounts.google.com/v3/signin/identifier",
+        isMainFrame: true,
+        preventDefault: vi.fn(),
+      };
+      willNavigate(humanNav);
+      expect(humanNav.preventDefault).not.toHaveBeenCalled();
+
+      // Agent-led popups, navigations, and redirects to Google sign-in are denied.
+      yield* host.handleCommandLine(
+        JSON.stringify({
+          type: "cdp",
+          ...serverTab,
+          message: JSON.stringify({
+            id: 1,
+            method: "Runtime.evaluate",
+            params: { expression: "document.querySelector('a').click()" },
+            sessionId: "t3-preview-page",
+          }),
+        }),
+      );
+      expect(
+        openWindow({
+          url: "https://example.com/oauth-popup",
+          disposition: "new-window",
+        } as Electron.HandlerDetails),
+      ).toEqual({ action: "deny" });
+      const agentNav = {
+        url: "https://gameservers.noisemakerjon.com/auth/google",
+        isMainFrame: true,
+        preventDefault: vi.fn(),
+      };
+      willNavigate(agentNav);
+      expect(agentNav.preventDefault).toHaveBeenCalledTimes(1);
+      const agentRedirect = {
+        url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=test",
+        isMainFrame: true,
+        preventDefault: vi.fn(),
+      };
+      willRedirect(agentRedirect);
+      expect(agentRedirect.preventDefault).toHaveBeenCalledTimes(1);
+      const normalNav = {
+        url: "https://gameservers.noisemakerjon.com/ark#rates",
+        isMainFrame: true,
+        preventDefault: vi.fn(),
+      };
+      willNavigate(normalNav);
+      expect(normalNav.preventDefault).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(managerLayer()), Effect.scoped),
+  );
+
   effectIt.effect("reports early and subsequent load failures for the current guest", () =>
     Effect.gen(function* () {
       const host = yield* DesktopBrowserHost.DesktopBrowserHost;

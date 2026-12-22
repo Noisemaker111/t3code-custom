@@ -770,6 +770,15 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "jon-lab-isolated-agent-preview",
+    title: msg("Isolated agent preview"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("jon labs preview browser incognito google sign in oauth popup isolated agent profile"),
+    ],
+  },
+  {
     id: "jon-lab-token-control-page",
     title: msg("Token Control page"),
     to: "/settings/labs",
