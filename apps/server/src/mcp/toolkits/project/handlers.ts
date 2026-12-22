@@ -62,6 +62,7 @@ import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { fableReplacement, fableRefusal, isFableModel, noFableEnabled } from "../../noFable.ts";
 import { consultEttin, shouldAutoRoute } from "../../autoModelRouter.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import { findRelatedMemoryPasses, formatPriorThreadFindings } from "../../coldCompactHandoff.ts";
 import { runProjectAsk, type ProjectAskThreadContext } from "../../projectAsk.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
@@ -718,6 +719,17 @@ const launchesThread = McpToolAccess.startsThreads(
           )?.supportedRuntimeModes,
         });
       }
+      const rawMessage = input.message ?? "";
+      const priorFindings =
+        !replaying &&
+        project !== undefined &&
+        rawMessage.trim().length > 0 &&
+        !rawMessage.includes("<PRIOR_THREAD_FINDINGS>")
+          ? formatPriorThreadFindings(
+              findRelatedMemoryPasses(project.title, `${input.title}\n${rawMessage}`),
+            )
+          : "";
+      const initialMessageText = priorFindings ? `${priorFindings}\n\n${rawMessage}` : rawMessage;
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -732,13 +744,13 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
         workspaceStrategy: strategy ?? { type: "root" },
         // A blank message is no message: clients that fill every optional field send "".
-        ...(!input.message?.trim() && attachments.length === 0
+        ...(!rawMessage.trim() && attachments.length === 0
           ? {}
           : {
               initialMessage: {
                 messageId,
                 ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-                text: input.message ?? "",
+                text: initialMessageText,
                 attachments,
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               },

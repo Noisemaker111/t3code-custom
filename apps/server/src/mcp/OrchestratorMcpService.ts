@@ -148,7 +148,16 @@ import {
   noFableEnabled,
   withoutFable,
 } from "./noFable.ts";
-import { buildColdCompactHandoff, type HandoffTimelineMessage } from "./coldCompactHandoff.ts";
+import {
+  buildColdCompactHandoff,
+  extractHumanMessages,
+  extractThreadHandoffArtifacts,
+  loadCompactionRulings,
+  probeGitDelta,
+  resolvePromptCacheTtlMinutes,
+  writeMemoryPass,
+  type HandoffTimelineMessage,
+} from "./coldCompactHandoff.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -5101,7 +5110,9 @@ const make = Effect.gen(function* () {
       const targetState =
         mode !== "steer"
           ? yield* threadManagement
-              .getThreadRecords(input.threadId, ["runs", "providerThreads"])
+              .getThreadRecords(input.threadId, ["runs", "providerThreads", "providerTurns"], {
+                latestProviderTurnUsageOnly: true,
+              })
               .pipe(Effect.orElseSucceed(() => null))
           : null;
       const isIdle =
@@ -5129,11 +5140,30 @@ const make = Effect.gen(function* () {
       const idleMinutes = Math.max(0, (nowMs - DateTime.toEpochMillis(lastAt)) / 60_000);
       const providerRaw =
         `${target.thread.modelSelection.instanceId} ${target.thread.modelSelection.model}`.toLowerCase();
-      const ttlMinutes = /claude|anthropic/.test(providerRaw)
-        ? 60
-        : /antigravity|gemini/.test(providerRaw)
-          ? 15
-          : 10;
+      const ttlMinutes = resolvePromptCacheTtlMinutes(providerRaw);
+      const latestUsageTurn = (targetState?.providerTurns ?? [])
+        .filter(
+          (turn) =>
+            turn.tokenUsage !== undefined &&
+            (activeProviderThread === undefined ||
+              turn.providerThreadId === activeProviderThread.id),
+        )
+        .toSorted(
+          (left, right) =>
+            Date.parse(right.tokenUsage?.updatedAt ?? "") -
+            Date.parse(left.tokenUsage?.updatedAt ?? ""),
+        )[0];
+      const promptCacheExpiresAt =
+        (
+          activeProviderThread?.contextUsage as
+            | { readonly promptCacheExpiresAt?: string }
+            | null
+            | undefined
+        )?.promptCacheExpiresAt ?? latestUsageTurn?.tokenUsage?.promptCacheExpiresAt;
+      const promptCacheExpiresAtMs =
+        typeof promptCacheExpiresAt === "string" ? Date.parse(promptCacheExpiresAt) : Number.NaN;
+      const cacheExpired =
+        Number.isFinite(promptCacheExpiresAtMs) && nowMs >= promptCacheExpiresAtMs;
 
       const providers = isIdle
         ? yield* providerRegistry.getProviders.pipe(
@@ -5165,7 +5195,7 @@ const make = Effect.gen(function* () {
         isIdle &&
         !input.freshContext &&
         usedTokens >= 30_000 &&
-        idleMinutes >= ttlMinutes &&
+        (idleMinutes >= ttlMinutes || cacheExpired) &&
         !/\bNeeds cold wake:\s*\S+/i.test(input.message);
 
       const loadHandoffMessages = Effect.fn("OrchestratorMcpService.loadHandoffMessages")(
@@ -5206,6 +5236,78 @@ const make = Effect.gen(function* () {
         },
       );
 
+      const buildAndPersistHandoff = Effect.fn("OrchestratorMcpService.buildAndPersistHandoff")(
+        function* (reason: "cold-cache" | "quota-handoff") {
+          const messages = yield* loadHandoffMessages();
+          const [artifactRecords, project] = yield* Effect.all(
+            [
+              threadManagement
+                .getThreadRecords(input.threadId, ["turnItems", "subagents", "providerThreads"], {
+                  turnItemTypes: ["command_execution", "file_change", "dynamic_tool"],
+                })
+                .pipe(Effect.orElseSucceed(() => null)),
+              projects.getById(target.thread.projectId).pipe(
+                Effect.map(Option.getOrUndefined),
+                Effect.orElseSucceed(() => undefined),
+              ),
+            ],
+            { concurrency: 2 },
+          );
+          const pendingBackgroundTasks = (
+            artifactRecords?.providerThreads ??
+            targetState?.providerThreads ??
+            []
+          ).flatMap((pt) => pt.pendingBackgroundTasks ?? []);
+          const artifacts = extractThreadHandoffArtifacts({
+            turnItems: (artifactRecords?.turnItems ?? []).slice(-120),
+            subagents: artifactRecords?.subagents,
+            pendingBackgroundTasks,
+          });
+          const projectTitle = project?.title ?? target.thread.projectId;
+          const gitCwd = target.thread.worktreePath ?? project?.workspaceRoot ?? null;
+          const lastCompletedAt = latestRun?.completedAt
+            ? DateTime.formatIso(latestRun.completedAt)
+            : null;
+          const gitDelta = probeGitDelta(gitCwd, lastCompletedAt);
+          const rulings = loadCompactionRulings(projectTitle);
+          const handoff = yield* Effect.promise(() =>
+            buildColdCompactHandoff({
+              threadId: input.threadId,
+              threadTitle: target.thread.title,
+              projectTitle,
+              worktreePath: target.thread.worktreePath,
+              lastCompletedAt,
+              usedTokens,
+              idleMinutes,
+              reason,
+              messages,
+              failedCommands: artifacts.failedCommands,
+              modifiedFiles: artifacts.modifiedFiles,
+              verifiedReceipts: artifacts.verifiedReceipts,
+              runningJobs: artifacts.runningJobs,
+              rulings,
+              gitDelta,
+            }),
+          );
+          writeMemoryPass({
+            threadId: input.threadId,
+            threadTitle: target.thread.title,
+            projectTitle,
+            writtenAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
+            reason,
+            humanAsks: extractHumanMessages(messages),
+            failedCommands: artifacts.failedCommands,
+            modifiedFiles: artifacts.modifiedFiles,
+            verifiedReceipts: artifacts.verifiedReceipts,
+            openWork: artifacts.runningJobs,
+            gitDelta,
+            summary: handoff.summary,
+            archivePath: handoff.archivePath,
+          });
+          return handoff;
+        },
+      );
+
       if (quotaUnavailable) {
         const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
         const preferredDrivers = ["antigravity", "claudeAgent", "opencode", "codex"];
@@ -5238,17 +5340,7 @@ const make = Effect.gen(function* () {
           break;
         }
         if (fallbackSelection !== null) {
-          const messages = yield* loadHandoffMessages();
-          const handoff = yield* Effect.promise(() =>
-            buildColdCompactHandoff({
-              threadId: input.threadId,
-              threadTitle: target.thread.title,
-              usedTokens,
-              idleMinutes,
-              reason: "quota-handoff",
-              messages,
-            }),
-          );
+          const handoff = yield* buildAndPersistHandoff("quota-handoff");
           const handoffTitle = target.thread.title.endsWith(" (handoff)")
             ? target.thread.title
             : `${target.thread.title} (handoff)`;
@@ -5307,17 +5399,7 @@ const make = Effect.gen(function* () {
       let outboundText = input.message;
       let effectiveFreshContext = input.freshContext === true;
       if (coldCache) {
-        const messages = yield* loadHandoffMessages();
-        const handoff = yield* Effect.promise(() =>
-          buildColdCompactHandoff({
-            threadId: input.threadId,
-            threadTitle: target.thread.title,
-            usedTokens,
-            idleMinutes,
-            reason: "cold-cache",
-            messages,
-          }),
-        );
+        const handoff = yield* buildAndPersistHandoff("cold-cache");
         outboundText = `${handoff.packet}\n\n${input.message}`;
         effectiveFreshContext = true;
       }

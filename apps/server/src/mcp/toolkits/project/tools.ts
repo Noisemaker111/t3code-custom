@@ -106,7 +106,7 @@ const ProjectAskTool = Tool.make("t3_project_ask", {
     suggestedMainPrompt: Schema.NullOr(Schema.String).annotate({
       description: "Deprecated: same as `suggestedWorkerTask`.",
     }),
-    mode: Schema.Literals(["ember", "packet-only"]),
+    mode: Schema.Literals(["ember", "unavailable"]),
     threadsChecked: NonNegativeInt,
   }),
 })

@@ -16,12 +16,6 @@
   "apps/server/src/mcp/autoModelRouter.test.ts": {
     "effecttsgo(global-date)": 5
   },
-  "apps/server/src/mcp/coldCompactHandoff.ts": {
-    "effecttsgo(global-date)": 1,
-    "effecttsgo(node-builtin-import)": 2,
-    "t3code(namespace-node-imports)": 3,
-    "t3code(no-em-dash-copy)": 2
-  },
   "apps/server/src/mcp/delegatedTaskModes.ts": {
     "t3code(no-low-value-comments)": 2
   },

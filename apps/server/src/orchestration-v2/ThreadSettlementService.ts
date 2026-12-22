@@ -13,6 +13,7 @@ import {
   type RunId,
   type ThreadId,
   type ThreadPullRequestSnapshot,
+  type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -32,6 +33,11 @@ import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import {
+  extractHumanMessages,
+  extractThreadHandoffArtifacts,
+  writeMemoryPass,
+} from "../mcp/coldCompactHandoff.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -383,6 +389,7 @@ export const make = Effect.gen(function* () {
   const projectScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   // Repeated thread.settled retains settledAt; run the action only once per settlement.
   const settleActionRunAt = new Map<ThreadId, number>();
+  const settledMemoryWrittenAt = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
   // A run seen completing, kept only until the thread's next targeted sweep. A quiet check settles
   // its thread then or never, so a guard lifted later or a restart does not settle it.
@@ -987,10 +994,90 @@ export const make = Effect.gen(function* () {
       ),
   );
 
+  const writeSettledMemoryPass = Effect.fn("ThreadSettlementServiceV2.writeSettledMemoryPass")(
+    function* (settled: OrchestrationV2AppThread) {
+      const settledAt = settled.settledAt;
+      const settledAtMs = toMillis(settledAt);
+      if (settledAt === null || settledAtMs === null) return;
+      if (settledMemoryWrittenAt.get(settled.id) === settledAtMs) return;
+      const [project, records] = yield* Effect.all(
+        [
+          projectStore.getShell(settled.projectId).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.orElseSucceed(() => undefined),
+          ),
+          projections
+            .getThreadRecords(
+              settled.id,
+              ["messages", "turnItems", "subagents", "providerThreads"],
+              {
+                recentMessageLimit: 40,
+                turnItemTypes: ["command_execution", "file_change", "dynamic_tool"],
+              },
+            )
+            .pipe(Effect.orElseSucceed(() => null)),
+        ],
+        { concurrency: 2 },
+      );
+      if (records === null) return;
+      const artifacts = extractThreadHandoffArtifacts({
+        turnItems: records.turnItems.slice(-120),
+        subagents: records.subagents,
+        pendingBackgroundTasks: records.providerThreads.flatMap(
+          (providerThread) => providerThread.pendingBackgroundTasks ?? [],
+        ),
+      });
+      if (
+        records.messages.length < 2 &&
+        artifacts.modifiedFiles.length === 0 &&
+        artifacts.failedCommands.length === 0 &&
+        artifacts.verifiedReceipts.length === 0
+      ) {
+        settledMemoryWrittenAt.set(settled.id, settledAtMs);
+        return;
+      }
+      const humanAsks = extractHumanMessages(
+        records.messages
+          .filter((message) => message.role === "user")
+          .map((message) => ({ role: "user" as const, text: message.text })),
+      );
+      yield* Effect.sync(() =>
+        writeMemoryPass({
+          threadId: settled.id,
+          threadTitle: settled.title,
+          projectTitle: project?.title ?? settled.projectId,
+          writtenAt: DateTime.formatIso(settledAt),
+          reason: "settled",
+          humanAsks,
+          failedCommands: artifacts.failedCommands,
+          modifiedFiles: artifacts.modifiedFiles,
+          verifiedReceipts: artifacts.verifiedReceipts,
+          openWork: artifacts.runningJobs,
+          gitDelta: null,
+          summary: null,
+          archivePath: null,
+        }),
+      );
+      settledMemoryWrittenAt.set(settled.id, settledAtMs);
+    },
+    (effect, settled) =>
+      effect.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            Effect.logWarning("writing settled thread memory pass failed", {
+              threadId: settled.id,
+              cause: Cause.pretty(cause),
+            }),
+        ),
+      ),
+  );
+
   const cleanUpSettledThread = Effect.fn("ThreadSettlementServiceV2.cleanUpSettledThread")(
     function* (threadId: ThreadId) {
       const settled = yield* projections.getThread(threadId);
       if (settled.deletedAt !== null || settled.settledOverride !== "settled") return;
+      yield* writeSettledMemoryPass(settled);
       const settledAt =
         settled.worktreePath !== null &&
         settled.settledAt !== null &&

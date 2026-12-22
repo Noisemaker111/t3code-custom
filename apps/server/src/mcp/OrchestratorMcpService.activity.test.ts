@@ -1500,31 +1500,32 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           activeRunId: null,
         });
         const currentNowMs = yield* Clock.currentTimeMillis;
-        const staleCompletedAt = DateTime.makeUnsafe(currentNowMs - 40 * 60_000);
+        let lastCompletedAt = DateTime.makeUnsafe(currentNowMs - 40 * 60_000);
         const resetsAtFuture = new Date(currentNowMs + 3 * 3_600_000).toISOString();
 
-        const targetProjection: OrchestrationV2ThreadProjection = makeProjection(targetShell, {
-          runs: [
-            {
-              id: RunId.make("run-stale-1"),
-              threadId: targetId,
-              ordinal: 1,
-              status: "completed",
-              providerInstanceId: parentInstanceId,
-              model: "gpt-5.4",
-              requestedAt: staleCompletedAt,
-              startedAt: staleCompletedAt,
-              completedAt: staleCompletedAt,
-              error: null,
-            } as unknown as OrchestrationV2Run,
-          ],
-          providerThreads: [
-            {
-              id: targetShell.activeProviderThreadId ?? ("pt-stale" as any),
-              contextUsage: { usedTokens: 45_000, maxTokens: 258_400 },
-            } as any,
-          ],
-        });
+        const targetProjection = (): OrchestrationV2ThreadProjection =>
+          makeProjection(targetShell, {
+            runs: [
+              {
+                id: RunId.make("run-stale-1"),
+                threadId: targetId,
+                ordinal: 1,
+                status: "completed",
+                providerInstanceId: parentInstanceId,
+                model: "gpt-5.4",
+                requestedAt: lastCompletedAt,
+                startedAt: lastCompletedAt,
+                completedAt: lastCompletedAt,
+                error: null,
+              } as unknown as OrchestrationV2Run,
+            ],
+            providerThreads: [
+              {
+                id: targetShell.activeProviderThreadId ?? ("pt-stale" as any),
+                contextUsage: { usedTokens: 45_000, maxTokens: 258_400 },
+              } as any,
+            ],
+          });
         const parentProjection = makeProjection(parentShell, {
           runs: [
             {
@@ -1555,10 +1556,10 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
                   ThreadManagementService.ThreadManagementService.of({
                     ...real,
                     getThreadRecords: (threadId) =>
-                      Effect.succeed(threadId === targetId ? targetProjection : parentProjection),
+                      Effect.succeed(threadId === targetId ? targetProjection() : parentProjection),
                     getProjectThreadRecords: (input) =>
                       Effect.succeed(
-                        input.threadId === targetId ? targetProjection : parentProjection,
+                        input.threadId === targetId ? targetProjection() : parentProjection,
                       ),
                     getThreadShell: (threadId) =>
                       Effect.succeed(threadId === targetId ? targetShell : parentShell),
@@ -1698,17 +1699,28 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(noFallback.message).toContain("quota-exhausted");
           expect(noFallback.message).toContain("t3_project_ask");
 
-          // 3. Healthy provider + cold-cache idle thread (45k tok, 40m idle) -> auto-compacts & sends with freshContext: true (NEVER blocks!)
+          // 3. Healthy provider + Codex 40m idle (<55m empirical TTL) -> stays hot, NO cold compaction!
           exhaustedPercent = 40;
+          const warmSend = yield* service.sendToThread(makeScope(), {
+            threadId: targetId,
+            message: "keep warm cache",
+          });
+          expect(warmSend.threadId).toBe(targetId);
+          expect(sends).toHaveLength(1);
+          expect(sends[0]?.freshContext).toBeUndefined();
+          expect(sends[0]?.text).toBe("keep warm cache");
+
+          // 4. Healthy provider + Codex 60m idle (>=55m TTL) -> auto-compacts & sends with freshContext: true (NEVER blocks!)
+          lastCompletedAt = DateTime.makeUnsafe(currentNowMs - 60 * 60_000);
           const coldCompacted = yield* service.sendToThread(makeScope(), {
             threadId: targetId,
             message: "continue from compacted state",
           });
           expect(coldCompacted.threadId).toBe(targetId);
-          expect(sends).toHaveLength(1);
-          expect(sends[0]?.freshContext).toBe(true);
-          expect(sends[0]?.text).toContain("<CONTEXT_HANDOFF>");
-          expect(sends[0]?.text).toContain("continue from compacted state");
+          expect(sends).toHaveLength(2);
+          expect(sends[1]?.freshContext).toBe(true);
+          expect(sends[1]?.text).toContain("<CONTEXT_HANDOFF>");
+          expect(sends[1]?.text).toContain("continue from compacted state");
         }).pipe(Effect.provide(baseLayer));
       }),
   );
