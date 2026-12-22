@@ -6,13 +6,24 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { ComposerSurface, composerMainSurfaceClassName } from "./ComposerSurface";
 import { NextMoveDialogueBar } from "./NextMoveDialogueBar";
+import { useNextMoveDialogue } from "./useNextMoveDialogue";
 import {
   formatNextMoveAnswersMessage,
   getAnsweredQuestionIds,
+  type NextMoveFacts,
   type NextMoveOption,
   type NextMoveQuestion,
   type NextMoveQuestionAnswer,
 } from "./NextMoveApi";
+
+const NO_FACTS: NextMoveFacts = {
+  bgWorkRunning: false,
+  lastExitCode: 0,
+  checkPassed: true,
+  failStreak: 0,
+  openIncidents: 0,
+  unverifiedClaim: false,
+};
 
 const SHOTS = "../../../../.t3/next-move-shots";
 
@@ -391,5 +402,112 @@ describe("NextMoveDialogueBar", () => {
       }
     }
     console.log("AFTER_HEIGHTS=" + JSON.stringify(measured));
+  });
+
+  it("prefers questions over flat options, hides stale bar on send, and forwards outgoing messages", async () => {
+    const calls: Array<{ pathname: string; body: Record<string, unknown> }> = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const pathname = new URL(url, window.location.origin).pathname;
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      calls.push({ pathname, body });
+      if (pathname === "/api/ettin/next-move") {
+        return Response.json({
+          ok: true,
+          show: true,
+          impressionId: `imp-${String(body.runId ?? "")}`,
+          modelVersion: "next-move-writer-v2",
+          options: SHUFFLED_OPTIONS,
+          questions: THREE_QUESTIONS.slice(0, 2),
+        });
+      }
+      return Response.json({ ok: true });
+    });
+
+    function HookHarness(props: { readonly runId: string }) {
+      const nm = useNextMoveDialogue({
+        enabled: true,
+        threadId: "thread-reg-1",
+        completedRunId: props.runId,
+        project: "HQ",
+        lastAssistantText: "Two questions waiting.",
+        facts: NO_FACTS,
+      });
+      return (
+        <div>
+          <UnifiedComposerFrame
+            options={nm.options}
+            questions={nm.questions}
+            answers={nm.answers}
+            onToggleQuestionOption={nm.toggleQuestionOption}
+            onChangeQuestionCustomText={nm.setQuestionCustomText}
+            onDismissQuestion={nm.dismissQuestion}
+            onAccept={nm.acceptOption}
+            onCancelConfirm={nm.logCancelConfirm}
+            onDismiss={nm.dismiss}
+          />
+          <button
+            type="button"
+            data-testid="send-free-text"
+            onClick={() => nm.notifyFreeTextSend("Go ahead with both")}
+          >
+            Send free text
+          </button>
+          <button
+            type="button"
+            data-testid="send-partial"
+            onClick={() => nm.consumeSendMessage("")}
+          >
+            Send partial
+          </button>
+        </div>
+      );
+    }
+
+    try {
+      await page.viewport(1280, 720);
+      const screen = await render(<HookHarness runId="run-1" />);
+      try {
+        // Questions take priority over flat 1-4 options when Ettin returns both.
+        const bar = screen.getByTestId("next-move-dialogue-bar");
+        await expect.element(bar).toHaveAttribute("data-mode", "questions");
+        expect(bar.element().querySelector("[data-testid='next-move-option-0']")).toBeNull();
+
+        // Pure free-text send during question mode hides the stale bar immediately and sends feedback.
+        (screen.getByTestId("send-free-text").element() as HTMLButtonElement).click();
+        await expect.element(bar).not.toBeInTheDocument();
+        expect(
+          calls.some(
+            (c) => c.pathname === "/api/ettin/next-move/feedback" && c.body.action === "free_text",
+          ),
+        ).toBe(true);
+
+        // Sending again while no bar is active forwards directly to /api/ettin/next-move/message.
+        (screen.getByTestId("send-free-text").element() as HTMLButtonElement).click();
+        await vi.waitFor(() => {
+          expect(
+            calls.some(
+              (c) =>
+                c.pathname === "/api/ettin/next-move/message" &&
+                c.body.threadId === "thread-reg-1" &&
+                c.body.sentText === "Go ahead with both",
+            ),
+          ).toBe(true);
+        });
+
+        // Partial answer on a new run also hides the bar immediately until Ettin re-checks.
+        await screen.rerender(<HookHarness runId="run-2" />);
+        await expect
+          .element(screen.getByTestId("next-move-dialogue-bar"))
+          .toHaveAttribute("data-mode", "questions");
+        (screen.getByTestId("next-move-q0-option-0").element() as HTMLButtonElement).click();
+        (screen.getByTestId("send-partial").element() as HTMLButtonElement).click();
+        await expect.element(screen.getByTestId("next-move-dialogue-bar")).not.toBeInTheDocument();
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
