@@ -115,3 +115,11 @@ if ($checked -and $checked.candidate) {
     if ($Reason) { $recArgs += @('--reason', $Reason) }
     & bun @recArgs | Out-Null
 }
+$pruneScript = Join-Path $HOME 'Projects\compute\tools\compute-pool\disk-hygiene.ts'
+if (Test-Path -LiteralPath $pruneScript -PathType Leaf) {
+    try {
+        & bun $pruneScript --prune-releases --apply | Out-Host
+    } catch {
+        Write-Warning "Could not prune old CustomT3 releases: $($_.Exception.Message)"
+    }
+}
