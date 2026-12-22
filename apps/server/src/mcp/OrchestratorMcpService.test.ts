@@ -2680,6 +2680,63 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     }),
   );
 
+  it.effect(
+    "applies a cooldown to repeated unhealthy provider re-probes unless refresh is requested",
+    () =>
+      Effect.gen(function* () {
+        const piInstanceId = ProviderInstanceId.make("pi");
+        const pi = providerSnapshot({
+          instanceId: piInstanceId,
+          driver: ProviderDriverKind.make("pi"),
+          model: "pi-model",
+        });
+        const codex = providerSnapshot({
+          instanceId: codexInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+          model: "gpt-5.4",
+        });
+        const providers: ReadonlyArray<ServerProvider> = [
+          codex,
+          { ...pi, status: "error", auth: { status: "unauthenticated" } },
+        ];
+        let refreshCount = 0;
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* service.capabilities(scope);
+          assert.equal(refreshCount, 1);
+          // Second non-refresh call within cooldown skips re-probing the still-broken provider.
+          yield* service.capabilities(scope);
+          assert.equal(refreshCount, 1);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              settings: {
+                providerInstances: {
+                  [piInstanceId]: { driver: ProviderDriverKind.make("pi"), enabled: true },
+                },
+              },
+              wrapProviderRegistry: (real) =>
+                ProviderRegistry.ProviderRegistry.of({
+                  ...real,
+                  getProviders: Effect.succeed(providers),
+                  refreshInstance: () =>
+                    Effect.sync(() => {
+                      refreshCount += 1;
+                      return providers;
+                    }),
+                }),
+              adapterInstanceIds: [codexInstanceId, piInstanceId],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: () => Effect.succeed(parentProjection([])),
+                }),
+            }),
+          ),
+        );
+      }),
+  );
+
   // docs/user/multi-repo-projects.md: each repository branches from the thread's base branch.
   it.effect(
     "starts a worktree child of a multi-repository project from the parent task folder's branch",

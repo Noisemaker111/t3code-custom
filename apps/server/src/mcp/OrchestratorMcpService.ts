@@ -1692,6 +1692,10 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  // Bound non-refresh capability re-probes so a broken provider or cold worktree never stalls callers for 3-148 s.
+  const lastUnhealthyProbeAt = new Map<string, number>();
+  const UNHEALTHY_REPROBE_COOLDOWN_MS = 60_000;
+  const NON_REFRESH_PROBE_TIMEOUT = Duration.millis(2_500);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -3586,6 +3590,7 @@ const make = Effect.gen(function* () {
         ProviderInstanceRegistry.ProviderInstanceRegistry,
       );
       if (input.refresh === true) {
+        lastUnhealthyProbeAt.clear();
         yield* providerRegistry.invalidateModelCaches({ cwd, fresh: true });
         yield* providerRegistry.refresh();
         if (Option.isSome(providerInstances)) {
@@ -3613,6 +3618,8 @@ const make = Effect.gen(function* () {
       }
       const cachedProviders = yield* loadProviders;
       // Periodic health checks need a client lease, so a headless or peer-driven host re-probes here.
+      // Cooldown + short timeout prevent a broken/hanging provider from stalling every thread for 3-148 s.
+      const nowMs = yield* Clock.currentTimeMillis;
       const unhealthy =
         input.refresh === true
           ? []
@@ -3622,13 +3629,23 @@ const make = Effect.gen(function* () {
                 provider.installed &&
                 (provider.status === "error" || provider.auth.status === "unauthenticated") &&
                 enabledForCaller(provider) &&
-                orchestrationCapableInstanceIds.has(provider.instanceId),
+                orchestrationCapableInstanceIds.has(provider.instanceId) &&
+                nowMs - (lastUnhealthyProbeAt.get(provider.instanceId) ?? 0) >=
+                  UNHEALTHY_REPROBE_COOLDOWN_MS,
             );
-      yield* Effect.forEach(
-        unhealthy,
-        (provider) => providerRegistry.refreshInstance(provider.instanceId),
-        { concurrency: "unbounded", discard: true },
-      );
+      if (unhealthy.length > 0) {
+        for (const provider of unhealthy) {
+          lastUnhealthyProbeAt.set(provider.instanceId, nowMs);
+        }
+        yield* Effect.forEach(
+          unhealthy,
+          (provider) =>
+            providerRegistry
+              .refreshInstance(provider.instanceId)
+              .pipe(Effect.timeoutOption(NON_REFRESH_PROBE_TIMEOUT), Effect.ignore({ log: true })),
+          { concurrency: "unbounded", discard: true },
+        );
+      }
       const machineProviders = unhealthy.length > 0 ? yield* loadProviders : cachedProviders;
       const toScan =
         cwd === undefined
@@ -3639,8 +3656,10 @@ const make = Effect.gen(function* () {
                 (input.refresh === true ||
                   !provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd)),
             );
+      let scannedSynchronously = false;
       if (cwd !== undefined && toScan.length > 0) {
         if (input.refresh === true) {
+          scannedSynchronously = true;
           // `fresh: true` drops sibling snapshots for `cwd`; run it once first so concurrent scans don't drop each other.
           const [first, ...rest] = toScan;
           if (first !== undefined) {
@@ -3657,18 +3676,42 @@ const make = Effect.gen(function* () {
             );
           }
         } else {
-          yield* Effect.forEach(
-            toScan,
-            (provider) => scanWorkspace(provider.instanceId, cwd, false),
-            {
-              concurrency: "unbounded",
-              discard: true,
-            },
-          );
+          // Only block on workspace scan when a provider has no cached models yet; warm catalogs return immediately
+          // while workspace-specific models refresh in the background.
+          const syncScan = toScan.filter((provider) => provider.models.length === 0);
+          const bgScan = toScan.filter((provider) => provider.models.length > 0);
+          if (syncScan.length > 0) {
+            scannedSynchronously = true;
+            yield* Effect.forEach(
+              syncScan,
+              (provider) =>
+                scanWorkspace(provider.instanceId, cwd, false).pipe(
+                  Effect.timeoutOption(NON_REFRESH_PROBE_TIMEOUT),
+                  Effect.ignore({ log: true }),
+                ),
+              {
+                concurrency: "unbounded",
+                discard: true,
+              },
+            );
+          }
+          if (bgScan.length > 0) {
+            yield* Effect.forkDetach(
+              Effect.forEach(
+                bgScan,
+                (provider) =>
+                  scanWorkspace(provider.instanceId, cwd, false).pipe(Effect.ignore({ log: true })),
+                {
+                  concurrency: "unbounded",
+                  discard: true,
+                },
+              ),
+            );
+          }
         }
       }
       const catalog = withWorkspaceModels(
-        toScan.length > 0 ? yield* loadProviders : machineProviders,
+        scannedSynchronously ? yield* loadProviders : machineProviders,
         cwd,
       );
       const banFable = yield* noFable;
