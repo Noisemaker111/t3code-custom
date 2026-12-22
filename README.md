@@ -1,3 +1,26 @@
+## This fork (`feat/workspace-tabs`)
+
+Jon's custom fork of T3 Code (Node server, web, desktop, mobile). Releases run from `~/Projects/customize` (`bun run t3:release`). Agent rules live in [AGENTS.md](./AGENTS.md).
+
+### What this fork adds (Jon's Labs)
+
+Every fork feature is cataloged in [`packages/contracts/src/jonLabs.ts`](./packages/contracts/src/jonLabs.ts) (`JON_LAB_FEATURES`) and individually switchable in **Settings → Jon's Labs** or via `t3_jon_lab_list` / `t3_jon_lab_set`. All 24 currently default to **on**:
+
+- **Workspace Hub tabs & remote pages:** Dashboard, Ettin, Telemetry & Analytics, Token Control, Compute, and Design (embeds Quilt), plus phone/remote read-only hub access (`hub-remote-pages`).
+- **Sidebar & composer ergonomics:** Upgrade buttons (Backend, Frontend, T3 update, Providers), thread companion quick-asks, open-ask strips, subagent robot dock, swipe-to-sidebar, festive published themes, and mobile auto-updates.
+- **Ettin & delegation controls:** Ettin routing/planning (`ettin`, `ettin-planning`), next-move dialogue bar (`next-move-dialogue`), cross-project delegation, worker secret cards in the sending thread, 2-helpers-per-chat queue (`helper-cap`), stop handoffs (`stop-handoff`), no Claude Fable for agents (`no-fable-agents`), and isolated agent preview.
+- **Run supervisor (`run-supervisor`):** Defaults to **on** on `feat/workspace-tabs` (steers/interrupts stalled or looping threads). Note: unmerged branch `rescue/main-checkout-features-2026-12-20` contains an observation-only, off-by-default variant — resolve before rebuilding.
+
+### Work on this fork
+
+- Check changed files: `vp run check <paths>` and `vp test run <files>` (`vp` is in `~/.local/share/vite-plus/bin`). Avoid `vp run -r test` and plain `vp lint`.
+- Land on `feat/workspace-tabs` via `door` (`door.json`).
+- Don't touch `~/.t3/userdata`, never set `VITE_HTTP_URL`/`VITE_WS_URL`, and never use `pkill -f`.
+
+---
+
+## Upstream T3 Code
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
