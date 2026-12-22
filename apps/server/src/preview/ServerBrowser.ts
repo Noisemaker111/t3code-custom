@@ -3344,6 +3344,9 @@ const make = Effect.gen(function* () {
           const result = await executeTabOperation(tab, request, deadlineMs);
           consumeBlockedSignIn(tab);
           return result;
+        } catch (cause) {
+          consumeBlockedSignIn(tab);
+          throw cause;
         } finally {
           tab.agentOperating = false;
           updateFileChooserInterception(tab);
