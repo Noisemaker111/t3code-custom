@@ -594,7 +594,12 @@ export interface BudgetLedgerEntry {
   ageSec: number | null;
   stale: boolean;
   unknownWhy: string | null;
-  threeGuards: { officialNumber: boolean; earlyWarning: boolean; hardStop: boolean; gaps: string[] };
+  threeGuards: {
+    officialNumber: boolean;
+    earlyWarning: boolean;
+    hardStop: boolean;
+    gaps: string[];
+  };
   note?: string;
   inUse: boolean;
 }
@@ -605,7 +610,14 @@ export interface BudgetLedgerResponse {
   detroitTime?: string;
   entries?: BudgetLedgerEntry[];
   missingOrBroken?: string[];
-  selfCost?: { cpuMs: number; wallMs: number; diskBytesWritten: number; apiCalls: number; usd: number; withinBudget: boolean };
+  selfCost?: {
+    cpuMs: number;
+    wallMs: number;
+    diskBytesWritten: number;
+    apiCalls: number;
+    usd: number;
+    withinBudget: boolean;
+  };
   error?: string;
 }
 
