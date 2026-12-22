@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowUpRight, Check, Copy, X } from "lucide-react";
 import { usePrimaryEnvironmentId } from "../../state/environments";
+import { Checkbox } from "../ui/checkbox";
+import { Sheet, SheetPopup } from "../ui/sheet";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { HubBadge, HubButton } from "./ui";
 import { hubPost, type ProjectSourceAudit } from "./hubApi";
 
@@ -296,7 +299,7 @@ export function buildProjectPrompt(
     lines.push(
       "- Never block initial page render, navigation, or user input; defer scripts and send beacons asynchronously.",
       "- Zero PII: never capture emails, passwords, auth tokens, raw IPs, or free-text form contents.",
-      "- Respect adblockers and offline clients cleanly — analytics failures must fail silently with zero console noise.",
+      "- Respect adblockers and offline clients cleanly: analytics failures must fail silently with zero console noise.",
       "- Keep bundle overhead minimal; do not add heavy third-party SDK suites.",
       "- Verify with project typecheck/build and a live smoke check confirming events/beacons fire cleanly.",
     );
@@ -346,47 +349,51 @@ export function PromptCopyDrawer({
   mode: PromptMode;
   onClose: () => void;
 }) {
+  return (
+    <Sheet
+      open={project !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      {project ? (
+        <PromptCopyDrawerBody
+          key={`${project.projectId ?? project.slug}:${mode}`}
+          project={project}
+          mode={mode}
+          onClose={onClose}
+        />
+      ) : null}
+    </Sheet>
+  );
+}
+
+function PromptCopyDrawerBody({
+  project,
+  mode,
+  onClose,
+}: {
+  project: ProjectSourceAudit;
+  mode: PromptMode;
+  onClose: () => void;
+}) {
   const navigate = useNavigate();
   const primaryEnvId = usePrimaryEnvironmentId();
   const catalog = getFeatureCatalog(mode);
 
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
+    getDefaultSelectedFeatures(project, mode),
+  );
   const [copied, setCopied] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!project) return;
-    setSelectedIds(getDefaultSelectedFeatures(project, mode));
-    setCopied(false);
-    setLaunching(false);
-    setActionMessage(null);
-  }, [project, mode]);
+  const featureStates = new Map<string, "detected" | "missing" | "optional">();
+  for (const f of catalog) {
+    featureStates.set(f.id, classifyFeatureState(project, mode, f));
+  }
 
-  useEffect(() => {
-    if (!project) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [project, onClose]);
-
-  const featureStates = useMemo(() => {
-    if (!project) return new Map<string, "detected" | "missing" | "optional">();
-    const m = new Map<string, "detected" | "missing" | "optional">();
-    for (const f of catalog) {
-      m.set(f.id, classifyFeatureState(project, mode, f));
-    }
-    return m;
-  }, [project, mode, catalog]);
-
-  const promptText = useMemo(() => {
-    if (!project) return "";
-    return buildProjectPrompt(project, mode, selectedIds);
-  }, [project, mode, selectedIds]);
-
-  if (!project) return null;
+  const promptText = buildProjectPrompt(project, mode, selectedIds);
 
   const toggleFeature = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -400,7 +407,7 @@ export function PromptCopyDrawer({
       setActionMessage("Prompt copied to clipboard.");
       window.setTimeout(() => setCopied(false), 2000);
     } else {
-      setActionMessage("Clipboard access blocked — select the prompt text manually.");
+      setActionMessage("Clipboard access blocked. Select the prompt text manually.");
     }
   };
 
@@ -442,7 +449,7 @@ export function PromptCopyDrawer({
     } catch {
       await copyTextToClipboard(promptText);
       setActionMessage(
-        "Thread launcher unavailable. Prompt copied to clipboard — paste into a new T3 thread.",
+        "Thread launcher unavailable. Prompt copied to clipboard. Paste into a new T3 thread.",
       );
     }
     // React Compiler skips a component with try/finally, so each exit clears the flag.
@@ -452,235 +459,231 @@ export function PromptCopyDrawer({
   const detectedBadges =
     mode === "analytics" ? project.analytics.detectedFeatures : project.logging.detectedTools;
   const evidenceList = mode === "analytics" ? project.analytics.evidence : project.logging.evidence;
+  const seenEvidence = new Map<string, number>();
+  const evidenceEntries = evidenceList.slice(0, 4).map((ev) => {
+    const count = (seenEvidence.get(ev) ?? 0) + 1;
+    seenEvidence.set(ev, count);
+    return { key: count === 1 ? ev : `${ev}#${count}`, ev };
+  });
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/40"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
+    <SheetPopup
+      side="right"
+      showCloseButton={false}
       aria-label={`${mode === "analytics" ? "Analytics" : "Safe Logging"} prompt builder for ${project.title}`}
+      className="h-full w-full max-w-2xl"
     >
-      <aside
-        className="flex h-full w-full max-w-2xl flex-col border-l border-border bg-card shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="truncate text-[14px] font-semibold tracking-tight text-foreground">
-                {mode === "analytics" ? "Analytics Setup Prompt" : "Safe Logging Setup Prompt"} —{" "}
-                {project.title}
-              </h3>
-              <HubBadge tone="neutral">{project.framework}</HubBadge>
-            </div>
-            <p className="mt-0.5 truncate text-[11.5px] text-muted-foreground">
-              {project.workspaceRoot ?? "Workspace path not linked"}
-              {project.domains.length > 0 ? ` · ${project.domains.join(", ")}` : ""}
-            </p>
+      <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="truncate text-sm font-semibold tracking-tight text-foreground">
+              {mode === "analytics" ? "Analytics Setup Prompt" : "Safe Logging Setup Prompt"}:{" "}
+              {project.title}
+            </h3>
+            <HubBadge tone="neutral">{project.framework}</HubBadge>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close drawer"
-            className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          >
-            <X className="size-4" />
-          </button>
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">
+            {project.workspaceRoot ?? "Workspace path not linked"}
+            {project.domains.length > 0 ? ` · ${project.domains.join(", ")}` : ""}
+          </p>
         </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close drawer"
+          className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          <X className="size-4" />
+        </button>
+      </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
-          {/* Already detected state + evidence */}
-          <div className="rounded-lg bg-muted/45 px-3 py-2.5 text-[12px]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-foreground">Already Detected</span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {mode === "analytics" ? (
-                  <HubBadge tone={project.analytics.connected ? "info" : "warn"}>
-                    {project.analytics.provider === "databuddy"
-                      ? project.cloudflare.connected
-                        ? "Databuddy + CF"
-                        : "Databuddy"
-                      : project.analytics.provider === "cloudflare"
-                        ? "Cloudflare"
-                        : project.analytics.provider === "posthog"
-                          ? "PostHog"
-                          : project.analytics.provider === "ga"
-                            ? "Google Analytics"
-                            : "Not wired"}
-                  </HubBadge>
-                ) : (
-                  <>
-                    <HubBadge
-                      tone={
-                        project.logging.level === "structured"
-                          ? "ok"
-                          : project.logging.level === "basic"
-                            ? "warn"
-                            : "err"
-                      }
-                    >
-                      {project.logging.level === "structured"
-                        ? "Structured"
+      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
+        {/* Already detected state + evidence */}
+        <div className="rounded-lg bg-muted/45 px-3 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-foreground">Already Detected</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {mode === "analytics" ? (
+                <HubBadge tone={project.analytics.connected ? "info" : "warn"}>
+                  {project.analytics.provider === "databuddy"
+                    ? project.cloudflare.connected
+                      ? "Databuddy + CF"
+                      : "Databuddy"
+                    : project.analytics.provider === "cloudflare"
+                      ? "Cloudflare"
+                      : project.analytics.provider === "posthog"
+                        ? "PostHog"
+                        : project.analytics.provider === "ga"
+                          ? "Google Analytics"
+                          : "Not wired"}
+                </HubBadge>
+              ) : (
+                <>
+                  <HubBadge
+                    tone={
+                      project.logging.level === "structured"
+                        ? "ok"
                         : project.logging.level === "basic"
-                          ? "Basic"
-                          : "None"}
-                    </HubBadge>
-                    {project.logging.cloudflareObservability ? (
-                      <HubBadge tone="ok">CF Observability</HubBadge>
-                    ) : null}
-                    {project.logging.nonBlocking ? (
-                      <HubBadge tone="ok">Non-blocking</HubBadge>
-                    ) : null}
-                  </>
-                )}
-              </div>
-            </div>
-
-            {detectedBadges.length > 0 ? (
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {detectedBadges.map((feat) => (
-                  <HubBadge key={feat} tone="ok">
-                    {feat}
-                  </HubBadge>
-                ))}
-              </div>
-            ) : (
-              <p className="mt-1.5 text-[11.5px] text-muted-foreground">
-                No {mode === "analytics" ? "analytics features" : "structured logging tools"}{" "}
-                detected yet.
-              </p>
-            )}
-
-            {evidenceList.length > 0 ? (
-              <ul className="mt-2 space-y-0.5 border-t border-border/60 pt-2 text-[11px] text-muted-foreground">
-                {evidenceList.slice(0, 4).map((ev, idx) => (
-                  <li key={`${ev}-${idx}`} className="truncate font-mono" title={ev}>
-                    {ev}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-
-            {mode === "logging" && project.logging.safetyNote ? (
-              <p className="mt-2 border-t border-border/60 pt-2 text-[11.5px] text-foreground">
-                Safety note: {project.logging.safetyNote}
-              </p>
-            ) : null}
-          </div>
-
-          {/* Selectable features */}
-          <div>
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h4 className="text-[12.5px] font-semibold text-foreground">
-                  Features to Include ({selectedIds.length}/{catalog.length})
-                </h4>
-                <p className="text-[11px] text-muted-foreground">
-                  Missing features are pre-checked automatically. Toggle any option to tailor the
-                  prompt.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setSelectedIds(getDefaultSelectedFeatures(project, mode))}
-                  className="font-medium text-muted-foreground hover:text-foreground"
-                >
-                  Missing only
-                </button>
-                <span className="text-border">·</span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedIds(catalog.map((f) => f.id))}
-                  className="font-medium text-muted-foreground hover:text-foreground"
-                >
-                  All
-                </button>
-                <span className="text-border">·</span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedIds([])}
-                  className="font-medium text-muted-foreground hover:text-foreground"
-                >
-                  Clear
-                </button>
-              </div>
-            </div>
-
-            <div className="divide-y divide-border/70 rounded-lg border border-border bg-background">
-              {catalog.map((feat) => {
-                const checked = selectedIds.includes(feat.id);
-                const state = featureStates.get(feat.id) ?? "optional";
-                return (
-                  <label
-                    key={feat.id}
-                    className={`flex cursor-pointer items-start gap-2.5 px-3 py-2.5 transition-colors hover:bg-muted/35 ${
-                      checked ? "bg-muted/20" : ""
-                    }`}
+                          ? "warn"
+                          : "err"
+                    }
                   >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleFeature(feat.id)}
-                      className="mt-0.5 size-3.5 shrink-0 accent-[#d9480f]"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[12px] font-medium text-foreground">
-                          {feat.label}
-                        </span>
-                        {state === "detected" ? (
-                          <HubBadge tone="ok">Installed</HubBadge>
-                        ) : state === "missing" ? (
-                          <HubBadge tone="warn">Missing</HubBadge>
-                        ) : null}
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">{feat.detail}</p>
+                    {project.logging.level === "structured"
+                      ? "Structured"
+                      : project.logging.level === "basic"
+                        ? "Basic"
+                        : "None"}
+                  </HubBadge>
+                  {project.logging.cloudflareObservability ? (
+                    <HubBadge tone="ok">CF Observability</HubBadge>
+                  ) : null}
+                  {project.logging.nonBlocking ? <HubBadge tone="ok">Non-blocking</HubBadge> : null}
+                </>
+              )}
+            </div>
+          </div>
+
+          {detectedBadges.length > 0 ? (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {detectedBadges.map((feat) => (
+                <HubBadge key={feat} tone="ok">
+                  {feat}
+                </HubBadge>
+              ))}
+            </div>
+          ) : (
+            <p className="mt-1.5 text-xs text-muted-foreground">
+              No {mode === "analytics" ? "analytics features" : "structured logging tools"} detected
+              yet.
+            </p>
+          )}
+
+          {evidenceEntries.length > 0 ? (
+            <ul className="mt-2 space-y-0.5 border-t border-border/60 pt-2 text-2xs text-muted-foreground">
+              {evidenceEntries.map(({ key, ev }) => (
+                <Tooltip key={key}>
+                  <TooltipTrigger render={<li className="truncate font-mono">{ev}</li>} />
+                  <TooltipPopup variant="path">{ev}</TooltipPopup>
+                </Tooltip>
+              ))}
+            </ul>
+          ) : null}
+
+          {mode === "logging" && project.logging.safetyNote ? (
+            <p className="mt-2 border-t border-border/60 pt-2 text-xs text-foreground">
+              Safety note: {project.logging.safetyNote}
+            </p>
+          ) : null}
+        </div>
+
+        {/* Selectable features */}
+        <div>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold text-foreground">
+                Features to Include ({selectedIds.length}/{catalog.length})
+              </h4>
+              <p className="text-2xs text-muted-foreground">
+                Missing features are pre-checked automatically. Toggle any option to tailor the
+                prompt.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-2xs">
+              <button
+                type="button"
+                onClick={() => setSelectedIds(getDefaultSelectedFeatures(project, mode))}
+                className="font-medium text-muted-foreground hover:text-foreground"
+              >
+                Missing only
+              </button>
+              <span className="text-border">·</span>
+              <button
+                type="button"
+                onClick={() => setSelectedIds(catalog.map((f) => f.id))}
+                className="font-medium text-muted-foreground hover:text-foreground"
+              >
+                All
+              </button>
+              <span className="text-border">·</span>
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="font-medium text-muted-foreground hover:text-foreground"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div className="divide-y divide-border/70 rounded-lg border border-border bg-background">
+            {catalog.map((feat) => {
+              const checked = selectedIds.includes(feat.id);
+              const state = featureStates.get(feat.id) ?? "optional";
+              return (
+                <label
+                  key={feat.id}
+                  className={`flex cursor-pointer items-start gap-2.5 px-3 py-2.5 transition-colors hover:bg-muted/35 ${
+                    checked ? "bg-muted/20" : ""
+                  }`}
+                >
+                  <Checkbox
+                    className="mt-0.5"
+                    checked={checked}
+                    onCheckedChange={() => toggleFeature(feat.id)}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-medium text-foreground">{feat.label}</span>
+                      {state === "detected" ? (
+                        <HubBadge tone="ok">Installed</HubBadge>
+                      ) : state === "missing" ? (
+                        <HubBadge tone="warn">Missing</HubBadge>
+                      ) : null}
                     </div>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Live tailored prompt preview */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <h4 className="text-[12.5px] font-semibold text-foreground">Live Prompt Preview</h4>
-              <span className="text-[11px] tabular-nums text-muted-foreground">
-                {promptText.split("\n").length} lines · {promptText.length} chars
-              </span>
-            </div>
-            <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-background p-3 font-mono text-[11px] leading-relaxed text-foreground">
-              {promptText}
-            </pre>
+                    <p className="mt-0.5 text-2xs text-muted-foreground">{feat.detail}</p>
+                  </div>
+                </label>
+              );
+            })}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-card px-4 py-3">
-          <div className="min-w-0 flex-1 truncate text-[11.5px] text-muted-foreground">
-            {actionMessage ??
-              (project.projectId
-                ? `Ready to copy or launch in ${project.title}.`
-                : `Copy and paste into a new T3 thread for ${project.title}.`)}
+        {/* Live tailored prompt preview */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold text-foreground">Live Prompt Preview</h4>
+            <span className="text-2xs tabular-nums text-muted-foreground">
+              {promptText.split("\n").length} lines · {promptText.length} chars
+            </span>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <HubButton variant="primary" onClick={() => void handleCopy()}>
-              {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-              {copied ? "Copied" : "Copy Prompt"}
-            </HubButton>
-            <HubButton disabled={launching} onClick={() => void handleOpenNewThread()}>
-              <ArrowUpRight className="size-3.5" />
-              {launching
-                ? "Opening…"
-                : project.projectId
-                  ? "Open in new T3 thread"
-                  : "Copy for new thread"}
-            </HubButton>
-          </div>
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-background p-3 font-mono text-2xs leading-relaxed text-foreground">
+            {promptText}
+          </pre>
         </div>
-      </aside>
-    </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-card px-4 py-3">
+        <div className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+          {actionMessage ??
+            (project.projectId
+              ? `Ready to copy or launch in ${project.title}.`
+              : `Copy and paste into a new T3 thread for ${project.title}.`)}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <HubButton variant="primary" onClick={() => void handleCopy()}>
+            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            {copied ? "Copied" : "Copy Prompt"}
+          </HubButton>
+          <HubButton disabled={launching} onClick={() => void handleOpenNewThread()}>
+            <ArrowUpRight className="size-3.5" />
+            {launching
+              ? "Opening…"
+              : project.projectId
+                ? "Open in new T3 thread"
+                : "Copy for new thread"}
+          </HubButton>
+        </div>
+      </div>
+    </SheetPopup>
   );
 }

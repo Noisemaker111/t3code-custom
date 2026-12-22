@@ -37,37 +37,6 @@
   "apps/server/src/orchestration-v2/Orchestrator.ts": {
     "t3code(no-low-value-comments)": 1
   },
-  "apps/web/src/components/workspace-hub/DesignPage.tsx": {
-    "react(iframe-missing-sandbox)": 1
-  },
-  "apps/web/src/components/workspace-hub/PromptCopyDrawer.tsx": {
-    "react(no-array-index-key)": 1,
-    "react(set-state-in-effect)": 1,
-    "shadcn(no-arbitrary-values)": 16,
-    "t3code(no-em-dash-copy)": 4,
-    "t3code(no-manual-memo)": 2,
-    "t3code(no-native-title-tooltip)": 1,
-    "t3code(no-unreasoned-state-sync)": 2
-  },
-  "apps/web/src/components/workspace-hub/WorkspaceSidebarTabs.tsx": {
-    "shadcn(no-arbitrary-values)": 1,
-    "shadcn(no-restyle)": 6
-  },
-  "apps/web/src/components/workspace-hub/hubApi.ts": {
-    "t3code(no-em-dash-copy)": 1
-  },
-  "apps/web/src/components/workspace-hub/ui/HubCharts.tsx": {
-    "react(no-array-index-key)": 2,
-    "shadcn(no-arbitrary-values)": 4,
-    "shadcn(no-raw-colors)": 6,
-    "t3code(no-native-title-tooltip)": 2
-  },
-  "apps/web/src/components/workspace-hub/ui/HubPrimitives.tsx": {
-    "shadcn(no-arbitrary-values)": 13,
-    "shadcn(no-restyle)": 2,
-    "t3code(no-native-title-tooltip)": 1,
-    "t3code(require-centered-scroll-gutter)": 1
-  },
   "packages/provider-acp/src/server/adapter.test.ts": {
     "effecttsgo(crypto-random-uuid-in-effect)": 1,
     "effecttsgo(prefer-succeed-some-or-none)": 1

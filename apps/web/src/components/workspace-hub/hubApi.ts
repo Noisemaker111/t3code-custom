@@ -158,7 +158,7 @@ export function fmtMs(ms: number | null | undefined): string {
 }
 
 export function fmtDetroit(iso: string | number | null | undefined, includeDate = true): string {
-  if (!iso) return "—";
+  if (!iso) return "–";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
   try {

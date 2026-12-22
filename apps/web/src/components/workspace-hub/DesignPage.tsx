@@ -296,6 +296,7 @@ export function DesignPage() {
           key={`${iframeKey}:${src}`}
           title="Quilt design canvas"
           src={src}
+          // oxlint-disable-next-line react/iframe-missing-sandbox -- Quilt runs on its own origin (127.0.0.1:3100), uses localStorage, and its API rejects Origin: null from an opaque sandbox
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals"
           allow="clipboard-read; clipboard-write"
           className="h-full w-full border-0 bg-background"
