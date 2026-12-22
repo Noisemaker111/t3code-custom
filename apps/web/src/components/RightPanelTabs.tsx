@@ -1165,7 +1165,7 @@ function RightPanelTab(
       {props.renaming ? (
         <input
           aria-label={gt`Device tab name`}
-          className="w-24 min-w-0 rounded-sm bg-background px-1 outline-none ring-1 ring-inset ring-ring"
+          className="w-24 min-w-0 rounded-sm bg-background px-1 text-base sm:text-xs pointer-coarse:text-base outline-none ring-1 ring-inset ring-ring"
           defaultValue={title}
           ref={(element) => {
             element?.focus();

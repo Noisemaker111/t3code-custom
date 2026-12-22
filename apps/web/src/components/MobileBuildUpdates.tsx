@@ -18,6 +18,7 @@ export function watchMobileBuild(reload: () => void, request: typeof fetch = fet
   let disposed = false;
   let pendingEntry: string | null = null;
   let retryTimer: number | null = null;
+  let overlayObserver: MutationObserver | null = null;
   let lastActivity = Date.now();
 
   const clearRetry = () => {
@@ -26,38 +27,70 @@ export function watchMobileBuild(reload: () => void, request: typeof fetch = fet
       retryTimer = null;
     }
   };
+  const stopObservingOverlays = () => {
+    overlayObserver?.disconnect();
+    overlayObserver = null;
+  };
+  const scheduleRetry = (delayMs: number) => {
+    clearRetry();
+    retryTimer = window.setTimeout(tryReloadPending, Math.max(50, delayMs));
+  };
+  const observeOverlayClose = () => {
+    if (overlayObserver !== null || typeof MutationObserver === "undefined") return;
+    overlayObserver = new MutationObserver(() => {
+      if (!pendingEntry) {
+        stopObservingOverlays();
+        return;
+      }
+      if (!document.querySelector('[role="dialog"],[role="listbox"],[role="menu"]')) {
+        stopObservingOverlays();
+        scheduleRetry(150);
+      }
+    });
+    overlayObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["role", "hidden", "data-open"],
+    });
+  };
   const tryReloadPending = () => {
     if (disposed || !pendingEntry || document.hidden) return;
     const waitMs = 5000 - (Date.now() - lastActivity);
     if (waitMs > 0) {
-      clearRetry();
-      retryTimer = window.setTimeout(tryReloadPending, waitMs + 50);
+      scheduleRetry(waitMs + 50);
+      return;
+    }
+    if (document.querySelector('[role="dialog"],[role="listbox"],[role="menu"]')) {
+      observeOverlayClose();
       return;
     }
     if (
-      document.querySelector('[role="dialog"],[role="listbox"],[role="menu"]') ||
       document.activeElement?.matches('input:focus,textarea:focus,[contenteditable="true"]:focus')
     ) {
       return;
     }
     const now = Date.now();
-    if (now - Number(sessionStorage.getItem(guardKey)) < 120000) return;
+    const cooldownRemaining = 120000 - (now - Number(sessionStorage.getItem(guardKey)));
+    if (cooldownRemaining > 0) {
+      scheduleRetry(cooldownRemaining + 50);
+      return;
+    }
     sessionStorage.setItem(guardKey, String(now));
     pendingEntry = null;
+    stopObservingOverlays();
     clearRetry();
     reload();
   };
   const activity = () => {
     lastActivity = Date.now();
     if (pendingEntry) {
-      clearRetry();
-      retryTimer = window.setTimeout(tryReloadPending, 5050);
+      scheduleRetry(5050);
     }
   };
   const onFocusOut = () => {
     if (pendingEntry) {
-      clearRetry();
-      retryTimer = window.setTimeout(tryReloadPending, 100);
+      scheduleRetry(100);
     }
   };
   const check = async () => {
@@ -106,6 +139,7 @@ export function watchMobileBuild(reload: () => void, request: typeof fetch = fet
   const first = window.setTimeout(check, 6000);
   return () => {
     disposed = true;
+    stopObservingOverlays();
     clearRetry();
     controller.abort();
     window.clearInterval(interval);

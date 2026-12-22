@@ -136,7 +136,7 @@ function DialogPopup({
           variant === "media" ? DIALOG_MEDIA_POPUP_CLASS : DIALOG_POPUP_CLASS,
           "row-start-2 text-popover-foreground",
           variant === "default" && "max-h-full max-w-lg",
-          bottomStickOnMobile && DIALOG_MOBILE_SHEET_CLASS,
+          bottomStickOnMobile && [DIALOG_MOBILE_SHEET_CLASS, "max-sm:pb-safe"],
           className,
         )}
         data-slot="dialog-popup"

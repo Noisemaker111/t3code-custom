@@ -57,7 +57,7 @@ export function ThreadOpenAsksBar(props: {
                   disabled={busy}
                   onClick={() => props.onDismiss(ask.askId)}
                   aria-label={gt`Remove ask`}
-                  className="absolute -top-[13px] right-[-5px] p-0.5 text-destructive opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:scale-125 focus-visible:opacity-100 disabled:pointer-events-none pointer-coarse:static pointer-coarse:inline-flex pointer-coarse:size-8 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:rounded pointer-coarse:opacity-100"
+                  className="absolute -top-[13px] right-[-5px] p-0.5 text-destructive opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:scale-125 focus-visible:opacity-100 disabled:pointer-events-none pointer-coarse:static pointer-coarse:inline-flex pointer-coarse:size-10 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:rounded pointer-coarse:opacity-100"
                 >
                   <XIcon className="size-3.5 pointer-coarse:size-4" />
                 </button>

@@ -130,6 +130,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --desktop-window-right-resize-inset: 0px;
   --workspace-topbar-height: 52px;
   --workspace-controls-top: 0px;
+  --workspace-fixed-controls-top: calc(
+    var(--workspace-controls-top) + max(env(safe-area-inset-top), 0px)
+  );
   --workspace-titlebar-control-size: 2rem;
   --workspace-titlebar-control-gap: 0.75rem;
   /* Center the 1rem trigger glyph on the sidebar's 1.5rem icon column (Search and footer). */
@@ -170,6 +173,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --native-titlebar-height: env(titlebar-area-height, 0px);
   --workspace-topbar-height: max(40px, env(titlebar-area-height, 52px));
   --workspace-controls-top: env(titlebar-area-y, 0px);
+  --workspace-fixed-controls-top: var(--workspace-controls-top);
   --workspace-controls-left: calc(env(titlebar-area-x, 0px) + var(--workspace-controls-left-inset));
   --workspace-controls-right: calc(
     100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px) + 0.75rem
@@ -409,6 +413,17 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
     background: var(--background) !important;
   }
+
+  @media (pointer: coarse) {
+    background: var(--background);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@utility backdrop-filter-none {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 @utility alert-glass {
@@ -440,6 +455,17 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 
   @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
     background: var(--background) !important;
+  }
+
+  @media (pointer: coarse) {
+    background:
+      linear-gradient(
+        color-mix(in srgb, var(--alert-glass-tint) 6%, transparent),
+        color-mix(in srgb, var(--alert-glass-tint) 6%, transparent)
+      ),
+      var(--background);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 
@@ -523,6 +549,12 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
     background: var(--popover) !important;
   }
+
+  @media (pointer: coarse) {
+    background: var(--popover);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 @utility dialog-backdrop {
@@ -532,6 +564,12 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 
   @variant dark {
     background: color-mix(in srgb, var(--background) 64%, transparent);
+  }
+
+  @media (pointer: coarse) {
+    background: color-mix(in srgb, var(--background) 76%, transparent);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 
@@ -627,6 +665,12 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   mask-size:
     calc(100% - var(--app-scrollbar-width)) 100%,
     var(--app-scrollbar-width) 100%;
+
+  /* Keep touch scrolling on the compositor without a full-pane mask layer. */
+  @media (pointer: coarse) {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
 }
 
 /* Stage-channel art needs a mask and pseudo-element gradient, so keep the
@@ -1887,12 +1931,22 @@ body {
   /* Eliminate 300ms double-tap delay and gray tap flash on touch/PWA controls. */
   button,
   a,
+  input,
+  textarea,
+  select,
+  label,
+  summary,
   [role="button"],
   [role="menuitem"],
   [role="menuitemradio"],
   [role="menuitemcheckbox"],
   [role="option"],
-  [role="tab"] {
+  [role="tab"],
+  [role="switch"],
+  [role="checkbox"],
+  [role="radio"],
+  [role="combobox"],
+  [role="slider"] {
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
   }
@@ -1900,17 +1954,17 @@ body {
 
 html,
 body {
-  min-height: calc(100svh + env(safe-area-inset-top));
+  height: 100%;
   overscroll-behavior: none;
 }
 
 body {
-  height: 100%;
   overflow: hidden;
 }
 
 #root {
   height: 100%;
+  height: var(--app-visual-viewport-height, 100%);
   width: 100%;
   max-width: 100%;
   overflow-x: hidden;
@@ -1919,6 +1973,17 @@ body {
   overscroll-behavior-y: none;
   padding-top: max(env(safe-area-inset-top), 0px);
   padding-right: var(--desktop-window-right-resize-inset);
+}
+
+/* While iOS Safari opens the soft keyboard without resizing the layout viewport,
+   keep #root pinned to the visible visualViewport band so neither the header nor
+   the composer scrolls off screen or leaves a dead gap. */
+html[data-visual-viewport-resized="true"] #root {
+  position: fixed;
+  top: var(--app-visual-viewport-offset-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--app-visual-viewport-height, 100dvh);
 }
 
 /* Pinch zoom pans the visual viewport only when scrolling chains out of every container, so
@@ -2398,6 +2463,7 @@ code {
 .chat-markdown pre {
   max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   border: 1px solid var(--contrast-border);
   border-radius: 0.5rem;
   background: var(--muted);

@@ -276,6 +276,26 @@ function resolveBrowserChromeSurface(): HTMLElement {
   );
 }
 
+function toHexThemeColor(color: string): string {
+  if (/^#[0-9a-f]{6}$/i.test(color)) return color;
+  if (typeof document === "undefined") return color;
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return color;
+    ctx.fillStyle = "#000000";
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+    if (r === undefined || g === undefined || b === undefined) return color;
+    return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+  } catch {
+    return color;
+  }
+}
+
 export function syncBrowserChromeTheme() {
   if (typeof document === "undefined" || typeof getComputedStyle === "undefined") return;
   const rootStyles = getComputedStyle(document.documentElement);
@@ -289,17 +309,19 @@ export function syncBrowserChromeTheme() {
   const backgroundColor = themeChromeColor ?? surfaceColor ?? fallbackColor;
   if (!backgroundColor) return;
 
+  // Mobile Safari and some Android WebViews ignore oklch()/color-mix() in meta[name="theme-color"].
+  const metaColor = toHexThemeColor(backgroundColor);
   document.documentElement.style.backgroundColor = backgroundColor;
   document.body.style.backgroundColor = backgroundColor;
   const themeColorMetas = document.querySelectorAll<HTMLMetaElement>(
     `meta[name="${THEME_COLOR_META_NAME}"]`,
   );
   if (themeColorMetas.length === 0) {
-    ensureThemeColorMetaTag().setAttribute("content", backgroundColor);
+    ensureThemeColorMetaTag().setAttribute("content", metaColor);
     return;
   }
   for (const element of themeColorMetas) {
-    element.setAttribute("content", backgroundColor);
+    element.setAttribute("content", metaColor);
   }
 }
 

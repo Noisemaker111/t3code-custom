@@ -42,6 +42,7 @@ import {
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { MobileBuildUpdates } from "./MobileBuildUpdates";
+import { MobileViewportChrome } from "./MobileViewportChrome";
 import { ChatSwipeSidebar } from "./ChatSwipeSidebar";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
@@ -393,7 +394,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
     <div
       ref={appShellCommandsRef}
       className={cn(
-        "pointer-events-none fixed left-[var(--workspace-controls-left)] top-[var(--workspace-controls-top)] z-50 flex h-[var(--workspace-topbar-height)] items-center",
+        "pointer-events-none fixed left-[var(--workspace-controls-left)] top-[var(--workspace-fixed-controls-top)] z-50 flex h-[var(--workspace-topbar-height)] items-center",
         mobileSidebarSheetMounted && "hidden",
       )}
       data-sidebar-control=""
@@ -518,6 +519,7 @@ export function AppSidebarLayout({
         {isElectron ? <HistorySwipeNavigation /> : null}
         <ChatSwipeSidebar />
         <MobileBuildUpdates />
+        <MobileViewportChrome />
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>
   );

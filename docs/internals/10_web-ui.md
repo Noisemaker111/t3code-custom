@@ -158,12 +158,41 @@ Touch input and mobile WebKit behave differently enough from desktop tests to hi
   so tall provider lists never push search and favorites off the top of the viewport.
 - **Skip blur, SVG grain, and scroll masks on `(pointer: coarse)`.** `backdrop-filter`, SVG
   `feTurbulence` grain, and masked scroll containers stall phone compositors; `index.css` disables
-  them on coarse pointers and `ProviderModelPicker` skips its document-level `passive: false`
-  `touchmove` lock in favor of the backdrop.
-- **Inputs under 16 px trigger iOS Safari auto-zoom.** Compact inputs and phone reply inputs use
-  `text-base` on small/coarse viewports.
-- **Hold detected PWA updates until idle.** `MobileBuildUpdates` keeps the pending entry when the
-  user is typing or in a dialog and retries when idle elapses instead of waiting for the next poll.
+  them on `surface-glass`, `alert-glass`, `dialog-glass`, `dialog-backdrop`, `dropdown-glass`,
+  `topbar-scroll-fade`, and `virtualized-scroll-fade`, `ComposerSurface`/`ComposerBanner`/`toast`
+  and `ScrollArea` (`scrollFade`) skip them on coarse pointers, and `ProviderModelPicker` skips its
+  document-level `passive: false` `touchmove` lock in favor of the backdrop. `Menu`, `Select`, and
+  `Combobox` backdrops add `touch-none overscroll-none` to match `Popover`, and `Select` hides
+  desktop scroll arrows on touch.
+- **Keep root height, fixed controls, and overlays inside safe areas and `visualViewport`.**
+  `#root` owns `padding-top: max(env(safe-area-inset-top), 0px)`, so pages inside it use `h-full`
+  rather than `h-dvh` (which overflowed by the notch inset). Fixed header controls
+  (`SidebarControl`, `WorkspaceTitlebarControls`) use `--workspace-fixed-controls-top` to clear the
+  status bar. `MobileViewportChrome` pins `#root` to `window.visualViewport` when iOS Safari opens
+  the soft keyboard without shrinking the layout viewport, and surfaces a compact offline pill on
+  any route when `navigator.onLine === false`. Bottom-stuck `Dialog`/`AlertDialog`/`Sheet` overlays
+  and `RightPanelSheet` apply safe-area insets.
+- **Sheet transitions must include `transform` for smooth swipe settle.**
+  `ChatSwipeSidebar` and `RightPanelSheet` drag sheets via `style.transform = translate3d(...)`, so
+  `SheetPopup` transitions `opacity, transform, translate` with `--ease-drawer`.
+  `ChatSwipeSidebar` uses a rolling 120 ms velocity window (mobile `pointerup` often repeats the last
+  `clientX`), cancels cleanly on multi-touch pinch zoom, clears inline preview styles on
+  `transitionend`, and sets `opacity: 1`/`visibility: visible` from pixel 1 of a drag. The mobile
+  sidebar drawer caps its width at `min(calc(100vw - 3rem), 22rem)` so a real right-edge backdrop
+  strip remains visible to tap closed.
+- **Inputs under 16 px trigger iOS Safari auto-zoom, and focus tooltips stick on touch.**
+  Inputs, textareas, prompt editors, and inline rename fields use `pointer-coarse:text-base` (or
+  `--font-size-prompt-touch`) at all widths so iPads and landscape phones stay zoom-free.
+  `useSharedTooltip` suppresses `:focus-visible` popups on `(any-hover: none) and (pointer: coarse)`
+  so programmatic focus after closing a mobile sheet never leaves a desktop shortcut tooltip stuck
+  on screen.
+- **Hold detected PWA updates until idle without dropping them.** `MobileBuildUpdates` keeps the
+  pending entry when the user is typing, in a dialog/menu, or inside the reload cooldown, watches
+  overlay closure with a `MutationObserver`, and schedules cooldown-expiry retries. T3 Code ships
+  no service worker (the server sends `no-cache` on HTML and `immutable` on hashed assets), and
+  `layerWakeups` listens for `pageshow` (`event.persisted`) for instant reconnect on phone wake.
+- **Convert `meta[name="theme-color"]` to `#rrggbb`.** `syncBrowserChromeTheme` resolves OKLCH/CSS
+  colors to hex so mobile Safari and Android WebViews honor the active theme color.
 
 Open gaps left out of this pass: initial bundle parse still dominates cold phone loads under CPU
 throttling; `DashboardPulseStrip` cards overflow/truncate at 390 px when hub data loads; `hubApi`

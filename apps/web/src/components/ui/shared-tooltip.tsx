@@ -467,8 +467,15 @@ export function useSharedTooltip(
         target: event.target,
         relatedTarget: event.relatedTarget,
       }),
-    // Keyboard focus shows it at once, as Base UI does.
+    // Keyboard focus shows it at once, as Base UI does — except on pure touch devices where
+    // programmatic focus (e.g. closing the mobile drawer) would leave a stuck desktop tooltip.
     onFocus: (event) => {
+      if (
+        typeof window !== "undefined" &&
+        window.matchMedia("(any-hover: none) and (pointer: coarse)").matches
+      ) {
+        return;
+      }
       // A wrapper's handler sees focus bubble from the control inside it, so check the focused element.
       const focused = event.target instanceof Element ? event.target : event.currentTarget;
       if (enabled && focused.matches(":focus-visible")) {

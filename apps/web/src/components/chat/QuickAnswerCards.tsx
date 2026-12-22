@@ -124,7 +124,7 @@ export function QuickAnswerCards(props: {
                       value={replyDraft}
                       onChange={(e) => updateReplyDraft(card.cardId, e.target.value)}
                       placeholder={gt`Ask a quick follow-up...`}
-                      className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-inset focus:ring-warning/60"
+                      className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 text-base sm:text-xs pointer-coarse:h-10 pointer-coarse:text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-inset focus:ring-warning/60"
                     />
                     <Button type="submit" size="xs" variant="secondary">
                       <T>Ask</T>

@@ -15,10 +15,13 @@ const EDGE_ZONE_FRACTION = 0.55;
 // A short, fast flick commits too, so a quick swipe does not need the full drag distance.
 const FLICK_MIN_DISTANCE = 36;
 const FLICK_MIN_VELOCITY_PX_PER_MS = 0.45;
-// How long the sheet's own close transition runs; preview styles are cleared after it.
-const SHEET_CLOSE_SETTLE_MS = 260;
+const VELOCITY_WINDOW_MS = 120;
+// Fallback timeout after the sheet's close transition finishes; transitionend clears sooner.
+const SHEET_CLOSE_SETTLE_MS = 280;
 
 type SwipeDirection = 1 | -1 | 0;
+
+type VelocitySample = { readonly x: number; readonly time: number };
 
 type SheetPreview = {
   readonly popup: HTMLElement;
@@ -43,6 +46,7 @@ type SwipeState = {
   lastMoveX: number;
   lastMoveY: number;
   lastMoveTime: number;
+  samples: VelocitySample[];
 };
 
 /** How far from the main content's left edge a rightward opening swipe may start. */
@@ -88,7 +92,7 @@ function isIgnoredSwipePath(path: readonly EventTarget[]): boolean {
     if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) return true;
     if (
       node.matches(
-        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="combobox-popup"], [data-app-sidebar], [data-preview-panel-mode], [data-preview-viewport], [data-server-browser-surface], [contenteditable="true"], canvas',
+        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="slider"], [data-slot="slider"], [data-slot="combobox-popup"], [data-app-sidebar], [data-preview-panel-mode], [data-preview-viewport], [data-server-browser-surface], [contenteditable="true"], canvas',
       )
     ) {
       return true;
@@ -100,19 +104,22 @@ function isIgnoredSwipePath(path: readonly EventTarget[]): boolean {
 // The open sheet itself is the swipe surface for closing, so only nested surfaces
 // (menus, dialogs opened from the sheet, text fields) and horizontal scrollers block it.
 function isIgnoredCloseSwipePath(path: readonly EventTarget[]): boolean {
+  const insideSheet: EventTarget[] = [];
   for (const node of path) {
     if (!(node instanceof Element)) continue;
+    if (node.matches('[data-slot="sidebar"][data-mobile="true"]')) break;
+    insideSheet.push(node);
     if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) return true;
     if (
       node.matches(
-        '[role="menu"], [role="listbox"], [data-slot="combobox-popup"], [role="alertdialog"], [data-preview-panel-mode], [data-preview-viewport], [data-server-browser-surface], [contenteditable="true"], canvas',
+        '[role="menu"], [role="listbox"], [role="slider"], [data-slot="slider"], [data-slot="combobox-popup"], [role="alertdialog"], [data-preview-panel-mode], [data-preview-viewport], [data-server-browser-surface], [contenteditable="true"], canvas',
       )
     ) {
       return true;
     }
     if (node.matches('[role="dialog"]') && !node.matches('[data-slot="sidebar"]')) return true;
   }
-  return hasHorizontalScroller(path);
+  return hasHorizontalScroller(insideSheet);
 }
 
 function mainContentBounds(): { left: number; width: number } {
@@ -143,6 +150,8 @@ function applySheetPreview(preview: SheetPreview, revealedPx: number): void {
   popup.style.transition = "none";
   // The sheet's own translate utility would add to this transform; the inline value replaces it while dragging.
   popup.style.translate = "none";
+  popup.style.visibility = "visible";
+  popup.style.opacity = "1";
   popup.style.transform = `translate3d(${-(width - revealed)}px, 0, 0)`;
   if (backdrop) {
     backdrop.style.transition = "none";
@@ -155,6 +164,7 @@ function clearSheetPreviewStyles(preview: SheetPreview): void {
   preview.popup.style.translate = "";
   preview.popup.style.transform = "";
   preview.popup.style.opacity = "";
+  preview.popup.style.visibility = "";
   if (preview.backdrop) {
     preview.backdrop.style.transition = "";
     preview.backdrop.style.opacity = "";
@@ -166,6 +176,7 @@ function settleSheetPreviewOpen(preview: SheetPreview | null): void {
   if (!preview) return;
   preview.popup.style.transition = "";
   preview.popup.style.translate = "";
+  preview.popup.style.visibility = "";
   void preview.popup.offsetWidth;
   preview.popup.style.transform = "";
   preview.popup.style.opacity = "";
@@ -213,6 +224,7 @@ export function ChatSwipeSidebar() {
   const swipeRef = useRef<SwipeState | null>(null);
   const pendingCleanupRef = useRef<{
     timer: ReturnType<typeof setTimeout> | null;
+    onTransitionEnd: ((event: TransitionEvent) => void) | null;
     preview: SheetPreview;
   } | null>(null);
 
@@ -230,19 +242,32 @@ export function ChatSwipeSidebar() {
       if (!pending) return;
       pendingCleanupRef.current = null;
       if (pending.timer !== null) clearTimeout(pending.timer);
+      if (pending.onTransitionEnd !== null) {
+        pending.preview.popup.removeEventListener("transitionend", pending.onTransitionEnd);
+      }
       clearSheetPreviewStyles(pending.preview);
     };
     const schedulePreviewCleanup = (preview: SheetPreview) => {
       flushPendingCleanup();
+      const finish = () => {
+        if (pendingCleanupRef.current?.preview === preview) flushPendingCleanup();
+      };
+      const onTransitionEnd = (event: TransitionEvent) => {
+        if (event.target === preview.popup && event.propertyName === "transform") finish();
+      };
+      preview.popup.addEventListener("transitionend", onTransitionEnd);
       pendingCleanupRef.current = {
         preview,
-        timer: setTimeout(() => {
-          if (pendingCleanupRef.current?.preview === preview) {
-            pendingCleanupRef.current = null;
-            clearSheetPreviewStyles(preview);
-          }
-        }, SHEET_CLOSE_SETTLE_MS),
+        onTransitionEnd,
+        timer: setTimeout(finish, SHEET_CLOSE_SETTLE_MS),
       };
+    };
+    const recordVelocitySample = (swipe: SwipeState, x: number, time: number) => {
+      swipe.samples.push({ x, time });
+      const cutoff = time - VELOCITY_WINDOW_MS;
+      while (swipe.samples.length > 2 && swipe.samples[0]!.time < cutoff) {
+        swipe.samples.shift();
+      }
     };
     // Suppress only the single synthetic click emitted by the swipe release,
     // and drop the guard immediately on the next tap so rapid follow-up taps work.
@@ -295,7 +320,18 @@ export function ChatSwipeSidebar() {
     };
     const onTouchMove = (event: TouchEvent) => {
       const swipe = swipeRef.current;
-      if (swipe === null || swipe.ignored || event.touches.length !== 1) return;
+      if (swipe === null || swipe.ignored) return;
+      if (event.touches.length !== 1) {
+        // Multi-touch (pinch zoom) must cancel any sidebar drag cleanly.
+        swipe.ignored = true;
+        detachTouchMove();
+        if (swipe.previewActive) {
+          if (swipe.wasOpen) settleSheetPreviewOpen(swipe.preview);
+          else settleClosed(swipe);
+          swipe.previewActive = false;
+        }
+        return;
+      }
       const touch = event.touches[0]!;
       const dx = touch.clientX - swipe.startX;
       const dy = touch.clientY - swipe.startY;
@@ -375,6 +411,7 @@ export function ChatSwipeSidebar() {
         lastMoveX: event.clientX,
         lastMoveY: event.clientY,
         lastMoveTime: event.timeStamp,
+        samples: [{ x: event.clientX, time: event.timeStamp }],
       };
       attachTouchMove();
     };
@@ -428,13 +465,21 @@ export function ChatSwipeSidebar() {
       swipe.lastMoveX = event.clientX;
       swipe.lastMoveY = event.clientY;
       swipe.lastMoveTime = event.timeStamp;
+      recordVelocitySample(swipe, event.clientX, event.timeStamp);
       if (swipe.previewActive) applyPreview(swipe, dx);
     };
     const flickCommits = (swipe: SwipeState, event: PointerEvent): boolean => {
       const distance = swipe.direction * (event.clientX - swipe.startX);
-      const elapsed = event.timeStamp - swipe.lastMoveTime;
-      if (distance < FLICK_MIN_DISTANCE || elapsed <= 0) return false;
-      const velocity = (swipe.direction * (event.clientX - swipe.lastMoveX)) / elapsed;
+      if (distance < FLICK_MIN_DISTANCE) return false;
+      // Use the rolling ~120ms sample window: mobile pointerup often duplicates the final move X.
+      const oldest = swipe.samples[0];
+      if (!oldest) return false;
+      const latest = swipe.samples.at(-1)!;
+      const refX = event.timeStamp - oldest.time > 0 ? event.clientX : latest.x;
+      const refTime = event.timeStamp - oldest.time > 0 ? event.timeStamp : latest.time;
+      const elapsed = refTime - oldest.time;
+      if (elapsed <= 0) return false;
+      const velocity = (swipe.direction * (refX - oldest.x)) / elapsed;
       return velocity >= FLICK_MIN_VELOCITY_PX_PER_MS;
     };
     const onPointerUp = (event: PointerEvent) => {

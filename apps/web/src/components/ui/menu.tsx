@@ -61,7 +61,7 @@ function MenuPopup({
       {touchBackdrop ? (
         // On touch, consume outside taps so closing a menu cannot activate the control underneath.
         <MenuPrimitive.Backdrop
-          className="fixed inset-0 z-[130] hidden pointer-coarse:block"
+          className="fixed inset-0 z-[130] hidden touch-none overscroll-none pointer-coarse:block"
           data-slot="menu-backdrop"
         />
       ) : null}
@@ -129,7 +129,7 @@ function MenuSearchInput({
         )}
         <Input
           {...props}
-          className="rounded-none bg-transparent text-base sm:text-sm [&_input]:h-7.5 [&_input]:pl-5 [&_input]:font-sans [&_input]:leading-7.5 sm:[&_input]:h-6.5 sm:[&_input]:leading-6.5"
+          className="rounded-none bg-transparent text-base sm:text-sm pointer-coarse:text-base [&_input]:h-7.5 [&_input]:pl-5 [&_input]:font-sans [&_input]:leading-7.5 sm:[&_input]:h-6.5 sm:[&_input]:leading-6.5"
           size="sm"
           unstyled
           onKeyDown={(event) => {

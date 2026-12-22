@@ -146,12 +146,19 @@ const layerWakeups = Layer.effect(
                 Queue.offerUnsafe(queue, "application-active");
               }
             };
+            const onPageShow = (event: PageTransitionEvent) => {
+              if (event.persisted) {
+                Queue.offerUnsafe(queue, "application-active");
+              }
+            };
             document.addEventListener("visibilitychange", listener);
-            return listener;
+            window.addEventListener("pageshow", onPageShow);
+            return { listener, onPageShow };
           }),
-          (listener) =>
+          ({ listener, onPageShow }) =>
             Effect.sync(() => {
               document.removeEventListener("visibilitychange", listener);
+              window.removeEventListener("pageshow", onPageShow);
             }),
         ).pipe(Effect.asVoid),
       ),

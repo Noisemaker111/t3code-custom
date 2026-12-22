@@ -74,7 +74,8 @@ function ComboboxInput({
           <Input
             className={cn(
               "has-disabled:opacity-100",
-              unstyled && "rounded-none bg-transparent text-base sm:text-sm",
+              unstyled &&
+                "rounded-none bg-transparent text-base sm:text-sm pointer-coarse:text-base",
             )}
             nativeInput
             size={sizeValue}
@@ -164,7 +165,7 @@ function ComboboxPopup({
     <ComboboxPrimitive.Portal container={usePortalContainer()}>
       <OpenPopupRegistration />
       <ComboboxPrimitive.Backdrop
-        className="fixed inset-0 z-[130] hidden pointer-coarse:block"
+        className="fixed inset-0 z-[130] hidden touch-none overscroll-none pointer-coarse:block"
         data-slot="combobox-backdrop"
       />
       <ComboboxPrimitive.Positioner
