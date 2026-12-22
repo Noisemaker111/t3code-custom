@@ -285,7 +285,7 @@ export function TokenControlPage() {
         />
         <HubKpiCard
           label="Hottest plan pool"
-          value={hottestPool ? `${Math.round(hottestPool.usedPct ?? 0)}%` : "—"}
+          value={hottestPool ? `${Math.round(hottestPool.usedPct ?? 0)}%` : "unknown"}
           sub={
             hottestPool
               ? `${hottestPool.name.replace(/\s*\([^)]*\)/g, "")} · resets ${fmtResetClock(hottestPool.resetsAt)}`
@@ -419,7 +419,7 @@ export function TokenControlPage() {
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[12.5px]">
                 <thead>
-                  <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                  <tr className="border-b border-border/80 text-2xs font-medium text-muted-foreground">
                     <th className="py-2 pr-3">Model</th>
                     <th className="py-2 px-2 text-right">Total</th>
                     <th className="py-2 px-2 text-right">Cache</th>
@@ -465,8 +465,8 @@ export function TokenControlPage() {
             title="All limits, credits & caps"
             subtitle={
               budget?.available
-                ? `${budget.entries?.length ?? 0} tracked · updated ${budget.detroitTime ?? "—"} · self-cost ${budget.selfCost ? `${budget.selfCost.cpuMs} ms CPU, $${budget.selfCost.usd.toFixed(2)}` : "—"}`
-                : "Everything Jon pays for or has a limit on — run `bun tools/usage.ts budget` to refresh"
+                ? `${budget.entries?.length ?? 0} tracked · updated ${budget.detroitTime ?? "unknown"} · self-cost ${budget.selfCost ? `${budget.selfCost.cpuMs} ms CPU, $${budget.selfCost.usd.toFixed(2)}` : "—"}`
+                : "Everything Jon pays for or has a limit on. Run `bun tools/usage.ts budget` to refresh"
             }
           >
             {!budget?.available || !budget.entries?.length ? (
@@ -504,11 +504,11 @@ export function TokenControlPage() {
                           : "warn"
                         : entry.atZero === "stops"
                           ? "ok"
-                          : "muted";
+                          : "default";
                     return (
                       <div
                         key={entry.id}
-                        className="rounded-lg border border-border/60 bg-muted/20 p-2.5 text-[12px]"
+                        className="rounded-lg border border-border/60 bg-muted/20 p-2.5 text-xs"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="font-medium text-foreground">{entry.name}</div>
@@ -521,12 +521,12 @@ export function TokenControlPage() {
                             ) : null}
                           </div>
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
                           <span>{entry.cadenceLabel}</span>
                           <span>·</span>
                           <span>{entry.runOutLabel}</span>
                         </div>
-                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 text-2xs">
                           <HubBadge tone={zeroTone}>
                             {entry.atZero === "charges-real-money"
                               ? "Charges money"
@@ -546,9 +546,9 @@ export function TokenControlPage() {
                   })}
                 </div>
                 <div className="hidden overflow-x-auto md:block">
-                  <table className="w-full min-w-[680px] text-left text-[12px]">
+                  <table className="w-full min-w-[680px] text-left text-xs">
                     <thead>
-                      <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                      <tr className="border-b border-border/80 text-2xs font-medium text-muted-foreground">
                         <th className="py-1.5 pr-3">Service</th>
                         <th className="py-1.5 px-2">Left / total</th>
                         <th className="py-1.5 px-2">Resets / expires</th>
@@ -586,20 +586,20 @@ export function TokenControlPage() {
                               : "warn"
                             : entry.atZero === "stops"
                               ? "ok"
-                              : "muted";
+                              : "default";
                         return (
                           <tr key={entry.id} className="align-top hover:bg-muted/40">
                             <td className="py-2 pr-3">
                               <div className="font-medium text-foreground">{entry.name}</div>
                               {entry.comingChanges?.length ? (
-                                <div className="mt-0.5 text-[10.5px] text-muted-foreground">
+                                <div className="mt-0.5 text-2xs text-muted-foreground">
                                   {entry.comingChanges
                                     .map((c) => `${c.label}: ${c.runOutLabel}`)
                                     .join(" · ")}
                                 </div>
                               ) : null}
                               {entry.unknownWhy ? (
-                                <div className="mt-0.5 text-[10.5px] text-muted-foreground">
+                                <div className="mt-0.5 text-2xs text-muted-foreground">
                                   {entry.unknownWhy}
                                 </div>
                               ) : null}
@@ -627,10 +627,8 @@ export function TokenControlPage() {
                                       : "Unknown"}
                               </HubBadge>
                             </td>
-                            <td className="py-2 pl-2 text-[11px] text-muted-foreground">
-                              <div className="max-w-[210px] truncate" title={entry.source}>
-                                {entry.source}
-                              </div>
+                            <td className="py-2 pl-2 text-2xs text-muted-foreground">
+                              <div className="max-w-[210px] truncate">{entry.source}</div>
                               <div className="flex items-center gap-1.5">
                                 <span>{age}</span>
                                 {entry.stale ? <HubBadge tone="warn">Stale</HubBadge> : null}
@@ -656,7 +654,7 @@ export function TokenControlPage() {
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-[12px]">
                   <thead>
-                    <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                    <tr className="border-b border-border/80 text-2xs font-medium text-muted-foreground">
                       <th className="py-1.5 pr-2">Project</th>
                       <th className="py-1.5 px-2 text-right">Threads</th>
                       <th className="py-1.5 px-2 text-right">Wall time</th>
@@ -718,7 +716,7 @@ export function TokenControlPage() {
                 </div>
                 <table className="w-full text-left text-[12px]">
                   <thead>
-                    <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                    <tr className="border-b border-border/80 text-2xs font-medium text-muted-foreground">
                       <th className="py-1.5 pr-2">Model</th>
                       <th className="py-1.5 px-2 text-right">Threads</th>
                       <th className="py-1.5 px-2 text-right">Attempt fail</th>
@@ -856,7 +854,7 @@ export function TokenControlPage() {
                 </div>
                 <table className="w-full text-left text-[12px]">
                   <thead>
-                    <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                    <tr className="border-b border-border/80 text-2xs font-medium text-muted-foreground">
                       <th className="py-1.5 pr-2">Time</th>
                       <th className="py-1.5 px-2">Project</th>
                       <th className="py-1.5 px-2">Routed target</th>
@@ -925,7 +923,7 @@ export function TokenControlPage() {
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-[12.5px]">
                   <thead>
-                    <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                    <tr className="border-b border-border/80 text-2xs font-medium text-muted-foreground">
                       <th className="py-2 pr-2">Command / Tool</th>
                       <th className="py-2 px-2 text-right">Calls</th>
                       <th className="py-2 px-2 text-right">Fail %</th>
@@ -1011,7 +1009,7 @@ export function TokenControlPage() {
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-[12px]">
                   <thead>
-                    <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                    <tr className="border-b border-border/80 text-2xs font-medium text-muted-foreground">
                       <th className="py-1.5 pr-2">Project · Thread</th>
                       <th className="py-1.5 px-2">Command</th>
                       <th className="py-1.5 px-2 text-right">Repeats</th>
@@ -1085,7 +1083,7 @@ export function TokenControlPage() {
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[12px]">
                 <thead>
-                  <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                  <tr className="border-b border-border/80 text-2xs font-medium text-muted-foreground">
                     <th className="py-2 pr-2">Time</th>
                     <th className="py-2 px-2">Project · Thread</th>
                     <th className="py-2 px-2">Detail</th>
