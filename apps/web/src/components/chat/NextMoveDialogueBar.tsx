@@ -176,7 +176,7 @@ export function NextMoveDialogueBar(props: {
         aria-label={gt`Open questions`}
         data-testid="next-move-dialogue-bar"
         data-mode="questions"
-        className="max-h-[38dvh] overflow-y-auto border-b border-border/55 px-2.5 py-1.5 sm:px-3.5"
+        className="max-h-[38dvh] overflow-y-auto border-b border-border/55 px-2.5 py-1.5 max-sm:px-2 max-sm:py-1 sm:px-3.5"
       >
         <div className="flex flex-col gap-1">
           {questions.map((question, index) => {
@@ -298,11 +298,11 @@ export function NextMoveDialogueBar(props: {
       aria-label={gt`Reply options`}
       data-testid="next-move-dialogue-bar"
       data-mode="options"
-      className="border-b border-border/55 px-2.5 py-1.5 sm:px-3.5"
+      className="border-b border-border/55 px-2.5 py-1.5 max-sm:px-2 max-sm:py-1 sm:px-3.5"
     >
       {/* Strictly preserve Ettin's received array order — no rank, percentage, or category tags. */}
       <div className="flex items-start gap-1">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 max-sm:grid max-sm:grid-cols-2 max-sm:items-stretch">
           {props.options.map((option, index) => {
             const isArmed = effectiveArmedId === option.id;
             return (
@@ -315,7 +315,10 @@ export function NextMoveDialogueBar(props: {
                 aria-pressed={isArmed}
                 onClick={() => handleFlatClick(option)}
                 className={cn(
-                  "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-left text-xs leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-9 pointer-coarse:px-2.5",
+                  "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-left text-xs leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-sm:gap-1 max-sm:leading-4 pointer-coarse:min-h-9 pointer-coarse:px-2.5 max-sm:pointer-coarse:px-2",
+                  props.options.length % 2 === 1 &&
+                    index === props.options.length - 1 &&
+                    "max-sm:col-span-2",
                   isArmed
                     ? "border-primary bg-primary/14 font-medium text-foreground"
                     : "border-border/70 bg-muted/35 text-foreground/90 hover:border-primary/45 hover:bg-accent/55",
@@ -346,7 +349,7 @@ export function NextMoveDialogueBar(props: {
                 setArmedId(null);
                 props.onEdit?.(armedOption);
               }}
-              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-2xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground pointer-coarse:min-h-9 pointer-coarse:px-2.5"
+              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-2xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground max-sm:col-span-2 max-sm:justify-self-start pointer-coarse:min-h-9 pointer-coarse:px-2.5"
             >
               <PencilIcon className="size-3" />
               <span>{gt`Edit`}</span>

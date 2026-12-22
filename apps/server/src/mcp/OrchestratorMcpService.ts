@@ -5327,7 +5327,7 @@ const make = Effect.gen(function* () {
               ),
               serverSettings.getSettings.pipe(
                 Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "ettin")),
-                Effect.orElseSucceed(() => true),
+                Effect.orElseSucceed(() => false),
               ),
             ],
             { concurrency: 3 },

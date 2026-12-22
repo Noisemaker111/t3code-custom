@@ -501,6 +501,9 @@ describe("NextMoveDialogueBar", () => {
           .element(screen.getByTestId("next-move-dialogue-bar"))
           .toHaveAttribute("data-mode", "questions");
         (screen.getByTestId("next-move-q0-option-0").element() as HTMLButtonElement).click();
+        await expect
+          .element(screen.getByTestId("next-move-q0-option-0"))
+          .toHaveAttribute("aria-pressed", "true");
         (screen.getByTestId("send-partial").element() as HTMLButtonElement).click();
         await expect.element(screen.getByTestId("next-move-dialogue-bar")).not.toBeInTheDocument();
       } finally {

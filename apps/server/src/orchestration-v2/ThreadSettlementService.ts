@@ -1019,7 +1019,7 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.orElseSucceed(() => null)),
           settingsService.getSettings.pipe(
             Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "ettin")),
-            Effect.orElseSucceed(() => true),
+            Effect.orElseSucceed(() => false),
           ),
         ],
         { concurrency: 3 },
