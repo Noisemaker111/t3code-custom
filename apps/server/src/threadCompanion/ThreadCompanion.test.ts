@@ -270,15 +270,17 @@ describe("QuickAnswerService", () => {
 
   const routeFetch = (content: string, onBody?: (body: string) => void) => {
     let calls = 0;
+    const authHeaders: Array<string | null> = [];
     const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
       calls += 1;
+      authHeaders.push(new Headers(init?.headers).get("authorization"));
       onBody?.(String(init?.body ?? ""));
       return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
     }) as typeof fetch;
-    return { fetchImpl, calls: () => calls };
+    return { fetchImpl, calls: () => calls, authHeaders };
   };
 
   const ettinOfflineFetch = (async () => {
@@ -298,129 +300,149 @@ describe("QuickAnswerService", () => {
     return { fetchImpl, calls: () => calls };
   };
 
-  it.effect(
-    "routes a snapshot-only status check to side_lane in a single call and persists the card outside main messages",
-    () =>
-      runWithMemoryDb((sql) =>
-        Effect.gen(function* () {
-          yield* seedRouteThread(sql, "thread-route-1");
-          let receivedBody = "";
-          const { fetchImpl, calls } = routeFetch(
-            JSON.stringify({
-              route: "side_lane",
-              reason: "status-only",
-              answer: "Still running — one worker is auditing the UI layout right now.",
-            }),
-            (body) => {
-              receivedBody = body;
-            },
-          );
-
-          const result = yield* routePromptWithContext(
-            sql,
-            { threadId: "thread-route-1", prompt: "still working?" },
-            {
-              fetchImpl,
-              ettinFetchImpl: ettinOfflineFetch,
-              endpoint: "http://127.0.0.1:8319/v1/chat/completions",
-            },
-          );
-
-          expect(result.route).toBe("side_lane");
-          expect(result.reason).toBe("status-only");
-          expect(result.card?.answer).toContain("Still running");
-          expect(result.card?.question).toBe("still working?");
-          expect(result.cards?.length).toBe(1);
-          expect(result.cards?.[0]?.cardId).toBe(result.card?.cardId);
-          expect(calls()).toBe(1);
-
-          const body = JSON.parse(receivedBody) as Record<string, unknown>;
-          expect(body.model).toBe("muse-ember-1.1");
-          expect(body.temperature).toBe(0);
-          expect(body.reasoning_effort).toBe("minimal");
-          expect(body.max_tokens).toBe(1024);
-          expect(body.response_format).toEqual({ type: "json_object" });
-          expect(receivedBody).toContain("Auditing UI layout");
-          expect(receivedBody).toContain("still working?");
-
-          // Persisted outside main chat messages, and main messages untouched.
-          const stored = yield* listQuickAnswers(sql, "thread-route-1");
-          expect(stored.length).toBe(1);
-          expect(stored[0]?.answer).toContain("Still running");
-          const mainMsgs = yield* sql.unsafe<Record<string, unknown>>(
-            `SELECT COUNT(*) AS cnt FROM orchestration_v2_projection_messages WHERE thread_id = 'thread-route-1'`,
-          );
-          expect(Number(mainMsgs[0]?.cnt ?? 0)).toBe(1);
-        }),
-      ),
-  );
-
-  it.effect("passes instructions through to main_chat without persisting a card", () =>
+  it.effect("fails open directly to main_chat with zero Ember calls when Ettin is offline", () =>
     runWithMemoryDb((sql) =>
       Effect.gen(function* () {
-        yield* seedRouteThread(sql, "thread-route-2");
-        const { fetchImpl, calls } = routeFetch(
+        yield* seedRouteThread(sql, "thread-route-1");
+        const ember = routeFetch(
           JSON.stringify({
-            route: "main_chat",
-            reason: "instruction-requires-work",
-            answer: "",
+            route: "side_lane",
+            reason: "status-only",
+            answer: "Should never be called.",
           }),
         );
 
         const result = yield* routePromptWithContext(
           sql,
-          { threadId: "thread-route-2", prompt: "go ahead and fix that login bug" },
+          { threadId: "thread-route-1", prompt: "still working?" },
           {
-            fetchImpl,
+            fetchImpl: ember.fetchImpl,
             ettinFetchImpl: ettinOfflineFetch,
             endpoint: "http://127.0.0.1:8319/v1/chat/completions",
           },
         );
 
         expect(result.route).toBe("main_chat");
-        expect(result.reason).toBe("instruction-requires-work");
-        expect(result.card).toBeUndefined();
-        expect(calls()).toBe(1);
-        expect((yield* listQuickAnswers(sql, "thread-route-2")).length).toBe(0);
+        expect(result.reason).toBe("ettin-unavailable");
+        expect(ember.calls()).toBe(0);
+        expect(ember.authHeaders).not.toContain("Bearer ember-router-local");
+        expect((yield* listQuickAnswers(sql, "thread-route-1")).length).toBe(0);
       }),
     ),
   );
 
-  it.effect("fails open to main_chat on backend error, timeout, and invalid JSON", () =>
-    runWithMemoryDb((sql) =>
-      Effect.gen(function* () {
-        yield* seedRouteThread(sql, "thread-route-3");
+  it.effect(
+    "fails open to main_chat with zero Ember calls when Ettin times out or is disabled",
+    () =>
+      runWithMemoryDb((sql) =>
+        Effect.gen(function* () {
+          yield* seedRouteThread(sql, "thread-route-2");
+          let timeoutCalls = 0;
+          const ettinTimeoutFetch = (async (_url: unknown, init?: RequestInit) => {
+            timeoutCalls += 1;
+            return await new Promise<Response>((_resolve, reject) => {
+              const signal = init?.signal;
+              if (!signal) {
+                reject(new Error("expected AbortSignal on Ettin route request"));
+                return;
+              }
+              if (signal.aborted) {
+                reject(signal.reason ?? new Error("aborted"));
+                return;
+              }
+              signal.addEventListener(
+                "abort",
+                () => reject(signal.reason ?? new Error("aborted")),
+                {
+                  once: true,
+                },
+              );
+            });
+          }) as typeof fetch;
+          const ember = routeFetch(
+            JSON.stringify({
+              route: "side_lane",
+              reason: "status-only",
+              answer: "Should never be called.",
+            }),
+          );
 
-        const throwingFetch = (async () => {
-          throw new Error("The operation was aborted due to timeout");
-        }) as typeof fetch;
-        const onError = yield* routePromptWithContext(
-          sql,
-          { threadId: "thread-route-3", prompt: "still working?" },
-          {
-            fetchImpl: throwingFetch,
-            ettinFetchImpl: ettinOfflineFetch,
-            endpoint: "http://127.0.0.1:8319/v1/chat/completions",
-          },
-        );
-        expect(onError.route).toBe("main_chat");
-        expect(onError.card).toBeUndefined();
+          const onTimeout = yield* routePromptWithContext(
+            sql,
+            { threadId: "thread-route-2", prompt: "still working?" },
+            {
+              fetchImpl: ember.fetchImpl,
+              ettinFetchImpl: ettinTimeoutFetch,
+              ettinRouteUrl: "http://127.0.0.1:47842/route-prompt",
+              endpoint: "http://127.0.0.1:8319/v1/chat/completions",
+            },
+          );
 
-        const { fetchImpl: invalidFetch } = routeFetch("this is not json");
-        const onInvalid = yield* routePromptWithContext(
-          sql,
-          { threadId: "thread-route-3", prompt: "still working?" },
-          {
-            fetchImpl: invalidFetch,
-            ettinFetchImpl: ettinOfflineFetch,
-            endpoint: "http://127.0.0.1:8319/v1/chat/completions",
-          },
-        );
-        expect(onInvalid.route).toBe("main_chat");
-        expect(onInvalid.card).toBeUndefined();
-        expect((yield* listQuickAnswers(sql, "thread-route-3")).length).toBe(0);
-      }),
-    ),
+          expect(onTimeout.route).toBe("main_chat");
+          expect(onTimeout.reason).toBe("ettin-unavailable");
+          expect(timeoutCalls).toBe(1);
+          expect(ember.calls()).toBe(0);
+          expect(ember.authHeaders).not.toContain("Bearer ember-router-local");
+
+          const onDisabled = yield* routePromptWithContext(
+            sql,
+            { threadId: "thread-route-2", prompt: "still working?" },
+            {
+              fetchImpl: ember.fetchImpl,
+              ettinFetchImpl: ettinTimeoutFetch,
+              ettinRouteUrl: "",
+              endpoint: "http://127.0.0.1:8319/v1/chat/completions",
+            },
+          );
+
+          expect(onDisabled.route).toBe("main_chat");
+          expect(onDisabled.reason).toBe("ettin-unavailable");
+          expect(timeoutCalls).toBe(1);
+          expect(ember.calls()).toBe(0);
+          expect((yield* listQuickAnswers(sql, "thread-route-2")).length).toBe(0);
+        }),
+      ),
+  );
+
+  it.effect(
+    "fails open to main_chat on malformed or error Ettin responses with zero Ember calls",
+    () =>
+      runWithMemoryDb((sql) =>
+        Effect.gen(function* () {
+          yield* seedRouteThread(sql, "thread-route-3");
+          const ember = routeFetch("this is not json");
+          const badEttin = (async () => new Response("not-json", { status: 200 })) as typeof fetch;
+
+          const onInvalid = yield* routePromptWithContext(
+            sql,
+            { threadId: "thread-route-3", prompt: "still working?" },
+            {
+              fetchImpl: ember.fetchImpl,
+              ettinFetchImpl: badEttin,
+              endpoint: "http://127.0.0.1:8319/v1/chat/completions",
+            },
+          );
+          expect(onInvalid.route).toBe("main_chat");
+          expect(onInvalid.reason).toBe("ettin-unavailable");
+          expect(ember.calls()).toBe(0);
+
+          const status500Ettin = (async () =>
+            new Response("unavailable", { status: 500 })) as typeof fetch;
+          const onStatus500 = yield* routePromptWithContext(
+            sql,
+            { threadId: "thread-route-3", prompt: "still working?" },
+            {
+              fetchImpl: ember.fetchImpl,
+              ettinFetchImpl: status500Ettin,
+              endpoint: "http://127.0.0.1:8319/v1/chat/completions",
+            },
+          );
+          expect(onStatus500.route).toBe("main_chat");
+          expect(onStatus500.reason).toBe("ettin-unavailable");
+          expect(ember.calls()).toBe(0);
+          expect((yield* listQuickAnswers(sql, "thread-route-3")).length).toBe(0);
+        }),
+      ),
   );
 
   it.effect("ettin main_chat returns immediately with zero Ember calls", () =>
@@ -452,7 +474,6 @@ describe("QuickAnswerService", () => {
 
         expect(result.route).toBe("main_chat");
         expect(result.reason).toBe("ettin-local");
-        expect(result.card).toBeUndefined();
         expect(ettin.calls()).toBe(1);
         expect(ember.calls()).toBe(0);
         expect((yield* listQuickAnswers(sql, "thread-ettin-1")).length).toBe(0);
@@ -485,7 +506,6 @@ describe("QuickAnswerService", () => {
 
         expect(result.route).toBe("side_lane");
         expect(result.reason).toBe("ettin-local");
-        expect(result.card).toBeUndefined();
         expect(ettin.calls()).toBe(1);
         expect(ember.calls()).toBe(0);
         expect((yield* listQuickAnswers(sql, "thread-ettin-2")).length).toBe(0);
@@ -493,7 +513,7 @@ describe("QuickAnswerService", () => {
     ),
   );
 
-  it.effect("ettin uncertain or not loaded falls back to the Ember router", () =>
+  it.effect("ettin uncertain or not loaded fails open to main_chat with zero Ember calls", () =>
     runWithMemoryDb((sql) =>
       Effect.gen(function* () {
         yield* seedRouteThread(sql, "thread-ettin-3");
@@ -503,7 +523,7 @@ describe("QuickAnswerService", () => {
           JSON.stringify({
             route: "side_lane",
             reason: "status-only",
-            answer: "Still running — one worker is auditing the UI layout right now.",
+            answer: "Should never be called.",
           }),
         );
         const onUncertain = yield* routePromptWithContext(
@@ -516,11 +536,11 @@ describe("QuickAnswerService", () => {
             endpoint: "http://127.0.0.1:8319/v1/chat/completions",
           },
         );
-        expect(onUncertain.route).toBe("side_lane");
-        expect(onUncertain.reason).toBe("status-only");
-        expect(onUncertain.card?.answer).toContain("Still running");
+        expect(onUncertain.route).toBe("main_chat");
+        expect(onUncertain.reason).toBe("ettin-abstain");
         expect(uncertain.calls()).toBe(1);
-        expect(ember.calls()).toBe(1);
+        expect(ember.calls()).toBe(0);
+        expect(ember.authHeaders).not.toContain("Bearer ember-router-local");
 
         const notLoaded = ettinFetch({ loaded: false, route: "main_chat" });
         const ember2 = routeFetch(
@@ -541,41 +561,9 @@ describe("QuickAnswerService", () => {
           },
         );
         expect(onNotLoaded.route).toBe("main_chat");
-        expect(onNotLoaded.reason).toBe("instruction-requires-work");
-        expect(onNotLoaded.card).toBeUndefined();
-        expect(ember2.calls()).toBe(1);
-      }),
-    ),
-  );
-
-  it.effect("ettin offline falls back to the Ember router", () =>
-    runWithMemoryDb((sql) =>
-      Effect.gen(function* () {
-        yield* seedRouteThread(sql, "thread-ettin-4");
-        const ember = routeFetch(
-          JSON.stringify({
-            route: "main_chat",
-            reason: "instruction-requires-work",
-            answer: "",
-          }),
-        );
-
-        const result = yield* routePromptWithContext(
-          sql,
-          { threadId: "thread-ettin-4", prompt: "go fix that login bug" },
-          {
-            fetchImpl: ember.fetchImpl,
-            ettinFetchImpl: ettinOfflineFetch,
-            ettinRouteUrl: "http://127.0.0.1:47842/route-prompt",
-            endpoint: "http://127.0.0.1:8319/v1/chat/completions",
-          },
-        );
-
-        expect(result.route).toBe("main_chat");
-        expect(result.reason).toBe("instruction-requires-work");
-        expect(result.card).toBeUndefined();
-        expect(ember.calls()).toBe(1);
-        expect((yield* listQuickAnswers(sql, "thread-ettin-4")).length).toBe(0);
+        expect(onNotLoaded.reason).toBe("ettin-unavailable");
+        expect(ember2.calls()).toBe(0);
+        expect((yield* listQuickAnswers(sql, "thread-ettin-3")).length).toBe(0);
       }),
     ),
   );
