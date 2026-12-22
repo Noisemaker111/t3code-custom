@@ -271,6 +271,9 @@ function isHumanAuthoredMessage(text: string): boolean {
   if (/^<PRIOR_THREAD_FINDINGS>/i.test(trimmed)) return false;
   if (/^\[CONTEXT_HANDOFF\b/i.test(trimmed)) return false;
   if (/^\[Delegated\b/i.test(trimmed)) return false;
+  if (/^Delegated tasks?\s/i.test(trimmed)) return false;
+  if (/^The thread you launched,/i.test(trimmed)) return false;
+  if (/^Background command\s/i.test(trimmed)) return false;
   if (/^<SYSTEM_MESSAGE>/i.test(trimmed)) return false;
   if (/^\/compact$/i.test(trimmed)) return false;
   return true;

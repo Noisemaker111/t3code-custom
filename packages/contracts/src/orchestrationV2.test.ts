@@ -638,6 +638,31 @@ describe("withMessageSenderNote", () => {
       "Hi",
       "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nHi",
     ],
+    [
+      { createdBy: "agent", creationSource: "server", delegatedCompletion: { taskIds: ["t1"] } },
+      "Delegated task t1 [completed]:\nDone.",
+      "[T3 Code: delegated task update from T3, not the user typing in this chat.]\n\nDelegated task t1 [completed]:\nDone.",
+    ],
+    [
+      {
+        createdBy: "agent",
+        creationSource: "server",
+        notification: { source: { kind: "delegated_task" } },
+      },
+      "Delegated task t1 asked a question.",
+      "[T3 Code: delegated task update from T3, not the user typing in this chat.]\n\nDelegated task t1 asked a question.",
+    ],
+    [
+      { createdBy: "agent", creationSource: "server" },
+      "The thread you launched, x, ended: completed.",
+      "[T3 Code: system notice from T3, not the user typing in this chat.]\n\nThe thread you launched, x, ended: completed.",
+    ],
+    [{ createdBy: "agent", creationSource: "server" }, "/compact", "/compact"],
+    [
+      { createdBy: "agent", creationSource: "server" },
+      "[T3 Code: system notice from T3, not the user typing in this chat.]\n\nAlready tagged.",
+      "[T3 Code: system notice from T3, not the user typing in this chat.]\n\nAlready tagged.",
+    ],
     [{ createdBy: "user", creationSource: "web" }, "Hi", "Hi"],
   ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
     expect(withMessageSenderNote(message, text)).toBe(expected);

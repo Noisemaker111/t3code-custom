@@ -47,9 +47,15 @@ describe("taskPrompt", () => {
     );
   });
 
-  it("opens warmly with the role side for a plain task", () => {
+  it("prepends a concise role line for a plain task", () => {
     expect(taskPrompt({ task: "Review the diff.", role: "review" } as never)).toBe(
-      "You're jumping in on the review side for this one:\n\nReview the diff.",
+      "Role: review.\n\nReview the diff.",
+    );
+  });
+
+  it("keeps a task that already starts with a role line untouched", () => {
+    expect(taskPrompt({ task: "Role: review.\n\nReview the diff.", role: "review" } as never)).toBe(
+      "Role: review.\n\nReview the diff.",
     );
   });
 

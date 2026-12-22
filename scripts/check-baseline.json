@@ -17,7 +17,7 @@
     "effecttsgo(global-date)": 5
   },
   "apps/server/src/mcp/delegatedTaskModes.ts": {
-    "t3code(no-low-value-comments)": 2
+    "t3code(no-low-value-comments)": 1
   },
   "apps/server/src/mcp/projectAsk.test.ts": {
     "effecttsgo(node-builtin-import)": 2,

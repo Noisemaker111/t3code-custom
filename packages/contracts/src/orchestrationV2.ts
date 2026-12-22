@@ -766,10 +766,16 @@ export function withMessageSenderNote(
     readonly scheduledTaskId?: ScheduledTaskId | undefined;
     readonly senderThreadId?: ThreadId | undefined;
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+    readonly delegatedCompletion?: unknown;
+    readonly notification?: { readonly source?: { readonly kind?: string } } | undefined;
   },
   text: string,
 ): string {
   const agent = message.createdBy === "agent";
+  const isDelegatedUpdate =
+    message.delegatedCompletion !== undefined ||
+    message.notification?.source?.kind === "delegated_task" ||
+    /^\s*Delegated tasks?\s/i.test(text);
   const note =
     agent && message.linkedSender !== undefined
       ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.linkedSender.threadId)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user.]`
@@ -779,8 +785,12 @@ export function withMessageSenderNote(
           ? `[T3 Code: scheduled task ${JSON.stringify(message.scheduledTaskId)} sent this prompt, not the user typing in this chat.]`
           : agent && message.creationSource === "mcp"
             ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
-            : undefined;
-  if (note === undefined || LEADING_COMMAND.test(text)) return text;
+            : agent && message.creationSource === "server"
+              ? isDelegatedUpdate
+                ? "[T3 Code: delegated task update from T3, not the user typing in this chat.]"
+                : "[T3 Code: system notice from T3, not the user typing in this chat.]"
+              : undefined;
+  if (note === undefined || LEADING_COMMAND.test(text) || /^\s*\[T3 Code:/i.test(text)) return text;
   return text === "" ? note : `${note}\n\n${text}`;
 }
 

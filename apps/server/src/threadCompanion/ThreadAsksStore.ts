@@ -19,7 +19,7 @@ export interface ThreadUnresolvedAsk {
 }
 
 const PEER_OR_SYSTEM_RE =
-  /^\s*(?:\[T3 Code:\s*the agent in T3 thread|Delegated task\s+\S+|Act as the [^\n]{1,60} sub-agent|You are a subagent|Hey,\s*(?:can you )?take a look at this brief|You're jumping in on the |<CONTEXT_SUMMARY>|\[SYSTEM_MESSAGE\])/i;
+  /^\s*(?:\[T3 Code:|Delegated tasks?\s+\S+|The thread you launched,|Background command\s|Role:\s*(?:implementation|research|review|design|test|general)\.|Act as the [^\n]{1,60} sub-agent|You are a subagent|Hey,\s*(?:can you )?take a look at this brief|You're jumping in on the |<CONTEXT_SUMMARY>|\[SYSTEM_MESSAGE\])/i;
 
 const PURE_ACK_OR_CHATTER_RE =
   /^\s*(?:ok(?:ay)?|k|yes|yeah|yep|yup|no|nope|nah|go|go ahead|do it|ship it|sounds good|looks good|lgtm|nice|cool|great|thanks|thank you|thx|keep going|continue|proceed|perfect|got it|bet|sure|alright)[.!\s]*$/i;

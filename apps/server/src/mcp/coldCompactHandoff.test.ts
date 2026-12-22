@@ -69,6 +69,18 @@ describe("coldCompactHandoff", () => {
         },
         {
           role: "user",
+          text: "Delegated task node:delegated-task:abc [completed]:\nFinished audit.",
+        },
+        {
+          role: "user",
+          text: "The thread you launched, [Demo](t3-thread://v2/e/t), ended: completed.",
+        },
+        {
+          role: "user",
+          text: 'Background command "door" completed (exit code 0)',
+        },
+        {
+          role: "user",
           text: "<CONTEXT_HANDOFF>\nOld compacted blob that must not count as human speech\n</CONTEXT_HANDOFF>",
         },
         { role: "user", text: "<PRIOR_THREAD_FINDINGS>\nOld prior blob\n</PRIOR_THREAD_FINDINGS>" },
