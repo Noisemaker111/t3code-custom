@@ -19,6 +19,7 @@ import {
   fmtMs,
   hubGet,
   hubPeek,
+  type BudgetLedgerResponse,
   type EttinStatusResponse,
   type GcpCreditsQuotaResponse,
   type InsightsReport,
@@ -87,6 +88,9 @@ export function TokenControlPage() {
   const [gcpCredits, setGcpCredits] = useState<GcpCreditsQuotaResponse | null>(() =>
     hubPeek("/api/usage/gcp-credits"),
   );
+  const [budget, setBudget] = useState<BudgetLedgerResponse | null>(() =>
+    hubPeek("/api/usage/budget"),
+  );
   const [history, setHistory] = useState<TokenHistoryResponse | null>(() =>
     hubPeek("/api/tokens/history"),
   );
@@ -106,9 +110,10 @@ export function TokenControlPage() {
       setLoading(true);
       const q = force ? "&refresh=1" : "";
       const q1 = force ? "?refresh=1" : "";
-      const [qRes, gRes, hRes, iRes, rRes, eRes] = await Promise.allSettled([
+      const [qRes, gRes, bRes, hRes, iRes, rRes, eRes] = await Promise.allSettled([
         hubGet<QuotasResponse>(`/api/tokens/quotas${q1}`, { force }),
         hubGet<GcpCreditsQuotaResponse>("/api/usage/gcp-credits", { force }),
+        hubGet<BudgetLedgerResponse>("/api/usage/budget", { force }),
         hubGet<TokenHistoryResponse>(`/api/tokens/history?days=${Math.max(days, 14)}${q}`, {
           force,
         }),
@@ -118,6 +123,7 @@ export function TokenControlPage() {
       ]);
       if (qRes.status === "fulfilled") setQuotas(qRes.value);
       if (gRes.status === "fulfilled") setGcpCredits(gRes.value);
+      if (bRes.status === "fulfilled") setBudget(bRes.value);
       if (hRes.status === "fulfilled") setHistory(hRes.value);
       if (iRes.status === "fulfilled") setInsights(iRes.value);
       if (rRes.status === "fulfilled") setRouting(rRes.value);
@@ -451,6 +457,115 @@ export function TokenControlPage() {
                 </tbody>
               </table>
             </div>
+          </HubPanel>
+
+          {/* Unified All Limits & Credits Ledger (one view for every paid/capped service) */}
+          <HubPanel
+            className="xl:col-span-2"
+            title="All limits, credits & caps"
+            subtitle={
+              budget?.available
+                ? `${budget.entries?.length ?? 0} tracked · updated ${budget.detroitTime ?? "—"} · self-cost ${budget.selfCost ? `${budget.selfCost.cpuMs} ms CPU, $${budget.selfCost.usd.toFixed(2)}` : "—"}`
+                : "Everything Jon pays for or has a limit on — run `bun tools/usage.ts budget` to refresh"
+            }
+          >
+            {!budget?.available || !budget.entries?.length ? (
+              <div className="py-4 text-center text-xs text-muted-foreground">
+                {budget?.error ?? "Budget ledger not loaded yet."}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[680px] text-left text-[12px]">
+                  <thead>
+                    <tr className="border-b border-border/80 text-[11px] font-medium text-muted-foreground">
+                      <th className="py-1.5 pr-3">Service</th>
+                      <th className="py-1.5 px-2">Left / total</th>
+                      <th className="py-1.5 px-2">Resets / expires</th>
+                      <th className="py-1.5 px-2">Run-out</th>
+                      <th className="py-1.5 px-2">At zero</th>
+                      <th className="py-1.5 pl-2">Source & age</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50 tabular-nums">
+                    {budget.entries.map((entry) => {
+                      const val =
+                        entry.remaining == null
+                          ? "unknown"
+                          : entry.unit === "$"
+                            ? `$${entry.remaining.toFixed(2)}${entry.total != null ? ` / $${entry.total.toFixed(2)}` : ""}`
+                            : entry.unit === "%"
+                              ? `${entry.remaining.toFixed(0)}% left`
+                              : entry.unit === "GB" && entry.used != null && entry.total != null
+                                ? `${entry.used.toFixed(1)} GB (${entry.total} GB free)`
+                                : `${entry.remaining.toLocaleString("en-US")}${entry.total != null ? ` / ${entry.total.toLocaleString("en-US")}` : ""} ${entry.unit}`;
+                      const age =
+                        entry.ageSec == null
+                          ? "no read"
+                          : entry.ageSec < 90
+                            ? "live"
+                            : entry.ageSec < 3600
+                              ? `${Math.round(entry.ageSec / 60)}m`
+                              : entry.ageSec < 48 * 3600
+                                ? `${(entry.ageSec / 3600).toFixed(1)}h`
+                                : `${(entry.ageSec / 86_400).toFixed(1)}d`;
+                      const zeroTone: HubTone =
+                        entry.atZero === "charges-real-money"
+                          ? (entry.cashChargedUsd ?? 0) > 0
+                            ? "err"
+                            : "warn"
+                          : entry.atZero === "stops"
+                            ? "ok"
+                            : "muted";
+                      return (
+                        <tr key={entry.id} className="align-top hover:bg-muted/40">
+                          <td className="py-2 pr-3">
+                            <div className="font-medium text-foreground">{entry.name}</div>
+                            {entry.comingChanges?.length ? (
+                              <div className="mt-0.5 text-[10.5px] text-muted-foreground">
+                                {entry.comingChanges.map((c) => `${c.label}: ${c.runOutLabel}`).join(" · ")}
+                              </div>
+                            ) : null}
+                            {entry.unknownWhy ? (
+                              <div className="mt-0.5 text-[10.5px] text-muted-foreground">{entry.unknownWhy}</div>
+                            ) : null}
+                          </td>
+                          <td className="whitespace-nowrap py-2 px-2">
+                            <div>{val}</div>
+                            {(entry.cashChargedUsd ?? 0) > 0 ? (
+                              <HubBadge tone="err">Cash ${entry.cashChargedUsd!.toFixed(2)}</HubBadge>
+                            ) : null}
+                          </td>
+                          <td className="py-2 px-2 text-muted-foreground">{entry.cadenceLabel}</td>
+                          <td className="whitespace-nowrap py-2 px-2">
+                            {entry.runOutLabel}
+                          </td>
+                          <td className="whitespace-nowrap py-2 px-2">
+                            <HubBadge tone={zeroTone}>
+                              {entry.atZero === "charges-real-money"
+                                ? "Charges money"
+                                : entry.atZero === "stops"
+                                  ? "Stops"
+                                  : entry.atZero === "slows"
+                                    ? "Slows"
+                                    : "Unknown"}
+                            </HubBadge>
+                          </td>
+                          <td className="py-2 pl-2 text-[11px] text-muted-foreground">
+                            <div className="max-w-[210px] truncate" title={entry.source}>
+                              {entry.source}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <span>{age}</span>
+                              {entry.stale ? <HubBadge tone="warn">Stale</HubBadge> : null}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </HubPanel>
 
           {/* Per-project agent activity & waste breakdown (moved out of Analytics) */}

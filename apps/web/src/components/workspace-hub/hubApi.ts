@@ -570,6 +570,45 @@ export interface QuotasResponse {
   };
 }
 
+export interface BudgetLedgerEntry {
+  id: string;
+  group: "google" | "ai-plans" | "api-credits" | "compute" | "github" | "cloudflare" | "other";
+  name: string;
+  kind: string;
+  unit: string;
+  remaining: number | null;
+  total: number | null;
+  used: number | null;
+  usedPct: number | null;
+  cashChargedUsd?: number | null;
+  cadence: "resets" | "expires" | "never-refills" | "fixed" | "unknown";
+  cadenceAt: string | null;
+  cadenceLabel: string;
+  atZero: "stops" | "slows" | "charges-real-money" | "unknown";
+  burnPerDay: number | null;
+  runOutAt: string | null;
+  runOutLabel: string;
+  comingChanges?: Array<{ label: string; usdPerDay: number; runOutLabel: string }>;
+  source: string;
+  readAt: string | null;
+  ageSec: number | null;
+  stale: boolean;
+  unknownWhy: string | null;
+  threeGuards: { officialNumber: boolean; earlyWarning: boolean; hardStop: boolean; gaps: string[] };
+  note?: string;
+  inUse: boolean;
+}
+
+export interface BudgetLedgerResponse {
+  available: boolean;
+  generatedAt?: string;
+  detroitTime?: string;
+  entries?: BudgetLedgerEntry[];
+  missingOrBroken?: string[];
+  selfCost?: { cpuMs: number; wallMs: number; diskBytesWritten: number; apiCalls: number; usd: number; withinBudget: boolean };
+  error?: string;
+}
+
 export interface GcpCreditsQuotaResponse {
   version: 1;
   accounts: Array<{
