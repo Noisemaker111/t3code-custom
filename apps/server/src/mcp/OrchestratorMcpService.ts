@@ -134,8 +134,9 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import {
   consultEttin,
+  isOpusModel,
   logAutoRouteDecision,
-  resolveAutoModelRoute,
+  nonOpusFallback,
   shouldAutoRoute,
   scopeCorrection,
   type AutoRouteResult,
@@ -3868,10 +3869,10 @@ const make = Effect.gen(function* () {
           projectId: home.thread.projectId,
           target: input.target,
         });
-        const route = isRetryOfAcceptedDelegation
-          ? null
+        const consulted = isRetryOfAcceptedDelegation
+          ? ({ kind: "skipped" } as const)
           : yield* Effect.promise(() =>
-              resolveAutoModelRoute({
+              consultEttin({
                 task: input.task,
                 explicitUserSubagent: input.explicitUserSubagent === true,
                 cwd,
@@ -3880,7 +3881,8 @@ const make = Effect.gen(function* () {
                 env: process.env,
               }),
             );
-        if (route !== null) {
+        if (consulted.kind === "routed") {
+          const route = consulted.route;
           const correction =
             planning && !input.explicitUserSubagent ? scopeCorrection(route.decision) : undefined;
           if (correction) return yield* failure("invalid_request", correction);
@@ -3893,6 +3895,21 @@ const make = Effect.gen(function* () {
             model: route.model,
             ...(options.length === 0 ? {} : { options }),
           };
+        } else if (consulted.kind === "failed") {
+          // Never fall back to inheriting an Opus parent when Ettin is down or slow (ask 80).
+          const fallback = nonOpusFallback(scoped);
+          if (fallback !== null) {
+            effectiveTarget = {
+              ...input.target,
+              providerInstanceId: ProviderInstanceId.make(fallback.instanceId),
+              model: fallback.model,
+            };
+          } else if (isOpusModel(parent.thread.modelSelection.model)) {
+            return yield* failure(
+              "model_unavailable",
+              `Ettin was unavailable (${consulted.reason}) and no non-Opus worker model is available.`,
+            );
+          }
         }
       }
       if (autoRoute === null && input.target?.model === "auto") {
@@ -4161,10 +4178,10 @@ const make = Effect.gen(function* () {
               projectId: home.thread.projectId,
               target: taskInput.target,
             });
-            const route = isRetry
-              ? null
+            const consulted = isRetry
+              ? ({ kind: "skipped" } as const)
               : yield* Effect.promise(() =>
-                  resolveAutoModelRoute({
+                  consultEttin({
                     task: taskInput.task,
                     isBatch: true,
                     cwd,
@@ -4173,7 +4190,8 @@ const make = Effect.gen(function* () {
                     env: process.env,
                   }),
                 );
-            if (route !== null) {
+            if (consulted.kind === "routed") {
+              const route = consulted.route;
               autoRoute = route;
               const correction = planning ? scopeCorrection(route.decision) : undefined;
               if (correction) return yield* failure("invalid_request", correction);
@@ -4185,6 +4203,20 @@ const make = Effect.gen(function* () {
                 model: route.model,
                 ...(options.length === 0 ? {} : { options }),
               };
+            } else if (consulted.kind === "failed") {
+              const fallback = nonOpusFallback(scoped);
+              if (fallback !== null) {
+                effectiveTarget = {
+                  ...taskInput.target,
+                  providerInstanceId: ProviderInstanceId.make(fallback.instanceId),
+                  model: fallback.model,
+                };
+              } else if (isOpusModel(parent.thread.modelSelection.model)) {
+                return yield* failure(
+                  "model_unavailable",
+                  `Ettin was unavailable (${consulted.reason}) and no non-Opus worker model is available.`,
+                );
+              }
             }
           }
           if (autoRoute === null && taskInput.target?.model === "auto") {

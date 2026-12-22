@@ -2,7 +2,10 @@ import * as NodeOS from "node:os";
 import { describe, expect, it } from "@effect/vitest";
 
 import {
+  consultEttin,
+  isOpusModel,
   leadPlanningHint,
+  nonOpusFallback,
   runEttinRouteHttp,
   scopeCorrection,
   autoRouteModeFor,
@@ -916,5 +919,89 @@ describe("/log-route decision & outcome logging (mock fetch only)", () => {
       { env: { VITEST: "true", NODE_ENV: "test" } },
     );
     expect(posted).toBe(false);
+  });
+});
+
+describe("nonOpusFallback (Ettin down, slow, and up)", () => {
+  const catalog: AutoRouteAvailableProvider[] = [
+    provider({
+      instanceId: "claudeAgent",
+      driver: "claudeAgent",
+      models: [{ slug: "claude-opus-5-6" }, { slug: "claude-fable-1" }, { slug: "claude-sonnet-5-6" }],
+    }),
+    provider({
+      instanceId: "antigravity",
+      driver: "antigravity",
+      models: [{ slug: "gemini-helium" }],
+    }),
+  ];
+
+  it("never picks Opus or Fable when Ettin is down", async () => {
+    const consulted = await consultEttin({
+      task: "research what breaks at $0 OpenRouter",
+      availableProviders: catalog,
+      env: {},
+      runRouter: async () => {
+        throw new Error("ECONNREFUSED 127.0.0.1:47842");
+      },
+    });
+    expect(consulted.kind).toBe("failed");
+    const fb = nonOpusFallback(catalog);
+    expect(fb).toEqual({
+      instanceId: "antigravity",
+      provider: "antigravity",
+      model: "gemini-helium",
+    });
+    expect(isOpusModel(fb!.model)).toBe(false);
+  });
+
+  it("falls back off Opus when Ettin is slow (times out)", async () => {
+    const consulted = await consultEttin({
+      task: "research what breaks at $0 OpenRouter",
+      availableProviders: catalog,
+      timeoutMs: 25,
+      env: {},
+      runRouter: async () =>
+        new Promise<AutoRouteDecision>(() => {
+          // Never resolves (simulates hung/slow daemon during swap).
+        }),
+    });
+    expect(consulted.kind).toBe("failed");
+    const fb = nonOpusFallback([catalog[0]!]);
+    expect(fb).toEqual({
+      instanceId: "claudeAgent",
+      provider: "claudeAgent",
+      model: "claude-sonnet-5-6",
+    });
+  });
+
+  it("uses Ettin's exact pick when Ettin is up", async () => {
+    const consulted = await consultEttin({
+      task: "research what breaks at $0 OpenRouter",
+      availableProviders: catalog,
+      env: {},
+      runRouter: async () =>
+        decision({
+          provider: "antigravity",
+          model: "gemini-helium",
+          effort: "medium",
+          telemetry: { intent: "Support" },
+        }),
+    });
+    expect(consulted.kind).toBe("routed");
+    if (consulted.kind === "routed") {
+      expect(consulted.route.model).toBe("gemini-helium");
+    }
+  });
+
+  it("returns null when only Opus or Fable exist so caller refuses instead of inheriting Opus", () => {
+    const onlyBlocked: AutoRouteAvailableProvider[] = [
+      provider({
+        instanceId: "claudeAgent",
+        driver: "claudeAgent",
+        models: [{ slug: "claude-opus-5-6" }, { slug: "claude-fable-1" }],
+      }),
+    ];
+    expect(nonOpusFallback(onlyBlocked)).toBeNull();
   });
 });

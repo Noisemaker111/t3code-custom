@@ -693,6 +693,47 @@ export async function resolveAutoModelRoute(
   return consulted.kind === "routed" ? consulted.route : null;
 }
 
+const NON_OPUS_FALLBACK_ORDER = [
+  "gemini-helium",
+  "claude-sonnet-5-6",
+  "claude-sonnet-4-6",
+] as const;
+
+export const isOpusModel = (slug: string) => slug.toLowerCase().includes("opus");
+
+const isDisallowedWorkerFallback = (slug: string) => {
+  const lower = slug.toLowerCase();
+  return lower.includes("opus") || lower.includes("fable");
+};
+
+/**
+ * Picks a safe non-Opus, non-Fable worker model when Ettin is down, slow, or
+ * fails, so delegated children never silently inherit an Opus parent (ask 80).
+ */
+export function nonOpusFallback(
+  availableProviders: ReadonlyArray<AutoRouteAvailableProvider> | undefined,
+): { readonly instanceId: string; readonly provider: string; readonly model: string } | null {
+  const candidates: Array<{ instanceId: string; provider: string; model: string }> = [];
+  for (const p of availableProviders ?? []) {
+    if (p.enabled === false) continue;
+    for (const m of p.models) {
+      const slug = modelSlug(m);
+      if (isDisallowedWorkerFallback(slug)) continue;
+      candidates.push({ instanceId: p.instanceId, provider: p.driver, model: slug });
+    }
+  }
+  if (candidates.length === 0) return null;
+  for (const preferred of NON_OPUS_FALLBACK_ORDER) {
+    const hit = candidates.find((c) => {
+      const s = c.model.toLowerCase();
+      return s === preferred || s.endsWith(`/${preferred}`);
+    });
+    if (hit) return hit;
+  }
+  const sonnet = candidates.find((c) => c.model.toLowerCase().includes("sonnet"));
+  return sonnet ?? candidates[0] ?? null;
+}
+
 // Send the full decision on settlement so a missed dispatch post loses no fields.
 const DEFAULT_ROUTE_LOG_URL = "http://127.0.0.1:47842/log-route";
 const DEFAULT_ROUTE_LOG_TIMEOUT_MS = 200;
