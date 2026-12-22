@@ -11,6 +11,10 @@ import { DEFAULT_LOCAL_EMBER_MODEL, DEFAULT_LOCAL_EMBER_URL } from "./projectAsk
 const MEMORY_PASS_MAX_FILES = 25;
 const MEMORY_PASS_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
 const GIT_DELTA_BUDGET_MS = 180;
+const DEFAULT_ETTIN_LEARN_URL = "http://127.0.0.1:47842/rulings/learn";
+const ETTIN_LEARN_TIMEOUT_MS = 1_200;
+const ETTIN_LEARN_MAX_ITEMS = 6;
+const ETTIN_LEARN_MAX_TRIGGERS = 7;
 const VERIFIED_COMMAND_PATTERN =
   /(\btest\b|\bcheck\b|\btypecheck\b|\blint\b|\bbuild\b|\bdoor\b|\bpytest\b|\bcargo\s+(?:test|check|build)\b|\bgo\s+(?:test|build)\b|\bgit\s+(?:commit|push|ls-remote)\b|\bverify\b|\bbun\s+run\b|\bvp\s+(?:test|run|check|build)\b|\bnpm\s+(?:test|run)\b|\bpnpm\s+(?:test|run)\b)/i;
 
@@ -176,6 +180,21 @@ export interface MemoryPassRecord {
   readonly gitDelta?: GitDeltaSnapshot | null | undefined;
   readonly summary?: string | null | undefined;
   readonly archivePath?: string | null | undefined;
+}
+
+export interface EttinLearningItem {
+  readonly kind: "learning";
+  readonly project: string;
+  readonly threadId: string;
+  readonly text: string;
+  readonly triggers: ReadonlyArray<string>;
+  readonly survivesCompaction: boolean;
+}
+
+export interface PostMemoryPassToEttinOptions {
+  readonly url?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly fetchImpl?: typeof fetch | undefined;
 }
 
 interface HandoffArtifactTurnItem {
@@ -487,7 +506,7 @@ export function probeGitDelta(
       {
         cwd,
         encoding: "utf8",
-        timeout: Math.max(20, deadline - performance.now()),
+        timeout: Math.floor(Math.max(20, deadline - performance.now())),
         stdio: ["ignore", "pipe", "ignore"],
         windowsHide: true,
       },
@@ -517,7 +536,7 @@ export function probeGitDelta(
           {
             cwd,
             encoding: "utf8",
-            timeout: Math.max(20, remainingMs),
+            timeout: Math.floor(Math.max(20, remainingMs)),
             stdio: ["ignore", "pipe", "ignore"],
             windowsHide: true,
           },
@@ -760,10 +779,132 @@ function memoryPassRecordText(record: MemoryPassRecord): string {
   ].join("\n");
 }
 
+function fileBasename(filePath: string): string {
+  const normalized = filePath.trim().replaceAll("\\", "/");
+  return NodePath.posix.basename(normalized);
+}
+
+export function buildEttinLearnings(input: MemoryPassRecord): ReadonlyArray<EttinLearningItem> {
+  const project = input.projectTitle.trim() || "global";
+  const threadId = input.threadId.trim();
+  if (!threadId) return [];
+
+  const triggers: Array<string> = [];
+  const triggerSeen = new Set<string>();
+  const pushTrigger = (value: string) => {
+    const cleaned = singleLine(value, 120);
+    if (!cleaned || triggerSeen.has(cleaned)) return;
+    triggerSeen.add(cleaned);
+    triggers.push(cleaned);
+  };
+  pushTrigger(input.threadTitle);
+  const topBasenames: Array<string> = [];
+  for (const file of input.modifiedFiles) {
+    const base = fileBasename(file);
+    if (!base || topBasenames.includes(base)) continue;
+    topBasenames.push(base);
+    pushTrigger(base);
+    if (triggers.length >= ETTIN_LEARN_MAX_TRIGGERS) break;
+  }
+
+  const texts: Array<string> = [];
+  const textSeen = new Set<string>();
+  const pushText = (raw: string) => {
+    const text = singleLine(raw, 320);
+    if (!text || textSeen.has(text)) return;
+    textSeen.add(text);
+    texts.push(text);
+  };
+
+  for (const failed of input.failedCommands.slice(-3)) {
+    const cmd = singleLine(failed.cmd, 120);
+    const err = singleLine(failed.errorLine, 160);
+    if (!cmd) continue;
+    pushText(
+      err
+        ? `Dead end (${input.reason}): \`${cmd}\` -> ${err}`
+        : `Dead end (${input.reason}): \`${cmd}\` failed`,
+    );
+  }
+
+  if (input.verifiedReceipts.length > 0) {
+    const summary = input.verifiedReceipts
+      .slice(-3)
+      .map((r) => `\`${singleLine(r.cmd, 80)}\` (${singleLine(r.summary, 80)})`)
+      .join("; ");
+    pushText(`Verified (${input.reason}): ${summary}`);
+  }
+
+  if (input.summary && input.summary.trim().length > 0) {
+    pushText(`Summary (${input.reason}): ${singleLine(input.summary, 280)}`);
+  }
+
+  if (input.openWork.length > 0) {
+    const open = input.openWork
+      .slice(0, 3)
+      .map((item) => singleLine(item, 90))
+      .join("; ");
+    pushText(`Open work (${input.reason}): ${open}`);
+  }
+
+  if (texts.length === 0 && topBasenames.length > 0) {
+    const askTail = input.humanAsks.length > 0 ? `: ${singleLine(input.humanAsks[0]!, 140)}` : "";
+    pushText(`Modified (${input.reason}): ${topBasenames.slice(0, 5).join(", ")}${askTail}`);
+  } else if (texts.length === 0 && input.humanAsks.length > 0) {
+    pushText(`Outcome (${input.reason}): ${singleLine(input.humanAsks[0]!, 240)}`);
+  }
+
+  return texts.slice(0, ETTIN_LEARN_MAX_ITEMS).map((text) => ({
+    kind: "learning" as const,
+    project,
+    threadId,
+    text,
+    triggers,
+    survivesCompaction: true,
+  }));
+}
+
+export async function postMemoryPassToEttin(
+  input: MemoryPassRecord,
+  opts?: PostMemoryPassToEttinOptions,
+): Promise<boolean> {
+  const rawOptUrl = opts?.url?.trim();
+  const rawEnvUrl = process.env.ETTIN_LEARN_URL?.trim();
+  const configuredUrl = rawOptUrl || rawEnvUrl;
+  if (configuredUrl?.toLowerCase() === "off") return false;
+  const inTestEnv = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+  if (inTestEnv && !configuredUrl && !opts?.fetchImpl) return false;
+
+  const items = buildEttinLearnings(input);
+  if (items.length === 0) return false;
+
+  const fetchFn = opts?.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchFn !== "function") return false;
+
+  const url = configuredUrl || DEFAULT_ETTIN_LEARN_URL;
+  try {
+    const response = await fetchFn(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(opts?.timeoutMs ?? ETTIN_LEARN_TIMEOUT_MS),
+      body: JSON.stringify({ items }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 export function writeMemoryPass(
   record: MemoryPassRecord,
-  options?: { readonly memoryPassDir?: string | undefined },
+  options?: {
+    readonly memoryPassDir?: string | undefined;
+    readonly ettin?: PostMemoryPassToEttinOptions | false | undefined;
+  },
 ): string | null {
+  if (options?.ettin !== false) {
+    void postMemoryPassToEttin(record, options?.ettin);
+  }
   let tmpPath: string | null = null;
   try {
     const baseDir = options?.memoryPassDir ?? defaultMemoryPassDir();

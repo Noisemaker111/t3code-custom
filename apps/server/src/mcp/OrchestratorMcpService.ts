@@ -5282,7 +5282,7 @@ const make = Effect.gen(function* () {
       const buildAndPersistHandoff = Effect.fn("OrchestratorMcpService.buildAndPersistHandoff")(
         function* (reason: "cold-cache" | "quota-handoff") {
           const messages = yield* loadHandoffMessages();
-          const [artifactRecords, project] = yield* Effect.all(
+          const [artifactRecords, project, ettinEnabled] = yield* Effect.all(
             [
               threadManagement
                 .getThreadRecords(input.threadId, ["turnItems", "subagents", "providerThreads"], {
@@ -5293,8 +5293,12 @@ const make = Effect.gen(function* () {
                 Effect.map(Option.getOrUndefined),
                 Effect.orElseSucceed(() => undefined),
               ),
+              serverSettings.getSettings.pipe(
+                Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "ettin")),
+                Effect.orElseSucceed(() => true),
+              ),
             ],
-            { concurrency: 2 },
+            { concurrency: 3 },
           );
           const pendingBackgroundTasks = (
             artifactRecords?.providerThreads ??
@@ -5332,21 +5336,24 @@ const make = Effect.gen(function* () {
               gitDelta,
             }),
           );
-          writeMemoryPass({
-            threadId: input.threadId,
-            threadTitle: target.thread.title,
-            projectTitle,
-            writtenAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
-            reason,
-            humanAsks: extractHumanMessages(messages),
-            failedCommands: artifacts.failedCommands,
-            modifiedFiles: artifacts.modifiedFiles,
-            verifiedReceipts: artifacts.verifiedReceipts,
-            openWork: artifacts.runningJobs,
-            gitDelta,
-            summary: handoff.summary,
-            archivePath: handoff.archivePath,
-          });
+          writeMemoryPass(
+            {
+              threadId: input.threadId,
+              threadTitle: target.thread.title,
+              projectTitle,
+              writtenAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
+              reason,
+              humanAsks: extractHumanMessages(messages),
+              failedCommands: artifacts.failedCommands,
+              modifiedFiles: artifacts.modifiedFiles,
+              verifiedReceipts: artifacts.verifiedReceipts,
+              openWork: artifacts.runningJobs,
+              gitDelta,
+              summary: handoff.summary,
+              archivePath: handoff.archivePath,
+            },
+            ettinEnabled ? undefined : { ettin: false },
+          );
           return handoff;
         },
       );

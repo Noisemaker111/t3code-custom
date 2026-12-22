@@ -9,6 +9,7 @@ import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import {
   CommandId,
   isDelegatedAppThread,
+  isJonLabEnabled,
   isOrchestrationV2WorkActive,
   type RunId,
   type ThreadId,
@@ -1000,7 +1001,7 @@ export const make = Effect.gen(function* () {
       const settledAtMs = toMillis(settledAt);
       if (settledAt === null || settledAtMs === null) return;
       if (settledMemoryWrittenAt.get(settled.id) === settledAtMs) return;
-      const [project, records] = yield* Effect.all(
+      const [project, records, ettinEnabled] = yield* Effect.all(
         [
           projectStore.getShell(settled.projectId).pipe(
             Effect.map(Option.getOrUndefined),
@@ -1016,8 +1017,12 @@ export const make = Effect.gen(function* () {
               },
             )
             .pipe(Effect.orElseSucceed(() => null)),
+          settingsService.getSettings.pipe(
+            Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "ettin")),
+            Effect.orElseSucceed(() => true),
+          ),
         ],
-        { concurrency: 2 },
+        { concurrency: 3 },
       );
       if (records === null) return;
       const artifacts = extractThreadHandoffArtifacts({
@@ -1042,21 +1047,24 @@ export const make = Effect.gen(function* () {
           .map((message) => ({ role: "user" as const, text: message.text })),
       );
       yield* Effect.sync(() =>
-        writeMemoryPass({
-          threadId: settled.id,
-          threadTitle: settled.title,
-          projectTitle: project?.title ?? settled.projectId,
-          writtenAt: DateTime.formatIso(settledAt),
-          reason: "settled",
-          humanAsks,
-          failedCommands: artifacts.failedCommands,
-          modifiedFiles: artifacts.modifiedFiles,
-          verifiedReceipts: artifacts.verifiedReceipts,
-          openWork: artifacts.runningJobs,
-          gitDelta: null,
-          summary: null,
-          archivePath: null,
-        }),
+        writeMemoryPass(
+          {
+            threadId: settled.id,
+            threadTitle: settled.title,
+            projectTitle: project?.title ?? settled.projectId,
+            writtenAt: DateTime.formatIso(settledAt),
+            reason: "settled",
+            humanAsks,
+            failedCommands: artifacts.failedCommands,
+            modifiedFiles: artifacts.modifiedFiles,
+            verifiedReceipts: artifacts.verifiedReceipts,
+            openWork: artifacts.runningJobs,
+            gitDelta: null,
+            summary: null,
+            archivePath: null,
+          },
+          ettinEnabled ? undefined : { ettin: false },
+        ),
       );
       settledMemoryWrittenAt.set(settled.id, settledAtMs);
     },

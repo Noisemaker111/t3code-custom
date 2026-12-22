@@ -4,15 +4,17 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildColdCompactHandoff,
+  buildEttinLearnings,
   extractHumanMessages,
   extractThreadHandoffArtifacts,
   findRelatedMemoryPasses,
   formatPriorThreadFindings,
   loadCompactionRulings,
+  postMemoryPassToEttin,
   probeGitDelta,
   resolvePromptCacheTtlMinutes,
   verifyColdCompactMustKeep,
@@ -364,5 +366,119 @@ describe("coldCompactHandoff", () => {
 
     expect(probeGitDelta(nonRepoDir, null)).toBeNull();
     expect(probeGitDelta(NodePath.join(nonRepoDir, "missing"), null)).toBeNull();
+  });
+
+  it("posts unified Ettin learning items on memory pass and fails open on network errors", async () => {
+    const tmp = makeTempDir("t3-ettin-learn-");
+    const record: MemoryPassRecord = {
+      threadId: "thread-ettin-42",
+      threadTitle: "Unify memory pass into Ettin rulings store",
+      projectTitle: "t3code-custom",
+      writtenAt: "2026-12-21T20:00:00.000Z",
+      reason: "settled",
+      humanAsks: ["Write memory pass learnings directly into Ettin."],
+      failedCommands: [
+        { cmd: "vp test run stale.test.ts", errorLine: "TypeError: missing handler" },
+      ],
+      modifiedFiles: [
+        "apps/server/src/mcp/coldCompactHandoff.ts",
+        "apps\\server\\src\\orchestration-v2\\ThreadSettlementService.ts",
+      ],
+      verifiedReceipts: [{ cmd: "vp test run coldCompactHandoff.test.ts", summary: "6 passed" }],
+      openWork: ["Verify Ask 84 /inject surfacing"],
+      summary: "Unified store writes go to Ettin while JSON stays read-through cache.",
+    };
+
+    const built = buildEttinLearnings(record);
+    expect(built.length).toBeGreaterThanOrEqual(3);
+    for (const item of built) {
+      expect(Object.keys(item).toSorted()).toEqual([
+        "kind",
+        "project",
+        "survivesCompaction",
+        "text",
+        "threadId",
+        "triggers",
+      ]);
+      expect(item.kind).toBe("learning");
+      expect(item.project).toBe("t3code-custom");
+      expect(item.threadId).toBe("thread-ettin-42");
+      expect(item.survivesCompaction).toBe(true);
+      expect(item.triggers).toEqual([
+        "Unify memory pass into Ettin rulings store",
+        "coldCompactHandoff.ts",
+        "ThreadSettlementService.ts",
+      ]);
+    }
+    expect(built.some((item) => item.text.includes("TypeError: missing handler"))).toBe(true);
+    expect(built.some((item) => item.text.includes("6 passed"))).toBe(true);
+
+    // Blank projectTitle falls back to "global"
+    expect(buildEttinLearnings({ ...record, projectTitle: "   " })[0]?.project).toBe("global");
+
+    // Exact POST /rulings/learn payload contract
+    const posted: Array<{ url: string; method?: string; body: unknown }> = [];
+    const okFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      posted.push({
+        url: String(url),
+        ...(init?.method === undefined ? {} : { method: init.method }),
+        body: JSON.parse(String(init?.body ?? "{}")),
+      });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const ok = await postMemoryPassToEttin(record, { fetchImpl: okFetch });
+    expect(ok).toBe(true);
+    expect(posted).toEqual([
+      {
+        url: "http://127.0.0.1:47842/rulings/learn",
+        method: "POST",
+        body: { items: built },
+      },
+    ]);
+
+    // writeMemoryPass forwards to Ettin non-blocking alongside local JSON cache
+    expect(
+      writeMemoryPass(record, { memoryPassDir: tmp, ettin: { fetchImpl: okFetch } }),
+    ).not.toBeNull();
+    await Promise.resolve();
+    expect(posted).toHaveLength(2);
+
+    // Skips in test env when neither ETTIN_LEARN_URL nor fetchImpl is passed
+    const prevUrl = process.env.ETTIN_LEARN_URL;
+    const globalFetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("{}", { status: 200 }));
+    try {
+      delete process.env.ETTIN_LEARN_URL;
+      expect(await postMemoryPassToEttin(record)).toBe(false);
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+
+      // Skips when ETTIN_LEARN_URL === "off", even with fetchImpl
+      process.env.ETTIN_LEARN_URL = "off";
+      expect(await postMemoryPassToEttin(record, { fetchImpl: okFetch })).toBe(false);
+      expect(posted).toHaveLength(2);
+
+      // Uses explicit ETTIN_LEARN_URL even in test env
+      process.env.ETTIN_LEARN_URL = "http://127.0.0.1:49991/rulings/learn";
+      expect(await postMemoryPassToEttin(record)).toBe(true);
+      expect(globalFetchSpy).toHaveBeenCalledWith(
+        "http://127.0.0.1:49991/rulings/learn",
+        expect.objectContaining({ method: "POST" }),
+      );
+    } finally {
+      globalFetchSpy.mockRestore();
+      if (prevUrl === undefined) delete process.env.ETTIN_LEARN_URL;
+      else process.env.ETTIN_LEARN_URL = prevUrl;
+    }
+
+    // Fails open on network error and HTTP 500
+    const rejectingFetch = (async () => {
+      throw new Error("ECONNREFUSED");
+    }) as typeof fetch;
+    expect(await postMemoryPassToEttin(record, { fetchImpl: rejectingFetch })).toBe(false);
+
+    const errorStatusFetch = (async () => new Response("boom", { status: 503 })) as typeof fetch;
+    expect(await postMemoryPassToEttin(record, { fetchImpl: errorStatusFetch })).toBe(false);
   });
 });
