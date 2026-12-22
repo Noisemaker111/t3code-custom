@@ -699,6 +699,20 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs custom fork ettin brain routing dashboard benchmarks tab")],
   },
   {
+    id: "jon-lab-telemetry-page",
+    title: msg("Telemetry & Analytics page"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("jon labs custom fork telemetry analytics speed uptime visitors errors tab")],
+  },
+  {
+    id: "jon-lab-hub-remote-pages",
+    title: msg("Jon's pages on phone and other computers"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("jon labs custom fork phone remote tunnel telemetry data hub proxy")],
+  },
+  {
     id: "jon-lab-compute-page",
     title: msg("Compute page"),
     to: "/settings/labs",

@@ -9,6 +9,8 @@ export const JonLabFeatureId = Schema.Literals([
   "sidebar-tabs",
   "ettin-page",
   "compute-page",
+  "telemetry-page",
+  "hub-remote-pages",
   "token-control-page",
   "design-page",
   "festive-themes",
@@ -64,6 +66,24 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "The Ettin tab: the on/off switch for Ettin, its health, which models it routed recent work to and how that went, plus brain details and the private learning history.",
     offDescription:
       "The Ettin tab disappears, and /ettin shows a turned-off notice instead of the page. Ettin itself keeps running; switch it off with the Ettin entry below.",
+    defaultEnabled: true,
+  },
+  {
+    id: "telemetry-page",
+    title: "Telemetry & Analytics page",
+    description:
+      "The Telemetry & Analytics tab: speed, traffic, errors, uptime, visitors, shipping and spend for every project, reached from the sidebar tabs, /telemetry or /analytics.",
+    offDescription:
+      "The Telemetry & Analytics menu entry disappears, and /telemetry and /analytics show a turned-off notice. Telemetry is still collected.",
+    defaultEnabled: true,
+  },
+  {
+    id: "hub-remote-pages",
+    title: "Jon's pages on phone and other computers",
+    description:
+      "A phone or another browser signed in to this T3 server can load the data behind Telemetry & Analytics, read-only, through the server.",
+    offDescription:
+      "Only a browser on this computer can load that data; elsewhere the pages stay empty.",
     defaultEnabled: true,
   },
   {

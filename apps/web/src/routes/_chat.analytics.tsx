@@ -1,6 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { JonLabPageGate } from "../components/workspace-hub/JonLabPageGate";
 import { TelemetryAnalyticsPage } from "../components/workspace-hub/TelemetryAnalyticsPage";
 
 export const Route = createFileRoute("/_chat/analytics")({
-  component: () => <TelemetryAnalyticsPage initialTab="traffic" />,
+  component: () => (
+    <JonLabPageGate featureId="telemetry-page">
+      <TelemetryAnalyticsPage />
+    </JonLabPageGate>
+  ),
 });

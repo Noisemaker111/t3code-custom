@@ -2,6 +2,14 @@
 
 const DEFAULT_HUB_API_URL = "http://127.0.0.1:3775";
 
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+/** The server route in jonHubProxy.ts. */
+const HUB_PROXY_PATH = "/api/hub";
+
+/**
+ * The hub runs on the machine that runs T3. A browser on that machine asks it directly; a phone or
+ * any other browser asks the T3 server it loaded from, which passes the read on.
+ */
 export function getHubApiBase(): string {
   try {
     const saved = localStorage.getItem("t3code:hub-api-url");
@@ -9,8 +17,17 @@ export function getHubApiBase(): string {
   } catch {
     // ignore
   }
-  return DEFAULT_HUB_API_URL;
+  return isHubProxied() ? `${window.location.origin}${HUB_PROXY_PATH}` : DEFAULT_HUB_API_URL;
 }
+
+function isHubProxied(): boolean {
+  if (typeof window === "undefined" || window.desktopBridge) return false;
+  const { protocol, hostname } = window.location;
+  return protocol.startsWith("http") && !LOOPBACK.has(hostname);
+}
+
+/** The T3 server authenticates a proxied read with the session this page already has. */
+export const hubRequestInit = (): RequestInit => (isHubProxied() ? { credentials: "include" } : {});
 
 const memCache = new Map<string, { value: unknown; at: number }>();
 const inFlightReq = new Map<string, Promise<unknown>>();
@@ -54,14 +71,20 @@ export function hubPeek<T>(path: string): T | null {
   return ls;
 }
 
-export async function hubGet<T>(path: string, opts?: { force?: boolean }): Promise<T> {
+export async function hubGet<T>(
+  path: string,
+  opts?: { force?: boolean; revalidate?: boolean },
+): Promise<T> {
   const force = Boolean(opts?.force);
   if (!force) {
     const pending = inFlightReq.get(path) as Promise<T> | undefined;
     if (pending) return pending;
   }
   const url = `${getHubApiBase()}${path}`;
-  const req = fetch(url, { cache: "no-store" })
+  const req = fetch(url, {
+    cache: opts?.revalidate ? "no-cache" : "no-store",
+    ...hubRequestInit(),
+  })
     .then(async (res) => {
       if (!res.ok) throw new Error(`Hub API ${res.status} on ${path}`);
       const data = (await res.json()) as T;
@@ -80,6 +103,7 @@ export function prefetchHubBootstrap(force = false): Promise<void> {
   if (bootstrapPromise && !force) return bootstrapPromise;
   bootstrapPromise = fetch(`${getHubApiBase()}/api/bootstrap${force ? "?refresh=1" : ""}`, {
     cache: "no-store",
+    ...hubRequestInit(),
   })
     .then(async (res) => {
       if (!res.ok) return;
@@ -743,6 +767,7 @@ export interface FleetLatencyStats {
 export interface FleetReportResponse {
   generatedAt: string | null;
   proberAt: string | null;
+  proberCpuSecondsPerHour?: number | null;
   notes: string[];
   projects: Array<{
     project: string;
@@ -759,7 +784,7 @@ export interface FleetReportResponse {
       up: boolean;
       since: string;
       lastProbeAt: string;
-      targets: Array<{ name: string; up: boolean; detail: string }>;
+      targets: Array<{ name: string; up: boolean; detail: string; ms?: number | null }>;
       windows: Record<
         "24h" | "7d" | "30d",
         { pct: number; watchedSeconds: number; complete: boolean }

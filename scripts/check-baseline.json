@@ -78,18 +78,6 @@
     "t3code(no-native-title-tooltip)": 1,
     "t3code(no-unreasoned-state-sync)": 2
   },
-  "apps/web/src/components/workspace-hub/TelemetryAnalyticsPage.tsx": {
-    "react(no-array-index-key)": 1,
-    "react(no-deriving-state-in-effects)": 1,
-    "react(purity)": 1,
-    "react(set-state-in-effect)": 2,
-    "shadcn(no-arbitrary-values)": 30,
-    "shadcn(no-raw-colors)": 14,
-    "t3code(no-em-dash-copy)": 4,
-    "t3code(no-manual-memo)": 1,
-    "t3code(no-native-title-tooltip)": 4,
-    "t3code(no-unreasoned-state-sync)": 2
-  },
   "apps/web/src/components/workspace-hub/TokenControlPage.tsx": {
     "react(no-array-index-key)": 3,
     "react(purity)": 1,

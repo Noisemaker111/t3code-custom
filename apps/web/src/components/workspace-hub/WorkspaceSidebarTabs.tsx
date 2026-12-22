@@ -19,6 +19,7 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
   const tokenControlEnabled = useJonLabEnabled("token-control-page");
   const designEnabled = useJonLabEnabled("design-page");
   const computeEnabled = useJonLabEnabled("compute-page");
+  const telemetryEnabled = useJonLabEnabled("telemetry-page");
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const { isMobile, setOpenMobile } = useSidebarMobile();
 
@@ -59,16 +60,20 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
           },
         ]
       : []),
-    {
-      id: "telemetry",
-      label: "Telemetry & Analytics",
-      icon: ActivityIcon,
-      active: pathname === "/telemetry" || pathname === "/analytics",
-      onClick: () => {
-        closeIfMobile();
-        void navigate({ to: "/telemetry" });
-      },
-    },
+    ...(telemetryEnabled
+      ? [
+          {
+            id: "telemetry",
+            label: "Telemetry & Analytics",
+            icon: ActivityIcon,
+            active: pathname === "/telemetry" || pathname === "/analytics",
+            onClick: () => {
+              closeIfMobile();
+              void navigate({ to: "/telemetry" });
+            },
+          },
+        ]
+      : []),
     ...(tokenControlEnabled
       ? [
           {
