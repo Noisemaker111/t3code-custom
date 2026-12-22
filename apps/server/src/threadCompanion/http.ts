@@ -16,7 +16,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { authenticateRawRouteWithScope } from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { fetchNextMoveFromEttin, postNextMoveFeedbackToEttin } from "./NextMoveService.ts";
+import {
+  fetchNextMoveFromEttin,
+  postNextMoveFeedbackToEttin,
+  postNextMoveMessageToEttin,
+} from "./NextMoveService.ts";
 import {
   askQuickAnswer,
   dismissQuickAnswer,
@@ -329,6 +333,21 @@ const postNextMoveFeedbackRoute = HttpRouter.add(
   ),
 );
 
+const postNextMoveMessageRoute = HttpRouter.add(
+  "POST",
+  "/api/ettin/next-move/message",
+  withAuthAndLimit(
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      if (!(yield* nextMoveLabEnabled)) return jsonOk({ ok: true });
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* readBodyRecord(request);
+      const res = yield* postNextMoveMessageToEttin(body);
+      return jsonOk(res.data, res.status);
+    }),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   getAsksRoute,
   postAsksRoute,
@@ -342,4 +361,5 @@ export const layer = Layer.mergeAll(
   postDrainForUpdateRoute,
   postNextMoveRoute,
   postNextMoveFeedbackRoute,
+  postNextMoveMessageRoute,
 );

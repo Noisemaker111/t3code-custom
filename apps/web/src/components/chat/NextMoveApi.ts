@@ -360,3 +360,17 @@ export async function sendNextMoveFeedback(payload: NextMoveFeedbackPayload): Pr
     // Non-fatal telemetry: never block sending or typing.
   }
 }
+
+export async function sendNextMoveMessage(payload: {
+  readonly threadId: string;
+  readonly sentText: string;
+  readonly source?: "jon_typed" | "jon_tap";
+  readonly project?: string;
+}): Promise<void> {
+  if (!payload.threadId || !payload.sentText.trim()) return;
+  try {
+    await nextMoveFetch<{ readonly ok: boolean }>("/api/ettin/next-move/message", payload);
+  } catch {
+    // Non-fatal: Ettin's DB watcher also catches up on sent messages.
+  }
+}

@@ -349,3 +349,62 @@ export function postNextMoveFeedbackToEttin(
     ),
   );
 }
+
+export function postNextMoveMessageToEttin(
+  body: Record<string, unknown> | null,
+  options?: NextMoveProxyOptions,
+): Effect.Effect<{
+  readonly status: number;
+  readonly data: { readonly ok: boolean; readonly error?: string };
+}> {
+  const threadId = typeof body?.threadId === "string" ? body.threadId.trim() : "";
+  const sentText = typeof body?.sentText === "string" ? body.sentText.trim() : "";
+  if (!threadId || !sentText) {
+    return Effect.succeed({
+      status: 400,
+      data: { ok: false, error: "threadId and sentText are required" },
+    });
+  }
+  const source =
+    typeof body?.source === "string" && body.source.trim().length > 0
+      ? body.source.trim()
+      : "jon_typed";
+  const payload = {
+    threadId,
+    sentText,
+    source,
+    ...(typeof body?.project === "string" && body.project.trim().length > 0
+      ? { project: body.project.trim() }
+      : {}),
+  };
+  const base = resolveEttinBaseUrl(options?.ettinUrl);
+  const fetchFn = options?.fetchFn ?? globalThis.fetch;
+  const timeoutMs = options?.timeoutMs ?? 2500;
+
+  return Effect.tryPromise({
+    try: async () => {
+      const startedMs = DateTime.toEpochMillis(DateTime.nowUnsafe());
+      const elapsedMs = () => DateTime.toEpochMillis(DateTime.nowUnsafe()) - startedMs;
+      const res = await fetchFn(`${base}/next-move/message`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: encodeJson(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+        cache: "no-store",
+      });
+      fleetEmit("ettin.nextmoveMessage", `status=${res.status} ms=${elapsedMs()}`);
+      if (!res.ok) {
+        return { status: res.status, data: { ok: false, error: `HTTP ${res.status}` } };
+      }
+      return { status: 200, data: { ok: true } };
+    },
+    catch: (error) => (error instanceof Error ? error.message : String(error)),
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.succeed({
+        status: 502,
+        data: { ok: false, error },
+      }),
+    ),
+  );
+}

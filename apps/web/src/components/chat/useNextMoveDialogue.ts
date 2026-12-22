@@ -6,6 +6,7 @@ import {
   getAnsweredQuestionIds,
   resolveQuestionAnswerText,
   sendNextMoveFeedback,
+  sendNextMoveMessage,
   type NextMoveFacts,
   type NextMoveFeedbackAction,
   type NextMoveOption,
@@ -341,10 +342,21 @@ export function useNextMoveDialogue(input: UseNextMoveDialogueInput): UseNextMov
   };
 
   const notifyFreeTextSend = (sentText: string) => {
-    if (!activeImpression) return;
+    const trimmed = sentText.trim();
+    if (!activeImpression) {
+      if (input.threadId && trimmed.length > 0) {
+        void sendNextMoveMessage({
+          threadId: input.threadId,
+          sentText: trimmed,
+          source: "jon_typed",
+          ...(projectRef.current ? { project: projectRef.current } : {}),
+        });
+      }
+      return;
+    }
     const pendingEdit = pendingEditRef.current;
     if (pendingEdit && pendingEdit.runKey === activeImpression.runKey) {
-      const unchanged = sentText.trim() === pendingEdit.option.text.trim();
+      const unchanged = trimmed === pendingEdit.option.text.trim();
       sendFeedback(activeImpression, unchanged ? "accept" : "edit", {
         selectedId: pendingEdit.option.id,
         selectedSlot: pendingEdit.option.slot,
@@ -354,10 +366,9 @@ export function useNextMoveDialogue(input: UseNextMoveDialogueInput): UseNextMov
     } else {
       sendFeedback(activeImpression, "free_text", { sentText });
     }
-    // Keep unanswered questions open across pure free-text messages; Ettin re-checks next turn.
-    if (visibleQuestions.length === 0) {
-      setDismissedRunKey(activeImpression.runKey);
-    }
+    // Never keep stale options/questions on screen after Jon sends a message;
+    // Ettin's outgoing-message reader updates the open-question ledger for the next turn.
+    setDismissedRunKey(activeImpression.runKey);
   };
 
   const consumeSendMessage = (freeText: string) => {
@@ -401,9 +412,9 @@ export function useNextMoveDialogue(input: UseNextMoveDialogueInput): UseNextMov
       ...prev,
       [activeImpression.runKey]: nextHidden,
     }));
-    if (activeImpression.questions.every((q) => nextHidden.includes(q.id))) {
-      setDismissedRunKey(activeImpression.runKey);
-    }
+    // Hide the current bar immediately on send so remaining questions are re-checked
+    // against the outgoing message before being offered again.
+    setDismissedRunKey(activeImpression.runKey);
     return { text: combined, answeredCount: answeredIds.length };
   };
 

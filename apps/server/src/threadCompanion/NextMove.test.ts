@@ -15,7 +15,11 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ThreadCompanionHttp from "./http.ts";
-import { fetchNextMoveFromEttin, postNextMoveFeedbackToEttin } from "./NextMoveService.ts";
+import {
+  fetchNextMoveFromEttin,
+  postNextMoveFeedbackToEttin,
+  postNextMoveMessageToEttin,
+} from "./NextMoveService.ts";
 
 const layerRouteTest = EnvironmentAuth.layer.pipe(
   Layer.provide(ManagedPolicy.layerTest()),
@@ -329,6 +333,69 @@ describe("NextMoveService", () => {
         ),
       );
       expect(fbBad.status).toBe(400);
+
+      const msgForbidden = yield* Effect.promise(() =>
+        handler(
+          new Request("http://localhost/api/ettin/next-move/message", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${read.token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ threadId: "t-1", sentText: "Yes ship it" }),
+          }),
+        ),
+      );
+      expect(msgForbidden.status).toBe(403);
+
+      const msgBad = yield* Effect.promise(() =>
+        handler(
+          new Request("http://localhost/api/ettin/next-move/message", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${operate.token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ threadId: "t-1" }),
+          }),
+        ),
+      );
+      expect(msgBad.status).toBe(400);
     }).pipe(Effect.provide(layerRouteTest)),
+  );
+
+  it.effect("forwards outgoing Jon messages to Ettin /next-move/message", () =>
+    Effect.gen(function* () {
+      const seen: Array<{ url: string; body: unknown }> = [];
+      const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+        seen.push({
+          url: String(input),
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        });
+        return Response.json({ ok: true, queued: true });
+      }) as typeof fetch;
+
+      const bad = yield* postNextMoveMessageToEttin({ threadId: "t-1" }, { fetchFn });
+      expect(bad.status).toBe(400);
+      expect(seen).toHaveLength(0);
+
+      const ok = yield* postNextMoveMessageToEttin(
+        { threadId: "t-1", sentText: "Hold off for now", source: "jon_typed", project: "ettin" },
+        { ettinUrl: "http://127.0.0.1:47842", fetchFn },
+      );
+      expect(ok.status).toBe(200);
+      expect(ok.data.ok).toBe(true);
+      expect(seen).toEqual([
+        {
+          url: "http://127.0.0.1:47842/next-move/message",
+          body: {
+            threadId: "t-1",
+            sentText: "Hold off for now",
+            source: "jon_typed",
+            project: "ettin",
+          },
+        },
+      ]);
+    }),
   );
 });
