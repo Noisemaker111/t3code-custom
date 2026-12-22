@@ -15,7 +15,7 @@ type Span = "1h" | "24h" | "7d";
 type Scope = "projects" | "down" | "repos";
 type Stats = NonNullable<Project["latency"][number]["windows"]["1h"]>;
 
-export function fmtMs(ms: number): string {
+function fmtMs(ms: number): string {
   if (ms >= 60_000) return `${(ms / 60_000).toFixed(1)}m`;
   if (ms >= 1000) return `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)}s`;
   return `${ms >= 10 ? Math.round(ms) : ms.toFixed(1)}ms`;

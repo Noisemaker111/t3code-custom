@@ -218,7 +218,7 @@ export function subagentStopNotice(
 }
 
 /** The signal of the handoff T3 writes into a stopped delegated run. */
-export const STOP_HANDOFF_SIGNAL = "stop-handoff";
+const STOP_HANDOFF_SIGNAL = "stop-handoff";
 
 export const stopHandoffTurnItemId = (runId: OrchestrationV2Run["id"]) =>
   derive.runSignalTurnItem({ runId, signal: STOP_HANDOFF_SIGNAL });
