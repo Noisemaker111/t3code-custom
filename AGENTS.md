@@ -4,6 +4,10 @@ T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provid
 
 You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.
 
+## This checkout is Jon's fork
+
+This is the T3 Code Jon runs all day, on the PC and dev-box, on the `feat/workspace-tabs` branch of `Noisemaker111/t3code-custom` (`upstream` is the original). When it works, Jon's threads feel fast and survive updates. `door` lands your commit on that branch. Building, installing and releasing it belong to `~/Projects/customize` (`bun run t3:release` there), so releases don't overlap. Every feature added here gets a switch under [Jon's Labs](#jons-labs-jon-custom-features).
+
 ## What makes T3 Code special?
 
 We have over 500,000 users who love T3 Code. It's important we maintain the things they love as we continue to iterate on the product. Here's a brief list of the things we can never compromise on.
@@ -67,11 +71,11 @@ The most common defect in this repo is a change that works on the path you teste
 
 ## Jon's Labs (Jon-custom features)
 
-Every feature Jon adds to this fork must be switchable in **Settings → Labs → Jon's Labs** before it ships:
+Jon can turn off anything we added, from **Settings → Labs → Jon's Labs**, so a feature ships with its switch:
 
 1. Register it in `JON_LAB_FEATURES` (`packages/contracts/src/jonLabs.ts`) with an honest `description` (what it does) and `offDescription` (what turning it off actually stops). Pick `defaultEnabled` deliberately.
 2. Gate its surface with `isJonLabEnabled(settings.jonLabsEnabled, "<id>")` — web via `useJonLabEnabled("<id>")` (`apps/web/src/hooks/useJonLabs.ts`), server via the same helper on server settings. The Labs rows and the `t3_jon_lab_list` / `t3_jon_lab_set` MCP tools are generated from the catalog, so they pick the feature up automatically; add its settings-search entry in `settingsSearch.ts` beside the other Labs rows.
-3. Never list a feature whose gate is not wired, and never fake a toggle: if turning it off cannot stop the behavior yet, the entry waits. Agents change labs only through `t3_jon_lab_set`, only when Jon asks — the tools already restrict this to a live full-access/default caller thread.
+3. A switch has to really stop the behavior; if it can't yet, the entry waits until it can. Flipping switches is Jon's call, through `t3_jon_lab_set` when he asks (the tool already limits it to a live full-access/default caller thread).
 
 ## Dev servers and test data
 
@@ -85,7 +89,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 
 ## Verifying
 
-- Land on trunk with `door` (one check, 60 s, on the Contabo runner; see [00_development.md](docs/operations/00_development.md#checks)). It is the only gate: no hooks, no CI on push or PRs. **Do not run repo-wide checks** (`vp run -r test`) unless asked—the after-land suite owns them.
+- Land on trunk with `door` (one check, 60 s, on the runner; see [00_development.md](docs/operations/00_development.md#checks)). It is the only gate: no hooks, no CI on push or PRs. **Do not run repo-wide checks** (`vp run -r test`) unless asked—the after-land suite owns them.
 - Iterate with `vp test run <files>` (add `-t "<name>"` for large files) and `vp run check <paths>` (format, lint, type errors and the Effect rules in one pass; without paths it checks the whole workspace in about a minute). Plain `vp lint` and `vp check` fail with an unknown `effecttsgo` plugin: only this script loads the Effect build of Oxlint. Run `node -e` snippets from the owning package (`effect` does not resolve from repo root).
 - Proof of a fix is not automatically a permanent test: commit a new test only when it clears the keep bar in [15_testing.md](docs/internals/15_testing.md) (zero new tests is valid, and almost never add a new standalone test file for a single bug fix). Follow [15_testing.md](docs/internals/15_testing.md) for draining async work (no sleeps/polling), web browser tests (`await using screen = await render(...)`), and real-app [Scenarios](docs/internals/15_testing.md#scenarios) (`vp run scenarios:prove`).
 - Give user-visible frontend changes one integrated pass in a real client: `test-t3-app` for web, `test-t3-mobile` for mobile (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. Use the free `Replay (dev)` provider unless the change depends on a real provider (then pick its cheapest model, e.g. Haiku or Luna). On mobile, run `vp run mobile:install <ios|android> [device-id]` before Metro rather than rebuilding from scratch.
