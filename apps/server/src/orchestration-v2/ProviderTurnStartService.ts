@@ -6,6 +6,7 @@ import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCi
 import {
   isDelegatedAppThread,
   isEttinPlanningEnabled,
+  isJonLabEnabled,
   CommandId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
@@ -85,6 +86,11 @@ import {
   isSlashCommandMessage,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
+import {
+  captureJonRulingFireAndForget,
+  clearThreadRulingsDedup,
+  fetchTurnMemoryRulings,
+} from "./EttinMemoryRulings.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1721,8 +1727,14 @@ export const layer: Layer.Layer<
           projection,
           driver: session.driver,
         });
-        if (applied === "settled" || applied === "stopped") return;
+        if (applied === "settled" || applied === "stopped") {
+          if (applied === "settled") {
+            clearThreadRulingsDedup(projection.thread.id);
+          }
+          return;
+        }
         if (applied === "switched") {
+          clearThreadRulingsDedup(projection.thread.id);
           yield* baseline;
           return CUT_TURN_SETTLED;
         }
@@ -2996,6 +3008,37 @@ export const layer: Layer.Layer<
       });
       let inlineDeliveredHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = [];
       let promptDroppedOnTerminal = false;
+      const ettinEnabled = yield* serverSettings.getSettings.pipe(
+        Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "ettin")),
+        Effect.orElseSucceed(() => false),
+      );
+      const sentByPerson =
+        providerMessage.createdBy === "user" &&
+        providerMessage.scheduledTaskId === undefined &&
+        providerMessage.senderThreadId === undefined;
+      const shouldFetchMemoryRulings =
+        ettinEnabled &&
+        !slashCommand &&
+        !restartResume &&
+        !(manualResume && unsentResumeMessage === undefined);
+      const projectTitle =
+        ettinEnabled && (sentByPerson || shouldFetchMemoryRulings)
+          ? yield* projects.getById(projection.thread.projectId, { includeDeleted: true }).pipe(
+              Effect.map((project) => Option.getOrUndefined(project)?.title),
+              Effect.orElseSucceed(() => undefined),
+            )
+          : undefined;
+      if (ettinEnabled && sentByPerson) {
+        captureJonRulingFireAndForget({
+          text: providerMessage.text,
+          sentByPerson: true,
+          project: projectTitle,
+          sourceId: providerMessage.id,
+        });
+      }
+      if (isCompactionCommandMessage(providerMessage)) {
+        clearThreadRulingsDedup(projection.thread.id);
+      }
       const planningHint =
         message.createdBy === "user" &&
         !isDelegatedAppThread(projection.thread) &&
@@ -3046,6 +3089,9 @@ export const layer: Layer.Layer<
           });
           if (!(yield* isCurrentAttemptInStatus("running"))) return;
           const start = compact ? session.compactThread! : session.startTurn;
+          if (compact || delivery.inlineHandoffs.length > 0) {
+            clearThreadRulingsDedup(projection.thread.id);
+          }
           // Like history, the side chat context waits for a turn that sends a prompt.
           const sideChatContext =
             sideChatHandoff === undefined || compact || slashCommand
@@ -3064,7 +3110,7 @@ export const layer: Layer.Layer<
             delivery.context,
             sideChatContext,
             restartNote,
-            compact || turnInput.resume ? "" : planningHint,
+            carriesPendingContext && !compact && !turnInput.resume ? planningHint : "",
           ]
             .filter((part) => part !== "")
             .join("\n\n");
@@ -3085,6 +3131,20 @@ export const layer: Layer.Layer<
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
           const text = slashCommand ? userText : withInlineContext(context, requestText);
+          const rulingsBlock =
+            ettinEnabled && !compact && !slashCommand && !turnInput.resume
+              ? yield* Effect.promise(() =>
+                  fetchTurnMemoryRulings({
+                    prompt: promptText,
+                    project: projectTitle,
+                    threadId: projection.thread.id,
+                    harness: session.driver,
+                    isCompaction: false,
+                  }),
+                )
+              : "";
+          // Append rulings at the tail so the prompt prefix stays KV-cache stable and inlineContextLength matches the prefix only.
+          const finalText = rulingsBlock === "" ? text : `${text}\n\n${rulingsBlock}`;
           const operation =
             turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??
@@ -3098,7 +3158,7 @@ export const layer: Layer.Layer<
                   ...(prompted ? contextInput : startInput),
                   message: {
                     ...turnInput.message,
-                    text,
+                    text: finalText,
                     ...(missedAttachments.length === 0
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
@@ -3286,9 +3346,10 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
-        : session;
+      const deliverySession =
+        carriesPendingContext || shouldFetchMemoryRulings
+          ? makeDeliverySession(session, startWithHandoffs)
+          : session;
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
