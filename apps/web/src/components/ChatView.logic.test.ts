@@ -16,6 +16,7 @@ import {
   deriveAvailableRevertTurnCounts,
   deriveThreadPendingBackgroundTasks,
   hasThreadStartCheckpoint,
+  nextGitStatusMutationRefresh,
   snapshotComposerSend,
   resolveProactiveSubagentsOfferRevision,
 } from "./ChatView.logic";
@@ -1234,5 +1235,64 @@ describe("reconcileProjectedSubagent", () => {
     expect(reconciled?.startedAt).toBe("2026-03-29T00:00:12.000Z");
     expect(reconciled?.completedAt).toBe("2026-03-29T00:00:20.000Z");
     expect(reconciled?.result).toBeNull();
+  });
+});
+
+describe("nextGitStatusMutationRefresh", () => {
+  it("refreshes in place only when a loaded revision advances on the same thread checkout", () => {
+    const base = {
+      threadKey: "env-1:thread-1",
+      environmentId: "env-1",
+      cwd: "/repo",
+      pending: false,
+      mutationId: "m1",
+      workspaceRevision: "m1",
+    };
+    const mount = nextGitStatusMutationRefresh(null, base);
+    expect(mount.shouldRefresh).toBe(false);
+
+    // Unchanged revision does not refresh.
+    const same = nextGitStatusMutationRefresh(mount.next, base);
+    expect(same.shouldRefresh).toBe(false);
+
+    // Pending history keeps the prior cursor without refreshing.
+    const pending = nextGitStatusMutationRefresh(same.next, {
+      ...base,
+      pending: true,
+      mutationId: "m2",
+      workspaceRevision: "visit:1",
+    });
+    expect(pending.shouldRefresh).toBe(false);
+
+    // Clearing mutationId to null does not refresh.
+    const cleared = nextGitStatusMutationRefresh(pending.next, {
+      ...base,
+      mutationId: null,
+      workspaceRevision: "visit:1",
+    });
+    expect(cleared.shouldRefresh).toBe(false);
+
+    // Advancing the revision on the same thread checkout triggers one in-place refresh.
+    const changed = nextGitStatusMutationRefresh(cleared.next, {
+      ...base,
+      mutationId: "m2",
+      workspaceRevision: "m2",
+    });
+    expect(changed.shouldRefresh).toBe(true);
+
+    // Switching threads on the same checkout resets the baseline without refreshing.
+    const switched = nextGitStatusMutationRefresh(changed.next, {
+      ...base,
+      threadKey: "env-1:thread-2",
+      mutationId: "m3",
+      workspaceRevision: "m3",
+    });
+    expect(switched.shouldRefresh).toBe(false);
+
+    // Clearing cwd resets the cursor.
+    expect(nextGitStatusMutationRefresh(switched.next, { ...base, cwd: null })).toEqual({
+      next: null,
+      shouldRefresh: false,
+    });
   });
 });

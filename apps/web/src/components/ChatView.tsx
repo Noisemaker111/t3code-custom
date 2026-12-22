@@ -20,6 +20,7 @@ import {
   deriveAvailableRevertTurnCounts,
   hasThreadStartCheckpoint,
   deriveThreadPendingBackgroundTasks,
+  nextGitStatusMutationRefresh,
   presentThreadShellFromProjection,
 } from "./ChatView.logic";
 import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
@@ -317,7 +318,6 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../termina
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
-import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import { useEnvironmentScope } from "~/state/session";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { holdBrowserTraceUploads } from "../state/browserTraceUpload";
@@ -2036,6 +2036,9 @@ export default function ChatView(props: ChatViewProps) {
           environmentId,
           input: { cwd: gitStatusCwd },
         });
+  const refreshLocalGitStatus = useAtomCommand(vcsEnvironment.refreshLocalStatusForPicker, {
+    reportFailure: false,
+  });
   const workspaceRevision = useWorkspaceRevision({
     threadKey: activeThreadKey,
     // A running thread can change the workspace after this visit's reads began.
@@ -2046,26 +2049,39 @@ export default function ChatView(props: ChatViewProps) {
       !threadRuntimeIsActive(serverThreadShell?.runtime),
     mutationId: workspaceMutationId,
   });
-  // Keyed by environment and checkout so threads sharing a checkout do not resubscribe status.
-  const gitStatusRevision =
-    workspaceRevision.revision === null || gitStatusCwd === null
-      ? undefined
-      : `${environmentId}\u0000${gitStatusCwd}\u0000${workspaceRevision.revision}`;
+  // Read the live status stream directly: wrapping it in `revisionedQuery` calls `refresh()`
+  // on the stream atom, tearing down its WebSocket watchers and ping-ponging modes on every tool.
   const gitStatusQuery = {
-    data: useAtomValue(
-      gitStatusAtom
-        ? chatGitStatusAtom(
-            workspaceRevision.pending
-              ? revisionedQuery(gitStatusAtom, undefined, { startedUnder: gitStatusRevision })
-              : revisionedQuery(
-                  gitStatusAtom,
-                  workspaceMutationId === null ? undefined : gitStatusRevision,
-                ),
-          )
-        : NO_CHAT_GIT_STATUS_ATOM,
-    ),
+    data: useAtomValue(gitStatusAtom ? chatGitStatusAtom(gitStatusAtom) : NO_CHAT_GIT_STATUS_ATOM),
     refresh: useEnvironmentQueryRefresh(gitStatusAtom).refresh,
   };
+  const lastGitStatusMutationRef = useRef<Parameters<typeof nextGitStatusMutationRefresh>[0]>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the server's live VCS status stream in step with settled thread mutations via an in-place local refresh instead of tearing down the WebSocket subscription
+  useEffect(() => {
+    const decision = nextGitStatusMutationRefresh(lastGitStatusMutationRef.current, {
+      threadKey: activeThreadKey,
+      environmentId,
+      cwd: gitStatusCwd,
+      pending: workspaceRevision.pending,
+      mutationId: workspaceMutationId,
+      workspaceRevision: workspaceRevision.revision,
+    });
+    lastGitStatusMutationRef.current = decision.next;
+    if (decision.shouldRefresh && gitStatusCwd !== null) {
+      void refreshLocalGitStatus({
+        environmentId,
+        input: { cwd: gitStatusCwd, omitResult: true },
+      });
+    }
+  }, [
+    activeThreadKey,
+    environmentId,
+    gitStatusCwd,
+    refreshLocalGitStatus,
+    workspaceMutationId,
+    workspaceRevision.pending,
+    workspaceRevision.revision,
+  ]);
   // A checkout, reset or pull changes files without a workspace mutation, so Files also keys on
   // Git's HEAD commit, or on its branch from a server that does not send the commit.
   const filesHead = gitStatusQuery.data?.headSha ?? gitStatusQuery.data?.refName ?? null;

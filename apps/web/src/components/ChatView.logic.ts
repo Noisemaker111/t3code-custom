@@ -1846,3 +1846,37 @@ export function isThreadEnvironmentLocked(input: {
 }): boolean {
   return input.messageCount > 0 || input.hasRuntime || input.activeProviderThreadId !== null;
 }
+
+export interface GitStatusMutationCursor {
+  readonly key: string;
+  readonly revision: string | null;
+}
+
+/**
+ * Tracks the last workspace revision seen on a thread's checkout so mutations refresh the live
+ * status stream in place without tearing down its WebSocket subscription or firing on thread switch.
+ */
+export function nextGitStatusMutationRefresh(
+  previous: GitStatusMutationCursor | null,
+  input: {
+    readonly threadKey: string | null;
+    readonly environmentId: string;
+    readonly cwd: string | null;
+    readonly pending: boolean;
+    readonly mutationId: string | null;
+    readonly workspaceRevision: string | null;
+  },
+): { readonly next: GitStatusMutationCursor | null; readonly shouldRefresh: boolean } {
+  if (input.cwd === null) {
+    return { next: null, shouldRefresh: false };
+  }
+  const key = `${input.threadKey ?? ""}\u0000${input.environmentId}\u0000${input.cwd}`;
+  const revision = input.mutationId === null ? null : input.workspaceRevision;
+  if (previous === null || previous.key !== key) {
+    return { next: { key, revision }, shouldRefresh: false };
+  }
+  if (input.pending || revision === null || previous.revision === revision) {
+    return { next: previous, shouldRefresh: false };
+  }
+  return { next: { key, revision }, shouldRefresh: true };
+}
