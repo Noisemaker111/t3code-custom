@@ -880,6 +880,13 @@ export interface AcpAdapterFlavor {
     sessionId: string,
     agentStartedAt: number,
   ) => Effect.Effect<AcpPromptBackgroundActivity | undefined>;
+  /**
+   * Reads the agent's own log: its last step is a reply that called no tool, so only background
+   * commands remain. With it, a turn whose prompt already ended (a wake run, or a returned prompt)
+   * stops waiting on those commands `unsettledReplyVerifyGrace` after the reply closes, as an open
+   * prompt does. The commands keep running and wake the agent; queued messages start at once.
+   */
+  readonly replyFinished?: (sessionId: string) => Effect.Effect<boolean>;
   /** Grok can retain task_already_running until process exit. */
   readonly restartRuntimeAfterInterrupt?: boolean;
   /** Prompt failures after which the agent process keeps failing until replaced. */
@@ -2306,6 +2313,8 @@ interface ActiveAcpTurn {
   backgroundFinalizeGeneration: number;
   unsettledReplyVerifyGeneration: number;
   unsettledReplyVerifyFiber: Fiber.Fiber<void> | undefined;
+  /** Invalidates a pending `replyFinished` release once a later reply closes. */
+  heldReleaseGeneration: number;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
   /** The agent's own id for this turn's prompt, from `forkFromTurn.nativeTurnId`. */
@@ -3918,6 +3927,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         let scheduleUnsettledReplyVerification: (
           context: ActiveAcpTurn,
         ) => Effect.Effect<void> = () => Effect.void;
+        let scheduleHeldCommandRelease: (context: ActiveAcpTurn) => Effect.Effect<void> = () =>
+          Effect.void;
         const cancelUnsettledReplyVerification = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
         ) {
@@ -8426,6 +8437,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 yield* reconcileOutlivingSubagents(context);
                 yield* rearmDeferredFinalize(context);
                 yield* scheduleUnsettledReplyVerification(context);
+                yield* scheduleHeldCommandRelease(context);
               } else if (acpRootSessionUpdateIngestsOutput(notification)) {
                 const isRunningCommandProgress =
                   !context.replyOpen &&
@@ -11744,6 +11756,65 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ? isDetachableOpenPromptCommand
           : undefined;
 
+        const replyFinished = flavor.replyFinished;
+        // The settled-turn half of `retireFinishedSilentPrompt`: without it a returned prompt or a
+        // wake run stays "working", and blocks queued messages, until its commands exit.
+        scheduleHeldCommandRelease = Effect.fn("AcpAdapter.scheduleHeldCommandRelease")(function* (
+          context: ActiveAcpTurn,
+        ) {
+          context.heldReleaseGeneration += 1;
+          if (
+            replyFinished === undefined ||
+            unsettledReplyVerifyGraceMillis === undefined ||
+            !canDetachOpenPromptCommands
+          ) {
+            return;
+          }
+          const generation = context.heldReleaseGeneration;
+          const heldByCommandsAlone = () =>
+            !context.finalized &&
+            !context.interrupted &&
+            context.promptSettled &&
+            (context.promptSettledStatus ?? "completed") === "completed" &&
+            !context.replyOpen &&
+            context.pendingPromptSteers.length === 0 &&
+            context.heldReleaseGeneration === generation &&
+            hasDeferredBackgroundWork(context) &&
+            !hasDeferredBackgroundWork(context, isDetachableOpenPromptCommand);
+          if (!heldByCommandsAlone()) return;
+          const probe = (effect: Effect.Effect<boolean>, onFailure: boolean) =>
+            effect.pipe(
+              Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
+              Effect.orElseSucceed(() => onFailure),
+            );
+          const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
+          yield* Effect.gen(function* () {
+            yield* Effect.sleep(Duration.millis(unsettledReplyVerifyGraceMillis));
+            if (!heldByCommandsAlone()) return;
+            if (!(yield* probe(replyFinished(context.nativeThreadId), false))) return;
+            if (flavor.hasPendingReply !== undefined) {
+              if (yield* probe(flavor.hasPendingReply(context.nativeThreadId), true)) return;
+            }
+            // Under the callback permit, so a steer or a late reply cannot land halfway.
+            yield* runRuntimeCallbackAtGeneration(
+              runtimeGeneration,
+              Effect.gen(function* () {
+                if ((yield* Ref.get(pendingRuntimeRequests)).size > 0) return;
+                if (openAgentRequests.size > 0 || !heldByCommandsAlone()) return;
+                const commands = [...context.tools.values()].filter(isDetachableOpenPromptCommand);
+                for (const tool of commands) context.unawaitedToolCallIds.add(tool.toolCallId);
+                yield* Ref.update(detachedAwaitedToolIds, (current) => {
+                  const next = new Set(current);
+                  for (const tool of commands) next.add(tool.toolCallId);
+                  return next;
+                });
+                yield* Deferred.succeed(context.foregroundIdle, undefined);
+                yield* finalizeTurn(context, "completed");
+              }),
+            );
+          }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
+        });
+
         const retireFinishedSilentPrompt = Effect.fn("AcpAdapter.retireFinishedSilentPrompt")(
           function* (
             context: ActiveAcpTurn,
@@ -12684,6 +12755,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       context.steerBoundary?.onReplyResumed?.();
                       if (pendingReply) yield* scheduleDeferredFinalize(context);
                     }
+                    yield* scheduleHeldCommandRelease(context);
                     yield* (
                       options.testHooks?.afterPromptSettledWithBackgroundWork?.() ?? Effect.void
                     );
@@ -13027,6 +13099,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               backgroundFinalizeGeneration: 0,
               unsettledReplyVerifyGeneration: 0,
               unsettledReplyVerifyFiber: undefined,
+              heldReleaseGeneration: 0,
               replyOpen: false,
               nativePromptId: undefined,
               lastProgressAt: 0,
@@ -13212,6 +13285,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   } else {
                     yield* scheduleDeferredFinalize(context);
                   }
+                  yield* scheduleHeldCommandRelease(context);
                 } else {
                   yield* finalizeTurn(context, "completed");
                 }
@@ -13224,6 +13298,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 } else {
                   yield* scheduleDeferredFinalize(context);
                 }
+                yield* scheduleHeldCommandRelease(context);
               }
               return;
             }

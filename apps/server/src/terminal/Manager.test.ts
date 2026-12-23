@@ -1333,6 +1333,26 @@ it.layer(
     }),
   );
 
+  it.effect("reads a shell launcher shim and its real shell as one idle shell", () =>
+    Effect.gen(function* () {
+      const { manager } = yield* createManager(5, {
+        shellResolver: () => "pwsh.exe",
+        processTable: Effect.succeed([
+          { pid: 9000, ppid: 1, name: "pwsh.exe" },
+          { pid: 100, ppid: 9000, name: "pwsh-real.exe" },
+          { pid: 9001, ppid: 1, name: "pwsh.exe" },
+          { pid: 101, ppid: 9001, name: "pwsh-real.exe" },
+          { pid: 102, ppid: 101, name: "node.exe" },
+        ]),
+      }).pipe(Effect.provide(layerWithHostPlatform("win32")));
+      yield* manager.open(openInput({ terminalId: "idle", threadId: "thread-idle" }));
+      yield* manager.open(openInput({ terminalId: "busy", threadId: "thread-busy" }));
+
+      expect(yield* manager.hasActiveSubprocess({ threadId: "thread-idle" })).toBe(false);
+      expect(yield* manager.hasActiveSubprocess({ threadId: "thread-busy" })).toBe(true);
+    }),
+  );
+
   it.effect("keeps a nested PowerShell running when its thread settles", () =>
     Effect.gen(function* () {
       const { manager } = yield* createManager(5, {

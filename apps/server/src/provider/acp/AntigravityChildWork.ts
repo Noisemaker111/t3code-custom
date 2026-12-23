@@ -1899,6 +1899,30 @@ export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingRepl
   },
 );
 
+/**
+ * The transcript ends on a reply that called no tool, so agy is idle until something wakes it.
+ * False whenever that cannot be read.
+ */
+export const readAntigravityReplyFinished = Effect.fn("readAntigravityReplyFinished")(
+  function* (input: { readonly profileDirectory: string; readonly sessionId: string }) {
+    if (!NATIVE_ID.test(input.sessionId)) return false;
+    const read = async (): Promise<boolean> => {
+      const profileRoot = await antigravityProfileRoot(input.profileDirectory);
+      if (profileRoot === undefined) return false;
+      const lastStep = await readLastTranscriptLine(profileRoot, input.sessionId);
+      return (
+        lastStep?.type === "PLANNER_RESPONSE" &&
+        lastStep.status === "DONE" &&
+        (lastStep.tool_calls?.length ?? 0) === 0
+      );
+    };
+    return yield* Effect.tryPromise({
+      try: read,
+      catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+    }).pipe(Effect.orElseSucceed(() => false));
+  },
+);
+
 interface AntigravityChildrenAtWork {
   readonly atWork: ReadonlyArray<string>;
   readonly parked: ReadonlyArray<string>;

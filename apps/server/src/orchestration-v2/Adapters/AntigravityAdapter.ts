@@ -41,6 +41,7 @@ import {
   readAntigravityExecutedModel,
   readAntigravityPendingReply,
   readAntigravityPromptBackgroundActivity,
+  readAntigravityReplyFinished,
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
@@ -437,6 +438,8 @@ export function makeAntigravityAcpAdapterFlavor(
               siblings,
               finalize,
             }),
+          replyFinished: (sessionId: string) =>
+            readAntigravityReplyFinished({ profileDirectory, sessionId }),
           hasPendingReply: (sessionId: string) =>
             readAntigravityPendingReply({
               profileDirectory,

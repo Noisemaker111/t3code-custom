@@ -1039,6 +1039,18 @@ function deriveSubprocessInspectResult(
   const commandName = (pid: number) =>
     normalizeChildCommandName(snapshot.commandById.get(pid) ?? "", platform);
   const shellName = commandName(terminalPid);
+  // A launcher shim (`pwsh.exe` running `pwsh-real.exe`) is the same shell twice, not a job.
+  let shellPid = terminalPid;
+  if (platform === "win32" && shellName !== null) {
+    const [child, ...rest] = snapshot.childrenByParent.get(terminalPid) ?? [];
+    if (
+      child !== undefined &&
+      rest.length === 0 &&
+      commandName(child)?.toLowerCase() === `${shellName.toLowerCase()}-real`
+    ) {
+      shellPid = child;
+    }
+  }
   // `exec <command>` replaces the shell, leaving the command itself as the root.
   const rootIsCommand =
     platform !== "win32" &&
@@ -1051,7 +1063,7 @@ function deriveSubprocessInspectResult(
   // Windows never forks, so a shell-named child there is a nested shell.
   const childPid = rootIsCommand
     ? terminalPid
-    : (snapshot.childrenByParent.get(terminalPid) ?? []).find(
+    : (snapshot.childrenByParent.get(shellPid) ?? []).find(
         (pid) =>
           platform === "win32" ||
           shellName === null ||

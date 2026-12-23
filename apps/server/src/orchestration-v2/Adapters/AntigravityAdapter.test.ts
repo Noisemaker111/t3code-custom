@@ -1743,6 +1743,91 @@ describe("AntigravityAdapter work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  // A command that hung for an hour once kept its thread "working" for 30 minutes after the
+  // reply, with the next message queued behind it.
+  it.effect.each(["returned prompt", "wake run"] as const)(
+    "completes a finished reply at once when only a command still runs ($0)",
+    (entry) =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-hung-");
+        yield* profile.writeTranscript(SESSION_ID, [tStep(1, "PLANNER_RESPONSE", "Scanning.")]);
+        const wake = entry === "wake run";
+        const agy = yield* openRunningCommand(
+          wake ? { IsDaemon: true } : { WaitMsBeforeAsync: 10000 },
+          { profileDirectory: profile.dir, agentVersion: "1.5.11" },
+        );
+        const hung = wake
+          ? ({
+              ...agy.command,
+              toolCallId: "call_scan",
+              rawInput: { CommandLine: "scan" },
+            } as const)
+          : agy.command;
+        let turn;
+        if (wake) {
+          assert.equal((yield* agy.thread.turn("chart")).terminal.status, "completed");
+          yield* agy.send(u.cmdDone(agy.command));
+          yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+          turn = yield* agy.thread.startTurn("chart", agy.continuation);
+          yield* agy.send({ sessionUpdate: "tool_call", ...hung, status: "in_progress" });
+          yield* agy.send(u.msg("Scanning."));
+          yield* agy.send(AGY_USAGE);
+        } else {
+          turn = yield* agy.thread.startTurn("chart");
+          yield* Queue.take(agy.promptSettledWithBackgroundWork);
+        }
+
+        // The command's own output is not the agent working.
+        yield* TestClock.adjust("6 seconds");
+        yield* agy.send({
+          sessionUpdate: "tool_call_update",
+          ...hung,
+          status: "in_progress",
+          rawOutput: { output: "still scanning" },
+        });
+        yield* TestClock.adjust("4 seconds");
+
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.equal(agy.controller().cancels(), 0);
+        assert.equal(
+          agy.harness.turnItems(turn).find((i) => i.nativeItemRef?.nativeId === hung.toolCallId)
+            ?.status,
+          "running",
+        );
+        yield* agy.send(u.cmdDone(hung));
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) =>
+            e.turnItem.nativeItemRef?.nativeId === hung.toolCallId &&
+            e.turnItem.status === "completed",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("keeps the run open while the agent's log still has a tool call to answer", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile("t3-agy-midreply-");
+      yield* profile.writeTranscript(SESSION_ID, [
+        tStep(1, "PLANNER_RESPONSE", "Running it.", { tool_calls: [{ name: "run_command" }] }),
+      ]);
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        { profileDirectory: profile.dir, agentVersion: "1.5.11" },
+      );
+      const turn = yield* agy.thread.startTurn("chart");
+      yield* Queue.take(agy.promptSettledWithBackgroundWork);
+      yield* TestClock.adjust("1 minute");
+      assert.lengthOf(agy.harness.eventsOf("turn.terminal"), 0);
+      yield* agy.send(u.cmdDone(agy.command));
+      yield* TestClock.adjust("10 seconds");
+      yield* agy.send(u.msg("Here is the chart."));
+      yield* agy.send(AGY_USAGE);
+      yield* TestClock.adjust("3 seconds");
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.include(agy.harness.assistantText(turn), "Here is the chart.");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("steers a running prompt with the next one and leaves its work running", () =>
     Effect.gen(function* () {
       const agy = yield* openRunningCommand({}, { agentVersion: "1.5.11", holdsFirstPrompt: true });
