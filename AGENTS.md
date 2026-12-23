@@ -5,3 +5,14 @@ Jon's fork of T3 Code (Node server, web, desktop, mobile) on branch `feat/worksp
 - Check: `vp run check <paths>` and `vp test run <files>` (`vp` lives in `~/.local/share/vite-plus/bin`). Never run `vp run -r test` or plain `vp lint`.
 - Land: `door` (on `feat/workspace-tabs`).
 - Don't touch `~/.t3/userdata`, never set `VITE_HTTP_URL`/`VITE_WS_URL`, never `pkill -f`.
+
+## Landed is not live
+
+The PC app runs a frozen copy: web UI and server both load from the newest folder under `%LOCALAPPDATA%\CustomT3\releases`. Editing, building or landing here changes nothing that is running.
+
+- **`apps/web`** hot-reloads only when the window is pointed at it: **View → Use Custom Frontend…** with the URL from `vp run dev:web`. A build folder also reloads, but the launcher moves `apps/web/dist` back to the release at the next start.
+- **`apps/server`, `apps/desktop`, server packages** (for example `packages/provider-acp`) need a release, then a relaunch. Agent turns live inside the server process, so there is no in-place or zero-downtime reload.
+- Desktop's **View → Reload Custom Backend** restarts only the server, once no run is active. It watches a Custom Backend folder; a pinned release folder never changes, so it does not pick up new commits.
+- After a restart, interrupted threads continue by themselves (setting **Continue threads after restarts**, on by default).
+- dev-box runs its own copy. `bun run t3:release` restarts it, and refuses while any run there is active.
+- To answer "is my fix live?": compare `revision.txt` in the release the server runs from with `git log`.
