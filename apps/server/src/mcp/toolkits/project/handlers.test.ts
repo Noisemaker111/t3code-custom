@@ -1188,3 +1188,96 @@ it.effect("a project read reports the automatic pull that Settings applies", () 
     }),
   ),
 );
+
+it("remoteEttinCatalog filters disabled providers and Fable models without creating empty wildcards", () => {
+  const catalog = ProjectHandlers.remoteEttinCatalog(
+    [
+      {
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        driverKind: ProviderDriverKind.make("codex"),
+        displayName: "Codex",
+        models: [
+          {
+            id: "gpt-5.4",
+            options: [
+              { id: "reasoningEffort", values: ["low", "medium", "high"] },
+              { id: "fastMode", values: [false, true] },
+            ],
+          },
+        ],
+        canRunChildTask: true,
+        canRunCrossProviderChildTask: true,
+        constraints: [],
+      },
+      {
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+        driverKind: ProviderDriverKind.make("antigravity"),
+        displayName: "Antigravity",
+        models: [{ id: "gemini-helium" }],
+        canRunChildTask: false,
+        canRunCrossProviderChildTask: false,
+        constraints: ["Provider status is disabled."],
+      },
+      {
+        providerInstanceId: ProviderInstanceId.make("constrained"),
+        driverKind: ProviderDriverKind.make("cursor"),
+        displayName: "Constrained",
+        models: [{ id: "composer-2" }],
+        canRunChildTask: true,
+        canRunCrossProviderChildTask: true,
+        constraints: ["Provider is not authenticated."],
+      },
+      {
+        providerInstanceId: ProviderInstanceId.make("fable-only"),
+        driverKind: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Fable Only",
+        models: [{ id: "claude-fable-1" }],
+        canRunChildTask: true,
+        canRunCrossProviderChildTask: true,
+        constraints: [],
+      },
+      {
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        driverKind: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude",
+        models: [{ id: "claude-sonnet-4-6" }, { id: "claude-fable-1" }],
+        canRunChildTask: true,
+        canRunCrossProviderChildTask: true,
+        constraints: [],
+      },
+    ],
+    true,
+  );
+
+  expect(catalog).toEqual([
+    {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      models: [
+        {
+          slug: "gpt-5.4",
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                type: "select",
+                options: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+              },
+              {
+                id: "fastMode",
+                type: "boolean",
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+      models: ["claude-sonnet-4-6"],
+    },
+  ]);
+});

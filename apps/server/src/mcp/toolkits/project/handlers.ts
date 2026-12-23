@@ -8,6 +8,7 @@ import {
   type ModelSelection,
   ThreadId,
   OrchestratorMcpFailure,
+  type OrchestratorMcpProviderCapability,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
   ProviderInstanceId,
@@ -60,11 +61,16 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { fableReplacement, fableRefusal, isFableModel, noFableEnabled } from "../../noFable.ts";
-import { consultEttin, shouldAutoRoute } from "../../autoModelRouter.ts";
+import {
+  type AutoRouteAvailableProvider,
+  consultEttin,
+  shouldAutoRoute,
+} from "../../autoModelRouter.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import { findRelatedMemoryPasses, formatPriorThreadFindings } from "../../coldCompactHandoff.ts";
 import { runProjectAsk, type ProjectAskThreadContext } from "../../projectAsk.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import { RemoteCapabilitiesTool } from "../../../peer/RemoteDelegation.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
   loadCaller,
@@ -834,9 +840,104 @@ const folderName = (root: string) =>
     .split(/[\\/]/)
     .at(-1) ?? "";
 
+/** Convert a linked environment's `orchestrator_capabilities` into Ettin's candidate catalog. */
+export function remoteEttinCatalog(
+  providers: ReadonlyArray<OrchestratorMcpProviderCapability>,
+  banFable: boolean,
+): ReadonlyArray<AutoRouteAvailableProvider> {
+  const catalog: Array<AutoRouteAvailableProvider> = [];
+  for (const provider of providers) {
+    if (!provider.canRunChildTask || provider.constraints.length > 0) continue;
+    const rawModels = provider.models;
+    const models = banFable ? rawModels.filter((model) => !isFableModel(model.id)) : rawModels;
+    // Never turn a Fable-only provider into an empty-model wildcard that accepts any slug.
+    if (models.length === 0 && rawModels.length > 0) continue;
+    catalog.push({
+      instanceId: provider.providerInstanceId,
+      driver: provider.driverKind,
+      enabled: true,
+      models: models.map((model) => {
+        const optionDescriptors = (model.options ?? []).map((option) => {
+          const isSelect = option.values.every((value) => typeof value === "string");
+          return {
+            id: option.id,
+            type: isSelect ? "select" : "boolean",
+            ...(isSelect ? { options: option.values.map((value) => ({ id: String(value) })) } : {}),
+          };
+        });
+        return optionDescriptors.length === 0
+          ? model.id
+          : { slug: model.id, capabilities: { optionDescriptors } };
+      }),
+    });
+  }
+  return catalog;
+}
+
+const routeRemoteLaunch = Effect.fn("mcp.routeRemoteLaunch")(function* (
+  input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>,
+  environmentId: EnvironmentId,
+  forwarding: PeerForwarding.PeerForwarding["Service"],
+) {
+  if (input.modelSelection !== undefined) return input;
+  if (input.attachments !== undefined && input.attachments.length > 0) return input;
+  const message = input.message?.trim() ?? "";
+  if (message.length === 0) return input;
+  const { scope, caller } = yield* readCaller();
+  // Outside callers follow the remote project's own defaults, as local launches do.
+  if (caller === undefined) return input;
+  const serverSettingsNow = yield* ServerSettings.ServerSettingsService.pipe(
+    Effect.flatMap((settings) => settings.getSettings),
+    Effect.orElseSucceed(() => undefined),
+  );
+  if (
+    serverSettingsNow === undefined ||
+    !isJonLabEnabled(serverSettingsNow.jonLabsEnabled, "ettin") ||
+    !shouldAutoRoute({ target: undefined, env: process.env })
+  )
+    return input;
+  const banFable = noFableEnabled(serverSettingsNow.jonLabsEnabled);
+  const capabilities = yield* forwarding.call(scope, RemoteCapabilitiesTool, environmentId, {});
+  const availableProviders = remoteEttinCatalog(capabilities.providers, banFable);
+  if (availableProviders.length === 0)
+    return yield* new OrchestratorMcpFailure({
+      code: "model_unavailable",
+      message: `No enabled${banFable ? " non-Fable" : ""} provider is available on linked environment ${environmentId}. Pass modelSelection explicitly or check orchestrator_capabilities for that environment.`,
+    });
+  const consulted = yield* Effect.promise(() =>
+    consultEttin({
+      task: message,
+      stream: "t3_thread_launch",
+      environmentId,
+      availableProviders,
+      env: process.env,
+    }),
+  );
+  if (consulted.kind === "failed")
+    return yield* new OrchestratorMcpFailure({
+      code: "model_unavailable",
+      message: OrchestrationMcp.launchRouteRefusal(consulted.reason),
+    });
+  if (consulted.kind === "skipped") return input;
+  const { route } = consulted;
+  if (banFable && isFableModel(route.model))
+    return yield* new OrchestratorMcpFailure({
+      code: "model_unavailable",
+      message: fableRefusal(route.model),
+    });
+  return {
+    ...input,
+    modelSelection: {
+      instanceId: ProviderInstanceId.make(route.instanceId),
+      model: route.model,
+      ...(route.options.length === 0 ? {} : { options: [...route.options] }),
+    },
+  };
+});
+
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_thread_launch: McpToolAccess.afterForwarding(
-    launchesThread,
+    McpToolAccess.beforeForwarding(launchesThread, routeRemoteLaunch),
     (input, environmentId, launched) =>
       Effect.gen(function* () {
         const { scope, threads, caller } = yield* loadCaller();

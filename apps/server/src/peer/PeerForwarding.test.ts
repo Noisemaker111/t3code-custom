@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- the routing case serves a stand-in Ettin endpoint over loopback HTTP.
+// oxlint-disable effecttsgo/process-env-in-effect -- the routing case points T3 at the stand-in Ettin endpoint through its env switch.
+import * as NodeHttp from "node:http";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -11,9 +14,11 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderTurnId,
   RunId,
+  type ServerProvider,
   type SourceControlCloneRepositoryInput,
   ThreadId,
   TurnItemId,
@@ -49,6 +54,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
@@ -429,7 +435,15 @@ const layerNamedProjectsRoot = Layer.effect(
  * OAuth. `linkSession` is filled in once A links, so B's fixture thread reads
  * as one that link started.
  */
-const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
+const serveBox = (
+  seen: Ref.Ref<Seen>,
+  linkSession: Ref.Ref<string>,
+  options?: {
+    readonly providers?: ReadonlyArray<ServerProvider>;
+    readonly adapterInstanceIds?: ReadonlyArray<ProviderInstanceId>;
+    readonly jonLabsEnabled?: Readonly<Record<string, boolean>>;
+  },
+) =>
   Effect.gen(function* () {
     const layerConfig = ServerConfig.layerTest(process.cwd(), {
       prefix: "t3-peer-forwarding-box-",
@@ -456,6 +470,37 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
       Layer.provide(layerBoxEnv),
       Layer.provide(FetchHttpClient.layer),
     );
+    const layerBoxProviders =
+      options?.providers === undefined
+        ? Layer.empty
+        : Layer.mergeAll(
+            ProviderRegistryMock.layer(options.providers),
+            Layer.succeed(
+              ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+              ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+                get: (instanceId) =>
+                  Effect.fail(
+                    new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
+                  ),
+                list: () => Effect.succeed(options.adapterInstanceIds ?? []),
+              }),
+            ),
+          );
+    const layerBoxSettings =
+      options?.jonLabsEnabled === undefined
+        ? Layer.empty
+        : Layer.effect(
+            ServerSettings.ServerSettingsService,
+            Effect.map(ServerSettings.ServerSettingsService, (real) =>
+              ServerSettings.ServerSettingsService.of({
+                ...real,
+                getSettings: Effect.map(real.getSettings, (settings) => ({
+                  ...settings,
+                  jonLabsEnabled: { ...settings.jonLabsEnabled, ...options.jonLabsEnabled },
+                })),
+              }),
+            ),
+          );
     const tools = Layer.mergeAll(
       McpHttpServer.layerOrchestratorToolkit,
       McpHttpServer.layerProjectRegistration,
@@ -466,6 +511,8 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
       Layer.provide(wrapBoxLaunches(seen)),
       Layer.provide(wrapBoxProjects(seen)),
       Layer.provide(layerNamedProjectsRoot),
+      Layer.provide(layerBoxProviders),
+      Layer.provide(layerBoxSettings),
       Layer.provide(layerBoxSupport),
       Layer.provide(layerBoxCore),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -604,11 +651,14 @@ const makeLaptop = Effect.gen(function* () {
   return { links: Context.get(linking, PeerLinks.PeerLinks), call, callAsClient };
 });
 
-const setupLinked = (access: AuthMcpClientAccess = "auto") =>
+const setupLinked = (
+  access: AuthMcpClientAccess = "auto",
+  boxOptions?: Parameters<typeof serveBox>[2],
+) =>
   Effect.gen(function* () {
     const seen = yield* Ref.make<Seen>(nothingSeen);
     const linkSession = yield* Ref.make("");
-    const b = yield* serveBox(seen, linkSession);
+    const b = yield* serveBox(seen, linkSession, boxOptions);
     const a = yield* makeLaptop;
     yield* linkTo(a.links, b, access);
     yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
@@ -857,6 +907,223 @@ it.effect("launches in a linked environment with the caller's modes, retry-safe"
       expect((yield* Ref.get(seen)).launches).toHaveLength(2);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "routes a linked launch without modelSelection through local Ettin using the remote catalog",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const makeRemoteProvider = (
+          driver: string,
+          enabled: boolean,
+          models: ServerProvider["models"],
+        ): ServerProvider => ({
+          instanceId: ProviderInstanceId.make(driver),
+          driver: ProviderDriverKind.make(driver),
+          enabled,
+          installed: true,
+          status: enabled ? "ready" : "disabled",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00Z",
+          models,
+          slashCommands: [],
+          skills: [],
+        });
+        const remoteProviders: ReadonlyArray<ServerProvider> = [
+          makeRemoteProvider("codex", true, [
+            {
+              slug: "gpt-5.4",
+              name: "GPT 5.4",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "reasoningEffort",
+                    label: "Reasoning effort",
+                    type: "select",
+                    options: [
+                      { id: "low", label: "Low" },
+                      { id: "medium", label: "Medium" },
+                      { id: "high", label: "High" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ]),
+          makeRemoteProvider("claudeAgent", true, [
+            {
+              slug: "claude-sonnet-4-6",
+              name: "Claude Sonnet 4.6",
+              isCustom: false,
+              capabilities: null,
+            },
+            {
+              slug: "claude-fable-1",
+              name: "Claude Fable 1",
+              isCustom: false,
+              capabilities: null,
+            },
+          ]),
+          makeRemoteProvider("opencode", true, [
+            {
+              slug: "ember-router/muse-ember-1.1",
+              name: "Muse Ember 1.1",
+              isCustom: false,
+              capabilities: null,
+            },
+          ]),
+          makeRemoteProvider("antigravity", false, [
+            {
+              slug: "gemini-helium",
+              name: "Gemini Helium",
+              isCustom: false,
+              capabilities: null,
+            },
+          ]),
+        ];
+        const { a, seen } = yield* setupLinked("full-access", {
+          providers: remoteProviders,
+          adapterInstanceIds: remoteProviders.map((provider) => provider.instanceId),
+          // Let the remote advertise Fable so this test proves the caller strips and rejects it.
+          jonLabsEnabled: { "no-fable-agents": false },
+        });
+
+        const payloads: Array<Record<string, unknown>> = [];
+        let reply: { readonly status: number; readonly body: Record<string, unknown> } = {
+          status: 200,
+          body: {
+            router: "ettin",
+            provider: "codex",
+            model: "gpt-5.4",
+            effort: "high",
+            telemetry: { intent: "code" },
+          },
+        };
+        const server = NodeHttp.createServer((req, res) => {
+          let raw = "";
+          req.on("data", (chunk) => {
+            raw += String(chunk);
+          });
+          req.on("end", () => {
+            payloads.push(JSON.parse(raw) as Record<string, unknown>);
+            res.writeHead(reply.status, { "content-type": "application/json" });
+            res.end(JSON.stringify(reply.body));
+          });
+        });
+        yield* Effect.acquireRelease(
+          Effect.promise(
+            () =>
+              new Promise<string>((resolve) => {
+                server.listen(0, "127.0.0.1", () => {
+                  const address = server.address();
+                  resolve(
+                    `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}/route`,
+                  );
+                });
+              }),
+          ),
+          () =>
+            Effect.promise(
+              () =>
+                new Promise<void>((resolve) => {
+                  server.close(() => resolve());
+                }),
+            ),
+        ).pipe(
+          Effect.flatMap((url) => {
+            const previousUrl = process.env.T3_ETTIN_ROUTE_URL;
+            process.env.T3_ETTIN_ROUTE_URL = url;
+            const launchRemote = () =>
+              a.call("thread:laptop-full", "t3_thread_launch", {
+                environmentId: box.environmentId,
+                projectId: boxProject,
+                title: "Remote auto-routed",
+                message: "Fix the gutter calculator.",
+              });
+            return Effect.gen(function* () {
+              const ok = yield* launchRemote();
+              expect(ok.isError).toBe(false);
+              expect(ok.structuredContent).toMatchObject({
+                projectId: boxProject,
+                modelSelection: {
+                  instanceId: "codex",
+                  model: "gpt-5.4",
+                  options: [{ id: "reasoningEffort", value: "high" }],
+                },
+              });
+              expect((yield* Ref.get(seen)).launches[0]?.modelSelection).toEqual({
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5.4",
+                options: [{ id: "reasoningEffort", value: "high" }],
+              });
+              const sent = payloads[0];
+              expect(sent?.environmentId).toBe(box.environmentId);
+              expect(sent?.stream).toBe("t3_thread_launch");
+              const offered = sent?.availableProviders as Array<{
+                instanceId: string;
+                models: Array<string | { slug: string }>;
+              }>;
+              expect(offered.map((provider) => provider.instanceId).toSorted()).toEqual([
+                "claudeAgent",
+                "codex",
+                "opencode",
+              ]);
+              const claudeModels = offered
+                .find((provider) => provider.instanceId === "claudeAgent")
+                ?.models.map((model) => (typeof model === "string" ? model : model.slug));
+              expect(claudeModels).toEqual(["claude-sonnet-4-6"]);
+
+              // Disabled provider pick is rejected and never launched on the peer.
+              reply = {
+                status: 200,
+                body: {
+                  router: "ettin",
+                  provider: "antigravity",
+                  model: "gemini-helium",
+                  effort: "medium",
+                  telemetry: { intent: "code" },
+                },
+              };
+              const disabledPick = yield* launchRemote();
+              expect(failureOf(disabledPick)).toMatchObject({ code: "model_unavailable" });
+
+              // Fable pick is rejected and never launched on the peer.
+              reply = {
+                status: 200,
+                body: {
+                  router: "ettin",
+                  provider: "claudeAgent",
+                  model: "claude-fable-1",
+                  effort: "medium",
+                  telemetry: { intent: "code" },
+                },
+              };
+              const fablePick = yield* launchRemote();
+              expect(failureOf(fablePick)).toMatchObject({ code: "model_unavailable" });
+
+              // Unreachable/erroring Ettin fails clearly instead of falling back.
+              reply = { status: 500, body: { error: "down" } };
+              const ettinDown = yield* launchRemote();
+              expect(failureOf(ettinDown)).toMatchObject({
+                code: "model_unavailable",
+                message: expect.stringContaining("Ettin could not pick a model"),
+              });
+              expect((yield* Ref.get(seen)).launches).toHaveLength(1);
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (previousUrl === undefined) delete process.env.T3_ETTIN_ROUTE_URL;
+                  else process.env.T3_ETTIN_ROUTE_URL = previousUrl;
+                }),
+              ),
+            );
+          }),
+        );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("brings a repository to a linked environment, only through full access", () =>
