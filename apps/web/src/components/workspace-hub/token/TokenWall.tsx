@@ -1,23 +1,11 @@
 // The Token Control wall: limits, what was burned, what agents did with it and how work was routed,
 // all on screen at once.
 import { useDeferredValue } from "react";
-import { useNavigate } from "@tanstack/react-router";
-import { ArrowUpRightIcon } from "lucide-react";
 
-import { useJonLabEnabled } from "../../../hooks/useJonLabs";
 import { Board, Figure, Panel } from "../telemetry/bits";
-import { BarList, INK, Legend, Note, TimeChart } from "../telemetry/charts";
-import { ago, count, dayKey, hourOf, ms, pct, stampOf, sum } from "../telemetry/format";
-import {
-  Clamp,
-  DataTable,
-  Facts,
-  Flags,
-  TextButton,
-  Tip,
-  type Column,
-  type Flag,
-} from "../wall/parts";
+import { INK, Legend, Note, TimeChart } from "../telemetry/charts";
+import { ago, count, dayKey, ms, pct, stampOf, sum } from "../telemetry/format";
+import { Clamp, DataTable, Flags, Tip, type Column, type Flag } from "../wall/parts";
 import { useOpenThread } from "../wall/useOpenThread";
 import { atZero, money, window as windowOf, type Limit } from "./model";
 import { Traces } from "./Traces";
@@ -57,8 +45,6 @@ type NamedModel = ModelRow & { providers: string[] };
 type ThoughtRow = { id: string; count: number; pct: number; totalMs: number };
 type RatePool = TokenSection["rates"]["pools"][string];
 type RateModel = TokenSection["rates"]["models"][number];
-type RouteRow = NonNullable<NonNullable<TokenSection["ettin"]>["routing"]>["recentRoutes"][number];
-type TierRow = NonNullable<TokenSection["ettin"]>["tiers"]["tiers"][number];
 
 const POOL_COLUMNS: ReadonlyArray<Column<Limit>> = [
   { head: "Pool", cell: (l) => l.name },
@@ -286,91 +272,6 @@ const RELIABILITY_COLUMNS: ReadonlyArray<Column<Insights["modelReliability"][num
   { head: "A thread", num: true, cell: (m) => money(m.costPerThread) },
 ];
 
-const ROUTE_COLUMNS: ReadonlyArray<Column<RouteRow>> = [
-  { head: "When", cell: (r) => stampOf(Date.parse(r.ts)) },
-  {
-    head: "Picked",
-    cell: (r) => (
-      <>
-        {r.chosen_model ?? "?"}
-        {r.chosen_effort ? ` ${r.chosen_effort}` : ""}
-        <span className="block text-muted-foreground">
-          {[r.chosen_provider, r.task_complexity, r.stream, r.outcome].filter(Boolean).join(" · ")}
-        </span>
-      </>
-    ),
-  },
-  {
-    head: "Task",
-    width: "w-1/2",
-    cell: (r) => (
-      <>
-        <Clamp text={r.prompt_preview ?? "–"} />
-        {r.why?.length ? (
-          <Tip text={r.why.join(" · ")}>
-            <span className="line-clamp-1 text-muted-foreground">{r.why.join(" · ")}</span>
-          </Tip>
-        ) : null}
-      </>
-    ),
-  },
-  { head: "Ran", num: true, cell: (r) => ms(r.wall_ms) },
-  { head: "Out", num: true, cell: (r) => count(r.output_tok) },
-  {
-    head: "Project",
-    num: true,
-    cell: (r) => (
-      <Tip text={r.project}>
-        <span>{(r.project ?? "–").replace(/^mcp:/, "").slice(0, 8)}</span>
-      </Tip>
-    ),
-  },
-];
-
-const TIER_COLUMNS: ReadonlyArray<Column<TierRow>> = [
-  {
-    head: "Job",
-    cell: (t) => (
-      <>
-        <span className="font-semibold">{t.job}</span>
-        <span className="block text-muted-foreground">
-          {t.displayName} · {t.account} · {t.source}
-        </span>
-      </>
-    ),
-  },
-  {
-    head: "State",
-    num: true,
-    tone: (t) => (t.limitStatus === "ok" ? "ok" : "warn"),
-    cell: (t) => t.limitStatus,
-  },
-  {
-    head: "Left",
-    num: true,
-    cell: (t) =>
-      t.remainingPct !== null
-        ? percent(t.remainingPct)
-        : t.creditsRemainingUsd !== null
-          ? money(t.creditsRemainingUsd)
-          : "–",
-  },
-  { head: "Today", num: true, cell: (t) => `${count(t.todayTurns)} · ${percent(t.todaySharePct)}` },
-  {
-    head: "Scores",
-    num: true,
-    cell: (t) =>
-      t.benchmark
-        ? `${t.benchmark.intelligence ?? "–"}/${t.benchmark.engineering ?? "–"}/${t.benchmark.ops ?? "–"} · $${t.benchmark.cost ?? "–"}`
-        : "–",
-  },
-  {
-    head: "Seen",
-    num: true,
-    cell: (t) => (t.observedAt ? hourOf(Date.parse(`${t.observedAt}Z`)) : "–"),
-  },
-];
-
 const RATE_POOL_COLUMNS: ReadonlyArray<Column<RatePool>> = [
   {
     head: "Pool",
@@ -474,7 +375,6 @@ export function TokenWall({
   const spent = windowOf(data, days);
   const work = data.insights;
   const hottest = limits.find((l) => l.pool);
-  const routing = data.ettin?.routing;
   const failRate =
     work && work.totals.commands > 0 ? work.totals.failedCommands / work.totals.commands : null;
 
@@ -507,7 +407,7 @@ export function TokenWall({
       <div
         data-signal="tokens.figures"
         data-filled="true"
-        className="grid grid-cols-3 gap-x-4 gap-y-2 border-b border-border px-3 py-2 @xl:grid-cols-5 @7xl:grid-cols-10"
+        className="grid grid-cols-3 gap-x-4 gap-y-2 border-b border-border px-3 py-2 @xl:grid-cols-5 @7xl:grid-cols-9"
       >
         <Figure label="Tokens" value={count(spent.tokens)} sub={`${count(spent.output)} out`} />
         <Figure label="List price" value={money(spent.cost)} sub="if bought by the token" />
@@ -552,11 +452,6 @@ export function TokenWall({
               ? `${count(work.totals.compactions)} compactions · ${count(work.totals.interrupts)} stops · ${count(work.totals.errors)} errors`
               : undefined
           }
-        />
-        <Figure
-          label="Routed, 24h"
-          value={routing?.available ? count(routing.tagged24h) : "–"}
-          sub={routing?.available ? `${count(routing.taggedTotal)} in all` : "no log"}
         />
       </div>
 
@@ -612,7 +507,6 @@ export function TokenWall({
             />
           </Panel>
           {work ? <Work work={work} onOpen={open} /> : null}
-          <Ettin data={data} now={now} />
           <Observed data={data} />
         </Board>
       ) : null}
@@ -780,116 +674,6 @@ function Work({ work, onOpen }: { work: Insights; onOpen: (threadId: string) => 
           columns={RELIABILITY_COLUMNS}
         />
       </Panel>
-    </>
-  );
-}
-
-function Ettin({ data, now }: { data: TokenSection; now: number }) {
-  const navigate = useNavigate();
-  const pageOn = useJonLabEnabled("ettin-page");
-  const ettin = data.ettin;
-  if (!ettin) return null;
-  const { health, routing, tiers, dashboard } = ettin;
-  const heads = [
-    ["Route", health.heads.routeLoaded],
-    ["Task sizer", health.heads.taskSizerLoaded],
-    ["Reranker", health.heads.rerankerLoaded],
-    ["Side lane", health.heads.sideLaneLoaded],
-    ["Profiler", health.heads.unifiedProfilerLoaded],
-  ] as const;
-  return (
-    <>
-      <Panel
-        title="Ettin"
-        right={
-          pageOn ? (
-            <TextButton onClick={() => void navigate({ to: "/ettin" })}>
-              Open Ettin <ArrowUpRightIcon className="inline size-3" />
-            </TextButton>
-          ) : undefined
-        }
-      >
-        <Facts
-          signal="tokens.ettin"
-          items={[
-            [
-              "State",
-              health.ok ? "answering" : (health.error ?? "offline"),
-              health.ok ? "ok" : "err",
-            ],
-            ["Model", health.modelVersion ?? health.model ?? "–"],
-            ["Stage", [health.modelStage, health.precision].filter(Boolean).join(" · ") || "–"],
-            [
-              "Versions",
-              `schema ${health.schemaVersion ?? "–"} · sizer ${health.taskSizerVersion ?? "–"}`,
-            ],
-            ["Up since", health.startedAt ? stampOf(health.startedAt) : "–"],
-            [
-              "Catalog",
-              `${count(health.catalogVectors)} vectors · ${count(health.memoryDescriptions)} memories`,
-            ],
-            [
-              "Log queue",
-              `${count(health.telemetryPending)} waiting · ${count(health.telemetryDropped)} dropped`,
-              health.telemetryDropped ? "warn" : "ok",
-            ],
-            [
-              "Process",
-              `${count(health.rssMb)} MB · ${count(health.intraThreads)} threads · ${count(health.cacheSize)} cached`,
-            ],
-            ...heads.map(
-              ([name, ok]) => [name, ok ? "loaded" : "not loaded", ok ? "ok" : "warn"] as const,
-            ),
-            ...Object.entries(health.lanes).map(
-              ([name, lane]) =>
-                [
-                  `Lane ${name}`,
-                  `${lane.mode ?? `${lane.availablePermits ?? "–"} of ${lane.capacity ?? "–"} free`} · ${(lane.routes ?? []).join(", ")}`,
-                ] as const,
-            ),
-            [
-              "Learning page",
-              dashboard?.updatedAt
-                ? `saved ${ago(Date.parse(dashboard.updatedAt), now)} ago`
-                : "none",
-            ],
-          ]}
-        />
-      </Panel>
-      {routing?.available ? (
-        <Panel title="Task size and drift" right="24h">
-          <BarList
-            signal="tokens.complexity"
-            rows={routing.complexityCounts.map((c) => [c.level, c.count] as const)}
-          />
-          <BarList
-            signal="tokens.drift"
-            rows={routing.driftCounts.map((d) => [d.kind, d.count] as const)}
-            color="var(--viz-3)"
-          />
-        </Panel>
-      ) : null}
-      {routing?.recentRoutes.length ? (
-        <Panel title="Routed work" right={`latest ${routing.recentRoutes.length}`}>
-          <DataTable
-            signal="tokens.routes"
-            rows={routing.recentRoutes}
-            rowKey={(r) => r.decision_id}
-            cap={10}
-            columns={ROUTE_COLUMNS}
-          />
-        </Panel>
-      ) : null}
-      {tiers.available ? (
-        <Panel title="Model tiers" right={`${count(tiers.todayTotalTurns)} turns today`}>
-          <DataTable
-            signal="tokens.tiers"
-            rows={tiers.tiers}
-            rowKey={(t) => `${t.tier}${t.account}${t.slug}`}
-            columns={TIER_COLUMNS}
-          />
-        </Panel>
-      ) : null}
     </>
   );
 }

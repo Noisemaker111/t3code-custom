@@ -43,10 +43,9 @@ const owned = (p) => ["pc", "vps", "fleet"].includes(p.kind);
 const PAGES = {
   tokens: {
     path: "/token-control",
-    fields: ["quotas", "credits", "budget", "history", "insights", "ettin", "rates"],
+    fields: ["quotas", "credits", "budget", "history", "insights", "rates"],
     views: (d) => {
       const work = d.insights;
-      const routing = d.ettin?.routing;
       const all = {
         "tokens.limits": true,
         "tokens.figures": true,
@@ -55,11 +54,6 @@ const PAGES = {
         "tokens.pools": has(d.quotas.pools),
         "tokens.models": has(d.history.byModel),
         "tokens.ledger": has(d.budget.entries),
-        "tokens.ettin": Boolean(d.ettin),
-        "tokens.complexity": Boolean(routing?.available),
-        "tokens.drift": Boolean(routing?.available && has(routing.driftCounts)),
-        "tokens.routes": has(routing?.recentRoutes),
-        "tokens.tiers": Boolean(d.ettin?.tiers.available),
         "tokens.rates": has(Object.keys(d.rates.pools)),
         "tokens.rateModels": has(d.rates.models),
         "tokens.timeline": has(work?.timeline),

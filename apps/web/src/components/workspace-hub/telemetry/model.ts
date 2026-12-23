@@ -22,7 +22,6 @@ const SERVING = new Set([
   "Cloudflare analytics",
   "ARK server heartbeats",
   "T3 server traces",
-  "Ettin telemetry",
   "app events",
   "OpenARK client reports",
   "outside prober",

@@ -692,13 +692,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "jon-lab-ettin-page",
-    title: msg("Ettin page"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork ettin brain routing dashboard benchmarks tab")],
-  },
-  {
     id: "jon-lab-telemetry-page",
     title: msg("Telemetry & Analytics page"),
     to: "/settings/labs",
@@ -720,22 +713,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs custom fork compute cpu gpu ram pool tab")],
   },
   {
-    id: "jon-lab-ettin",
-    title: msg("Ettin"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg("jon labs ettin on off switch model routing delegate auto route ettin-serve quick ask"),
-    ],
-  },
-  {
-    id: "jon-lab-ettin-planning",
-    title: msg("Ettin delegation planning"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs ettin worker routing delegation planning subagents")],
-  },
-  {
     id: "jon-lab-cross-project-delegation",
     title: msg("Cross-project delegation"),
     to: "/settings/labs",
@@ -755,15 +732,6 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [msg("jon labs worker subagent secret card password token hq")],
-  },
-  {
-    id: "jon-lab-next-move-dialogue",
-    title: msg("Next-move dialogue bar"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg("jon labs fallout dialogue wheel quick reply next move suggestions ettin composer"),
-    ],
   },
   {
     id: "jon-lab-helper-cap",
@@ -797,7 +765,7 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Token Control page"),
     to: "/settings/labs",
     scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork token control agents quotas ettin telemetry tab")],
+    searchTerms: [msg("jon labs custom fork token control agents quotas telemetry tab")],
   },
   {
     id: "jon-lab-design-page",
@@ -840,9 +808,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [
-      msg(
-        "jon labs custom fork sidebar tabs dashboard ettin telemetry analytics token control design",
-      ),
+      msg("jon labs custom fork sidebar tabs dashboard telemetry analytics token control design"),
     ],
   },
   {

@@ -414,13 +414,11 @@ function Figures({ data }: { data: HomeSection }) {
 
 function Links({ checkedAt, now }: { checkedAt: number; now: number }) {
   const navigate = useNavigate();
-  const ettin = useJonLabEnabled("ettin-page");
   const telemetry = useJonLabEnabled("telemetry-page");
   const tokens = useJonLabEnabled("token-control-page");
   const compute = useJonLabEnabled("compute-page");
   const design = useJonLabEnabled("design-page");
   const links = [
-    ["Ettin", "/ettin", ettin],
     ["Telemetry & Analytics", "/telemetry", telemetry],
     ["Token Control", "/token-control", tokens],
     ["Compute", "/compute", compute],

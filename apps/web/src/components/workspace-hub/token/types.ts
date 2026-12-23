@@ -1,5 +1,5 @@
 // The Token Control section (customize wall-pages.ts).
-import type { BudgetLedgerEntry, EttinStatusResponse, InsightsReport } from "../hubApi";
+import type { BudgetLedgerEntry, InsightsReport } from "../hubApi";
 
 export interface Pool {
   id: string;
@@ -106,51 +106,6 @@ export type Insights = Pick<
   modelReliability: NonNullable<InsightsReport["modelReliability"]>;
 };
 
-export interface Tier {
-  account: string;
-  displayName: string;
-  job: string;
-  tier: string;
-  model: string;
-  provider: string;
-  slug: string;
-  source: string;
-  limitStatus: string;
-  observedAt: string | null;
-  remainingPct: number | null;
-  usedPct: number | null;
-  resetsAt: string | number | null;
-  creditsRemainingUsd: number | null;
-  todayTurns: number;
-  todaySharePct: number;
-  benchmark?: {
-    cost?: number;
-    effort?: string;
-    engineering?: number;
-    intelligence?: number;
-    ops?: number;
-    measuredAt?: string;
-  } | null;
-}
-
-export interface EttinSection {
-  health: Omit<EttinStatusResponse["health"], "uptimeSec"> & { startedAt: number | null };
-  dashboard: EttinStatusResponse["dashboard"] | null;
-  routing:
-    | (Omit<EttinStatusResponse["routing"], "recentRoutes"> & {
-        recentRoutes: Array<
-          EttinStatusResponse["routing"]["recentRoutes"][number] & {
-            stream?: string | null;
-            wall_ms?: number | null;
-            output_tok?: number | null;
-            why?: string[] | null;
-          }
-        >;
-      })
-    | null;
-  tiers: { available: boolean; todayTotalTurns: number; tiers: Tier[] };
-}
-
 export interface RateWindow {
   window: string;
   samples: number;
@@ -213,7 +168,6 @@ export interface TokenSection {
     providers: Array<{ day: string; provider: string; totalTokens: number; costUsd: number }>;
   };
   insights: Insights | null;
-  ettin: EttinSection | null;
   rates: {
     ok: boolean;
     error: string | null;

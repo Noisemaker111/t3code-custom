@@ -1,5 +1,4 @@
 // oxlint-disable effecttsgo/node-builtin-import -- a directory junction needs no privilege on Windows.
-// oxlint-disable effecttsgo/process-env-in-effect -- the routing case points T3 at a stand-in router through its env switches.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -567,88 +566,53 @@ it.effect("an agent's launch never starts Claude Fable", () =>
 );
 
 it.effect(
-  "an agent's launch with no model starts on Ettin's pick, and refuses when Ettin fails",
+  "an agent's launch with no model inherits the caller's model (with Fable swapped to Opus)",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const paths = yield* Path.Path;
-        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-launch-router-" });
-        const previous = {
-          path: process.env.T3_MODEL_ROUTER_PATH,
-          runtime: process.env.T3_MODEL_ROUTER_RUNTIME,
-        };
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            for (const [key, value] of [
-              ["T3_MODEL_ROUTER_PATH", previous.path],
-              ["T3_MODEL_ROUTER_RUNTIME", previous.runtime],
-            ] as const) {
-              if (value === undefined) delete process.env[key];
-              else process.env[key] = value;
-            }
-          }),
-        );
-        process.env.T3_MODEL_ROUTER_RUNTIME = process.execPath;
-        const launchWith = Effect.fn("test.launchWithRouter")(function* (routerSource: string) {
-          const script = paths.join(dir, `router-${routerSource.length}.mjs`);
-          yield* fs.writeFileString(script, routerSource);
-          process.env.T3_MODEL_ROUTER_PATH = script;
-          const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
-          const claude = ProviderInstanceId.make("claudeAgent");
-          const { projectId, call } = yield* clientLaunchHarness({
-            runtimeModeCeiling: "full-access",
-            launched,
-            providers: [
-              {
-                instanceId: claude,
-                driver: ProviderDriverKind.make("claudeAgent"),
-                enabled: true,
-                installed: true,
-                status: "ready",
-                version: null,
-                auth: { status: "authenticated" },
-                checkedAt: "2026-01-01T00:00:00Z",
-                models: ["claude-opus", "claude-sonnet"].map((slug) => ({
-                  slug,
-                  name: slug,
-                  isCustom: false,
-                  capabilities: null,
-                })),
-                slashCommands: [],
-                skills: [],
-              },
-            ],
-            callerThread: {
-              ...liveThreadShell(ThreadId.make("thread:routing-caller"), {
-                runtimeMode: "full-access",
-                interactionMode: "default",
-                activeRunId: RunId.make("run:routing-caller"),
-              }),
-              projectId: ProjectId.make("project:client-target"),
-              providerInstanceId: claude,
-              modelSelection: { instanceId: claude, model: "claude-opus" },
+        const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+        const claude = ProviderInstanceId.make("claudeAgent");
+        const { projectId, call } = yield* clientLaunchHarness({
+          runtimeModeCeiling: "full-access",
+          launched,
+          providers: [
+            {
+              instanceId: claude,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              installed: true,
+              status: "ready",
+              version: null,
+              auth: { status: "authenticated" },
+              checkedAt: "2026-01-01T00:00:00Z",
+              models: ["claude-opus", "claude-sonnet"].map((slug) => ({
+                slug,
+                name: slug,
+                isCustom: false,
+                capabilities: null,
+              })),
+              slashCommands: [],
+              skills: [],
             },
-          });
-          const result = yield* call("t3_thread_launch", {
-            projectId,
-            title: "Worker",
-            message: "Port the parser to the new grammar.",
-          }).pipe(Effect.map((items) => items.at(-1)?.result));
-          return { result, models: launched.map((launch) => launch.modelSelection?.model) };
+          ],
+          callerThread: {
+            ...liveThreadShell(ThreadId.make("thread:routing-caller"), {
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              activeRunId: RunId.make("run:routing-caller"),
+            }),
+            projectId: ProjectId.make("project:client-target"),
+            providerInstanceId: claude,
+            modelSelection: { instanceId: claude, model: "claude-opus" },
+          },
         });
-
-        const routed = yield* launchWith(
-          `console.log(${JSON.stringify(JSON.stringify({ provider: "claudeAgent", model: "claude-sonnet", effort: "low" }))});\n`,
-        );
-        expect(routed.models).toEqual(["claude-sonnet"]);
-
-        const failed = yield* launchWith("throw new Error('router unavailable');\n");
-        expect(failed.result).toMatchObject({
-          code: "model_unavailable",
-          message: expect.stringContaining("Ettin could not pick a model"),
-        });
-        expect(failed.models).toEqual([]);
+        const result = yield* call("t3_thread_launch", {
+          projectId,
+          title: "Worker",
+          message: "Port the parser to the new grammar.",
+        }).pipe(Effect.map((items) => items.at(-1)?.result));
+        expect(result).toMatchObject({ projectId });
+        expect(launched.map((launch) => launch.modelSelection?.model)).toEqual(["claude-opus"]);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -1188,96 +1152,3 @@ it.effect("a project read reports the automatic pull that Settings applies", () 
     }),
   ),
 );
-
-it("remoteEttinCatalog filters disabled providers and Fable models without creating empty wildcards", () => {
-  const catalog = ProjectHandlers.remoteEttinCatalog(
-    [
-      {
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        driverKind: ProviderDriverKind.make("codex"),
-        displayName: "Codex",
-        models: [
-          {
-            id: "gpt-5.4",
-            options: [
-              { id: "reasoningEffort", values: ["low", "medium", "high"] },
-              { id: "fastMode", values: [false, true] },
-            ],
-          },
-        ],
-        canRunChildTask: true,
-        canRunCrossProviderChildTask: true,
-        constraints: [],
-      },
-      {
-        providerInstanceId: ProviderInstanceId.make("antigravity"),
-        driverKind: ProviderDriverKind.make("antigravity"),
-        displayName: "Antigravity",
-        models: [{ id: "gemini-helium" }],
-        canRunChildTask: false,
-        canRunCrossProviderChildTask: false,
-        constraints: ["Provider status is disabled."],
-      },
-      {
-        providerInstanceId: ProviderInstanceId.make("constrained"),
-        driverKind: ProviderDriverKind.make("cursor"),
-        displayName: "Constrained",
-        models: [{ id: "composer-2" }],
-        canRunChildTask: true,
-        canRunCrossProviderChildTask: true,
-        constraints: ["Provider is not authenticated."],
-      },
-      {
-        providerInstanceId: ProviderInstanceId.make("fable-only"),
-        driverKind: ProviderDriverKind.make("claudeAgent"),
-        displayName: "Fable Only",
-        models: [{ id: "claude-fable-1" }],
-        canRunChildTask: true,
-        canRunCrossProviderChildTask: true,
-        constraints: [],
-      },
-      {
-        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-        driverKind: ProviderDriverKind.make("claudeAgent"),
-        displayName: "Claude",
-        models: [{ id: "claude-sonnet-4-6" }, { id: "claude-fable-1" }],
-        canRunChildTask: true,
-        canRunCrossProviderChildTask: true,
-        constraints: [],
-      },
-    ],
-    true,
-  );
-
-  expect(catalog).toEqual([
-    {
-      instanceId: ProviderInstanceId.make("codex"),
-      driver: ProviderDriverKind.make("codex"),
-      enabled: true,
-      models: [
-        {
-          slug: "gpt-5.4",
-          capabilities: {
-            optionDescriptors: [
-              {
-                id: "reasoningEffort",
-                type: "select",
-                options: [{ id: "low" }, { id: "medium" }, { id: "high" }],
-              },
-              {
-                id: "fastMode",
-                type: "boolean",
-              },
-            ],
-          },
-        },
-      ],
-    },
-    {
-      instanceId: ProviderInstanceId.make("claudeAgent"),
-      driver: ProviderDriverKind.make("claudeAgent"),
-      enabled: true,
-      models: ["claude-sonnet-4-6"],
-    },
-  ]);
-});

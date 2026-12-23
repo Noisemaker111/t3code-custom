@@ -13,9 +13,6 @@
     "effecttsgo(global-date-in-effect)": 1,
     "effecttsgo(global-date)": 1
   },
-  "apps/server/src/mcp/autoModelRouter.test.ts": {
-    "effecttsgo(global-date)": 5
-  },
   "apps/server/src/mcp/delegatedTaskModes.ts": {
     "t3code(no-low-value-comments)": 1
   },

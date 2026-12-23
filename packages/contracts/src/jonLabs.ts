@@ -7,7 +7,6 @@ import * as Schema from "effect/Schema";
 export const JonLabFeatureId = Schema.Literals([
   "upgrade-buttons",
   "sidebar-tabs",
-  "ettin-page",
   "compute-page",
   "telemetry-page",
   "hub-remote-pages",
@@ -19,9 +18,6 @@ export const JonLabFeatureId = Schema.Literals([
   "open-asks-bar",
   "subagent-robot-dock",
   "chat-swipe-sidebar",
-  "ettin",
-  "ettin-planning",
-  "next-move-dialogue",
   "run-supervisor",
   "mobile-build-updates",
   "cross-project-delegation",
@@ -55,18 +51,9 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "sidebar-tabs",
     title: "Sidebar tabs",
     description:
-      "The tab row under the wordmark: Dashboard, Ettin, Telemetry & Analytics, Token Control, Compute, and Design. Individual tabs can still be switched off on their own below.",
+      "The tab row under the wordmark: Dashboard, Telemetry & Analytics, Token Control, Compute, and Design. Individual tabs can still be switched off on their own below.",
     offDescription:
       "The whole tab row disappears from the sidebar. The stock sidebar navigation (New thread, projects, threads) is unaffected.",
-    defaultEnabled: true,
-  },
-  {
-    id: "ettin-page",
-    title: "Ettin page",
-    description:
-      "The Ettin tab: the on/off switch for Ettin, its health, which models it routed recent work to and how that went, plus brain details and the private learning history.",
-    offDescription:
-      "The Ettin tab disappears, and /ettin shows a turned-off notice instead of the page. Ettin itself keeps running; switch it off with the Ettin entry below.",
     defaultEnabled: true,
   },
   {
@@ -100,7 +87,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "token-control-page",
     title: "Token Control page",
     description:
-      "The Token Control tab for everything tokens and agents: plan quotas, GCP credits, model burn, per-project output, Ettin routing, bottlenecks, and trace inspection.",
+      "The Token Control tab for everything tokens and agents: plan quotas, GCP credits, model burn, per-project output, bottlenecks, and trace inspection.",
     offDescription:
       "The Token Control tab disappears, and /token-control shows a turned-off notice instead of the page.",
     defaultEnabled: true,
@@ -168,46 +155,18 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     defaultEnabled: true,
   },
   {
-    id: "ettin",
-    title: "Ettin",
-    description:
-      "Ettin, the local routing brain (ettin-serve), picks the model, provider and effort for delegated workers and for threads an agent starts without naming a model (t3_thread_launch, create_threads, and schedule_task runs in new threads), sorts quick asks from main-chat turns, and, with planning on, adds planning hints. When Ettin cannot pick for a new thread, the launch is refused rather than started on the agent's own model. Takes effect on the next delegation or prompt.",
-    offDescription:
-      "Delegated workers and agent-started threads inherit their parent's model and settings, no planning hints or scope checks are added, and T3 sends nothing to ettin-serve to route (quick asks fall back to their own router).",
-    defaultEnabled: true,
-  },
-  {
     id: "no-fable-agents",
     title: "No Claude Fable for agents",
     description:
-      "Agents never start Claude Fable: delegate_task, delegate_batch, create_threads, t3_thread_launch and schedule_task refuse a Fable model, orchestrator_capabilities and Ettin never see one, and work from a chat running Fable starts on Opus instead. Your own model picker is unaffected.",
-    offDescription:
-      "Agents can list, pick and inherit Fable again, as in stock T3. Ettin still never routes to it.",
-    defaultEnabled: true,
-  },
-  {
-    id: "ettin-planning",
-    title: "Ettin delegation planning",
-    description:
-      "While Ettin is on: suggest independent checks before substantial work and return inline or oversized briefs to the lead.",
-    offDescription:
-      "Skip planning hints and scope checks. Ettin still routes delegated workers while it is on.",
-    defaultEnabled: true,
-  },
-  {
-    id: "next-move-dialogue",
-    title: "Next-move dialogue bar",
-    description:
-      "After an agent reply, compact reply options live inside the top of the composer. When questions are still waiting on you (older unanswered ones included), each shows as a short row with quick answers and an Other input so you can answer some, skip others, add free text, and send everything as one message. Otherwise a single tight row shows a few plain replies for the moment, or nothing extra when there is nothing to answer. No category tags or separate card. Off disables both the UI and Ettin feedback requests.",
-    offDescription:
-      "No options appear inside the composer after replies, and T3 sends nothing to Ettin for it: no option requests and no click or typing feedback.",
+      "Agents never start Claude Fable: delegate_task, delegate_batch, create_threads, t3_thread_launch and schedule_task refuse a Fable model, orchestrator_capabilities never lists one, and work from a chat running Fable starts on Opus instead. Your own model picker is unaffected.",
+    offDescription: "Agents can list, pick and inherit Fable again, as in stock T3.",
     defaultEnabled: true,
   },
   {
     id: "run-supervisor",
     title: "Run supervisor (observation only)",
     description:
-      "Logs deterministic observation facts (repeated tool polls, repeated identical command failures with no intervening edit, and long-silent commands) without steering or messaging threads. Off by default; Ettin owns all judgment and intervention.",
+      "Logs deterministic observation facts (repeated tool polls, repeated identical command failures with no intervening edit, and long-silent commands) without steering or messaging threads. Off by default.",
     offDescription:
       "Run supervisor ignores every turn item and stops its silent-command observation sweep.",
     defaultEnabled: false,
@@ -279,13 +238,6 @@ export function isJonLabEnabled(
   id: JonLabFeatureId,
 ): boolean {
   return enabled?.[id] ?? jonLabFeatureById(id).defaultEnabled;
-}
-
-/** Planning is a sub-control of Ettin: it never runs while the main Ettin switch is off. */
-export function isEttinPlanningEnabled(
-  enabled: Readonly<Record<string, boolean>> | null | undefined,
-): boolean {
-  return isJonLabEnabled(enabled, "ettin") && isJonLabEnabled(enabled, "ettin-planning");
 }
 
 export const JON_LABS_GUIDE =

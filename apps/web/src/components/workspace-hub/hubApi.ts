@@ -619,69 +619,6 @@ export interface GcpCreditsQuotaResponse {
   }>;
 }
 
-export interface EttinLaneInfo {
-  availablePermits?: number;
-  capacity?: number;
-  mode?: string;
-  routes?: string[];
-}
-
-export interface EttinStatusResponse {
-  fetchedAt: string;
-  health: {
-    ok: boolean;
-    url: string;
-    error?: string;
-    model?: string;
-    modelVersion?: string;
-    modelStage?: string;
-    precision?: string;
-    schemaVersion?: string;
-    taskSizerVersion?: string;
-    uptimeSec?: number;
-    catalogVectors?: number;
-    memoryDescriptions?: number;
-    telemetryDropped?: number;
-    telemetryPending?: number;
-    cacheSize?: number;
-    intraThreads?: number;
-    rssMb?: number;
-    heads: {
-      routeLoaded: boolean;
-      taskSizerLoaded: boolean;
-      rerankerLoaded: boolean;
-      sideLaneLoaded: boolean;
-      unifiedProfilerLoaded: boolean;
-    };
-    lanes: Record<string, EttinLaneInfo>;
-  };
-  dashboard: {
-    available: boolean;
-    path: string;
-    sizeBytes: number;
-    updatedAt: string | null;
-  };
-  routing: {
-    available: boolean;
-    taggedTotal: number;
-    tagged24h: number;
-    driftCounts: Array<{ kind: string; count: number }>;
-    complexityCounts: Array<{ level: string; count: number }>;
-    recentRoutes: Array<{
-      decision_id: string;
-      ts: string;
-      project: string | null;
-      model_version: string | null;
-      task_complexity: string | null;
-      chosen_provider: string | null;
-      chosen_model: string | null;
-      chosen_effort: string | null;
-      outcome: string | null;
-      prompt_preview: string | null;
-    }>;
-  };
-}
-
 export interface SpendResponse {
   ok: boolean;
   data?: {

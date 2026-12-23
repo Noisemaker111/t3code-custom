@@ -492,10 +492,6 @@ export interface ChatComposerProps {
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
-  /** Inline reply options rendered inside the composer surface above the prompt input. */
-  nextMoveSlot?: React.ReactNode;
-  /** True when at least one open question has a selected or typed answer ready to send. */
-  nextMoveHasAnswers?: boolean;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
   scrollToEndShown?: boolean;
   resumeCompactionTokens: number | null;
@@ -1643,15 +1639,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     hiddenBlockCount: expandedControlsHiddenBlockCount,
     iconOnlyBlockCount: expandedControlsIconOnlyBlockCount,
   } = useRestingComposerControlsLayout(null, true);
-  const hasMessageToSend =
-    composerSendState.hasSendableContent ||
-    messageHasPreparingImages ||
-    props.nextMoveHasAnswers === true;
+  const hasMessageToSend = composerSendState.hasSendableContent || messageHasPreparingImages;
   const showResumeAction =
     canResume &&
     !composerDraftHasUserContent(composerDraft) &&
     !messageHasPreparingImages &&
-    props.nextMoveHasAnswers !== true &&
     !isEditingQueuedMessage;
   const collapsedComposerPrimaryActionDisabled =
     phase === "running" ||
@@ -4802,8 +4794,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
             ) : null}
 
-            {props.nextMoveSlot ?? null}
-
             <div
               ref={(node) => {
                 setComposerMenuAnchor(node);
@@ -4816,7 +4806,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               data-chat-composer-body="true"
               className={cn(
                 "relative px-3 pb-1.5 sm:px-4 sm:pb-2",
-                props.nextMoveSlot ? "pt-1.5 sm:pt-2" : "pt-2.5 sm:pt-4",
+                "pt-2.5 sm:pt-4",
                 isComposerCollapsedMobile && "hidden",
               )}
             >
@@ -4962,9 +4952,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               ? gt`Choose a project above to start a thread`
                               : showProviderUnavailable
                                 ? gt`Enable a provider in Settings to send a message`
-                                : props.nextMoveHasAnswers
-                                  ? gt`Add a note or new ask, or press Enter to send`
-                                  : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                                : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
                       }
                       placeholderSuffix={
                         offeredPromptSuggestion !== null ? (

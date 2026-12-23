@@ -86,7 +86,7 @@ const ProjectReadTool = Tool.make("t3_project_read", {
 const ProjectAskTool = Tool.make("t3_project_ask", {
   ...shared,
   description:
-    "Ask a fast $0 read-only question about any registered project (e.g. compute, thread-control, tokens-and-context, ettin, t3code-custom, voltage, rust-craft) without starting a thread there. Grounded in AGENTS.md, recent commits, newest docs, and recent threads. `needsWorker`: the question needs work done in that project; send `suggestedWorkerTask` with `delegate_task` and `target.projectId`.",
+    "Ask a fast $0 read-only question about any registered project (e.g. compute, thread-control, tokens-and-context, t3code-custom, voltage, rust-craft) without starting a thread there. Grounded in AGENTS.md, recent commits, newest docs, and recent threads. `needsWorker`: the question needs work done in that project; send `suggestedWorkerTask` with `delegate_task` and `target.projectId`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     project: TrimmedNonEmptyString.annotate({

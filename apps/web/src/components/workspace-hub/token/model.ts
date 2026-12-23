@@ -151,15 +151,6 @@ export function flags(
       who: "Commands",
       text: `${pct(totals.failedCommands / totals.commands)} fail (${count(totals.failedCommands)} of ${count(totals.commands)})`,
     });
-  if (data.ettin && !data.ettin.health.ok)
-    out.push({ tone: "err", who: "Ettin", text: data.ettin.health.error ?? "not answering" });
-  const blocked = data.ettin?.tiers.tiers.filter((t) => t.limitStatus !== "ok") ?? [];
-  if (blocked.length)
-    out.push({
-      tone: "warn",
-      who: "Model tiers",
-      text: blocked.map((t) => `${t.displayName} ${t.limitStatus}`).join(", "),
-    });
   if (!data.rates.ok)
     out.push({ tone: "warn", who: "Rate limit map", text: data.rates.error ?? "not built" });
   return out;

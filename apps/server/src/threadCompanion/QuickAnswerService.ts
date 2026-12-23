@@ -7,7 +7,6 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { fleetEmit } from "../telemetry/FleetEmit.ts";
 import {
   extractHumanAskText,
   listOpenThreadAsks,
@@ -54,15 +53,9 @@ export interface PromptRouteResult {
 
 const DEFAULT_QUICK_ASK_ENDPOINT = "http://127.0.0.1:8319/v1/chat/completions";
 const DEFAULT_QUICK_ASK_MODEL = "muse-ember-1.1";
-const DEFAULT_ETTIN_ROUTE_URL = "http://127.0.0.1:47842/route-prompt";
-const ETTIN_ROUTE_TIMEOUT_MS = 250;
 
 const quickAskUrlConfig = Config.String("T3_QUICK_ASK_URL").pipe(
   Config.withDefault(DEFAULT_QUICK_ASK_ENDPOINT),
-);
-
-const ettinRouteUrlConfig = Config.String("T3_ETTIN_ROUTE_URL").pipe(
-  Config.withDefault(DEFAULT_ETTIN_ROUTE_URL),
 );
 
 class QuickAnswerBackendError extends Schema.TaggedError<QuickAnswerBackendError>()(
@@ -199,49 +192,6 @@ async function fetchQuickAnswerText(input: {
     return Promise.reject("Quick-answer backend returned an empty reply");
   }
   return content;
-}
-
-/**
- * Local Ettin classifier check. Fail-open by contract: any error, non-2xx,
- * timeout, abstention, or malformed payload returns null so routing fails open
- * straight to `main_chat` with zero hidden fallback LLM calls.
- */
-async function fetchEttinRouteDecision(input: {
-  readonly fetchImpl: typeof fetch;
-  readonly endpoint: string;
-  readonly prompt: string;
-  readonly snapshotText: string;
-  readonly timeoutMs: number;
-}): Promise<{ readonly loaded: boolean; readonly route: string } | null> {
-  const startedMs = DateTime.toEpochMillis(DateTime.nowUnsafe());
-  const elapsedMs = () => DateTime.toEpochMillis(DateTime.nowUnsafe()) - startedMs;
-  try {
-    const res = await input.fetchImpl(input.endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ prompt: input.prompt, context: input.snapshotText }),
-      signal: AbortSignal.timeout(input.timeoutMs),
-    });
-    if (!res.ok) {
-      fleetEmit("ettin.route", `status=${res.status} ms=${elapsedMs()}`);
-      return null;
-    }
-    const data = (await res.json()) as unknown;
-    if (typeof data !== "object" || data === null) {
-      fleetEmit("ettin.route", `badPayload ms=${elapsedMs()}`);
-      return null;
-    }
-    const record = data as Record<string, unknown>;
-    const route = typeof record.route === "string" ? record.route.trim() : "";
-    fleetEmit("ettin.route", `loaded=${record.loaded === true} route=${route} ms=${elapsedMs()}`);
-    return {
-      loaded: record.loaded === true,
-      route,
-    };
-  } catch {
-    fleetEmit("ettin.route", `error ms=${elapsedMs()}`);
-    return null;
-  }
 }
 
 export const buildLiveThreadSnapshot = Effect.fn("QuickAnswerService.buildLiveThreadSnapshot")(
@@ -404,40 +354,6 @@ function formatSnapshotForPrompt(snapshot: ThreadLiveSnapshot): string {
   return lines.join("\n");
 }
 
-/**
- * Compact pipe-delimited summary matching Ettin's side-lane classifier training
- * format (`run_status=... | workers=... | open_asks=... | errors=... | git=... | last_assistant=...`).
- */
-function formatSnapshotForEttin(snapshot: ThreadLiveSnapshot): string {
-  const parts: string[] = [`run_status=${snapshot.activeRunStatus}`];
-  if (snapshot.childThreads.length) {
-    const running = snapshot.childThreads.filter((c) =>
-      /run|work|active|progress/i.test(c.status),
-    ).length;
-    parts.push(
-      running > 0
-        ? `workers=${running} running`
-        : `workers=${snapshot.childThreads.length} completed`,
-    );
-  }
-  if (snapshot.openAsks.length) {
-    parts.push(`open_asks=${snapshot.openAsks.length}`);
-  }
-  if (snapshot.recentErrors.length) {
-    parts.push(
-      `errors=${clip(snapshot.recentErrors[snapshot.recentErrors.length - 1] ?? "", 140)}`,
-    );
-  }
-  if (snapshot.gitSummary) {
-    parts.push(`git=${clip(snapshot.gitSummary, 100)}`);
-  }
-  const lastAssistant = [...snapshot.recentMessages].reverse().find((m) => m.role === "assistant");
-  if (lastAssistant) {
-    parts.push(`last_assistant=${clip(lastAssistant.excerpt.replace(/\s+/g, " "), 220)}`);
-  }
-  return parts.join(" | ");
-}
-
 export const listQuickAnswers = Effect.fn("QuickAnswerService.list")(function* (
   sql: SqlClient.SqlClient,
   threadId: string,
@@ -485,8 +401,6 @@ export interface QuickAnswerRunnerOptions {
   readonly model?: string;
   readonly fetchImpl?: typeof fetch;
   readonly timeoutMs?: number;
-  readonly ettinRouteUrl?: string;
-  readonly ettinFetchImpl?: typeof fetch;
 }
 
 /**
@@ -573,60 +487,15 @@ export const askQuickAnswer = Effect.fn("QuickAnswerService.ask")(function* (
 });
 
 /**
- * Route a new prompt using Ettin's local classifier only. When Ettin abstains,
- * is not loaded, times out, or is offline, fail open straight to `main_chat`
- * with zero hidden fallback LLM calls.
+ * Prompts go straight to `main_chat` now that the local side-lane classifier is removed.
+ * Explicit quick-ask calls still work through `askQuickAnswer`.
  */
-export const routePromptWithContext = Effect.fn("QuickAnswerService.routePromptWithContext")(
-  function* (
-    sql: SqlClient.SqlClient,
-    input: { readonly threadId: string; readonly prompt: string },
-    opts: QuickAnswerRunnerOptions = {},
-  ) {
-    const prompt = input.prompt.trim();
-    if (!prompt) {
-      return { route: "main_chat", reason: "empty-prompt" } satisfies PromptRouteResult;
-    }
-
-    yield* ensureQuickAnswersSchema(sql);
-    // Keep routing sub-20ms: skip synchronous git spawns before the 7ms Ettin classifier.
-    const fastSnapshot = yield* buildLiveThreadSnapshot(sql, input.threadId, { includeGit: false });
-    const ettinContext = formatSnapshotForEttin(fastSnapshot);
-
-    const ettinRouteUrl =
-      opts.ettinRouteUrl ??
-      (yield* ettinRouteUrlConfig.pipe(Effect.orElseSucceed(() => DEFAULT_ETTIN_ROUTE_URL)));
-    const ettinDecision = ettinRouteUrl.trim()
-      ? yield* Effect.promise(() =>
-          fetchEttinRouteDecision({
-            fetchImpl: opts.ettinFetchImpl ?? opts.fetchImpl ?? fetch,
-            endpoint: ettinRouteUrl,
-            prompt,
-            snapshotText: ettinContext,
-            timeoutMs: ETTIN_ROUTE_TIMEOUT_MS,
-          }),
-        )
-      : null;
-
-    if (ettinDecision?.loaded === true && ettinDecision.route === "main_chat") {
-      return { route: "main_chat", reason: "ettin-local" } satisfies PromptRouteResult;
-    }
-
-    // Decouple routing from answer generation: return immediately (~15ms) so the UI
-    // clears the composer and calls /quick-ask asynchronously instead of timing out into main_chat
-    // whenever Ember/Vertex is busy or retrying 429s.
-    if (ettinDecision?.loaded === true && ettinDecision.route === "side_lane") {
-      return {
-        route: "side_lane",
-        reason: "ettin-local",
-      } satisfies PromptRouteResult;
-    }
-
-    // Never call a hidden fallback LLM when Ettin abstains, isn't loaded, times out, or is offline.
-    // Fail open straight to main_chat.
-    return {
-      route: "main_chat",
-      reason: ettinDecision?.loaded === true ? "ettin-abstain" : "ettin-unavailable",
-    } satisfies PromptRouteResult;
-  },
-);
+export const routePromptWithContext = (
+  _sql: SqlClient.SqlClient,
+  input: { readonly threadId: string; readonly prompt: string },
+  _opts: QuickAnswerRunnerOptions = {},
+): Effect.Effect<PromptRouteResult> =>
+  Effect.succeed({
+    route: "main_chat",
+    reason: input.prompt.trim() ? "direct" : "empty-prompt",
+  });

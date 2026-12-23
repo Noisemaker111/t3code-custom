@@ -1,4 +1,4 @@
-import { expect, it, vi } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
@@ -15,14 +15,12 @@ import {
   RunAttemptId,
   RunId,
   SECRET_REQUEST_UNSAVED_NOTE,
-  ServerSettingsError,
   ThreadId,
   type ThreadPullRequestLink,
   TurnItemId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -36,7 +34,6 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
@@ -1725,179 +1722,6 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(sends[1]?.text).toContain("<CONTEXT_HANDOFF>");
           expect(sends[1]?.text).toContain("continue from compacted state");
         }).pipe(Effect.provide(baseLayer));
-      }),
-  );
-
-  it.effect(
-    "buildAndPersistHandoff fails closed for Ettin memory-pass uploads when serverSettings.getSettings fails",
-    () =>
-      Effect.gen(function* () {
-        const targetId = ThreadId.make("thread-mcp-ettin-fail-closed");
-        const parentShell = makeShell({
-          threadId: parentThreadId,
-          title: "Parent",
-          status: "running",
-          activeRunId,
-        });
-        const targetShell = makeShell({
-          threadId: targetId,
-          title: "Ettin Opt-Out Target",
-          status: "completed",
-          activeRunId: null,
-        });
-        const currentNowMs = yield* Clock.currentTimeMillis;
-        const lastCompletedAt = DateTime.makeUnsafe(currentNowMs - 90 * 60_000);
-        const targetProjection = makeProjection(targetShell, {
-          runs: [
-            {
-              id: RunId.make("run-ettin-stale-1"),
-              threadId: targetId,
-              ordinal: 1,
-              status: "completed",
-              providerInstanceId: parentInstanceId,
-              model: "gpt-5.4",
-              requestedAt: lastCompletedAt,
-              startedAt: lastCompletedAt,
-              completedAt: lastCompletedAt,
-              error: null,
-            } as unknown as OrchestrationV2Run,
-          ],
-          providerThreads: [
-            {
-              id: targetShell.activeProviderThreadId ?? ("pt-ettin-stale" as any),
-              contextUsage: { usedTokens: 45_000, maxTokens: 258_400 },
-            } as any,
-          ],
-          turnItems: [
-            {
-              id: TurnItemId.make("turn-item-ettin-fail-closed-1"),
-              type: "file_change",
-              fileName: "apps/server/src/example.ts",
-              status: "completed",
-            } as unknown as OrchestrationV2TurnItem,
-          ],
-        });
-        const parentProjection = makeProjection(parentShell, {
-          runs: [
-            {
-              id: activeRunId,
-              threadId: parentThreadId,
-              ordinal: 1,
-              status: "running",
-              providerInstanceId: parentInstanceId,
-              model: "gpt-5.4",
-              requestedAt: now,
-              startedAt: now,
-              completedAt: null,
-              error: null,
-            } as unknown as OrchestrationV2Run,
-          ],
-        });
-
-        let failSettings = true;
-        const testLearnUrl = "http://ettin-fail-closed.test/rulings/learn";
-        const recordedLearnUrls: Array<string> = [];
-        const learnCalled = yield* Deferred.make<void>();
-        const baseLayer = OrchestratorMcpService.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              Layer.effect(
-                ThreadManagementService.ThreadManagementService,
-                Effect.map(ThreadManagementService.ThreadManagementService, (real) =>
-                  ThreadManagementService.ThreadManagementService.of({
-                    ...real,
-                    getThreadRecords: (threadId) =>
-                      Effect.succeed(threadId === targetId ? targetProjection : parentProjection),
-                    getProjectThreadRecords: (input) =>
-                      Effect.succeed(
-                        input.threadId === targetId ? targetProjection : parentProjection,
-                      ),
-                    getThreadShell: (threadId) =>
-                      Effect.succeed(threadId === targetId ? targetShell : parentShell),
-                    getTimelinePage: () =>
-                      Effect.succeed({
-                        items: [],
-                        totalItems: 0,
-                        hasMore: false,
-                        hasEarlier: false,
-                      }),
-                    sendToThread: (input) =>
-                      Effect.succeed(makeSendResult(input, RunId.make("run-ettin-sent"))),
-                  }),
-                ),
-              ),
-              Layer.effect(
-                ServerSettings.ServerSettingsService,
-                Effect.map(ServerSettings.ServerSettingsService, (real) =>
-                  ServerSettings.ServerSettingsService.of({
-                    ...real,
-                    getSettings: Effect.suspend(() =>
-                      failSettings
-                        ? Effect.fail(
-                            new ServerSettingsError({
-                              settingsPath: "/synthetic/settings.json",
-                              operation: "read-file",
-                              cause: new Error("simulated settings read failure"),
-                            }),
-                          )
-                        : real.getSettings.pipe(
-                            Effect.map((settings) => ({
-                              ...settings,
-                              jonLabsEnabled: { ...settings.jonLabsEnabled, ettin: true },
-                            })),
-                          ),
-                    ),
-                  }),
-                ),
-              ),
-            ),
-          ),
-        );
-
-        yield* Effect.acquireUseRelease(
-          Effect.sync(() => {
-            vi.stubEnv("ETTIN_LEARN_URL", testLearnUrl);
-            const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-              const url =
-                typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-              if (url === testLearnUrl) {
-                recordedLearnUrls.push(url);
-                Deferred.doneUnsafe(learnCalled, Effect.void);
-                return Response.json({ ok: true });
-              }
-              return new Response(null, { status: 404 });
-            });
-            return fetchSpy;
-          }),
-          () =>
-            Effect.gen(function* () {
-              const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-
-              // Settings load fails -> must NOT post thread data to Ettin.
-              yield* service.sendToThread(makeScope(), {
-                threadId: targetId,
-                message: "wake while settings fail",
-              });
-              yield* Effect.promise(() => Promise.resolve().then(() => Promise.resolve()));
-              yield* Effect.yieldNow;
-              expect(recordedLearnUrls).toHaveLength(0);
-
-              // Positive control: settings load succeeds with ettin enabled -> posts exactly once.
-              failSettings = false;
-              yield* service.sendToThread(makeScope(), {
-                threadId: targetId,
-                message: "wake while ettin enabled",
-              });
-              yield* Deferred.await(learnCalled);
-              yield* Effect.promise(() => Promise.resolve());
-              expect(recordedLearnUrls).toHaveLength(1);
-            }).pipe(Effect.provide(baseLayer)),
-          (fetchSpy) =>
-            Effect.sync(() => {
-              fetchSpy.mockRestore();
-              vi.unstubAllEnvs();
-            }),
-        );
       }),
   );
 });

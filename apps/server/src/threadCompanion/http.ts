@@ -1,8 +1,4 @@
-import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  isJonLabEnabled,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import {
@@ -15,12 +11,6 @@ import {
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { authenticateRawRouteWithScope } from "../http.ts";
-import * as ServerSettings from "../serverSettings.ts";
-import {
-  fetchNextMoveFromEttin,
-  postNextMoveFeedbackToEttin,
-  postNextMoveMessageToEttin,
-} from "./NextMoveService.ts";
 import {
   askQuickAnswer,
   dismissQuickAnswer,
@@ -226,17 +216,7 @@ const postRoutePromptRoute = HttpRouter.add(
       const prompt = typeof body?.prompt === "string" ? body.prompt : "";
       if (!threadId || !prompt.trim()) return badRequest("threadId and prompt are required");
       const sql = yield* SqlClient.SqlClient;
-      const settings = yield* ServerSettings.ServerSettingsService;
-      const ettinOn = yield* settings.getSettings.pipe(
-        Effect.map((current) => isJonLabEnabled(current.jonLabsEnabled, "ettin")),
-        Effect.orElseSucceed(() => true),
-      );
-      // An empty URL skips the Ettin classifier and falls back to the quick-ask router.
-      const result = yield* routePromptWithContext(
-        sql,
-        { threadId, prompt },
-        ettinOn ? {} : { ettinRouteUrl: "" },
-      );
+      const result = yield* routePromptWithContext(sql, { threadId, prompt });
       return jsonOk(result);
     }),
   ),
@@ -293,61 +273,6 @@ const postDrainForUpdateRoute = HttpRouter.add(
   ),
 );
 
-// Server-side gate so a stale or remote client cannot make T3 call ettin-serve while the lab is off.
-const nextMoveLabEnabled = Effect.gen(function* () {
-  const settingsService = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-  if (settingsService._tag === "None") return true;
-  const settings = yield* settingsService.value.getSettings.pipe(Effect.orElseSucceed(() => null));
-  return settings === null || isJonLabEnabled(settings.jonLabsEnabled, "next-move-dialogue");
-});
-
-const postNextMoveRoute = HttpRouter.add(
-  "POST",
-  "/api/ettin/next-move",
-  withAuthAndLimit(
-    Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
-      if (!(yield* nextMoveLabEnabled)) {
-        return jsonOk({ ok: true, show: false, impressionId: "", modelVersion: "", options: [] });
-      }
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const body = yield* readBodyRecord(request);
-      const res = yield* fetchNextMoveFromEttin(body);
-      return jsonOk(res.data, res.status);
-    }),
-  ),
-);
-
-const postNextMoveFeedbackRoute = HttpRouter.add(
-  "POST",
-  "/api/ettin/next-move/feedback",
-  withAuthAndLimit(
-    Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
-      if (!(yield* nextMoveLabEnabled)) return jsonOk({ ok: true });
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const body = yield* readBodyRecord(request);
-      const res = yield* postNextMoveFeedbackToEttin(body);
-      return jsonOk(res.data, res.status);
-    }),
-  ),
-);
-
-const postNextMoveMessageRoute = HttpRouter.add(
-  "POST",
-  "/api/ettin/next-move/message",
-  withAuthAndLimit(
-    Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
-      if (!(yield* nextMoveLabEnabled)) return jsonOk({ ok: true });
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const body = yield* readBodyRecord(request);
-      const res = yield* postNextMoveMessageToEttin(body);
-      return jsonOk(res.data, res.status);
-    }),
-  ),
-);
-
 export const layer = Layer.mergeAll(
   getAsksRoute,
   postAsksRoute,
@@ -359,7 +284,4 @@ export const layer = Layer.mergeAll(
   postRoutePromptRoute,
   getActiveRunsRoute,
   postDrainForUpdateRoute,
-  postNextMoveRoute,
-  postNextMoveFeedbackRoute,
-  postNextMoveMessageRoute,
 );

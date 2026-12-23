@@ -77,7 +77,7 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
 
 /** `orchestrator_capabilities` there. Its toolkit imports this module, so it is described here. */
-export const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
+const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   parameters: OrchestratorMcpCapabilitiesInput,
   success: OrchestratorMcpCapabilitiesResult,
   failure: OrchestratorMcpFailure,

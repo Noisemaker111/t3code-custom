@@ -2,8 +2,7 @@ import { isJonLabEnabled, type OrchestrationV2TurnItem } from "@t3tools/contract
 
 /**
  * A stopped helper is cut off at once, so it cannot be trusted to say what it did. The handoff is
- * built from what T3 already recorded about its run. Ettin's delegation audit counts a
- * `system_notice` with this title as the run's closing summary.
+ * built from what T3 already recorded about its run.
  */
 export const STOP_HANDOFF_TITLE = "Stop handoff";
 

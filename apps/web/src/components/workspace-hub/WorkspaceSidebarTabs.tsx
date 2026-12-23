@@ -1,11 +1,4 @@
-import {
-  ActivityIcon,
-  BrainCircuitIcon,
-  CpuIcon,
-  DatabaseIcon,
-  HomeIcon,
-  PenToolIcon,
-} from "lucide-react";
+import { ActivityIcon, CpuIcon, DatabaseIcon, HomeIcon, PenToolIcon } from "lucide-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebarMobile } from "../ui/sidebar";
 import { useJonLabEnabled } from "../../hooks/useJonLabs";
@@ -13,7 +6,6 @@ import { useJonLabEnabled } from "../../hooks/useJonLabs";
 export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: () => void }) {
   const navigate = useNavigate();
   const sidebarTabsEnabled = useJonLabEnabled("sidebar-tabs");
-  const ettinEnabled = useJonLabEnabled("ettin-page");
   const tokenControlEnabled = useJonLabEnabled("token-control-page");
   const designEnabled = useJonLabEnabled("design-page");
   const computeEnabled = useJonLabEnabled("compute-page");
@@ -40,20 +32,6 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
         onDashboardClick();
       },
     },
-    ...(ettinEnabled
-      ? [
-          {
-            id: "ettin",
-            label: "Ettin",
-            icon: BrainCircuitIcon,
-            active: pathname === "/ettin",
-            onClick: () => {
-              closeIfMobile();
-              void navigate({ to: "/ettin" });
-            },
-          },
-        ]
-      : []),
     ...(telemetryEnabled
       ? [
           {

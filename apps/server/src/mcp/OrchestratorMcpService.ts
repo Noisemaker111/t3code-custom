@@ -1,5 +1,4 @@
 import {
-  isEttinPlanningEnabled,
   isJonLabEnabled,
   CommandId,
   ProviderDriverKind,
@@ -64,7 +63,6 @@ import {
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
-  ProviderInstanceId,
   ProviderRequestKind,
   type RuntimeMode,
   type ScheduledTask,
@@ -78,7 +76,6 @@ import {
   latestProviderTurnForAttempt,
   orchestratorMcpThreadReadOnly,
   resolveProjectProviderInstanceEnabled,
-  type ServerSettings as ServerSettingsValue,
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
@@ -132,15 +129,6 @@ import {
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
-import {
-  consultEttin,
-  isOpusModel,
-  logAutoRouteDecision,
-  nonOpusFallback,
-  shouldAutoRoute,
-  scopeCorrection,
-  type AutoRouteResult,
-} from "./autoModelRouter.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import {
   fableReplacement,
@@ -153,7 +141,6 @@ import {
   buildColdCompactHandoff,
   extractHumanMessages,
   extractThreadHandoffArtifacts,
-  loadCompactionRulings,
   probeGitDelta,
   resolvePromptCacheTtlMinutes,
   writeMemoryPass,
@@ -629,103 +616,14 @@ function providerConstraints(
   return constraints;
 }
 
-/** What Ettin may route to: healthy instances the target project enables, Fable left out while banned. */
-export function routableCatalog(input: {
-  readonly providers: ReadonlyArray<ServerProvider>;
-  readonly cwd: string | undefined;
-  readonly projectId: ProjectId;
-  readonly target: Pick<OrchestratorMcpTarget, "providerInstanceId" | "driverKind"> | undefined;
-  /** Instances with a V2 adapter; undefined skips that check. */
-  readonly capable: ReadonlySet<string> | undefined;
-  readonly settings:
-    | Pick<ServerSettingsValue, "providerInstances" | "projectSettingsOverrides" | "jonLabsEnabled">
-    | undefined;
-}): ReadonlyArray<ServerProvider> {
-  const scoped = withWorkspaceModels(input.providers, input.cwd).filter(
-    (candidate) =>
-      providerConstraints(candidate, input.capable?.has(candidate.instanceId) ?? true).length ===
-        0 &&
-      (input.settings === undefined ||
-        resolveProjectProviderInstanceEnabled(
-          input.settings,
-          input.projectId,
-          candidate.instanceId,
-        )) &&
-      (input.target?.providerInstanceId === undefined ||
-        candidate.instanceId === input.target.providerInstanceId) &&
-      (input.target?.driverKind === undefined || candidate.driver === input.target.driverKind),
-  );
-  return input.settings === undefined || noFableEnabled(input.settings.jonLabsEnabled)
-    ? withoutFable(scoped)
-    : scoped;
-}
-
-export const launchRouteRefusal = (reason: string) =>
-  `Ettin could not pick a model for this thread (${reason}), and T3 does not fall back to your own model. Name one (orchestrator_capabilities lists them) or retry.`;
-
-/** A target with Ettin's pick filled in; with no pick, `model: "auto"` is dropped so the target resolves as named. */
-function routedTarget(
+/** Strip `model: "auto"` when no router picks a model, so the target resolves by inheriting. */
+function withoutAutoModel(
   target: OrchestratorMcpTarget | undefined,
-  route: AutoRouteResult | undefined,
 ): OrchestratorMcpTarget | undefined {
-  if (route === undefined) {
-    if (target?.model !== "auto") return target;
-    const withoutAuto = { ...target };
-    delete withoutAuto.model;
-    return withoutAuto;
-  }
-  const options = [...route.options, ...normalizeTargetOptions(target?.options)];
-  return {
-    ...target,
-    providerInstanceId: ProviderInstanceId.make(route.instanceId),
-    model: route.model,
-    ...(options.length === 0 ? {} : { options }),
-  };
-}
-
-/** Ettin's decision row for a thread it routed; fire-and-forget like delegate_task's. */
-export function logLaunchRoute(
-  route: AutoRouteResult,
-  input: {
-    /** The new thread, or the scheduled task whose runs start one. */
-    readonly id: string;
-    readonly stream: "create_threads" | "schedule_task" | "t3_thread_launch";
-    readonly projectId: ProjectId;
-    readonly prompt: string;
-    readonly callerThreadId: ThreadId | undefined;
-    readonly now: number;
-  },
-) {
-  return logAutoRouteDecision({
-    taskId: input.id,
-    now: input.now,
-    ...(input.stream === "schedule_task" ? {} : { childThreadId: input.id }),
-    stream: input.stream,
-    modelVersion: route.decision.model_version ?? route.decision.modelVersion,
-    taskComplexity: route.decision.telemetry?.task_complexity,
-    taskVec: route.decision.vector,
-    chosenProvider: route.decision.provider,
-    chosenModel: route.decision.model,
-    chosenEffort: route.decision.effort,
-    why: route.decision.why,
-    project: String(input.projectId),
-    promptPreview: input.prompt,
-    ...(input.callerThreadId === undefined ? {} : { threadId: String(input.callerThreadId) }),
-  });
-}
-
-/** Target options arrive as an array or a record; routing merges them as an array. */
-function normalizeTargetOptions(
-  options: OrchestratorMcpTarget["options"],
-): ReadonlyArray<ProviderOptionSelection> {
-  if (options === undefined) return [];
-  return Array.isArray(options)
-    ? options
-    : Object.entries(options).map(([id, value]) =>
-        value !== null && typeof value === "object" && "id" in value && "value" in value
-          ? (value as ProviderOptionSelection)
-          : { id, value: value as ProviderOptionSelection["value"] },
-      );
+  if (target?.model !== "auto") return target;
+  const withoutAuto = { ...target };
+  delete withoutAuto.model;
+  return withoutAuto;
 }
 
 /** Older persisted selections or providers without descriptors can still hold options a model does not declare. */
@@ -1712,14 +1610,6 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  // Read per delegation so the Ettin switch on the Ettin page applies without a restart.
-  const ettinDelegation = serverSettings.getSettings.pipe(
-    Effect.map((settings) => ({
-      routing: isJonLabEnabled(settings.jonLabsEnabled, "ettin"),
-      planning: isEttinPlanningEnabled(settings.jonLabsEnabled),
-    })),
-    Effect.orElseSucceed(() => ({ routing: true, planning: false })),
-  );
   const noFable = serverSettings.getSettings.pipe(
     Effect.map((settings) => noFableEnabled(settings.jonLabsEnabled)),
     Effect.orElseSucceed(() => true),
@@ -2223,48 +2113,6 @@ const make = Effect.gen(function* () {
       return { instanceId: selection.instanceId, model };
     },
   );
-
-  const routableProviders = Effect.fn("OrchestratorMcpService.routableProviders")(function* (
-    input: Omit<Parameters<typeof routableCatalog>[0], "capable" | "settings">,
-  ) {
-    return routableCatalog({
-      ...input,
-      capable: yield* loadOrchestrationCapableInstanceIds(),
-      settings: Option.getOrUndefined(yield* serverSettings.getSettings.pipe(Effect.option)),
-    });
-  });
-
-  /**
-   * Ettin's pick for a top-level thread an agent starts without naming a model; undefined when
-   * T3 did not ask (Ettin off, or no router in tests). A failed route refuses rather than start
-   * the thread on the caller's model.
-   */
-  const routeLaunch = Effect.fn("OrchestratorMcpService.routeLaunch")(function* (input: {
-    readonly prompt: string;
-    readonly stream: "create_threads" | "schedule_task";
-    readonly providers: ReadonlyArray<ServerProvider>;
-    readonly cwd: string | undefined;
-    readonly projectId: ProjectId;
-    readonly target: OrchestratorMcpTarget | undefined;
-  }) {
-    if (!(yield* ettinDelegation).routing) return undefined;
-    const availableProviders = yield* routableProviders(input);
-    const consulted = yield* Effect.promise(() =>
-      consultEttin({
-        task: input.prompt,
-        cwd: input.cwd,
-        stream: input.stream,
-        environmentId: input.target?.environmentId,
-        availableProviders,
-        env: process.env,
-      }),
-    );
-    if (consulted.kind === "skipped") return undefined;
-    if (consulted.kind === "failed") {
-      return yield* failure("model_unavailable", launchRouteRefusal(consulted.reason));
-    }
-    return consulted.route;
-  });
 
   /**
    * The user's top starred model on this instance, else their top visible model. With every model
@@ -3142,28 +2990,9 @@ const make = Effect.gen(function* () {
             : "bindToCurrentThread binds to this thread, which belongs to a different project.",
         );
       }
-      // Each run starts a new thread, so Ettin picks its model as it would for create_threads.
-      const route =
-        !bindToCurrentThread && parent !== undefined
-          ? yield* routeLaunch({
-              prompt: input.prompt,
-              stream: "schedule_task",
-              providers: yield* loadProviders,
-              cwd: project.workspaceRoot,
-              projectId,
-              target: undefined,
-            })
-          : undefined;
-      const modelSelection =
-        route === undefined
-          ? yield* withoutFableSelection(
-              parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project)),
-            )
-          : {
-              instanceId: ProviderInstanceId.make(route.instanceId),
-              model: route.model,
-              ...(route.options.length === 0 ? {} : { options: [...route.options] }),
-            };
+      const modelSelection = yield* withoutFableSelection(
+        parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project)),
+      );
       const derivedTitle = promptTitle(input.prompt);
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
@@ -3232,16 +3061,6 @@ const make = Effect.gen(function* () {
             failure("orchestration_error", `Could not schedule task: ${error.message}`),
           ),
         );
-      if (route !== undefined) {
-        void logLaunchRoute(route, {
-          id: task.id,
-          stream: "schedule_task",
-          projectId,
-          prompt: input.prompt,
-          callerThreadId: parent?.thread.id,
-          now: DateTime.toEpochMillis(yield* DateTime.now),
-        });
-      }
       return yield* summarizeScheduledTask(scope, { parent, limits }, task);
     }),
     listScheduledTasks: Effect.fn("OrchestratorMcpService.listScheduledTasks")(
@@ -3855,68 +3674,7 @@ const make = Effect.gen(function* () {
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const cwd = yield* parentWorkspaceCwd(home);
-      const ettin = yield* ettinDelegation;
-      const planning = ettin.planning;
-      // Fail-open: Ettin off, a null route, or a retry replay strips "auto" and inherits.
-      let effectiveTarget = input.target;
-      let autoRoute: AutoRouteResult | null = null;
-      const routingAttempted =
-        ettin.routing && shouldAutoRoute({ target: input.target, env: process.env });
-      if (routingAttempted) {
-        const scoped = yield* routableProviders({
-          providers,
-          cwd,
-          projectId: home.thread.projectId,
-          target: input.target,
-        });
-        const consulted = isRetryOfAcceptedDelegation
-          ? ({ kind: "skipped" } as const)
-          : yield* Effect.promise(() =>
-              consultEttin({
-                task: input.task,
-                explicitUserSubagent: input.explicitUserSubagent === true,
-                cwd,
-                environmentId: input.target?.environmentId,
-                availableProviders: scoped,
-                env: process.env,
-              }),
-            );
-        if (consulted.kind === "routed") {
-          const route = consulted.route;
-          const correction =
-            planning && !input.explicitUserSubagent ? scopeCorrection(route.decision) : undefined;
-          if (correction) return yield* failure("invalid_request", correction);
-          autoRoute = route;
-          const requestedOptions = normalizeTargetOptions(input.target?.options);
-          const options = [...route.options, ...requestedOptions];
-          effectiveTarget = {
-            ...input.target,
-            providerInstanceId: ProviderInstanceId.make(route.instanceId),
-            model: route.model,
-            ...(options.length === 0 ? {} : { options }),
-          };
-        } else if (consulted.kind === "failed") {
-          // Never fall back to inheriting an Opus parent when Ettin is down or slow (ask 80).
-          const fallback = nonOpusFallback(scoped);
-          if (fallback !== null) {
-            effectiveTarget = {
-              ...input.target,
-              providerInstanceId: ProviderInstanceId.make(fallback.instanceId),
-              model: fallback.model,
-            };
-          } else if (isOpusModel(parent.thread.modelSelection.model)) {
-            return yield* failure(
-              "model_unavailable",
-              `Ettin was unavailable (${consulted.reason}) and no non-Opus worker model is available.`,
-            );
-          }
-        }
-      }
-      if (autoRoute === null && input.target?.model === "auto") {
-        const withoutAuto = { ...input.target };
-        delete withoutAuto.model;
-        effectiveTarget = withoutAuto;
-      }
+      const effectiveTarget = withoutAutoModel(input.target);
       const target = yield* resolveTargetRechecking({
         parent: home,
         target: effectiveTarget,
@@ -3991,26 +3749,6 @@ const make = Effect.gen(function* () {
             );
           }
           const taskId = taskEvent.event.payload.id;
-          // Close the router calibration loop: log the auto-route decision
-          // (fail-open fire-and-forget; settlement posts the outcome later).
-          if (autoRoute !== null) {
-            void logAutoRouteDecision({
-              taskId,
-              now: DateTime.toEpochMillis(taskEvent.event.payload.updatedAt),
-              childThreadId: taskEvent.event.payload.childThreadId ?? undefined,
-              stream: "delegate_task",
-              modelVersion: autoRoute.decision.model_version ?? autoRoute.decision.modelVersion,
-              taskComplexity: autoRoute.decision.telemetry?.task_complexity,
-              taskVec: autoRoute.decision.vector,
-              chosenProvider: autoRoute.decision.provider,
-              chosenModel: autoRoute.decision.model,
-              chosenEffort: autoRoute.decision.effort,
-              why: autoRoute.decision.why,
-              project: String(home.thread.projectId),
-              promptPreview: input.task,
-              threadId: String(scope.thread.threadId),
-            });
-          }
           const childThreadId = taskEvent.event.payload.childThreadId;
           const childRunEvent = result.storedEvents.find(
             (stored) =>
@@ -4116,8 +3854,6 @@ const make = Effect.gen(function* () {
           );
         }
         const providers = yield* loadProviders;
-        const ettin = yield* ettinDelegation;
-        const planning = ettin.planning;
         const batchKey = yield* requestKey(input.clientRequestId);
         const pipelineId = PipelineId.make(
           stableCommandId({
@@ -4169,61 +3905,7 @@ const make = Effect.gen(function* () {
           });
           const isRetry = yield* threadManagement.hasReceipt(commandId);
           const cwd = yield* parentWorkspaceCwd(home);
-          let autoRoute: AutoRouteResult | null = null;
-          let effectiveTarget = taskInput.target;
-          if (ettin.routing && shouldAutoRoute({ target: taskInput.target, env: process.env })) {
-            const scoped = yield* routableProviders({
-              providers,
-              cwd,
-              projectId: home.thread.projectId,
-              target: taskInput.target,
-            });
-            const consulted = isRetry
-              ? ({ kind: "skipped" } as const)
-              : yield* Effect.promise(() =>
-                  consultEttin({
-                    task: taskInput.task,
-                    isBatch: true,
-                    cwd,
-                    environmentId: taskInput.target?.environmentId,
-                    availableProviders: scoped,
-                    env: process.env,
-                  }),
-                );
-            if (consulted.kind === "routed") {
-              const route = consulted.route;
-              autoRoute = route;
-              const correction = planning ? scopeCorrection(route.decision) : undefined;
-              if (correction) return yield* failure("invalid_request", correction);
-              const requestedOptions = normalizeTargetOptions(taskInput.target?.options);
-              const options = [...route.options, ...requestedOptions];
-              effectiveTarget = {
-                ...taskInput.target,
-                providerInstanceId: ProviderInstanceId.make(route.instanceId),
-                model: route.model,
-                ...(options.length === 0 ? {} : { options }),
-              };
-            } else if (consulted.kind === "failed") {
-              const fallback = nonOpusFallback(scoped);
-              if (fallback !== null) {
-                effectiveTarget = {
-                  ...taskInput.target,
-                  providerInstanceId: ProviderInstanceId.make(fallback.instanceId),
-                  model: fallback.model,
-                };
-              } else if (isOpusModel(parent.thread.modelSelection.model)) {
-                return yield* failure(
-                  "model_unavailable",
-                  `Ettin was unavailable (${consulted.reason}) and no non-Opus worker model is available.`,
-                );
-              }
-            }
-          }
-          if (autoRoute === null && taskInput.target?.model === "auto") {
-            const withoutAuto = { ...taskInput.target };
-            delete withoutAuto.model;
-            effectiveTarget = withoutAuto;
-          }
+          const effectiveTarget = withoutAutoModel(taskInput.target);
           const target = yield* resolveTargetRechecking({
             parent: home,
             target: effectiveTarget,
@@ -4239,7 +3921,6 @@ const make = Effect.gen(function* () {
             isRetry,
             taskInput,
             target,
-            autoRoute,
             index,
             home,
             childProjectId,
@@ -4252,7 +3933,6 @@ const make = Effect.gen(function* () {
           isRetry,
           taskInput,
           target,
-          autoRoute,
           index,
           home,
           childProjectId,
@@ -4335,24 +4015,6 @@ const make = Effect.gen(function* () {
                   "orchestration_error",
                   "Delegated task command did not produce a task projection.",
                 );
-              }
-              if (autoRoute !== null) {
-                void logAutoRouteDecision({
-                  taskId: taskEvent.event.payload.id,
-                  now: DateTime.toEpochMillis(taskEvent.event.payload.updatedAt),
-                  childThreadId: taskEvent.event.payload.childThreadId ?? undefined,
-                  stream: "delegate_batch",
-                  modelVersion: autoRoute.decision.model_version ?? autoRoute.decision.modelVersion,
-                  taskComplexity: autoRoute.decision.telemetry?.task_complexity,
-                  taskVec: autoRoute.decision.vector,
-                  chosenProvider: autoRoute.decision.provider,
-                  chosenModel: autoRoute.decision.model,
-                  chosenEffort: autoRoute.decision.effort,
-                  why: autoRoute.decision.why,
-                  project: String(home.thread.projectId),
-                  promptPreview: taskInput.task,
-                  threadId: String(scope.thread.threadId),
-                });
               }
               const childThreadId = taskEvent.event.payload.childThreadId;
               const childRunEvent = result.storedEvents.find(
@@ -4723,26 +4385,13 @@ const make = Effect.gen(function* () {
                     .getThreadShell(threadId)
                     .pipe(Effect.mapError(threadManagementFailure))
                 : null;
-              const route =
-                committedThread === null &&
-                request.prompt?.trim() &&
-                shouldAutoRoute({ target: request.target, env: process.env })
-                  ? yield* routeLaunch({
-                      prompt: request.prompt,
-                      stream: "create_threads",
-                      providers,
-                      cwd,
-                      projectId: parent.thread.projectId,
-                      target: request.target,
-                    })
-                  : undefined;
               const target = yield* resolveTargetRechecking({
                 parent,
                 target:
                   committedThread === null
-                    ? routedTarget(request.target, route)
+                    ? withoutAutoModel(request.target)
                     : {
-                        ...routedTarget(request.target, undefined),
+                        ...withoutAutoModel(request.target),
                         providerInstanceId: committedThread.modelSelection.instanceId,
                       },
                 providers,
@@ -4810,16 +4459,6 @@ const make = Effect.gen(function* () {
                     ),
                   ),
                 );
-              if (route !== undefined && !created.replayed) {
-                void logLaunchRoute(route, {
-                  id: threadId,
-                  stream: "create_threads",
-                  projectId: parent.thread.projectId,
-                  prompt: request.prompt ?? "",
-                  callerThreadId: scope.thread.threadId,
-                  now: DateTime.toEpochMillis(yield* DateTime.now),
-                });
-              }
               // A receipt can appear after target resolution; use the committed thread's selection.
               const resolvedModelSelection = (yield* threadManagement
                 .getThreadRecords(threadId, [])
@@ -5314,7 +4953,7 @@ const make = Effect.gen(function* () {
       const buildAndPersistHandoff = Effect.fn("OrchestratorMcpService.buildAndPersistHandoff")(
         function* (reason: "cold-cache" | "quota-handoff") {
           const messages = yield* loadHandoffMessages();
-          const [artifactRecords, project, ettinEnabled] = yield* Effect.all(
+          const [artifactRecords, project] = yield* Effect.all(
             [
               threadManagement
                 .getThreadRecords(input.threadId, ["turnItems", "subagents", "providerThreads"], {
@@ -5325,12 +4964,8 @@ const make = Effect.gen(function* () {
                 Effect.map(Option.getOrUndefined),
                 Effect.orElseSucceed(() => undefined),
               ),
-              serverSettings.getSettings.pipe(
-                Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "ettin")),
-                Effect.orElseSucceed(() => false),
-              ),
             ],
-            { concurrency: 3 },
+            { concurrency: 2 },
           );
           const pendingBackgroundTasks = (
             artifactRecords?.providerThreads ??
@@ -5348,7 +4983,6 @@ const make = Effect.gen(function* () {
             ? DateTime.formatIso(latestRun.completedAt)
             : null;
           const gitDelta = probeGitDelta(gitCwd, lastCompletedAt);
-          const rulings = loadCompactionRulings(projectTitle);
           const handoff = yield* Effect.promise(() =>
             buildColdCompactHandoff({
               threadId: input.threadId,
@@ -5364,28 +4998,24 @@ const make = Effect.gen(function* () {
               modifiedFiles: artifacts.modifiedFiles,
               verifiedReceipts: artifacts.verifiedReceipts,
               runningJobs: artifacts.runningJobs,
-              rulings,
               gitDelta,
             }),
           );
-          writeMemoryPass(
-            {
-              threadId: input.threadId,
-              threadTitle: target.thread.title,
-              projectTitle,
-              writtenAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
-              reason,
-              humanAsks: extractHumanMessages(messages),
-              failedCommands: artifacts.failedCommands,
-              modifiedFiles: artifacts.modifiedFiles,
-              verifiedReceipts: artifacts.verifiedReceipts,
-              openWork: artifacts.runningJobs,
-              gitDelta,
-              summary: handoff.summary,
-              archivePath: handoff.archivePath,
-            },
-            ettinEnabled ? undefined : { ettin: false },
-          );
+          writeMemoryPass({
+            threadId: input.threadId,
+            threadTitle: target.thread.title,
+            projectTitle,
+            writtenAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
+            reason,
+            humanAsks: extractHumanMessages(messages),
+            failedCommands: artifacts.failedCommands,
+            modifiedFiles: artifacts.modifiedFiles,
+            verifiedReceipts: artifacts.verifiedReceipts,
+            openWork: artifacts.runningJobs,
+            gitDelta,
+            summary: handoff.summary,
+            archivePath: handoff.archivePath,
+          });
           return handoff;
         },
       );

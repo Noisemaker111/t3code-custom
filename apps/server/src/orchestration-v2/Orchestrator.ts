@@ -113,8 +113,6 @@ import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullR
 import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
-import { recordAutoRouteSettlement, runEffort } from "../mcp/autoModelRouter.ts";
-import { observedRouteModel } from "../mcp/routeExecution.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
@@ -18407,36 +18405,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       ];
       yield* writeSystemEvents(completionEvents, [], { updateDelegatedCompletionOnly: true });
-      // Auto-routed tasks only: post the settled outcome to `/log-route`
-      // (strictly fail-open, fire-and-forget; taskIds absent from the
-      // auto-route map are a zero-op, so non-auto tasks cost nothing).
-      {
-        const turn = providerTurnForRun(childProjection, childRun);
-        const attempt = childProjection.attempts.find((row) => row.id === childRun.activeAttemptId);
-        const usage = turn?.tokenUsage;
-        void recordAutoRouteSettlement({
-          taskId: task.id,
-          now: DateTime.toEpochMillis(now),
-          childThreadId,
-          executedModel: observedRouteModel(turn),
-          executedProvider: turn === undefined ? undefined : attempt?.providerInstanceId,
-          executedEffort:
-            turn !== undefined && attempt?.providerInstanceId === childRun.modelSelection.instanceId
-              ? runEffort(childRun.modelSelection.options)
-              : undefined,
-          outcome:
-            terminalStatus === "completed"
-              ? "completed"
-              : terminalStatus === "failed"
-                ? "failed"
-                : "interrupted",
-          grossUncached:
-            usage?.inputTokens === undefined
-              ? undefined
-              : Math.max(0, usage.inputTokens - (usage.cachedInputTokens ?? 0)),
-          outputTok: usage?.outputTokens,
-        });
-      }
       yield* releaseFinishedDelegateSessions(childThreadId, childRun.id, task.id);
 
       // Pipelined queue: park routine successes silently, backfill freed slots at once,

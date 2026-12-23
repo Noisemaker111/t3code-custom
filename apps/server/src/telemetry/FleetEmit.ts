@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- plain local JSONL append outside the Effect runtime, like autoModelRouter.
+// oxlint-disable effecttsgo/node-builtin-import -- plain local JSONL append outside the Effect runtime.
 /**
  * Append one `t3code-custom` event to Jon's local fleet store
  * (`~/.local/share/fleet-telemetry/events.jsonl`, override `FLEET_TELEMETRY_STORE`).

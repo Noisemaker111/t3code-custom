@@ -1,8 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/process-env-in-effect -- the router cases write a stand-in router script and point T3 at it through its env switches.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -4984,24 +4980,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
-  it.effect.each([
-    {
-      name: "auto-routes to the router's pick with its effort mapped",
-      routerOutput: { provider: "antigravity", model: "gemini-4-neon", effort: "high" },
-      expected: {
-        instanceId: antigravityInstanceId,
-        model: "gemini-4-neon",
-        options: [{ id: "thought_level", value: "high" }],
-      },
-    },
-    {
-      name: "fails open to the inherited model when the router is unavailable",
-      routerOutput: null,
-      expected: { instanceId: codexInstanceId, model: "gpt-5.4" },
-    },
-  ] as const)("task-only delegation $name", ({ routerOutput, expected }) =>
+  it.effect("task-only delegation inherits the parent model", () =>
     Effect.gen(function* () {
       const commands: Array<OrchestrationV2ServerCommand> = [];
+      const expected = { instanceId: codexInstanceId, model: "gpt-5.4" };
       const task = makeSubagent({
         id: taskId,
         threadId: parentThreadId,
@@ -5016,80 +4998,20 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           driver: ProviderDriverKind.make("codex"),
           model: "gpt-5.4",
         }),
-        {
-          ...providerSnapshot({
-            instanceId: antigravityInstanceId,
-            driver: ProviderDriverKind.make("antigravity"),
-          }),
-          models: [
-            {
-              slug: "gemini-4-neon",
-              name: "Gemini 4 Neon",
-              isCustom: false,
-              capabilities: {
-                optionDescriptors: [
-                  {
-                    id: "thought_level",
-                    role: "reasoning",
-                    label: "Thinking",
-                    type: "select",
-                    options: [
-                      { id: "medium", label: "Medium" },
-                      { id: "high", label: "High" },
-                    ],
-                  },
-                ],
-              },
-            },
-          ],
-        },
       ];
-      const previous = {
-        path: process.env.T3_MODEL_ROUTER_PATH,
-        runtime: process.env.T3_MODEL_ROUTER_RUNTIME,
-        off: process.env.T3_AUTO_ROUTE_OFF,
-      };
-      const restoreEnv = () => {
-        for (const [key, value] of [
-          ["T3_MODEL_ROUTER_PATH", previous.path],
-          ["T3_MODEL_ROUTER_RUNTIME", previous.runtime],
-          ["T3_AUTO_ROUTE_OFF", previous.off],
-        ] as const) {
-          if (value === undefined) delete process.env[key];
-          else process.env[key] = value;
-        }
-      };
-      const routerDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-auto-router-"));
-      const routerScript = NodePath.join(routerDir, "router.mjs");
-      NodeFS.writeFileSync(
-        routerScript,
-        routerOutput === null
-          ? "throw new Error('router unavailable');\n"
-          : `console.log(${JSON.stringify(JSON.stringify(routerOutput))});\n`,
-      );
-      process.env.T3_MODEL_ROUTER_PATH = routerScript;
-      process.env.T3_MODEL_ROUTER_RUNTIME = process.execPath;
-      delete process.env.T3_AUTO_ROUTE_OFF;
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         yield* service.delegateTask(scope, {
           task: "Review the change.",
           mode: "async",
-          clientRequestId: `auto-route-${expected.model}`,
+          clientRequestId: "inherit-parent-model",
         });
         assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, expected);
       }).pipe(
-        Effect.ensuring(Effect.sync(restoreEnv)),
         Effect.provide(
           layerOrchestratorMcp({
-            // Ettin only sees instances the project enables, as dispatch then checks.
-            settings: {
-              providerInstances: {
-                [antigravityInstanceId]: { driver: "antigravity", enabled: true },
-              },
-            },
             providers,
-            adapterInstanceIds: [codexInstanceId, antigravityInstanceId],
+            adapterInstanceIds: [codexInstanceId],
             wrapThreads: (real) =>
               ThreadManagementService.ThreadManagementService.of({
                 ...real,
@@ -5369,11 +5291,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
 
       // A chat running Fable hands its helpers Opus on every path.
       assert.equal((yield* delegate()).model, "claude-opus-5-5");
-      assert.equal(
-        (yield* delegate({ providerInstanceId: claudeId }, { jonLabsEnabled: { ettin: false } }))
-          .model,
-        "claude-opus-5-5",
-      );
+      assert.equal((yield* delegate({ providerInstanceId: claudeId })).model, "claude-opus-5-5");
       assert.equal((yield* batch()).model, "claude-opus-5-5");
       assert.equal((yield* createThread()).model, "claude-opus-5-5");
       assert.equal(
@@ -5426,124 +5344,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         "claude-fable-5-2",
       );
     }),
-  );
-
-  it.effect(
-    "an agent's new threads and scheduled runs start on Ettin's pick, never its own model",
-    () =>
-      Effect.gen(function* () {
-        const cursorId = ProviderInstanceId.make("cursor");
-        const providers: ReadonlyArray<ServerProvider> = [
-          providerSnapshot({
-            instanceId: codexInstanceId,
-            driver: ProviderDriverKind.make("codex"),
-            model: "gpt-5.4",
-          }),
-          providerSnapshot({
-            instanceId: cursorId,
-            driver: ProviderDriverKind.make("cursor"),
-            model: "composer-2",
-          }),
-        ];
-        const launch = (
-          routerOutput: object | null,
-          run: (
-            service: OrchestratorMcpService.OrchestratorMcpService["Service"],
-          ) => Effect.Effect<unknown, OrchestratorMcpFailure>,
-        ) => {
-          const commands: Array<OrchestrationV2ServerCommand> = [];
-          const scheduled: Array<ScheduledTaskUpsertInput> = [];
-          const previous = {
-            path: process.env.T3_MODEL_ROUTER_PATH,
-            runtime: process.env.T3_MODEL_ROUTER_RUNTIME,
-          };
-          const routerDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-launch-router-"));
-          const routerScript = NodePath.join(routerDir, "router.mjs");
-          NodeFS.writeFileSync(
-            routerScript,
-            routerOutput === null
-              ? "throw new Error('router unavailable');\n"
-              : `console.log(${JSON.stringify(JSON.stringify(routerOutput))});\n`,
-          );
-          process.env.T3_MODEL_ROUTER_PATH = routerScript;
-          process.env.T3_MODEL_ROUTER_RUNTIME = process.execPath;
-          return Effect.gen(function* () {
-            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-            const exit = yield* Effect.exit(run(service));
-            const created = commands.find((command) => command.type === "thread.create") as
-              | { modelSelection: ModelSelection }
-              | undefined;
-            return {
-              exit,
-              model: created?.modelSelection.model ?? scheduled[0]?.modelSelection.model,
-            };
-          }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                for (const [key, value] of [
-                  ["T3_MODEL_ROUTER_PATH", previous.path],
-                  ["T3_MODEL_ROUTER_RUNTIME", previous.runtime],
-                ] as const) {
-                  if (value === undefined) delete process.env[key];
-                  else process.env[key] = value;
-                }
-              }),
-            ),
-            Effect.provide(
-              layerOrchestratorMcp({
-                settings: {
-                  providerInstances: { [cursorId]: { driver: "cursor", enabled: true } },
-                },
-                providers,
-                adapterInstanceIds: [codexInstanceId, cursorId],
-                wrapProjects: (real) =>
-                  ProjectService.ProjectService.of({
-                    ...real,
-                    getById: (id) =>
-                      Effect.succeedSome(makeProject({ id, workspaceRoot: "/repo/launch-route" })),
-                  }),
-                wrapScheduledTasks: (real) =>
-                  ScheduledTaskService.ScheduledTaskService.of({
-                    ...real,
-                    list: () => Effect.succeed({ tasks: [] }),
-                    upsert: (input) =>
-                      Effect.sync(() => {
-                        scheduled.push(input);
-                      }).pipe(Effect.andThen(Effect.die("captured"))),
-                  }),
-                wrapThreads: (real) =>
-                  ThreadManagementService.ThreadManagementService.of({
-                    ...real,
-                    hasReceipt: () => Effect.succeed(false),
-                    assertProviderInstanceEnabled: () => Effect.void,
-                    getThreadRecords: () => Effect.succeed(parentProjection([])),
-                    dispatch: (command) =>
-                      Effect.sync(() => {
-                        commands.push(command);
-                      }).pipe(Effect.andThen(Effect.die("captured"))),
-                  }),
-              }),
-            ),
-          );
-        };
-        const createThread = (service: OrchestratorMcpService.OrchestratorMcpService["Service"]) =>
-          service.createThreads(scope, { threads: [{ prompt: "Port the parser." }] });
-        const scheduleRun = (service: OrchestratorMcpService.OrchestratorMcpService["Service"]) =>
-          service.scheduleTask(scope, {
-            prompt: "Summarize the night's failures.",
-            schedule: { type: "webhook" },
-            bindToCurrentThread: false,
-          });
-        const pick = { provider: "cursor", model: "composer-2", effort: "medium" };
-
-        for (const run of [createThread, scheduleRun]) {
-          assert.equal((yield* launch(pick, run)).model, "composer-2");
-          const failed = yield* launch(null, run);
-          assert.isTrue(Exit.isFailure(failed.exit));
-          assert.include(JSON.stringify(failed.exit), "Ettin could not pick a model");
-          assert.isUndefined(failed.model);
-        }
-      }),
   );
 
   describe("resolveRuntimeMode", () => {

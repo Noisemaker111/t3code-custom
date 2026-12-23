@@ -401,8 +401,8 @@ it("names changed cache categories", () => {
 
 it("runs the agent context budget test only for changes to model-facing text", () => {
   const budget = ["apps/server/src/provider/AgentContextBudget.test.ts"];
-  expect(agentContextTests(["apps/server/src/threadCompanion/NextMoveService.ts"])).toEqual([]);
-  expect(agentContextTests(["apps/web/src/components/chat/NextMoveApi.ts"])).toEqual([]);
+  expect(agentContextTests(["apps/server/src/threadCompanion/QuickAnswerService.ts"])).toEqual([]);
+  expect(agentContextTests(["apps/web/src/components/chat/ThreadCompanionApi.ts"])).toEqual([]);
   expect(agentContextTests(["apps/server/src/mcp/toolkits/thread/handlers.ts"])).toEqual(budget);
   expect(agentContextTests(["apps/server/src/provider/agentContextBudget.json"])).toEqual(budget);
   expect(agentContextTests(["packages/contracts/src/jonLabs.ts"])).toEqual(budget);

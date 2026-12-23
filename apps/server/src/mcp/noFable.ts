@@ -7,7 +7,7 @@ export const noFableEnabled = (enabled: Readonly<Record<string, boolean>> | null
   isJonLabEnabled(enabled, "no-fable-agents");
 
 export const fableRefusal = (model: string) =>
-  `Model ${model} is Claude Fable, which agents may not start. Name another model (orchestrator_capabilities lists them) or omit the model to let Ettin pick.`;
+  `Model ${model} is Claude Fable, which agents may not start. Name another model (orchestrator_capabilities lists them) or omit the model to inherit the caller's or project's default.`;
 
 /** The catalog an agent may pick from: every provider with its Fable models left out. */
 export const withoutFable = (providers: ReadonlyArray<ServerProvider>) =>
