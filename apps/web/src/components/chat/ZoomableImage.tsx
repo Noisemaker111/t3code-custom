@@ -4,11 +4,14 @@ import {
   type ReactNode,
   type Ref,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+
+import { useStableCallback } from "../../hooks/useStableCallback";
 
 import {
   onWindowControlsOverlayGeometryChange,
@@ -50,6 +53,22 @@ export const ZoomableImageNaturalSize = createContext({ width: 0, height: 0 });
 
 export interface ZoomableImageHandle {
   pan: (key: string) => boolean;
+  isZoomed: () => boolean;
+  resetZoom: () => void;
+}
+
+const TOUCH_DOUBLE_TAP_MS = 300;
+const TOUCH_DOUBLE_TAP_DISTANCE_PX = 32;
+
+function touchDistance(first: Touch, second: Touch): number {
+  return Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY);
+}
+
+function touchMidpoint(first: Touch, second: Touch): { x: number; y: number } {
+  return {
+    x: (first.clientX + second.clientX) / 2,
+    y: (first.clientY + second.clientY) / 2,
+  };
 }
 
 export function ZoomableImage({
@@ -57,6 +76,7 @@ export function ZoomableImage({
   name,
   mimeType,
   onError,
+  onZoomChange,
   overlay,
   ref,
 }: {
@@ -64,6 +84,7 @@ export function ZoomableImage({
   name: string;
   mimeType?: string | undefined;
   onError: () => void;
+  onZoomChange?: ((zoom: number) => void) | undefined;
   /** Covers the image at its fitted size; zoom and pan are off while it is shown. */
   overlay?: ReactNode;
   ref?: Ref<ZoomableImageHandle>;
@@ -75,11 +96,20 @@ export function ZoomableImage({
   const viewerSize = useSyncExternalStore(subscribeViewerSize, getViewerSize);
   const [zoomState, setZoom] = useState(1);
   const zoom = overlay ? 1 : zoomState;
+  const zoomRef = useRef(1);
+  const onZoomChangeStable = useStableCallback((next: number) => {
+    onZoomChange?.(next);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest zoom value readable by long-lived touch/wheel listeners
+  useLayoutEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
   // A resized viewer refits the image.
   const [zoomViewerSize, setZoomViewerSize] = useState(viewerSize);
   if (zoomViewerSize !== viewerSize) {
     setZoomViewerSize(viewerSize);
     setZoom(1);
+    onZoomChange?.(1);
   }
   const dragRef = useRef<{
     pointerId: number;
@@ -88,6 +118,8 @@ export function ZoomableImage({
     left: number;
     top: number;
   } | null>(null);
+  const lastPointerTypeRef = useRef<string>("mouse");
+  const lastTouchTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
   const [dragging, setDragging] = useState(false);
   // In short windows, move the image down to make room for the toolbar without shrinking it as much.
@@ -104,6 +136,27 @@ export function ZoomableImage({
   );
   const width = naturalSize.width * fit * zoom;
   const height = naturalSize.height * fit * zoom;
+
+  const changeZoom = (next: number, point?: { x: number; y: number }) => {
+    const viewport = viewportRef.current;
+    const currentZoom = zoomRef.current;
+    const clamped = Math.min(MAX_ZOOM, Math.max(1, next));
+    if (!viewport || overlay || currentZoom === clamped) return;
+    const bounds = viewport.getBoundingClientRect();
+    const x = point ? point.x - bounds.left : viewport.clientWidth / 2;
+    const y = point ? point.y - bounds.top : viewport.clientHeight / 2;
+    const anchorX = (viewport.scrollLeft + x) / currentZoom;
+    const anchorY = (viewport.scrollTop + y) / currentZoom;
+    const clientX = bounds.left + x;
+    const clientY = bounds.top + y;
+    zoomRef.current = clamped;
+    onZoomChangeStable(clamped);
+    // The new size must be laid out before the scroll position can keep the anchor in place.
+    flushSync(() => setZoom(clamped));
+    const resized = viewport.getBoundingClientRect();
+    viewport.scrollLeft = anchorX * clamped - (clientX - resized.left);
+    viewport.scrollTop = anchorY * clamped - (clientY - resized.top);
+  };
 
   useImperativeHandle(
     ref,
@@ -135,27 +188,15 @@ export function ZoomableImage({
         }
         return true;
       },
+      isZoomed() {
+        return zoomRef.current > 1.01;
+      },
+      resetZoom() {
+        changeZoom(1);
+      },
     }),
     [zoom],
   );
-
-  const changeZoom = (next: number, point?: { x: number; y: number }) => {
-    const viewport = viewportRef.current;
-    const clamped = Math.min(MAX_ZOOM, Math.max(1, next));
-    if (!viewport || overlay || zoom === clamped) return;
-    const bounds = viewport.getBoundingClientRect();
-    const x = point ? point.x - bounds.left : viewport.clientWidth / 2;
-    const y = point ? point.y - bounds.top : viewport.clientHeight / 2;
-    const anchorX = (viewport.scrollLeft + x) / zoom;
-    const anchorY = (viewport.scrollTop + y) / zoom;
-    const clientX = bounds.left + x;
-    const clientY = bounds.top + y;
-    // The new size must be laid out before the scroll position can keep the anchor in place.
-    flushSync(() => setZoom(clamped));
-    const resized = viewport.getBoundingClientRect();
-    viewport.scrollLeft = anchorX * clamped - (clientX - resized.left);
-    viewport.scrollTop = anchorY * clamped - (clientY - resized.top);
-  };
 
   const attachViewport = (viewport: HTMLDivElement) => {
     viewportRef.current = viewport;
@@ -168,27 +209,158 @@ export function ZoomableImage({
       const delta =
         event.deltaY *
         (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1);
-      changeZoom(zoom * Math.exp(-delta * 0.01), {
+      changeZoom(zoomRef.current * Math.exp(-delta * 0.01), {
         x: event.clientX,
         y: event.clientY,
       });
     };
+    // Prevent iOS Safari native document pinch-zoom inside the image viewer so
+    // zooming a photo can never trap the outer PWA page zoomed in.
+    const preventSafariGesture = (event: Event) => {
+      if (event.cancelable) event.preventDefault();
+    };
+    let pinch: { startDistance: number; startZoom: number } | null = null;
+    let touchPan: {
+      startX: number;
+      startY: number;
+      scrollLeft: number;
+      scrollTop: number;
+      moved: boolean;
+    } | null = null;
+    let tapCandidate: { x: number; y: number; time: number; moved: boolean } | null = null;
+
+    const onTouchStart = (event: TouchEvent) => {
+      lastPointerTypeRef.current = "touch";
+      if (event.touches.length === 2) {
+        const first = event.touches[0]!;
+        const second = event.touches[1]!;
+        const distance = touchDistance(first, second);
+        if (distance > 0) {
+          pinch = { startDistance: distance, startZoom: zoomRef.current };
+          touchPan = null;
+          tapCandidate = null;
+          suppressClickRef.current = true;
+          if (event.cancelable) event.preventDefault();
+        }
+        return;
+      }
+      if (event.touches.length === 1) {
+        const touch = event.touches[0]!;
+        pinch = null;
+        tapCandidate = {
+          x: touch.clientX,
+          y: touch.clientY,
+          time: performance.now(),
+          moved: false,
+        };
+        if (zoomRef.current > 1.01) {
+          touchPan = {
+            startX: touch.clientX,
+            startY: touch.clientY,
+            scrollLeft: viewport.scrollLeft,
+            scrollTop: viewport.scrollTop,
+            moved: false,
+          };
+        } else {
+          touchPan = null;
+        }
+      }
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (event.touches.length === 2 && pinch) {
+        if (event.cancelable) event.preventDefault();
+        const first = event.touches[0]!;
+        const second = event.touches[1]!;
+        const distance = touchDistance(first, second);
+        if (distance > 0) {
+          const nextZoom = pinch.startZoom * (distance / pinch.startDistance);
+          changeZoom(nextZoom, touchMidpoint(first, second));
+        }
+        return;
+      }
+      if (event.touches.length === 1) {
+        const touch = event.touches[0]!;
+        if (
+          tapCandidate &&
+          Math.hypot(touch.clientX - tapCandidate.x, touch.clientY - tapCandidate.y) > 8
+        ) {
+          tapCandidate.moved = true;
+        }
+        if (touchPan && zoomRef.current > 1.01) {
+          if (event.cancelable) event.preventDefault();
+          const dx = touch.clientX - touchPan.startX;
+          const dy = touch.clientY - touchPan.startY;
+          if (Math.hypot(dx, dy) > 4) {
+            touchPan.moved = true;
+            suppressClickRef.current = true;
+          }
+          viewport.scrollLeft = touchPan.scrollLeft - dx;
+          viewport.scrollTop = touchPan.scrollTop - dy;
+        }
+      }
+    };
+    const onTouchEnd = (event: TouchEvent) => {
+      if (event.touches.length < 2) {
+        pinch = null;
+      }
+      if (event.touches.length === 0) {
+        const completedTap = tapCandidate;
+        tapCandidate = null;
+        touchPan = null;
+        if (completedTap && !completedTap.moved) {
+          const previousTap = lastTouchTapRef.current;
+          const now = completedTap.time;
+          if (
+            previousTap &&
+            now - previousTap.time <= TOUCH_DOUBLE_TAP_MS &&
+            Math.hypot(completedTap.x - previousTap.x, completedTap.y - previousTap.y) <=
+              TOUCH_DOUBLE_TAP_DISTANCE_PX
+          ) {
+            lastTouchTapRef.current = null;
+            suppressClickRef.current = true;
+            changeZoom(zoomRef.current > 1.01 ? 1 : 2, { x: completedTap.x, y: completedTap.y });
+          } else {
+            lastTouchTapRef.current = { time: now, x: completedTap.x, y: completedTap.y };
+          }
+        }
+      }
+    };
+    const onTouchCancel = () => {
+      pinch = null;
+      touchPan = null;
+      tapCandidate = null;
+    };
+
     viewport.addEventListener("wheel", wheel, { passive: false });
+    viewport.addEventListener("touchstart", onTouchStart, { passive: false });
+    viewport.addEventListener("touchmove", onTouchMove, { passive: false });
+    viewport.addEventListener("touchend", onTouchEnd, { passive: true });
+    viewport.addEventListener("touchcancel", onTouchCancel, { passive: true });
+    viewport.addEventListener("gesturestart", preventSafariGesture, { passive: false });
+    viewport.addEventListener("gesturechange", preventSafariGesture, { passive: false });
+    viewport.addEventListener("gestureend", preventSafariGesture, { passive: false });
     return () => {
       viewport.removeEventListener("wheel", wheel);
+      viewport.removeEventListener("touchstart", onTouchStart);
+      viewport.removeEventListener("touchmove", onTouchMove);
+      viewport.removeEventListener("touchend", onTouchEnd);
+      viewport.removeEventListener("touchcancel", onTouchCancel);
+      viewport.removeEventListener("gesturestart", preventSafariGesture);
+      viewport.removeEventListener("gesturechange", preventSafariGesture);
+      viewport.removeEventListener("gestureend", preventSafariGesture);
       viewportRef.current = null;
     };
   };
 
   return (
-    <div className={cn("min-w-0", overlay && "relative")} style={{ marginTop: toolbarOffset }}>
+    <div className={cn("relative min-w-0")} style={{ marginTop: toolbarOffset }}>
       <div
         ref={attachViewport}
         role="region"
         aria-label={gt`${{ name }}, zoomable image`}
         aria-description={gt`Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit.`}
         tabIndex={0}
-        className="max-w-[var(--media-width)] overflow-auto overscroll-contain rounded-lg bg-background shadow-2xl ring-1 ring-border/70 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        className="max-w-[var(--media-width)] overflow-auto overscroll-contain touch-none rounded-lg bg-background shadow-2xl ring-1 ring-border/70 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring"
         style={{
           width: width || undefined,
           height: height || undefined,
@@ -196,8 +368,10 @@ export function ZoomableImage({
           cursor: zoom > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in",
         }}
         onClick={(event) => {
-          // Pointer capture emits a click after dragging; preserve zoom.
+          // Pointer capture emits a click after dragging; on touch, double-tap toggles zoom
+          // so a single accidental tap never leaves the photo unexpectedly zoomed in.
           if (suppressClickRef.current || event.detail > 1) return;
+          if (lastPointerTypeRef.current === "touch") return;
           changeZoom(zoom > 1 ? 1 : 2, { x: event.clientX, y: event.clientY });
         }}
         onKeyDown={(event) => {
@@ -217,6 +391,7 @@ export function ZoomableImage({
           }
         }}
         onPointerDown={(event) => {
+          lastPointerTypeRef.current = event.pointerType || "mouse";
           if (dragRef.current) return;
           suppressClickRef.current = false;
           if (event.pointerType !== "mouse" || event.button !== 0 || zoom <= 1) return;
@@ -281,6 +456,20 @@ export function ZoomableImage({
           onError={onError}
         />
       </div>
+      {zoom > 1.01 && !overlay ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            changeZoom(1);
+          }}
+          aria-label={gt`Reset zoom`}
+          className="absolute bottom-3 left-1/2 z-20 -translate-x-1/2 touch-manipulation rounded-full border border-white/20 bg-black/75 px-3 py-1 text-xs font-medium text-white shadow-lg backdrop-blur-sm transition-colors hover:bg-black/90 focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          {`${Math.round(zoom * 100)}% · `}
+          {gt`Reset`}
+        </button>
+      ) : null}
       <span className="sr-only" aria-live="polite">
         {gt`${{ percent: Math.round(zoom * 100) }}% zoom`}
       </span>

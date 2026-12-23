@@ -290,7 +290,7 @@ export function ChatMarkdownImage(props: {
           className={cn(
             CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
             props.className,
-            props.onImageExpand && "cursor-zoom-in",
+            props.onImageExpand && "cursor-zoom-in touch-manipulation",
           )}
           style={props.style}
           {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}

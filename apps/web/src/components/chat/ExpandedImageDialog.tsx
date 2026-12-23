@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
 import { useGT } from "gt-react";
 import {
@@ -11,6 +11,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { cn } from "~/lib/utils";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -128,6 +129,22 @@ function ExpandedVideo({ item }: { readonly item: ExpandedImageItem }) {
   );
 }
 
+const LIGHTBOX_SWIPE_LOCK_PX = 10;
+const LIGHTBOX_DISMISS_DISTANCE_PX = 80;
+const LIGHTBOX_NAV_DISTANCE_PX = 64;
+const LIGHTBOX_FLICK_MIN_PX = 32;
+const LIGHTBOX_FLICK_VELOCITY_PX_PER_MS = 0.45;
+const LIGHTBOX_VELOCITY_WINDOW_MS = 120;
+
+function isInteractiveLightboxTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(
+    target.closest(
+      'button, a, input, textarea, select, video, [role="button"], [role="slider"], [role="menu"]',
+    ),
+  );
+}
+
 export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   preview,
   onClose,
@@ -137,6 +154,9 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const [imageOffset, setImageOffset] = useState(0);
   const [failedImageSrc, setFailedImageSrc] = useState<string | null>(null);
   const [accessibilityDetailsSrc, setAccessibilityDetailsSrc] = useState<string | null>(null);
+  const [imageZoom, setImageZoom] = useState(1);
+  const [popupElement, setPopupElement] = useState<HTMLDivElement | null>(null);
+  const mediaSurfaceRef = useRef<HTMLDivElement>(null);
   const zoomableImageRef = useRef<ZoomableImageHandle>(null);
   // Drawing happens in place over the current image, so the preview around it never moves.
   const [editing, setEditing] = useState(false);
@@ -219,8 +239,196 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       if (editStatus.dirty) return;
       exitEdit();
     }
+    setImageZoom(1);
     setImageOffset((current) => current + direction);
   };
+  const closeStable = useStableCallback(close);
+  const navigateImageStable = useStableCallback(navigateImage);
+
+  const accessibilityDetails = item?.source ? snapShotAccessibilityDetails(item.source) : undefined;
+  const showingAccessibilityDetails =
+    Boolean(accessibilityDetails) && accessibilityDetailsSrc === item?.src;
+  const swipeEnabled = !editing && !showingAccessibilityDetails && imageZoom <= 1.01;
+  const swipeEnabledRef = useRef(swipeEnabled);
+  const imageCountRef = useRef(imageCount);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps lightbox swipe state readable by long-lived touch gesture listeners
+  useEffect(() => {
+    swipeEnabledRef.current = swipeEnabled;
+    imageCountRef.current = imageCount;
+  }, [swipeEnabled, imageCount]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- isolates Safari/mobile pinch gestures inside the lightbox and handles touch swipe-to-dismiss
+  useEffect(() => {
+    if (!popupElement) return;
+    const viewport = popupElement.closest('[data-slot="dialog-viewport"]');
+    const backdrop =
+      viewport?.parentElement?.querySelector<HTMLElement>(
+        ':scope > [data-slot="dialog-backdrop"]',
+      ) ??
+      (viewport?.previousElementSibling instanceof HTMLElement
+        ? viewport.previousElementSibling
+        : null);
+    const preventSafariGesture = (event: Event) => {
+      if (event.cancelable) event.preventDefault();
+    };
+    type SwipeDrag = {
+      startX: number;
+      startY: number;
+      axis: "free" | "x" | "y" | null;
+      samples: Array<{ x: number; y: number; time: number }>;
+    };
+    let drag: SwipeDrag | null = null;
+    const clearDragVisuals = (animateBack: boolean) => {
+      const surface = mediaSurfaceRef.current;
+      if (surface) {
+        surface.style.transition = animateBack
+          ? "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)"
+          : "";
+        surface.style.transform = "";
+      }
+      if (backdrop) {
+        backdrop.style.transition = animateBack ? "opacity 180ms ease-out" : "";
+        backdrop.style.opacity = "";
+      }
+    };
+    const applyDragVisuals = (dx: number, dy: number, mode: "dismiss" | "nav") => {
+      const surface = mediaSurfaceRef.current;
+      if (!surface) return;
+      const distance = mode === "nav" ? Math.abs(dx) : Math.hypot(dx, dy);
+      const progress = Math.min(1, distance / 260);
+      const scale = mode === "nav" ? 1 : 1 - progress * 0.12;
+      surface.style.transition = "none";
+      surface.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`;
+      if (backdrop && mode === "dismiss") {
+        backdrop.style.transition = "none";
+        backdrop.style.opacity = String(Math.max(0.15, 1 - progress * 0.85));
+      }
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) {
+        if (drag) {
+          drag = null;
+          clearDragVisuals(false);
+        }
+        return;
+      }
+      if (
+        !swipeEnabledRef.current ||
+        zoomableImageRef.current?.isZoomed() ||
+        isInteractiveLightboxTarget(event.target)
+      ) {
+        drag = null;
+        return;
+      }
+      const touch = event.touches[0]!;
+      drag = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        axis: null,
+        samples: [{ x: touch.clientX, y: touch.clientY, time: event.timeStamp }],
+      };
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (event.touches.length >= 2) {
+        // Never allow multi-touch pinch anywhere in the lightbox to zoom the outer PWA document.
+        if (event.cancelable) event.preventDefault();
+        if (drag) {
+          drag = null;
+          clearDragVisuals(false);
+        }
+        return;
+      }
+      if (!drag || event.touches.length !== 1) return;
+      if (!swipeEnabledRef.current || zoomableImageRef.current?.isZoomed()) {
+        drag = null;
+        clearDragVisuals(false);
+        return;
+      }
+      const touch = event.touches[0]!;
+      const dx = touch.clientX - drag.startX;
+      const dy = touch.clientY - drag.startY;
+      drag.samples.push({ x: touch.clientX, y: touch.clientY, time: event.timeStamp });
+      const cutoff = event.timeStamp - LIGHTBOX_VELOCITY_WINDOW_MS;
+      while (drag.samples.length > 2 && drag.samples[0]!.time < cutoff) {
+        drag.samples.shift();
+      }
+      if (drag.axis === null) {
+        if (Math.hypot(dx, dy) < LIGHTBOX_SWIPE_LOCK_PX) return;
+        if (imageCountRef.current <= 1) {
+          drag.axis = "free";
+        } else {
+          drag.axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? "x" : "y";
+        }
+      }
+      if (event.cancelable) event.preventDefault();
+      if (drag.axis === "x") {
+        applyDragVisuals(dx, 0, "nav");
+      } else if (drag.axis === "y") {
+        applyDragVisuals(dx * 0.25, dy, "dismiss");
+      } else {
+        applyDragVisuals(dx, dy, "dismiss");
+      }
+    };
+    const finishDrag = (cancelled: boolean) => {
+      if (!drag) return;
+      const current = drag;
+      drag = null;
+      if (current.axis === null || cancelled) {
+        clearDragVisuals(true);
+        return;
+      }
+      const oldest = current.samples[0]!;
+      const latest = current.samples.at(-1)!;
+      const dx = latest.x - current.startX;
+      const dy = latest.y - current.startY;
+      const elapsed = latest.time - oldest.time;
+      if (current.axis === "x" && imageCountRef.current > 1) {
+        const vx = elapsed > 0 ? Math.abs(latest.x - oldest.x) / elapsed : 0;
+        const commitsNav =
+          Math.abs(dx) >= LIGHTBOX_NAV_DISTANCE_PX ||
+          (Math.abs(dx) >= LIGHTBOX_FLICK_MIN_PX && vx >= LIGHTBOX_FLICK_VELOCITY_PX_PER_MS);
+        clearDragVisuals(!commitsNav);
+        if (commitsNav) navigateImageStable(dx < 0 ? 1 : -1);
+        return;
+      }
+      const distance = current.axis === "y" ? Math.abs(dy) : Math.hypot(dx, dy);
+      const speed =
+        elapsed > 0
+          ? current.axis === "y"
+            ? Math.abs(latest.y - oldest.y) / elapsed
+            : Math.hypot(latest.x - oldest.x, latest.y - oldest.y) / elapsed
+          : 0;
+      const shouldDismiss =
+        distance >= LIGHTBOX_DISMISS_DISTANCE_PX ||
+        (distance >= LIGHTBOX_FLICK_MIN_PX && speed >= LIGHTBOX_FLICK_VELOCITY_PX_PER_MS);
+      if (shouldDismiss) {
+        clearDragVisuals(false);
+        closeStable();
+      } else {
+        clearDragVisuals(true);
+      }
+    };
+    const onTouchEnd = () => finishDrag(false);
+    const onTouchCancel = () => finishDrag(true);
+
+    popupElement.addEventListener("touchstart", onTouchStart, { passive: true });
+    popupElement.addEventListener("touchmove", onTouchMove, { passive: false });
+    popupElement.addEventListener("touchend", onTouchEnd, { passive: true });
+    popupElement.addEventListener("touchcancel", onTouchCancel, { passive: true });
+    popupElement.addEventListener("gesturestart", preventSafariGesture, { passive: false });
+    popupElement.addEventListener("gesturechange", preventSafariGesture, { passive: false });
+    popupElement.addEventListener("gestureend", preventSafariGesture, { passive: false });
+    return () => {
+      clearDragVisuals(false);
+      popupElement.removeEventListener("touchstart", onTouchStart);
+      popupElement.removeEventListener("touchmove", onTouchMove);
+      popupElement.removeEventListener("touchend", onTouchEnd);
+      popupElement.removeEventListener("touchcancel", onTouchCancel);
+      popupElement.removeEventListener("gesturestart", preventSafariGesture);
+      popupElement.removeEventListener("gesturechange", preventSafariGesture);
+      popupElement.removeEventListener("gestureend", preventSafariGesture);
+    };
+  }, [popupElement, closeStable, navigateImageStable]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || isContextMenuOpen() || event.target instanceof HTMLVideoElement)
@@ -251,9 +459,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     item.originalUrl && resolveExternalWebLinkHost(item.originalUrl) !== null ? (
       <OpenMediaLink originalUrl={item.originalUrl} />
     ) : null;
-  const accessibilityDetails = item.source ? snapShotAccessibilityDetails(item.source) : undefined;
-  const showingAccessibilityDetails =
-    Boolean(accessibilityDetails) && accessibilityDetailsSrc === item.src;
   const contentsLabel = showingAccessibilityDetails
     ? gt`Show screenshot`
     : accessibilityDetails?.format === "json"
@@ -280,12 +485,16 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       }}
     >
       <DialogPopup
+        ref={setPopupElement}
         {...composerFloatingLayerProps}
         variant="media"
         mediaControlsPlacement="inside"
         showCloseButton={false}
         bottomStickOnMobile={false}
-        className="row-start-1 h-full max-h-[92vh] w-[92vw] max-w-[92vw] items-center justify-center overflow-visible [--media-width:92vw] [--media-height:min(calc((100vh-var(--native-titlebar-height,0px))*0.86),calc(100vh-var(--native-titlebar-height,0px)-160px))] sm:[--media-width:calc(92vw-96px)]"
+        className={cn(
+          "row-start-1 h-full max-h-[92vh] w-[92vw] max-w-[92vw] items-center justify-center overflow-visible [--media-width:92vw] [--media-height:min(calc((100vh-var(--native-titlebar-height,0px))*0.86),calc(100vh-var(--native-titlebar-height,0px)-160px))] sm:[--media-width:calc(92vw-96px)]",
+          !showingAccessibilityDetails && !editing && "touch-none",
+        )}
         onKeyDown={onKeyDown}
         initialFocus={closeButtonRef}
         finalFocus={() => returnFocus.target}
@@ -332,7 +541,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
           </Button>
         )}
         <MediaActions source={actionsSource} showTooltip={false}>
-          <div className="relative isolate z-10 flex max-h-full max-w-[var(--media-width)] flex-col items-center">
+          <div
+            ref={mediaSurfaceRef}
+            data-lightbox-surface="true"
+            className="relative isolate z-10 flex max-h-full max-w-[var(--media-width)] flex-col items-center"
+          >
             <div
               className={cn(
                 "mb-2 flex w-full min-w-[min(14rem,var(--media-width))] items-center gap-2 contain-inline-size",
@@ -439,6 +652,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 src={item.src}
                 name={item.name}
                 mimeType={itemMimeType(item)}
+                onZoomChange={setImageZoom}
                 onError={() => {
                   setFailedImageSrc(item.src);
                   setEditing(false);

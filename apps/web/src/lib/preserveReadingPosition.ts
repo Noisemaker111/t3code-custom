@@ -39,10 +39,15 @@ export function preserveReadingPosition(
   let width: number | null = null;
   let anchor: { range: Range; top: number; container: Node } | null = null;
   let frame: number | null = null;
+  let touchMomentumUntil = 0;
 
   const capture = () => {
     width ??= scroller.clientWidth;
     if (frame !== null || scroller.clientWidth !== width) return;
+    if (touchMomentumUntil > 0 && performance.now() < touchMomentumUntil) {
+      anchor = null;
+      return;
+    }
     anchor = null;
     if (!enabled() || scroller.scrollTop === 0) return;
     const box = scroller.getBoundingClientRect();
@@ -100,7 +105,9 @@ export function preserveReadingPosition(
   const stop = observeResize(scroller, () => {
     const nextWidth = scroller.clientWidth;
     if (width === null) width = nextWidth;
-    if (nextWidth === width) {
+    // Ignore sub-2px width jitter (fractional zoom / overlay scrollbar flicker).
+    if (Math.abs(nextWidth - width) < 2) {
+      width = nextWidth;
       capture();
       return;
     }
@@ -130,10 +137,15 @@ export function preserveReadingPosition(
       capture();
     });
   };
+  const onTouchEnd = () => {
+    touchMomentumUntil = performance.now() + 600;
+  };
   scroller.addEventListener("pointerdown", interrupt);
   scroller.addEventListener("keydown", interrupt);
   scroller.addEventListener("wheel", interrupt, { passive: true });
   scroller.addEventListener("touchmove", interrupt, { passive: true });
+  scroller.addEventListener("touchend", onTouchEnd, { passive: true });
+  scroller.addEventListener("touchcancel", onTouchEnd, { passive: true });
   return () => {
     stop();
     if (frame !== null) cancelAnimationFrame(frame);
@@ -144,5 +156,7 @@ export function preserveReadingPosition(
     scroller.removeEventListener("keydown", interrupt);
     scroller.removeEventListener("wheel", interrupt);
     scroller.removeEventListener("touchmove", interrupt);
+    scroller.removeEventListener("touchend", onTouchEnd);
+    scroller.removeEventListener("touchcancel", onTouchEnd);
   };
 }

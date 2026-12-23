@@ -39,7 +39,18 @@ export function MobileViewportChrome() {
     const root = document.documentElement;
     let rafId: number | null = null;
 
+    const isEditableFocused = () => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement)) return false;
+      return (
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        active.isContentEditable
+      );
+    };
+
     const clear = () => {
+      if (root.dataset.visualViewportResized === undefined) return;
       delete root.dataset.visualViewportResized;
       root.style.removeProperty("--app-visual-viewport-height");
       root.style.removeProperty("--app-visual-viewport-offset-top");
@@ -55,7 +66,9 @@ export function MobileViewportChrome() {
       const height = Math.round(viewport.height);
       const offsetTop = Math.max(0, Math.round(viewport.offsetTop));
       const keyboardOverlay = window.innerHeight - height > VISUAL_VIEWPORT_KEYBOARD_GAP_PX;
-      if (keyboardOverlay || offsetTop > 1) {
+      // Only pin #root to visualViewport when the soft keyboard is actually open;
+      // transient offsetTop > 1 during iOS rubber-band overscroll must not reflow the page.
+      if (keyboardOverlay || (offsetTop > 1 && isEditableFocused())) {
         root.dataset.visualViewportResized = "true";
         root.style.setProperty("--app-visual-viewport-height", `${height}px`);
         root.style.setProperty("--app-visual-viewport-offset-top", `${offsetTop}px`);

@@ -370,4 +370,166 @@ describe("ExpandedImageDialog", () => {
     await press("z", modKey);
     expect(overlay.querySelector("text")).toBeNull();
   });
+
+  it("mobile/PWA: touch swipe in any direction dismisses single photo, pinch zooms only image, and zoomed drag pans without dismissing", async () => {
+    await page.viewport(390, 844);
+    const canvas = document.createElement("canvas");
+    canvas.width = 400;
+    canvas.height = 300;
+    const src = canvas.toDataURL("image/png");
+    const makeTouch = (target: EventTarget, x: number, y: number, id = 1) =>
+      new Touch({
+        identifier: id,
+        target,
+        clientX: x,
+        clientY: y,
+        pageX: x,
+        pageY: y,
+        screenX: x,
+        screenY: y,
+      });
+    const dispatchTouch = (
+      target: EventTarget,
+      type: "touchstart" | "touchmove" | "touchend",
+      touches: Touch[],
+      changedTouches: Touch[] = touches,
+    ) => {
+      const event = new TouchEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        touches,
+        targetTouches: touches,
+        changedTouches,
+      });
+      target.dispatchEvent(event);
+      return event;
+    };
+
+    // 1. Single tap on touch must NOT accidentally zoom photo; pinch-zoom zooms only the image
+    //    and prevents browser default page zoom; Reset zoom returns to 100%; zoomed drag does NOT dismiss.
+    const onClose = vi.fn();
+    await using screen = await render(
+      <ExpandedImageDialog
+        preview={{ images: [{ src, name: "photo.png", mimeType: "image/png" }], index: 0 }}
+        onClose={onClose}
+      />,
+      { router: false },
+    );
+
+    const viewer = screen.getByRole("region", { name: "photo.png, zoomable image" }).element();
+    await vi.waitFor(() => {
+      expect(viewer.getBoundingClientRect().width).toBeGreaterThan(100);
+    });
+
+    // Single tap on touch stays at 100% zoom (never traps user zoomed in on accidental tap).
+    dispatchTouch(viewer, "touchstart", [makeTouch(viewer, 195, 400)]);
+    dispatchTouch(viewer, "touchend", [], [makeTouch(viewer, 195, 400)]);
+    viewer.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    expect(screen.getByText("100% zoom").element()).toBeTruthy();
+
+    // 2-finger pinch zooms ONLY the photo and calls preventDefault() so the outer PWA page never zooms.
+    const pinchStart = dispatchTouch(viewer, "touchstart", [
+      makeTouch(viewer, 150, 400, 1),
+      makeTouch(viewer, 250, 400, 2),
+    ]);
+    expect(pinchStart.defaultPrevented).toBe(true);
+    const pinchMove = dispatchTouch(viewer, "touchmove", [
+      makeTouch(viewer, 100, 400, 1),
+      makeTouch(viewer, 300, 400, 2),
+    ]);
+    expect(pinchMove.defaultPrevented).toBe(true);
+    dispatchTouch(
+      viewer,
+      "touchend",
+      [],
+      [makeTouch(viewer, 100, 400, 1), makeTouch(viewer, 300, 400, 2)],
+    );
+    await expect.element(screen.getByRole("button", { name: "Reset zoom" })).toBeVisible();
+
+    // While zoomed > 1x, 1-finger drag pans and must NOT dismiss the lightbox.
+    dispatchTouch(viewer, "touchstart", [makeTouch(viewer, 195, 300)]);
+    dispatchTouch(viewer, "touchmove", [makeTouch(viewer, 195, 480)]);
+    dispatchTouch(viewer, "touchend", [], [makeTouch(viewer, 195, 480)]);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Tapping Reset zoom returns cleanly to 1x.
+    await userEvent.click(screen.getByRole("button", { name: "Reset zoom" }));
+    await expect
+      .element(screen.getByRole("button", { name: "Reset zoom" }))
+      .not.toBeInTheDocument();
+
+    // At 1x zoom, swiping right dismisses a single photo immediately.
+    const surface = document.querySelector<HTMLElement>('[data-lightbox-surface="true"]')!;
+    dispatchTouch(surface, "touchstart", [makeTouch(surface, 100, 400)]);
+    dispatchTouch(surface, "touchmove", [makeTouch(surface, 230, 405)]);
+    dispatchTouch(surface, "touchend", [], [makeTouch(surface, 230, 405)]);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("mobile/PWA: multi-image gallery navigates on horizontal swipe and dismisses on vertical swipe down", async () => {
+    await page.viewport(390, 844);
+    const canvas = document.createElement("canvas");
+    canvas.width = 300;
+    canvas.height = 200;
+    const src1 = canvas.toDataURL("image/png");
+    const src2 = `${src1}#second`;
+    const makeTouch = (target: EventTarget, x: number, y: number) =>
+      new Touch({
+        identifier: 1,
+        target,
+        clientX: x,
+        clientY: y,
+        pageX: x,
+        pageY: y,
+        screenX: x,
+        screenY: y,
+      });
+    const dispatchTouch = (
+      target: EventTarget,
+      type: "touchstart" | "touchmove" | "touchend",
+      touches: Touch[],
+      changedTouches: Touch[] = touches,
+    ) => {
+      target.dispatchEvent(
+        new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          touches,
+          targetTouches: touches,
+          changedTouches,
+        }),
+      );
+    };
+
+    const onClose = vi.fn();
+    await using screen = await render(
+      <ExpandedImageDialog
+        preview={{
+          images: [
+            { src: src1, name: "first.png", mimeType: "image/png" },
+            { src: src2, name: "second.png", mimeType: "image/png" },
+          ],
+          index: 0,
+        }}
+        onClose={onClose}
+      />,
+      { router: false },
+    );
+
+    await expect.element(screen.getByText("first.png (1/2)")).toBeVisible();
+    const surface = document.querySelector<HTMLElement>('[data-lightbox-surface="true"]')!;
+
+    // Swipe left -> advances to second photo without closing.
+    dispatchTouch(surface, "touchstart", [makeTouch(surface, 300, 400)]);
+    dispatchTouch(surface, "touchmove", [makeTouch(surface, 180, 402)]);
+    dispatchTouch(surface, "touchend", [], [makeTouch(surface, 180, 402)]);
+    await expect.element(screen.getByText("second.png (2/2)")).toBeVisible();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Swipe down -> dismisses gallery immediately.
+    dispatchTouch(surface, "touchstart", [makeTouch(surface, 195, 280)]);
+    dispatchTouch(surface, "touchmove", [makeTouch(surface, 195, 420)]);
+    dispatchTouch(surface, "touchend", [], [makeTouch(surface, 195, 420)]);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
 });

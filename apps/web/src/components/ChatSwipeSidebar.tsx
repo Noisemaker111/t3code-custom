@@ -388,6 +388,7 @@ export function ChatSwipeSidebar() {
     const onPointerDown = (event: PointerEvent) => {
       clearClickGuard();
       if (event.pointerType !== "touch" || swipeRef.current !== null) return;
+      if ((window.visualViewport?.scale ?? 1) > 1.05) return;
       if (!document.querySelector("[data-app-sidebar]")) return;
       flushPendingCleanup();
       const state = sidebarStateRef.current;

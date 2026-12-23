@@ -9,6 +9,18 @@ import {
 } from "./composerFocusRedirect";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
 import { createUpwardScrollDetector, isTimelineScrollTarget } from "./timelineScrollTarget";
+import type { TimelineNavigation } from "./timelineFollowMachine";
+
+export {
+  FOLLOWING,
+  initialTimelineFollow,
+  navigationReleasesFollow,
+  transitionTimelineFollow,
+  type TimelineFollow,
+  type TimelineFollowEvent,
+  type TimelineNavigation,
+  type TimelineScrollDirection,
+} from "./timelineFollowMachine";
 
 /**
  * Which thread the mounted timeline list opened on. LegendList's
@@ -31,21 +43,6 @@ export function nextListOpening(
   }
   return current;
 }
-
-export type TimelineScrollDirection = "up" | "down";
-
-/**
- * One user attempt to move the timeline. Gestures come from the viewport's own
- * listeners; "command" is a UI action that is about to move it (minimap,
- * citation, composer page keys, scroll to end).
- */
-export type TimelineNavigation =
-  | { readonly source: "wheel"; readonly direction: TimelineScrollDirection }
-  | { readonly source: "touch" }
-  | { readonly source: "pointer"; readonly onScrollbar: boolean }
-  | { readonly source: "key"; readonly key: string; readonly direction: TimelineScrollDirection }
-  | { readonly source: "scroll" }
-  | { readonly source: "command"; readonly releasesFollow: boolean };
 
 export interface TimelineViewport {
   readonly scrollNode: HTMLElement;
@@ -106,7 +103,49 @@ export function attachTimelineViewport(
       return;
     emit({ source: "wheel", direction: event.deltaY < 0 ? "up" : "down" });
   };
-  const handleTouchMove = () => emit({ source: "touch" });
+  const TOUCH_MOMENTUM_WINDOW_MS = 1800;
+  let lastTouchY: number | null = null;
+  let touchActive = false;
+  let lastTouchEndAt = 0;
+  const handleTouchStart = (event: TouchEvent) => {
+    if (event.touches.length !== 1) {
+      lastTouchY = null;
+      touchActive = false;
+      return;
+    }
+    touchActive = true;
+    lastTouchY = event.touches[0]!.clientY;
+  };
+  const handleTouchMove = (event: TouchEvent) => {
+    if (event.touches.length !== 1) {
+      lastTouchY = null;
+      return;
+    }
+    const y = event.touches[0]!.clientY;
+    const previousY = lastTouchY;
+    lastTouchY = y;
+    if (previousY === null) {
+      emit({ source: "touch" });
+      return;
+    }
+    // Dragging finger downward (y > previousY) scrolls the viewport UP toward history (deltaY < 0).
+    const deltaY = previousY - y;
+    if (Math.abs(deltaY) < 0.5) return;
+    if (!isTimelineScrollTarget(event.target, scrollNode, deltaY)) return;
+    emit({ source: "touch", direction: deltaY < 0 ? "up" : "down" });
+  };
+  const handleTouchEnd = (event: TouchEvent) => {
+    if (event.touches.length === 0) {
+      touchActive = false;
+      lastTouchY = null;
+      lastTouchEndAt = performance.now();
+    } else if (event.touches.length === 1) {
+      lastTouchY = event.touches[0]!.clientY;
+    }
+  };
+  const touchMomentumActive = () =>
+    touchActive ||
+    (lastTouchEndAt > 0 && performance.now() - lastTouchEndAt <= TOUCH_MOMENTUM_WINDOW_MS);
   // A text selection dragged past the viewport's edge scrolls it with no wheel, key or touch
   // event, so that scroll counts while the mouse button that started the selection is held.
   let mouseHeld = false;
@@ -181,7 +220,7 @@ export function attachTimelineViewport(
         height: scrollNode.scrollHeight,
         programmatic: programmaticHolds > 0,
       }) &&
-      (selectingText() || frameHasInput()) &&
+      (selectingText() || frameHasInput() || touchMomentumActive()) &&
       // LegendList updates its scroll state on the next animation frame.
       resolveTimelineIsAtEnd({
         contentLength: scrollNode.scrollHeight,
@@ -211,7 +250,10 @@ export function attachTimelineViewport(
   view.addEventListener("message", handleFrameResize, true);
   scrollNode.addEventListener("scroll", handleScroll, { passive: true });
   scrollNode.addEventListener("wheel", handleWheel, { passive: true });
+  scrollNode.addEventListener("touchstart", handleTouchStart, { passive: true });
   scrollNode.addEventListener("touchmove", handleTouchMove, { passive: true });
+  scrollNode.addEventListener("touchend", handleTouchEnd, { passive: true });
+  scrollNode.addEventListener("touchcancel", handleTouchEnd, { passive: true });
   scrollNode.addEventListener("pointerdown", handlePointerDown, { passive: true });
   view.addEventListener("pointerup", releaseMouse, true);
   view.addEventListener("pointercancel", releaseMouse, true);
@@ -245,81 +287,14 @@ export function attachTimelineViewport(
       followReleasedListeners.clear();
       scrollNode.removeEventListener("scroll", handleScroll);
       scrollNode.removeEventListener("wheel", handleWheel);
+      scrollNode.removeEventListener("touchstart", handleTouchStart);
       scrollNode.removeEventListener("touchmove", handleTouchMove);
+      scrollNode.removeEventListener("touchend", handleTouchEnd);
+      scrollNode.removeEventListener("touchcancel", handleTouchEnd);
       scrollNode.removeEventListener("pointerdown", handlePointerDown);
       view.removeEventListener("pointerup", releaseMouse, true);
       view.removeEventListener("pointercancel", releaseMouse, true);
       unregisterKeyDown();
     },
   };
-}
-
-/**
- * Whether a navigation can carry the viewport away from the live edge. A spurious
- * release while pinned never re-arms, so streaming stops following. Downward input
- * counts only outside the end band: streaming growth makes isAtEnd flicker false
- * for a frame, and a gesture then must not release follow.
- */
-export function navigationReleasesFollow(
-  navigation: TimelineNavigation,
-  viewport: { readonly contentScrollsUp: () => boolean; readonly awayFromEnd: () => boolean },
-): boolean {
-  switch (navigation.source) {
-    case "wheel":
-      return navigation.direction === "up" && viewport.contentScrollsUp();
-    case "key":
-      return navigation.direction === "up" ? viewport.contentScrollsUp() : viewport.awayFromEnd();
-    case "pointer":
-      return navigation.onScrollbar ? viewport.contentScrollsUp() : viewport.awayFromEnd();
-    case "touch":
-      // Touch direction is not observable; an upward flick leaves the end
-      // band within its first few events.
-      return viewport.awayFromEnd();
-    case "scroll":
-      return true;
-    case "command":
-      return navigation.releasesFollow;
-  }
-}
-
-/**
- * Whether the timeline keeps the live end in view. An anchored new turn is
- * following with an anchor present (the anchor lives with the thread's
- * timeline state). `atEnd` only matters once released: while following, the
- * list is at its end by definition.
- */
-export type TimelineFollow =
-  | { readonly mode: "following" }
-  | { readonly mode: "released"; readonly atEnd: boolean };
-
-export type TimelineFollowEvent =
-  | { readonly type: "navigated" }
-  | { readonly type: "followEnd" }
-  | { readonly type: "reachedEnd" }
-  | { readonly type: "leftEnd" };
-
-export const FOLLOWING: TimelineFollow = { mode: "following" };
-
-export function initialTimelineFollow(followEnd: boolean): TimelineFollow {
-  return followEnd ? FOLLOWING : { mode: "released", atEnd: false };
-}
-
-export function transitionTimelineFollow(
-  state: TimelineFollow,
-  event: TimelineFollowEvent,
-): TimelineFollow {
-  switch (event.type) {
-    case "navigated":
-      return state.mode === "released" ? state : { mode: "released", atEnd: true };
-    case "followEnd":
-      return FOLLOWING;
-    case "reachedEnd":
-      // Navigating away while still at the end stays released until the list
-      // reports leaving and returning, so a scroll key at the end cannot re-arm.
-      return state.mode === "released" && !state.atEnd ? FOLLOWING : state;
-    case "leftEnd":
-      // While following, the list leaves the end band for a frame on every
-      // streamed chunk before the follow scroll catches up.
-      return state.mode === "released" && state.atEnd ? { mode: "released", atEnd: false } : state;
-  }
 }
