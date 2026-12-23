@@ -408,7 +408,13 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         clearDragVisuals(true);
       }
     };
-    const onTouchEnd = () => finishDrag(false);
+    const onTouchEnd = (event: TouchEvent) => {
+      if (drag && event.changedTouches.length > 0) {
+        const touch = event.changedTouches[0]!;
+        drag.samples.push({ x: touch.clientX, y: touch.clientY, time: event.timeStamp });
+      }
+      finishDrag(false);
+    };
     const onTouchCancel = () => finishDrag(true);
 
     popupElement.addEventListener("touchstart", onTouchStart, { passive: true });

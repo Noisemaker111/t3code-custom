@@ -54,6 +54,10 @@ export function MobileViewportChrome() {
       delete root.dataset.visualViewportResized;
       root.style.removeProperty("--app-visual-viewport-height");
       root.style.removeProperty("--app-visual-viewport-offset-top");
+      // iOS Safari can leave the document scrolled after dismissing the soft keyboard.
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
     };
 
     const sync = () => {

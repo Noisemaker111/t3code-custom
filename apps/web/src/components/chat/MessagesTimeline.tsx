@@ -43,6 +43,10 @@ import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRunt
 import { flushSync } from "react-dom";
 import { observeResize } from "~/lib/observeResize";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
+import {
+  attachScrollJumpFlightRecorder,
+  type ScrollJumpFlightRecorderHandle,
+} from "~/lib/scrollJumpFlightRecorder";
 import { useStableCallback } from "~/hooks/useStableCallback";
 
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
@@ -1431,20 +1435,142 @@ const ConversationTimeline = memo(function ConversationTimeline({
       flushSync(() => void list.scrollToEnd({ animated: false }));
     });
   });
+  const flightRecorderRef = useRef<ScrollJumpFlightRecorderHandle | null>(null);
+  const flightRecorderSuppressed =
+    restoringThreadPosition ||
+    settlingListIdentity !== null ||
+    citationPositioning ||
+    findActive ||
+    anchoredEndSpace !== undefined;
+  const flightRecorderActiveRunId = runningRunId ?? latestRun?.runId ?? null;
+  const flightRecorderStateRef = useRef({
+    threadId: listIdentityKey,
+    followMode: liveFollowEnabled,
+    isGenerating: isWorking,
+    activeRunId: flightRecorderActiveRunId,
+    suppressed: flightRecorderSuppressed,
+  });
+  const previousRowCountForRecorderRef = useRef<{ identity: string; count: number; inset: number }>(
+    {
+      identity: listIdentityKey,
+      count: rows.length,
+      inset: contentInsetEndAdjustment,
+    },
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs flight recorder state and records timeline data/inset changes for jump diagnostics
+  useLayoutEffect(() => {
+    const nextRecorderState = {
+      threadId: listIdentityKey,
+      followMode: liveFollowEnabled,
+      isGenerating: isWorking,
+      activeRunId: flightRecorderActiveRunId,
+      suppressed: flightRecorderSuppressed,
+    };
+    flightRecorderStateRef.current = nextRecorderState;
+    const recorder = flightRecorderRef.current;
+    if (!recorder) return;
+    recorder.updateState(nextRecorderState);
+    const prev = previousRowCountForRecorderRef.current;
+    if (prev.identity !== listIdentityKey) {
+      previousRowCountForRecorderRef.current = {
+        identity: listIdentityKey,
+        count: rows.length,
+        inset: contentInsetEndAdjustment,
+      };
+      return;
+    }
+    if (prev.inset !== contentInsetEndAdjustment) {
+      recorder.recordCause({
+        kind: "layout-resize",
+        detail: `composerInset ${prev.inset}->${contentInsetEndAdjustment}`,
+        deltaPx: contentInsetEndAdjustment - prev.inset,
+        oldSize: prev.inset,
+        newSize: contentInsetEndAdjustment,
+      });
+    }
+    if (prev.count !== rows.length || isWorking) {
+      recorder.recordCause({
+        kind: "data-change",
+        detail:
+          prev.count !== rows.length
+            ? `rows ${prev.count}->${rows.length}${isWorking ? " (streaming)" : ""}`
+            : "streaming-update",
+      });
+    }
+    previousRowCountForRecorderRef.current = {
+      identity: listIdentityKey,
+      count: rows.length,
+      inset: contentInsetEndAdjustment,
+    };
+  }, [
+    contentInsetEndAdjustment,
+    flightRecorderActiveRunId,
+    flightRecorderSuppressed,
+    isWorking,
+    listIdentityKey,
+    liveFollowEnabled,
+    rows,
+  ]);
   const pinEndOnViewportResize = useStableCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
       const { width, height } = event.nativeEvent.layout;
       const previous = listViewportSizeRef.current;
       listViewportSizeRef.current = { width, height };
       if (previous === null || (previous.width === width && previous.height === height)) return;
+      if (Math.abs(height - previous.height) >= 1) {
+        flightRecorderRef.current?.recordCause({
+          kind: "layout-resize",
+          detail: `listViewportHeight ${Math.round(previous.height)}->${Math.round(height)}`,
+          deltaPx: Math.round(height - previous.height),
+          oldSize: Math.round(previous.height),
+          newSize: Math.round(height),
+        });
+      }
       markLayoutResized();
       pinEndOnResize(previous.height);
     },
   );
-  const handleItemSizeChanged = useStableCallback(() => {
-    scheduleMinimapRefresh();
-    if (layoutResizedRef.current) pinEndOnResize();
-  });
+  const handleItemSizeChanged = useStableCallback(
+    (info?: {
+      readonly index?: number;
+      readonly itemKey?: string;
+      readonly previous?: number;
+      readonly size?: number;
+    }) => {
+      scheduleMinimapRefresh();
+      if (layoutResizedRef.current) pinEndOnResize();
+      if (
+        info &&
+        typeof info.previous === "number" &&
+        typeof info.size === "number" &&
+        Math.abs(info.size - info.previous) >= 4
+      ) {
+        const listState = listRef.current?.getState();
+        const itemPos =
+          info.index !== undefined ? listState?.positionAtIndex(info.index) : undefined;
+        const scroll = listState?.scroll;
+        const scrollLength = listState?.scrollLength;
+        const aboveOrBelowViewport =
+          itemPos === undefined || scroll === undefined || scrollLength === undefined
+            ? "unknown"
+            : itemPos + info.size <= scroll + 4
+              ? "above"
+              : itemPos >= scroll + scrollLength - 4
+                ? "below"
+                : "in-view";
+        flightRecorderRef.current?.recordCause({
+          kind: "item-size",
+          detail: `item ${info.itemKey ?? String(info.index ?? "?")} ${Math.round(info.previous)}->${Math.round(info.size)}`,
+          ...(info.itemKey !== undefined ? { itemKey: info.itemKey } : {}),
+          ...(info.index !== undefined ? { index: info.index } : {}),
+          oldSize: Math.round(info.previous),
+          newSize: Math.round(info.size),
+          deltaPx: Math.round(info.size - info.previous),
+          aboveOrBelowViewport,
+        });
+      }
+    },
+  );
   // The content lane only moves or changes width with the viewport, the chat
   // width setting or the canvas insets (which resize its row frame), never with
   // streamed content; measuring per content frame would force a layout on every chunk.
@@ -1647,11 +1773,27 @@ const ConversationTimeline = memo(function ConversationTimeline({
       : null;
     viewportRef.current = viewport;
     setAttachedViewport(viewport);
+    const flightRecorder = scrollNode
+      ? attachScrollJumpFlightRecorder(scrollNode, flightRecorderStateRef.current, {
+          resolveRowIndex: (id) => list?.getState().indexByKey(id) ?? null,
+        })
+      : null;
+    flightRecorderRef.current = flightRecorder;
     const stopPreservingReadingPosition = scrollNode
-      ? preserveReadingPosition(scrollNode, shouldPreserveReadingPosition)
+      ? preserveReadingPosition(scrollNode, shouldPreserveReadingPosition, (deltaPx) => {
+          flightRecorder?.recordCause({
+            kind: "programmatic-scroll",
+            detail: "preserveReadingPosition",
+            caller: "preserveReadingPosition",
+            deltaPx: Math.round(deltaPx * 10) / 10,
+          });
+        })
       : undefined;
     const stopListeningToViewportNavigation = viewport?.subscribe((navigation) => {
       pendingResizePinRef.current = null;
+      if (navigation.source === "command") {
+        flightRecorder?.markExpectedJump("command", 350);
+      }
       if (
         (navigation.source === "wheel" || navigation.source === "key") &&
         navigation.direction === "up" &&
@@ -1691,6 +1833,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
       stopListeningToHeaderSize?.();
       stopListeningToViewportNavigation?.();
       stopPreservingReadingPosition?.();
+      flightRecorder?.dispose();
+      if (flightRecorderRef.current === flightRecorder) flightRecorderRef.current = null;
       stopRememberingRelease?.();
       cancelAutoLoadSettleFrame();
       headerSizeRef.current = 0;

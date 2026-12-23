@@ -443,7 +443,7 @@ export function ZoomableImage({
           src={mounted ? src : undefined}
           alt={name}
           draggable={false}
-          className="block max-w-none select-none"
+          className="block max-w-none select-none [-webkit-touch-callout:none] [-webkit-user-drag:none]"
           style={
             naturalSize.width ? { width, height } : { maxWidth: "var(--media-width)", maxHeight }
           }

@@ -610,7 +610,9 @@ it.layer(
         const response = yield* request(resource, { headers });
         expect(response.status).toBe(200);
         expect(yield* response.text).toBe(nextHtml);
-        expect(response.headers["cache-control"]).toBe("no-cache");
+        expect(response.headers["cache-control"]).toBe("no-store, no-cache, must-revalidate");
+        expect(response.headers["pragma"]).toBe("no-cache");
+        expect(response.headers["cdn-cache-control"]).toBe("no-store");
         expect(response.headers["content-security-policy"]).toBe("frame-ancestors 'none'");
         expect(response.headers["x-frame-options"]).toBe("DENY");
         expect(response.headers["etag"]).toBeUndefined();

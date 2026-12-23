@@ -64,6 +64,7 @@ import {
   validateAttachmentUploadToken,
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
+import * as ScrollJumpLog from "./observability/ScrollJumpLog.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { isDirectRouteRequest } from "./auth/utils.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
@@ -86,6 +87,7 @@ import { allowLongUpload } from "./httpResponseErrorGuard.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
+const SCROLL_JUMPS_PATH = "/api/observability/v1/scroll-jumps";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 // Opaque origin blocks cookies, storage and API access while allowing scripts.
@@ -673,7 +675,37 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
   ),
 );
 
-const UNTRACED_REQUEST_PATHS: ReadonlySet<string> = new Set([OTLP_TRACES_PROXY_PATH]);
+export const layerScrollJumpsRoute = HttpRouter.add(
+  "POST",
+  SCROLL_JUMPS_PATH,
+  Effect.gen(function* () {
+    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const scrollJumpLog = yield* ScrollJumpLog.ScrollJumpLog;
+    const bodyJson = yield* request.json.pipe(
+      Effect.mapError(() => ({ _tag: "InvalidScrollJumpPayload" as const })),
+    );
+    const batch = yield* ScrollJumpLog.decodeScrollJumpBatch(bodyJson).pipe(
+      Effect.mapError(() => ({ _tag: "InvalidScrollJumpPayload" as const })),
+    );
+    yield* scrollJumpLog.record(batch.events);
+    return HttpServerResponse.empty({ status: 204 });
+  }).pipe(
+    Effect.catchTags({
+      EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+      EnvironmentInternalError: HttpServerRespondable.toResponse,
+      EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      InvalidScrollJumpPayload: () => Effect.succeed(HttpServerResponse.empty({ status: 400 })),
+    }),
+    HttpMiddleware.decompression({ maxDecompressedSize: API_MAX_BODY_BYTES }),
+    Effect.withTracerEnabled(false),
+  ),
+);
+
+const UNTRACED_REQUEST_PATHS: ReadonlySet<string> = new Set([
+  OTLP_TRACES_PROXY_PATH,
+  SCROLL_JUMPS_PATH,
+]);
 
 // HttpRouter.serve builds routes privately; provide the server-wide TracerDisabledWhen to the served layer.
 const layerUntracedRequests = Layer.succeed(HttpMiddleware.TracerDisabledWhen)((request) => {
@@ -997,7 +1029,14 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       !isHtml &&
       /^assets\/.+-[\w-]{8}\.[^/]+$/.test(relativePath) &&
       immutableBuildAssets.has(relativePath);
-    const cacheControl = immutable ? "public, max-age=31536000, immutable" : "no-cache";
+    const cacheControl = immutable
+      ? "public, max-age=31536000, immutable"
+      : isHtml
+        ? "no-store, no-cache, must-revalidate"
+        : "no-cache";
+    const htmlNoCacheHeaders = isHtml
+      ? { Pragma: "no-cache", "CDN-Cache-Control": "no-store" }
+      : {};
     const validators = (info: FileSystem.File.Info) => {
       // Deployments can preserve HTML size and mtime while changing its bundle URLs.
       const modifiedAt = isHtml ? undefined : Option.getOrUndefined(info.mtime);
@@ -1010,6 +1049,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     };
     const headers: Record<string, string> = {
       "Cache-Control": cacheControl,
+      ...htmlNoCacheHeaders,
       ...(isHtml ? SPA_FRAME_HEADERS : {}),
       ...validators(fileInfo),
     };
@@ -1039,6 +1079,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       return HttpServerResponse.uint8Array(bytes, {
         headers: {
           "Cache-Control": cacheControl,
+          ...htmlNoCacheHeaders,
           ...(isHtml ? SPA_FRAME_HEADERS : {}),
           ...validators({ ...info, size: ByteSize.bytes(bytes.byteLength) }),
         },

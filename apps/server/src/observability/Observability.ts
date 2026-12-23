@@ -18,6 +18,7 @@ import * as ServerLogger from "../serverLogger.ts";
 import * as BrowserTraceCollector from "./BrowserTraceCollector.ts";
 import * as HeapAttribution from "./HeapAttribution.ts";
 import * as OtlpExportFailures from "./OtlpExportFailures.ts";
+import * as ScrollJumpLog from "./ScrollJumpLog.ts";
 import { processTraceThreshold } from "./ProcessTraceSampling.ts";
 
 export const layer = Layer.unwrap(
@@ -83,6 +84,7 @@ export const layer = Layer.unwrap(
         return Layer.mergeAll(
           Layer.succeed(Tracer.Tracer, heapAttribution.tracer),
           BrowserTraceCollector.layer(sink, { sampleRoutineSpans }),
+          ScrollJumpLog.layer,
         );
       }),
     ).pipe(Layer.provide(OtlpExporter.layerFlusher), Layer.provideMerge(layerSerialization));

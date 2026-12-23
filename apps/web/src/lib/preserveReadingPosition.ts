@@ -33,6 +33,7 @@ function collapsedRangeRect(range: Range, scroller: HTMLElement): DOMRect | null
 export function preserveReadingPosition(
   scroller: HTMLElement,
   enabled: () => boolean = () => true,
+  onAdjust?: (deltaPx: number) => void,
 ): () => void {
   // Seeded by the observer's first report or an earlier scroll, never read here: that would force
   // a layout mid-commit. A resize before either is not corrected.
@@ -100,7 +101,11 @@ export function preserveReadingPosition(
     const rect = collapsedRangeRect(anchor.range, scroller);
     if (!rect) return;
     const delta = rect.top - scroller.getBoundingClientRect().top - anchor.top;
-    if (Math.abs(delta) > 0.5) scroller.scrollTop += delta;
+    // Never teleport across the timeline if a recycled or detached text node jumps wildly.
+    if (Math.abs(delta) > 0.5 && Math.abs(delta) <= Math.max(240, scroller.clientHeight * 1.5)) {
+      onAdjust?.(delta);
+      scroller.scrollTop += delta;
+    }
   };
   const stop = observeResize(scroller, () => {
     const nextWidth = scroller.clientWidth;
