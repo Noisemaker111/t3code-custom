@@ -76,7 +76,13 @@ const results = await Promise.all(
 const failed = results.filter((result) => !result.ok);
 for (const { command, output } of failed) {
   console.log(`\n=== failed: ${command}`);
-  console.log(output.trimEnd().split("\n").slice(-Math.floor(60 / failed.length)).join("\n"));
+  console.log(
+    output
+      .trimEnd()
+      .split("\n")
+      .slice(-Math.floor(60 / failed.length))
+      .join("\n"),
+  );
 }
 console.log("");
 for (const { command, ok, seconds } of results) {
