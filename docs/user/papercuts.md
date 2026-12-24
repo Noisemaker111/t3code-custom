@@ -1,9 +1,10 @@
 # Papercuts
 
 When a thread settles or is archived, or a long thread reaches a compaction or handoff, the
-environment's **thread review** reads everything since its last review: your prompts, the agent's
-thoughts and replies, commands, tool calls and errors. Long outputs are shortened; no step is
-skipped. Each item is reviewed once. A small local model sorts what it finds:
+environment's **thread review** distills everything since its last review into one compact
+high-signal digest: your prompts and corrections, failed commands or tool calls paired with what
+recovered them, errors, Q&A, edited files, and the final reply. Each item is reviewed once. A small
+native-precision local model sorts what it finds:
 
 - **Memory** is saved with `memo note`.
 - **Papercut** cards are friction a repository change would prevent: thin `--help`, a vague error, a
@@ -28,20 +29,25 @@ Open **Papercuts** in the sidebar; the number is the open cards.
 
 ## The background model
 
-Review and memory recall use a small local model, never your coding providers or a cloud service. The
-server calls an OpenAI-compatible endpoint, `http://127.0.0.1:8088/v1` by default, without a key, and
-asks it to enforce the reply's JSON shape. T3 Code does not install or start it. For example:
+Review and memory recall use tiny native-precision (FP32/F16, unquantized) local models on CPU,
+never your coding providers or a cloud service. By default the server talks to
+`http://127.0.0.1:8088/v1` (`POST /v1/memory/recall` for cached bi-encoder + cross-encoder recall
+across all active notes, and `POST /v1/thread/review` for two-stage gatekeeper + native-F16
+synthesis, plus `/v1/chat/completions` compatibility) without a key.
+
+When `apps/server/scripts/background-model-server.py` and its models are installed under
+`~/.local/share/t3-background-model` (override with `T3_BACKGROUND_MODEL_DIR`), T3 Code auto-starts
+the local server on `127.0.0.1:8088` if nothing is listening there and stops it on shutdown. You can
+also run it manually:
 
 ```
-llama-server -m <model>.gguf --host 127.0.0.1 --port 8088 -c 8192 --jinja
+python ~/.local/share/t3-background-model/server.py --host 127.0.0.1 --port 8088
 ```
 
-Use an unquantized (F16 or BF16) model. **Settings → Threads** has the **Background model endpoint**
-and the model name. Without a server there, recall adds nothing and Papercuts shows the error.
+**Settings → Threads** has the **Background model endpoint** and the model name. Without a server
+there, recall adds nothing and Papercuts shows the error.
 
-Models under 1B parameters often misread a log, so check a card against its source thread before
-fixing it, and check saved notes with `memo recall`. Recall offers the model only the 16 notes that
-share the most words with the task.
+Check a card against its source thread before fixing it, and check saved notes with `memo recall`.
 
 A review the model could not finish retries for about 20 minutes, then waits for the next settle,
 compaction or server start. Seams reached while the server is stopped are not reviewed.

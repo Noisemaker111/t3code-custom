@@ -4,6 +4,12 @@ import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 
 // About 2,000 tokens, which a CPU model reads in seconds.
 const CHUNK_CHARS = 8_000;
+/** Compact single-pass high-signal digest (~900 tokens) for local post-settle classification. */
+const DIGEST_CHARS = 3_800;
+
+const WRAPPER_TAG =
+  /<(?:t3_code_instructions|PRIOR_THREAD_FINDINGS|context-hints|memory-recall|SYSTEM_MESSAGE)[^>]*>[\s\S]*?<\/(?:t3_code_instructions|PRIOR_THREAD_FINDINGS|context-hints|memory-recall|SYSTEM_MESSAGE)>/gi;
+const USER_REQUEST_TAG = /<\/?user_request>/gi;
 
 /** Errors end their output and requests open their text, so both ends stay. */
 const clip = (text: string, max: number) =>
@@ -16,6 +22,20 @@ const json = (value: unknown) =>
 
 const isHuman = (item: OrchestrationV2TurnItem) =>
   item.type === "user_message" && item.createdBy === "user";
+
+const cleanUserText = (text: string) =>
+  text
+    .replace(WRAPPER_TAG, "")
+    .replace(USER_REQUEST_TAG, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+const isFailedCommand = (
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>,
+) =>
+  (item.exitCode !== undefined && item.exitCode !== 0) ||
+  item.status === "failed" ||
+  item.outputIndicatesFailure === true;
 
 function describe(item: OrchestrationV2TurnItem): string | undefined {
   switch (item.type) {
@@ -104,4 +124,139 @@ export function chunkTranscript(
   }
   flush();
   return chunks;
+}
+
+export interface DistilledTranscript {
+  readonly digest: string;
+  readonly lastOrdinal: number;
+  readonly humanText: string;
+  readonly hasWork: boolean;
+}
+
+/**
+ * Stage 1 deterministic signal distiller (<10 ms): collapses an entire unreviewed thread slice
+ * (even hundreds of tool calls) into ONE ~1-4k char digest preserving user messages/corrections,
+ * failed commands/tools paired with their recovery step, errors/Q&A, edited files, and final reply.
+ */
+export function distillTranscript(input: {
+  readonly project: string;
+  readonly title?: string;
+  readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly maxChars?: number;
+}): DistilledTranscript {
+  const ordered = input.items.toSorted((a, b) => a.ordinal - b.ordinal);
+  if (ordered.length === 0) {
+    return { digest: "", lastOrdinal: -1, humanText: "", hasWork: false };
+  }
+  const limit = input.maxChars ?? DIGEST_CHARS;
+  const sections: Array<string> = [
+    `PROJECT: ${input.project}\nTHREAD: ${clip((input.title ?? "").trim(), 120)}`,
+  ];
+  const humanTexts: Array<string> = [];
+  const userMsgs: Array<{ readonly label: string; readonly text: string }> = [];
+  const friction: Array<string> = [];
+  const seenFriction = new Set<string>();
+  const editedFiles: Array<string> = [];
+  const assistantMsgs: Array<string> = [];
+  let hasWork = false;
+
+  for (let index = 0; index < ordered.length; index++) {
+    const item = ordered[index]!;
+    if (item.type !== "user_message") hasWork = true;
+    switch (item.type) {
+      case "user_message": {
+        const cleaned = cleanUserText(item.text);
+        if (cleaned === "") break;
+        const human = isHuman(item);
+        if (human) humanTexts.push(cleaned);
+        userMsgs.push({ label: human ? "USER" : "TASK", text: cleaned });
+        break;
+      }
+      case "file_change": {
+        if (item.fileName && !editedFiles.includes(item.fileName)) {
+          editedFiles.push(item.fileName);
+        }
+        if (item.status === "failed") {
+          friction.push(`EDIT FAILED: ${item.fileName}`);
+        }
+        break;
+      }
+      case "command_execution": {
+        if (!isFailedCommand(item)) break;
+        const sig = `${item.input.slice(0, 80)}::${String(item.exitCode ?? "?")}`;
+        if (seenFriction.has(sig)) break;
+        seenFriction.add(sig);
+        let entry = `FAIL ($ ${clip(item.input.trim(), 180)}, exit=${String(item.exitCode ?? "?")}): ${clip((item.output ?? "").trim(), 320)}`;
+        for (const next of ordered.slice(index + 1, index + 5)) {
+          if (next.type === "command_execution" && !isFailedCommand(next)) {
+            entry += `\n  -> RECOVERED: $ ${clip(next.input.trim(), 160)}`;
+            break;
+          }
+          if (next.type === "file_change") {
+            entry += `\n  -> EDITED: ${next.fileName}`;
+            break;
+          }
+        }
+        friction.push(entry);
+        break;
+      }
+      case "dynamic_tool": {
+        if (item.status !== "failed") break;
+        friction.push(
+          `TOOL FAIL (${item.toolName ?? "tool"}): ${clip(json(item.input), 120)} => ${clip(json(item.output), 260)}`,
+        );
+        break;
+      }
+      case "error": {
+        const message = item.failure.message.trim();
+        if (message !== "") friction.push(`ERROR: ${clip(message, 300)}`);
+        break;
+      }
+      case "user_input_request": {
+        friction.push(
+          `Q&A: ${clip(json(item.questions), 200)} -> ${clip(json(item.questionAnswer), 240)}`,
+        );
+        break;
+      }
+      case "run_interrupt_request": {
+        const message = item.message.trim();
+        if (message !== "") friction.push(`INTERRUPTED: ${clip(message, 200)}`);
+        break;
+      }
+      case "assistant_message": {
+        const text = item.text.trim();
+        if (text !== "") assistantMsgs.push(text);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  if (userMsgs.length > 0) {
+    const selected = [userMsgs[0]!, ...userMsgs.slice(1).filter((m) => m.label === "USER").slice(-4)];
+    for (const msg of selected) {
+      sections.push(`${msg.label}: ${clip(msg.text, 550)}`);
+    }
+  }
+  if (friction.length > 0) {
+    const kept = friction.length <= 6 ? friction : [...friction.slice(0, 2), ...friction.slice(-4)];
+    sections.push(`FRICTION & ERRORS:\n${kept.join("\n")}`);
+  }
+  if (editedFiles.length > 0) {
+    sections.push(`FILES EDITED: ${editedFiles.slice(0, 15).join(", ")}`);
+  }
+  if (assistantMsgs.length >= 2) {
+    sections.push(`EARLIER FINDING: ${clip(assistantMsgs.at(-2)!, 450)}`);
+  }
+  if (assistantMsgs.length >= 1) {
+    sections.push(`FINAL REPLY: ${clip(assistantMsgs.at(-1)!, 1_100)}`);
+  }
+
+  return {
+    digest: clip(sections.join("\n\n"), limit),
+    lastOrdinal: ordered.at(-1)!.ordinal,
+    humanText: humanTexts.join("\n"),
+    hasWork,
+  };
 }

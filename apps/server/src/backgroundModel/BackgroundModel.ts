@@ -32,12 +32,32 @@ export interface BackgroundReply<A> {
   readonly millis: number;
 }
 
+export interface BackgroundRecallEntry {
+  readonly id: number;
+  readonly text: string;
+}
+
 export class BackgroundModel extends Context.Service<
   BackgroundModel,
   {
     readonly ask: <S extends Schema.Top>(input: {
       readonly prompt: string;
       /** The reply's shape, which the server is asked to enforce. */
+      readonly schema: S;
+      readonly timeout: Duration.Input;
+    }) => Effect.Effect<BackgroundReply<S["Type"]>, BackgroundModelError, S["DecodingServices"]>;
+    /** Fast native-precision vector + cross-encoder recall (`POST /v1/memory/recall`). */
+    readonly recall: (input: {
+      readonly project: string;
+      readonly task: string;
+      readonly entries: ReadonlyArray<BackgroundRecallEntry>;
+      readonly maxResults: number;
+      readonly timeout: Duration.Input;
+    }) => Effect.Effect<BackgroundReply<{ readonly ids: ReadonlyArray<number> }>, BackgroundModelError>;
+    /** Two-stage post-settle review over a distilled thread digest (`POST /v1/thread/review`). */
+    readonly review: <S extends Schema.Top>(input: {
+      readonly project: string;
+      readonly digest: string;
       readonly schema: S;
       readonly timeout: Duration.Input;
     }) => Effect.Effect<BackgroundReply<S["Type"]>, BackgroundModelError, S["DecodingServices"]>;
@@ -50,17 +70,42 @@ const Completion = Schema.Struct({
   ),
 });
 
+const RecallResponse = Schema.Struct({
+  ids: Schema.Array(Schema.Number),
+  model: Schema.optionalKey(Schema.String),
+  millis: Schema.optionalKey(Schema.Number),
+});
+
+const ReviewMeta = Schema.Struct({
+  model: Schema.optionalKey(Schema.String),
+  millis: Schema.optionalKey(Schema.Number),
+});
+
+const decodeReviewMeta = Schema.decodeEffect(fromLenientJson(ReviewMeta));
+
 export const make = Effect.gen(function* () {
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const client = yield* HttpClient.HttpClient;
 
+  const readEndpoint = settingsService.getSettings.pipe(
+    Effect.map((settings) => ({
+      endpoint: settings.backgroundModelEndpoint.replace(/\/+$/, ""),
+      model: settings.backgroundModel,
+    })),
+    Effect.mapError((error) => new BackgroundModelError({ message: error.message })),
+  );
+
+  const wrapError = (endpoint: string) =>
+    Effect.mapError(
+      (error: { readonly _tag: string; readonly message?: string }) =>
+        new BackgroundModelError({
+          message: `Background model at ${endpoint}: ${error._tag === "BackgroundModelError" ? (error.message ?? error._tag) : error._tag}. Start the local background model server there, or change it in Settings.`,
+        }),
+    );
+
   const ask: BackgroundModel["Service"]["ask"] = Effect.fn("BackgroundModel.ask")(
     function* (input) {
-      const settings = yield* settingsService.getSettings.pipe(
-        Effect.mapError((error) => new BackgroundModelError({ message: error.message })),
-      );
-      const endpoint = settings.backgroundModelEndpoint.replace(/\/+$/, "");
-      const model = settings.backgroundModel;
+      const { endpoint, model } = yield* readEndpoint;
       const request = HttpClientRequest.post(`${endpoint}/chat/completions`).pipe(
         HttpClientRequest.bodyJsonUnsafe({
           model,
@@ -83,21 +128,68 @@ export const make = Effect.gen(function* () {
         return yield* Schema.decodeEffect(fromLenientJson(input.schema))(
           extractJsonObject(body.choices[0]?.message.content ?? ""),
         );
-      }).pipe(
-        Effect.timeout(input.timeout),
-        Effect.timed,
-        Effect.mapError(
-          (error) =>
-            new BackgroundModelError({
-              message: `Background model at ${endpoint}: ${error._tag === "BackgroundModelError" ? error.message : error._tag}. Start an OpenAI-compatible server there, or change it in Settings.`,
-            }),
-        ),
-      );
+      }).pipe(Effect.timeout(input.timeout), Effect.timed, wrapError(endpoint));
       return { value, model, millis: Math.round(Duration.toMillis(duration)) };
     },
   );
 
-  return BackgroundModel.of({ ask });
+  const recall: BackgroundModel["Service"]["recall"] = Effect.fn("BackgroundModel.recall")(
+    function* (input) {
+      const { endpoint, model } = yield* readEndpoint;
+      const request = HttpClientRequest.post(`${endpoint}/memory/recall`).pipe(
+        HttpClientRequest.bodyJsonUnsafe({
+          project: input.project,
+          task: redact(input.task),
+          entries: input.entries.map((entry) => ({ id: entry.id, text: redact(entry.text) })),
+          maxResults: input.maxResults,
+        }),
+      );
+      const [duration, body] = yield* Effect.gen(function* () {
+        const response = yield* client.execute(request);
+        if (response.status !== 200) {
+          return yield* new BackgroundModelError({ message: `HTTP ${response.status}` });
+        }
+        return yield* HttpClientResponse.schemaBodyJson(RecallResponse)(response);
+      }).pipe(Effect.timeout(input.timeout), Effect.timed, wrapError(endpoint));
+      return {
+        value: { ids: body.ids },
+        model: body.model ?? model,
+        millis: body.millis ?? Math.round(Duration.toMillis(duration)),
+      };
+    },
+  );
+
+  const review: BackgroundModel["Service"]["review"] = Effect.fn("BackgroundModel.review")(
+    function* (input) {
+      const { endpoint, model } = yield* readEndpoint;
+      const request = HttpClientRequest.post(`${endpoint}/thread/review`).pipe(
+        HttpClientRequest.bodyJsonUnsafe({
+          project: input.project,
+          digest: redact(input.digest),
+        }),
+      );
+      const [duration, result] = yield* Effect.gen(function* () {
+        const response = yield* client.execute(request);
+        if (response.status !== 200) {
+          return yield* new BackgroundModelError({ message: `HTTP ${response.status}` });
+        }
+        const rawText = yield* response.text;
+        const jsonObject = extractJsonObject(rawText);
+        const value = yield* Schema.decodeEffect(fromLenientJson(input.schema))(jsonObject);
+        const meta = yield* decodeReviewMeta(jsonObject).pipe(
+          Effect.orElseSucceed(() => ({ model: undefined, millis: undefined })),
+        );
+        return { value, meta };
+      }).pipe(Effect.timeout(input.timeout), Effect.timed, wrapError(endpoint));
+      return {
+        value: result.value,
+        model: result.meta.model ?? model,
+        millis: result.meta.millis ?? Math.round(Duration.toMillis(duration)),
+      };
+    },
+  );
+
+  return BackgroundModel.of({ ask, recall, review });
 });
 
 export const layer = Layer.effect(BackgroundModel, make).pipe(Layer.provide(FetchHttpClient.layer));

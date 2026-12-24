@@ -18,18 +18,6 @@ export const ReviewOutput = Schema.Struct({
 });
 export type ReviewOutput = typeof ReviewOutput.Type;
 
-export const buildReviewPrompt = (
-  project: string,
-  transcript: string,
-) => `Extract lessons from a coding agent log of project "${project}" as JSON. Use only facts in the log. Use [] when there is nothing.
-memories: facts a later session needs (gotchas, workarounds, decisions). Write "rule: ..." only for a standing rule a USER line states.
-papercuts: tool, script or test friction to fix in the repo.
-staleDocs: docs or --help that were wrong or missing; "where" is the file or command.
-issues: product bugs still unfixed.
-
-LOG:
-${transcript}`;
-
 export const cardSlug = (value: string) =>
   value
     .toLowerCase()

@@ -18,10 +18,8 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 /** A turn starts without recall rather than wait longer. */
-const RECALL_WAIT = "8 seconds";
-const RECALL_MODEL_WAIT = "6 seconds";
-/** A CPU model reads this many short notes in time; shared words choose which. */
-const RECALL_CANDIDATES = 16;
+const RECALL_WAIT = "4 seconds";
+const RECALL_MODEL_WAIT = "3 seconds";
 const MAX_RECALLED = 5;
 const MAX_NOTE_BYTES = 260;
 const MAX_TASK_CHARS = 800;
@@ -47,7 +45,6 @@ class MemoError extends Schema.TaggedError<MemoError>()("MemoError", {
 const ENTRY = /^#(\d+) \d{4}-\d\d-\d\d (.*)$/;
 const RETIRES = /^retires((?:\s+#\d+)+):\s*(.*)$/;
 const RULE = /^rule(\([^)]*\))?:/i;
-const RecallOutput = Schema.Struct({ ids: Schema.Array(Schema.Number) });
 
 export const parseMemoryLog = (log: string): MemoryLog => {
   const all: Array<MemoryEntry> = [];
@@ -84,30 +81,8 @@ const rejectedNote = (note: string, statedByUser: boolean, log: MemoryLog): stri
   return undefined;
 };
 
-const words = (text: string) => new Set(text.toLowerCase().match(/[a-z0-9_.-]{3,}/g) ?? []);
-
-/** Most shared words first, newest first among equals. */
-const closest = (entries: ReadonlyArray<MemoryEntry>, task: string) => {
-  const seen = words(task);
-  return entries
-    .map((entry) => ({ entry, hits: [...words(entry.text)].filter((w) => seen.has(w)).length }))
-    .toSorted((a, b) => b.hits - a.hits || b.entry.id - a.entry.id)
-    .slice(0, RECALL_CANDIDATES)
-    .map((ranked) => ranked.entry);
-};
-
 const listEntries = (entries: ReadonlyArray<MemoryEntry>) =>
   entries.map((entry) => `#${entry.id} ${entry.text}`).join("\n");
-
-const recallPrompt = (input: {
-  readonly project: string;
-  readonly task: string;
-  readonly entries: ReadonlyArray<MemoryEntry>;
-}) => `Pick the notes a coding agent needs for the task, at most ${MAX_RECALLED}. Reply with JSON {"ids":[numbers]}, [] if none.
-Notes:
-${input.entries.map((entry) => `${entry.id} ${entry.text.slice(0, 160)}`).join("\n")}
-Project: ${input.project}
-Task: ${input.task.slice(0, MAX_TASK_CHARS)}`;
 
 interface Recall {
   /** Context for the turn's prompt, empty when nothing is relevant. */
@@ -174,13 +149,11 @@ export const make = Effect.gen(function* () {
         (entry) => !RULE.test(entry.text) && !told?.has(entry.id),
       );
       if (entries.length === 0) return NO_RECALL;
-      const reply = yield* model.ask({
-        prompt: recallPrompt({
-          project: input.project,
-          task: input.task,
-          entries: closest(entries, `${input.project} ${input.task}`),
-        }),
-        schema: RecallOutput,
+      const reply = yield* model.recall({
+        project: input.project,
+        task: input.task.slice(0, MAX_TASK_CHARS),
+        entries,
+        maxResults: MAX_RECALLED,
         timeout: RECALL_MODEL_WAIT,
       });
       const picked = [...new Set(reply.value.ids)]

@@ -24,7 +24,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { type ReviewOutput, statedByUser } from "./prompt.ts";
 import * as ThreadReviewer from "./ThreadReviewer.ts";
-import { chunkTranscript } from "./transcript.ts";
+import { chunkTranscript, distillTranscript } from "./transcript.ts";
 
 const projectId = ProjectId.make("project-blood");
 const project = { id: projectId, title: "blood", workspaceRoot: "/work/blood" };
@@ -74,13 +74,13 @@ const harness = () => {
           listShells: () => Effect.succeed([project] as never),
         }),
         stub(BackgroundModel.BackgroundModel, {
-          ask: (input) =>
+          review: (input) =>
             Effect.suspend(() => {
               if (state.failures > 0) {
                 state.failures--;
                 return Effect.fail(new BackgroundModel.BackgroundModelError({ message: "429" }));
               }
-              state.prompts.push(input.prompt);
+              state.prompts.push(input.digest);
               return Effect.succeed({ value: found as never, model: "free", millis: 5 });
             }),
         }),
@@ -146,17 +146,38 @@ it("reviews on settle, archive, compaction and handoff only", () => {
   assert.isUndefined(event("run.updated", { status: "completed" }));
 });
 
+it("distills long threads into one compact high-signal digest pairing failures with fixes", () => {
+  const distilled = distillTranscript({
+    project: "blood",
+    title: "Fix build",
+    items: [
+      user(1, "<context-hints>noise</context-hints>fix the build"),
+      command(2, "blood build", 1, "error: need 0.0.21"),
+      command(3, "blood toolchain use 0.0.21", 0, "ok"),
+      item(4, "assistant_message", { text: "Switched toolchain to 0.0.21 and build passed." }),
+    ],
+  });
+  assert.include(distilled.digest, "USER: fix the build");
+  assert.notInclude(distilled.digest, "<context-hints>");
+  assert.include(distilled.digest, "FAIL ($ blood build, exit=1)");
+  assert.include(distilled.digest, "-> RECOVERED: $ blood toolchain use 0.0.21");
+  assert.include(distilled.digest, "FINAL REPLY: Switched toolchain to 0.0.21");
+  assert.equal(distilled.lastOrdinal, 4);
+  assert.equal(distilled.humanText, "fix the build");
+  assert.isTrue(distilled.hasWork);
+});
+
 it.effect("reviews each item once and sorts what it finds", () => {
   const { state, layer } = harness();
   return Effect.gen(function* () {
     const reviewer = yield* ThreadReviewer.ThreadReviewer;
     const store = yield* PapercutStore.PapercutStore;
-    state.items = [user(1, "first ask"), command(2, "first-command")];
+    state.items = [user(1, "first ask"), command(2, "first-command", 1, "boom")];
     yield* reviewer.review(threadId, 2);
     yield* reviewer.review(threadId);
     assert.strictEqual(state.prompts.length, 1);
 
-    state.items = [...state.items, user(3, "second ask"), command(4, "second-command")];
+    state.items = [...state.items, user(3, "second ask"), command(4, "second-command", 1, "err")];
     yield* reviewer.review(threadId);
     assert.strictEqual(state.prompts.length, 2);
     assert.include(state.prompts[1], "second-command");
@@ -179,7 +200,7 @@ it.effect("retries a rate limited review without skipping anything", () => {
   const { state, layer } = harness();
   return Effect.gen(function* () {
     const reviewer = yield* ThreadReviewer.ThreadReviewer;
-    state.items = [user(1, "ask"), command(2, "the-command")];
+    state.items = [user(1, "ask"), command(2, "the-command", 1, "boom")];
     state.failures = 1;
     const review = yield* Effect.forkChild(reviewer.review(threadId));
     for (let index = 0; index < 20; index++) yield* TestClock.adjust("10 seconds");

@@ -47,13 +47,15 @@ const harness = (
         Layer.mergeAll(
           ServerSettings.layerTest(settings),
           Layer.succeed(BackgroundModel.BackgroundModel, {
-            ask: (input) =>
+            ask: () => Effect.die("unused"),
+            review: () => Effect.die("unused"),
+            recall: (input) =>
               Effect.suspend(() => {
-                asked.push(input.prompt);
+                asked.push(input.entries.map((e) => `#${e.id} ${e.text}`).join("\n"));
                 const ids = replies[next++];
                 return ids === null || ids === undefined
                   ? Effect.fail(new BackgroundModel.BackgroundModelError({ message: "down" }))
-                  : Effect.succeed({ value: { ids } as never, model: "free", millis: 1 });
+                  : Effect.succeed({ value: { ids }, model: "free", millis: 1 });
               }),
           }),
           Layer.succeed(ProcessRunner.ProcessRunner, {

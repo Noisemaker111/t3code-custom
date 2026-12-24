@@ -8,14 +8,18 @@ import type { OrchestrationV2DomainEvent, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundModel from "../backgroundModel/BackgroundModel.ts";
+import { startLocalBackgroundModelIfInstalled } from "../backgroundModel/LocalModelLauncher.ts";
 import * as SemanticMemory from "../memory/SemanticMemory.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -24,8 +28,8 @@ import * as PapercutStore from "../papercuts/PapercutStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { buildReviewPrompt, cardSlug, ReviewOutput, statedByUser } from "./prompt.ts";
-import { chunkTranscript, type TranscriptChunk } from "./transcript.ts";
+import { cardSlug, ReviewOutput, statedByUser } from "./prompt.ts";
+import { distillTranscript, type DistilledTranscript } from "./transcript.ts";
 
 const MODEL_TIMEOUT = "2 minutes";
 /** The model server may still be starting. */
@@ -68,6 +72,9 @@ const make = Effect.gen(function* () {
   const store = yield* PapercutStore.PapercutStore;
   const issues = yield* PapercutIssues.PapercutIssues;
   const sql = yield* SqlClient.SqlClient;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const locks = new Map<ThreadId, Semaphore.Semaphore>();
 
   const lockFor = (threadId: ThreadId) => {
@@ -88,9 +95,9 @@ const make = Effect.gen(function* () {
     sql`UPDATE thread_review_cursors SET reviewed_position = ${position}
       WHERE thread_id = ${threadId} AND reviewed_position < ${position}`;
 
-  const reviewChunk = Effect.fnUntraced(function* (
+  const reviewDigest = Effect.fnUntraced(function* (
     threadId: ThreadId,
-    chunk: TranscriptChunk,
+    distilled: DistilledTranscript,
     context: {
       readonly own: {
         readonly id: PapercutStore.PapercutSighting["projectId"];
@@ -103,15 +110,16 @@ const make = Effect.gen(function* () {
     },
   ) {
     const settings = yield* settingsService.getSettings;
-    const reply = yield* model.ask({
+    const reply = yield* model.review({
+      project: context.own.title,
+      digest: distilled.digest,
       schema: ReviewOutput,
       timeout: MODEL_TIMEOUT,
-      prompt: buildReviewPrompt(context.own.title, chunk.text),
     });
     const notes = yield* memory.remember(
       reply.value.memories.map((note) => ({
         note,
-        statedByUser: statedByUser(note.replace(/^rule(\([^)]*\))?:/i, ""), chunk.humanText),
+        statedByUser: statedByUser(note.replace(/^rule(\([^)]*\))?:/i, ""), distilled.humanText),
       })),
     );
     const found = [
@@ -156,7 +164,7 @@ const make = Effect.gen(function* () {
       threadId,
       model: reply.model,
       millis: reply.millis,
-      chars: chunk.text.length,
+      chars: distilled.digest.length,
       notes,
       cards,
     });
@@ -174,13 +182,15 @@ const make = Effect.gen(function* () {
     }
     const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"]);
     const slice = turnItems.filter((item) => item.ordinal > reviewed && item.ordinal <= requested);
-    for (const chunk of chunkTranscript(slice)) {
-      if (chunk.hasWork) {
-        yield* reviewChunk(threadId, chunk, { own, all });
-      }
-      yield* advance(threadId, chunk.lastOrdinal);
+    const distilled = distillTranscript({
+      project: own.title,
+      title: thread.title,
+      items: slice,
+    });
+    if (distilled.hasWork && distilled.digest !== "") {
+      yield* reviewDigest(threadId, distilled, { own, all });
     }
-    yield* advance(threadId, requested);
+    yield* advance(threadId, Math.max(requested, distilled.lastOrdinal));
   });
 
   const resume = (threadId: ThreadId) =>
@@ -222,6 +232,12 @@ const make = Effect.gen(function* () {
   );
 
   const start: ThreadReviewer["Service"]["start"] = Effect.fn("ThreadReviewer.start")(function* () {
+    yield* startLocalBackgroundModelIfInstalled.pipe(
+      Effect.provideService(ServerSettings.ServerSettingsService, settingsService),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
     // Reviews run side by side, so a slow model never holds back the event stream.
     const reviews = yield* FiberSet.make<void>();
     // Reviews a restart or an unavailable model left unfinished.
