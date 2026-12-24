@@ -4,7 +4,7 @@
 const sig = (v: number) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
 const trim = (s: string) => (s.includes(".") ? s.replace(/\.?0+$/, "") : s);
 
-export const DASH = "–";
+const DASH = "–";
 
 export function ms(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return DASH;
@@ -66,7 +66,6 @@ const stamp = new Intl.DateTimeFormat("en-US", {
 
 export const timeOf = (at: number) => clock.format(at);
 export const hourOf = (at: number) => hourOnly.format(at);
-export const dayOf = (at: number) => dayOnly.format(at);
 export const stampOf = (at: number) => stamp.format(at);
 /** A `YYYY-MM-DD` bucket, which is a UTC day, without shifting it a day back in Detroit. */
 export const dayKey = (key: string) => dayOnly.format(Date.parse(`${key}T12:00:00Z`));

@@ -12,7 +12,7 @@ import type { FleetSeries, ProjectSeries, RumSeries, SiteSeries, WorkerSeries } 
 export const REFRESH_MS = 60_000;
 /** After this many answers of "unchanged" nothing is moving, so asking slows to a fifth. */
 const QUIET_AFTER = 3;
-export const QUIET_SLOWDOWN = 5;
+const QUIET_SLOWDOWN = 5;
 /** A page that moves every few seconds is saved no more often than this. */
 const KEEP_EVERY_MS = 50_000;
 

@@ -13,13 +13,13 @@ import {
 import { authenticateRawRouteWithScope } from "./http.ts";
 import * as ServerSettings from "./serverSettings.ts";
 
-export const HUB_PROXY_PREFIX = "/api/hub";
+const HUB_PROXY_PREFIX = "/api/hub";
 const HUB_ORIGIN = "http://127.0.0.1:3775";
 /** Reads only, and only what Jon's pages show: nothing here can start, stop or change anything. */
 const READABLE =
   /^\/api\/(page\/(tokens|compute|design|home)|telemetry\/[a-z-]+|analytics\/[a-z]+|projects\/audit|bootstrap)(\?[\w=&%+.*-]*)?$/;
 
-export const hubTarget = (url: string): string | null => {
+const hubTarget = (url: string): string | null => {
   if (!url.startsWith(`${HUB_PROXY_PREFIX}/`)) return null;
   const rest = url.slice(HUB_PROXY_PREFIX.length);
   return READABLE.test(rest) ? `${HUB_ORIGIN}${rest}` : null;

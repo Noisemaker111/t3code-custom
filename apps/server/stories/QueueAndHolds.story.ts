@@ -60,9 +60,10 @@ describe("Spec: Queue and Holds", () => {
 
       // A new turn completing releases the held agent message while leaving the user's held.
       Story.when(Thread.send(t1, "tick", { createdBy: "agent", creationSource: "server" })),
-      Story.turnStarts(t1, "tick"),
+      // Messages T3 sends itself reach the model labelled as such.
+      Story.turnStarts(t1, /system notice from T3[\s\S]*tick$/),
       Story.emit(Provider.turnCompleted(t1)),
-      Story.turnStarts(t1, "agent-issue"),
+      Story.turnStarts(t1, /system notice from T3[\s\S]*agent-issue$/),
       Story.emit(Provider.turnCompleted(t1)),
       Story.runs(t1, ["failed", "queued:held", "completed", "completed"]),
     );

@@ -119,59 +119,12 @@ export async function hubPut<T>(path: string, body: unknown): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const SERIES_COLORS = [
-  "#2563eb",
-  "#d9480f",
-  "#0d9488",
-  "#d97706",
-  "#dc2626",
-  "#0284c7",
-  "#15803d",
-  "#be123c",
-  "#475569",
-  "#0f766e",
-] as const;
-
 export function fmtCompact(n: number | null | undefined): string {
   const v = Number(n) || 0;
   if (Math.abs(v) >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
   if (Math.abs(v) >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
   if (Math.abs(v) >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
   return String(Math.round(v));
-}
-
-export function fmtBytes(bytes: number | null | undefined): string {
-  const b = Number(bytes) || 0;
-  if (b >= 1e12) return `${(b / 1e12).toFixed(2)} TB`;
-  if (b >= 1e9) return `${(b / 1e9).toFixed(2)} GB`;
-  if (b >= 1e6) return `${(b / 1e6).toFixed(1)} MB`;
-  if (b >= 1e3) return `${(b / 1e3).toFixed(0)} KB`;
-  return `${Math.round(b)} B`;
-}
-
-export function fmtMs(ms: number | null | undefined): string {
-  const v = Number(ms) || 0;
-  if (v >= 3600_000) return `${(v / 3600_000).toFixed(1)}h`;
-  if (v >= 60_000) return `${(v / 60_000).toFixed(1)}m`;
-  if (v >= 1000) return `${(v / 1000).toFixed(1)}s`;
-  return `${Math.round(v)}ms`;
-}
-
-export function fmtDetroit(iso: string | number | null | undefined, includeDate = true): string {
-  if (!iso) return "–";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  try {
-    return new Intl.DateTimeFormat("en-US", {
-      timeZone: "America/New_York",
-      ...(includeDate ? { month: "short", day: "numeric" } : {}),
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true,
-    }).format(d);
-  } catch {
-    return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
-  }
 }
 
 export interface SiteDayPoint {

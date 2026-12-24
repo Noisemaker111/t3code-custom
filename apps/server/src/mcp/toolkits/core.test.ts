@@ -832,6 +832,12 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
     // Stored for when the task binds a thread; a new thread per run has no turn to steer.
     expect(upserts.at(-1)).toMatchObject({ sendMode: "auto" });
     expect(steering.structuredContent).toMatchObject({ sendMode: "queue" });
+    // task-auto polls ungated: the edits above pass, but changing what it runs needs a gate.
+    const ungated = yield* call("schedule_task", {
+      scheduledTaskId: "task-auto",
+      prompt: "Poll something else",
+    });
+    expect(declaredFailure(ungated)).toMatchObject({ code: "invalid_request" });
     const incomplete = yield* call("schedule_task", { prompt: "Run nightly" });
     expect(declaredFailure(incomplete)).toMatchObject({ code: "invalid_request" });
   }).pipe(

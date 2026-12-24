@@ -10,7 +10,7 @@ import type { Run } from "./types";
 
 type Kind = "all" | "command_execution" | "dynamic_tool" | "file_change" | "reasoning" | "error";
 
-export const failed = (run: Run) =>
+const failed = (run: Run) =>
   run.status === "failed" || (run.exitCode !== null && run.exitCode !== 0);
 
 const TRACE_COLUMNS: ReadonlyArray<Column<Run>> = [

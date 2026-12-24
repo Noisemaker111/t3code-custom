@@ -10,7 +10,7 @@ import type {
   HourOp,
 } from "./types";
 
-export const HOURS = 168;
+const HOURS = 168;
 export const HOUR_MS = 3_600_000;
 
 export type ReportProject = FleetReportResponse["projects"][number];
@@ -87,7 +87,7 @@ export interface Fleet {
 const zeros = () => Array.from({ length: HOURS }, () => 0);
 const nulls = () => Array.from({ length: HOURS }, (): number | null => null);
 
-export function emptyHours(): Hours {
+function emptyHours(): Hours {
   return { n: zeros(), err: zeros(), p50: nulls(), p90: nulls(), p99: nulls() };
 }
 

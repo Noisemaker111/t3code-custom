@@ -3134,7 +3134,15 @@ const make = Effect.gen(function* () {
         const nextPrompt = input.prompt ?? existing.prompt;
         const nextGateScript =
           input.gateScript === undefined ? existing.gateScript : input.gateScript;
+        // Only a call that changes what runs, or turns it on, owes a gate. A task already
+        // polling ungated (from Settings, say) can still be renamed, rebound or retuned.
+        const changesPolling =
+          input.schedule !== undefined ||
+          input.prompt !== undefined ||
+          input.gateScript !== undefined ||
+          (input.enabled === true && !existing.enabled);
         if (
+          changesPolling &&
           nextEnabled &&
           nextSchedule.type === "interval" &&
           (!nextGateScript || !nextGateScript.trim()) &&

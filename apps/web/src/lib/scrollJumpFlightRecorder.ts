@@ -89,7 +89,7 @@ export interface ScrollJumpFlightRecorderHandle {
   readonly dispose: () => void;
 }
 
-export const SCROLL_JUMPS_ENDPOINT_PATH = "/api/observability/v1/scroll-jumps";
+const SCROLL_JUMPS_ENDPOINT_PATH = "/api/observability/v1/scroll-jumps";
 
 const ANCHOR_JUMP_THRESHOLD_PX = 24;
 const SCROLL_JUMP_THRESHOLD_PX = 40;
@@ -111,10 +111,7 @@ type LegendScrollCausePayload = {
   readonly anchorId?: string;
 };
 
-type ScrollJumpSubscriber = (event: ScrollJumpEvent) => void;
-
 const recordedEvents: ScrollJumpEvent[] = [];
-const subscribers = new Set<ScrollJumpSubscriber>();
 const activeRecorders = new Map<
   HTMLElement,
   (cause: Omit<ScrollJumpCause, "tsMs" | "agoMs">) => void
@@ -131,7 +128,6 @@ let uploadQueue: ScrollJumpEvent[] = [];
 let uploadTimer: number | null = null;
 let minuteWindowStartMs = 0;
 let minuteEventCount = 0;
-let uploadDisabledForTests = false;
 let pageHideInstalled = false;
 
 export function getRecordedScrollJumps(): ReadonlyArray<ScrollJumpEvent> {
@@ -143,17 +139,6 @@ export function clearRecordedScrollJumps(): void {
   uploadQueue = [];
   minuteEventCount = 0;
   minuteWindowStartMs = 0;
-}
-
-export function subscribeScrollJumps(listener: ScrollJumpSubscriber): () => void {
-  subscribers.add(listener);
-  return () => {
-    subscribers.delete(listener);
-  };
-}
-
-export function setScrollJumpUploadEnabled(enabled: boolean): void {
-  uploadDisabledForTests = !enabled;
 }
 
 function detectPlatform(): ScrollJumpPlatform {
@@ -186,7 +171,6 @@ function isSameOriginBrowserPrimary(): boolean {
 
 function isTestEnvironment(): boolean {
   return (
-    uploadDisabledForTests ||
     (typeof import.meta !== "undefined" &&
       (import.meta as unknown as { env?: { MODE?: string; VITEST?: boolean } }).env?.MODE ===
         "test") ||
@@ -748,13 +732,6 @@ export function attachScrollJumpFlightRecorder(
 
           recordedEvents.push(event);
           while (recordedEvents.length > MAX_IN_MEMORY_EVENTS) recordedEvents.shift();
-          for (const listener of subscribers) {
-            try {
-              listener(event);
-            } catch {
-              // Isolate test/diagnostic subscribers.
-            }
-          }
           enqueueForUpload(event);
         }
       }

@@ -250,7 +250,7 @@ export const TimeChart = memo(function TimeChart({
   );
 }, sameValue);
 
-export function Swatch({ color }: { color: string }) {
+function Swatch({ color }: { color: string }) {
   return <span className="inline-block size-2 shrink-0 rounded-xs" style={{ background: color }} />;
 }
 

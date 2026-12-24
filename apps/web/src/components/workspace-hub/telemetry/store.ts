@@ -2,7 +2,7 @@
 // IndexedDB, because a section can be bigger than localStorage will hold.
 
 /** Kept data may not grow past this; the sections opened longest ago go first. */
-export const KEPT_BYTES = 8_000_000;
+const KEPT_BYTES = 8_000_000;
 
 export interface Kept {
   key: string;
@@ -49,7 +49,7 @@ export async function recall(key: string): Promise<Kept | undefined> {
 }
 
 /** Which keys to drop so what stays fits, never the one named. */
-export function overflow(
+function overflow(
   kept: ReadonlyArray<Pick<Kept, "key" | "usedAt" | "bytes">>,
   keep: string,
   limit = KEPT_BYTES,

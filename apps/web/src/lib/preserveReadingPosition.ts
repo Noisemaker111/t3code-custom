@@ -38,7 +38,7 @@ export function preserveReadingPosition(
   // Seeded by the observer's first report or an earlier scroll, never read here: that would force
   // a layout mid-commit. A resize before either is not corrected.
   let width: number | null = null;
-  let anchor: { range: Range; top: number; container: Node } | null = null;
+  let anchor: { range: Range; top: number; container: Node; text: string } | null = null;
   let frame: number | null = null;
   let touchMomentumUntil = 0;
 
@@ -65,7 +65,8 @@ export function preserveReadingPosition(
         rect.top >= box.top &&
         rect.bottom <= box.bottom
       ) {
-        anchor = { range, top: rect.top - box.top, container: range.startContainer };
+        const container = range.startContainer;
+        anchor = { range, top: rect.top - box.top, container, text: container.textContent ?? "" };
         return;
       }
     }
@@ -84,25 +85,27 @@ export function preserveReadingPosition(
       range.collapse(true);
       const top = range.getBoundingClientRect().top - box.top;
       if (top >= 0 && top < scroller.clientHeight) {
-        anchor = { range, top, container: node };
+        anchor = { range, top, container: node, text: node.textContent ?? "" };
         break;
       }
     }
   };
   const restore = () => {
-    // Replacing an anchored node relocates a live Range onto its parent element.
+    // Replacing an anchored node relocates a live Range onto its parent element. A recycled
+    // row keeps its nodes but shows other text; a streaming one only appends.
     if (
       !enabled() ||
       !anchor ||
       anchor.range.startContainer !== anchor.container ||
+      !anchor.container.textContent?.startsWith(anchor.text) ||
       !scroller.contains(anchor.container)
     )
       return;
     const rect = collapsedRangeRect(anchor.range, scroller);
     if (!rect) return;
     const delta = rect.top - scroller.getBoundingClientRect().top - anchor.top;
-    // Never teleport across the timeline if a recycled or detached text node jumps wildly.
-    if (Math.abs(delta) > 0.5 && Math.abs(delta) <= Math.max(240, scroller.clientHeight * 1.5)) {
+    // No size limit: narrowing a long chat moves the reader's line by thousands of pixels.
+    if (Math.abs(delta) > 0.5) {
       onAdjust?.(delta);
       scroller.scrollTop += delta;
     }

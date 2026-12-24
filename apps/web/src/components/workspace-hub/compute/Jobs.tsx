@@ -101,7 +101,7 @@ const JOB_COLUMNS_RECENT: ReadonlyArray<Column<Job, JobCtx>> = [
 const failed = (job: Job) =>
   job.exitCode !== null && job.exitCode !== undefined && job.exitCode !== 0;
 
-export function useCopy() {
+function useCopy() {
   const [copied, setCopied] = useState<string | null>(null);
   const copy = async (id: string, text: string) => {
     if (

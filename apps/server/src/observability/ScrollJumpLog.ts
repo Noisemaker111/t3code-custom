@@ -9,10 +9,10 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 
-export const SCROLL_JUMPS_LOG_FILENAME = "scroll-jumps.ndjson";
+const SCROLL_JUMPS_LOG_FILENAME = "scroll-jumps.ndjson";
 export const SCROLL_JUMPS_ROTATED_FILENAME = "scroll-jumps.1.ndjson";
-export const SCROLL_JUMPS_MAX_FILE_BYTES = 2 * 1024 * 1024;
-export const SCROLL_JUMPS_MAX_EVENTS_PER_BATCH = 50;
+const SCROLL_JUMPS_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const SCROLL_JUMPS_MAX_EVENTS_PER_BATCH = 50;
 
 const ScrollJumpSnapshotSchema = Schema.Struct({
   scrollTop: Schema.Number,

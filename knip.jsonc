@@ -42,6 +42,9 @@
         "mobile-native-client.ts",
         // e2e loads its config and the scenarios by path, and starts the app script.
         "e2e.config.ts",
+        // The wall pages' browser checks, run by hand against a dev server.
+        "hub-pages-check.mjs",
+        "telemetry-page-check.mjs",
         "prove-scenario.ts",
         "scenarios/*.ts",
         "setup-worktree.ts",

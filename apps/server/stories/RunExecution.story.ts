@@ -162,7 +162,7 @@ describe("Spec: Run Execution", () => {
   );
 
   it.effect.each([true, false] as const)(
-    "records lost background work on idle session exit and never wakes the thread for it (awaited = %s)",
+    "records background work lost on idle session exit, waking only a thread that awaited it (awaited = %s)",
     (awaited) => {
       const idleExitStory = Story.make({
         name: `idle-exit-bg-${String(awaited)}`,
@@ -186,8 +186,15 @@ describe("Spec: Run Execution", () => {
         ),
         Story.emit(Provider.turnCompleted(t1)),
         Story.emit(Provider.streamEnded(t1)),
-        // Lost work is for a person to review; T3 never sends the model a new instruction for it.
-        Story.runs(t1, ["completed"]),
+        // A thread that was waiting on the work would otherwise wait forever. Work nobody
+        // awaited is left for a person to review.
+        ...(awaited
+          ? [
+              Story.turnStarts(t1, /background work was cancelled[\s\S]*sleep 180/),
+              Story.emit(Provider.turnCompleted(t1)),
+              Story.runs(t1, ["completed", "completed"]),
+            ]
+          : [Story.runs(t1, ["completed"])]),
         Story.projection(t1, (p) => {
           assert.deepEqual(
             p.runs[0]?.restartCancelledBackgroundWork?.map((work) => work.id),
