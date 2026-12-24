@@ -397,9 +397,7 @@ const handlers = {
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 
 /** A send wakes its sender when the run it started ends, unless a delegated task already does. */
-const watchSend = (
-  ...args: Parameters<LaunchWatches.LaunchWatches["Service"]["watchSend"]>
-) =>
+const watchSend = (...args: Parameters<LaunchWatches.LaunchWatches["Service"]["watchSend"]>) =>
   Effect.serviceOption(LaunchWatches.LaunchWatches).pipe(
     Effect.flatMap(
       Option.match({ onNone: () => Effect.void, onSome: (watches) => watches.watchSend(...args) }),

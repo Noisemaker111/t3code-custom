@@ -248,8 +248,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
-        description:
-          "Wake you once when its first run ends, only to act on its result.",
+        description: "Wake you once when its first run ends, only to act on its result.",
       }),
     ),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */

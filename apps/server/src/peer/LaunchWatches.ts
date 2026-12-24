@@ -50,8 +50,7 @@ const encodeWatches = Schema.encodeEffect(WatchList);
 const LOCAL_WAIT_MS = 10 * 60 * 1_000;
 const RETRY_MAX = Duration.minutes(5);
 
-const keyOf = (watch: Watch) =>
-  `${watch.environmentId ?? "here"}:${watch.threadId}:${watch.runId}`;
+const keyOf = (watch: Watch) => `${watch.environmentId ?? "here"}:${watch.threadId}:${watch.runId}`;
 
 export class LaunchWatches extends Context.Service<
   LaunchWatches,
@@ -160,24 +159,26 @@ const make = Effect.gen(function* () {
     },
     (effect, watch) =>
       effect.pipe(
-      Effect.catch((error) =>
-        "code" in error && (error.code === "thread_not_found" || error.code === "run_not_found")
-          ? Effect.succeed("gone")
-          : Effect.logWarning("launch-watches.wait-failed", { watch, error }).pipe(
-              Effect.andThen(Effect.fail(error)),
-            ),
-      ),
-      // About a week of an unreachable machine at the capped delay.
-      Effect.retry({
-        times: 2_000,
-        schedule: Schedule.exponential(Duration.seconds(2)).pipe(
-          Schedule.modifyDelay(({ duration }) => Effect.succeed(Duration.min(duration, RETRY_MAX))),
+        Effect.catch((error) =>
+          "code" in error && (error.code === "thread_not_found" || error.code === "run_not_found")
+            ? Effect.succeed("gone")
+            : Effect.logWarning("launch-watches.wait-failed", { watch, error }).pipe(
+                Effect.andThen(Effect.fail(error)),
+              ),
         ),
-      }),
-      Effect.repeat({
-        while: (status) => status === undefined,
-        schedule: Schedule.spaced("1 second"),
-      }),
+        // About a week of an unreachable machine at the capped delay.
+        Effect.retry({
+          times: 2_000,
+          schedule: Schedule.exponential(Duration.seconds(2)).pipe(
+            Schedule.modifyDelay(({ duration }) =>
+              Effect.succeed(Duration.min(duration, RETRY_MAX)),
+            ),
+          ),
+        }),
+        Effect.repeat({
+          while: (status) => status === undefined,
+          schedule: Schedule.spaced("1 second"),
+        }),
       ),
   );
 
@@ -185,8 +186,7 @@ const make = Effect.gen(function* () {
     const { thread: caller } = yield* threads.getThreadRecords(watch.callerId, []);
     if (status === "gone" || caller.deletedAt !== null || caller.archivedAt !== null) return;
     const key = keyOf(watch);
-    const where =
-      watch.environmentId === undefined ? "" : ` environmentId ${watch.environmentId}`;
+    const where = watch.environmentId === undefined ? "" : ` environmentId ${watch.environmentId}`;
     yield* threads.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:launch-notice:${key}`),
@@ -273,9 +273,7 @@ const make = Effect.gen(function* () {
   );
 
   const start: LaunchWatches["Service"]["start"] = () =>
-    forkParked(
-      Effect.suspend(() => Effect.forEach([...open.values()], follow, { discard: true })),
-    );
+    forkParked(Effect.suspend(() => Effect.forEach([...open.values()], follow, { discard: true })));
 
   return LaunchWatches.of({ watch, watchSend, start });
 });
