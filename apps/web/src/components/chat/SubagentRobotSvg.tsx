@@ -1,5 +1,6 @@
 import { useId } from "react";
 
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import type { SubagentRobotBrand, SubagentRobotPose } from "./subagentRobotDock.logic";
 
 interface CozyRobotPalette {
@@ -180,17 +181,16 @@ export function SubagentRobotSvg(props: {
       ? FACE_TOKENS.failedEyes
       : palette.antennaTip;
 
+  const animated = props.pose === "running" || props.pose === "waiting";
+
   return (
     <svg
+      ref={animated ? observeVisibleAnimation : undefined}
       viewBox="0 0 42 43"
       width="38"
       height="39"
       aria-hidden="true"
-      className={
-        props.className
-          ? `block overflow-visible drop-shadow-xs ${props.className}`
-          : "block overflow-visible drop-shadow-xs"
-      }
+      className={props.className ? `block overflow-visible ${props.className}` : "block overflow-visible"}
     >
       <defs>
         <linearGradient

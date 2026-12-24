@@ -138,6 +138,25 @@ compiles every file and fails on any skip. Async handlers rarely need `try`: an
 atom command settles into a result, so cleanup can follow the `await`. `useStableCallback` still
 marks handlers that leave a large component, as described above.
 
+## Compositing and idle GPU hygiene
+
+Keep idle and background-worker views cheap on Electron's Skia/GPU compositor:
+
+- **No full-pane CSS `mask-image` over animated descendants.** A scroll-fade mask on
+  `SidebarContent` or `MessagesTimeline` forces Chromium to allocate and recomposite a full-pane
+  mask layer whenever any child pulses or spins. Use lightweight `pointer-events-none` edge
+  gradient overlays instead.
+- **Gate and step every looping animation.** Do not use raw Tailwind 60 fps `animate-spin`,
+  `animate-pulse`, `animate-ping`, or `animate-bounce` in production components, and never animate
+  non-composited properties like `background-position`. Use stepped utilities
+  (`visible-animate-spin`, `visible-status-pulse`, `visible-status-ping`, `live-tool-shine`) with
+  [`observeVisibleAnimation`](../../apps/web/src/lib/visibleAnimation.ts) so offscreen and hidden
+  animations pause and lockstep indicators align to `startTime = 0`.
+- **Keep animated SVGs filter-free and out of `backdrop-filter` glass.** Omit `drop-shadow-*`
+  filters on animated `<svg>` elements (`SubagentRobotSvg`), clip `SubagentRobotDock` cleanly above
+  `ComposerSurface`'s blur layer, and avoid permanent `will-change` on resting buttons or pills.
+  [`visibleAnimation.test.ts`](../../apps/web/src/lib/visibleAnimation.test.ts) guards these rules.
+
 ## Phone web (PWA)
 
 Touch input and mobile WebKit behave differently enough from desktop tests to hide real bugs:

@@ -1,10 +1,11 @@
 import { T, useGT, useMessages } from "gt-react";
-import { ArrowUpIcon, ClipboardPasteIcon, Loader2Icon, XIcon } from "lucide-react";
+import { ArrowUpIcon, ClipboardPasteIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Button } from "../ui/button";
+import { Spinner } from "../ui/spinner";
 import type { ThreadUnresolvedAsk } from "./ThreadCompanionApi";
 
 export function ThreadOpenAsksBar(props: {
@@ -90,11 +91,7 @@ export function ThreadOpenAsksBar(props: {
                     disabled={busy}
                     onClick={() => props.onResolve(ask.askId)}
                   >
-                    {busy ? (
-                      <Loader2Icon className="size-3 animate-spin" />
-                    ) : (
-                      <ArrowUpIcon className="size-3" />
-                    )}
+                    {busy ? <Spinner size="xs" /> : <ArrowUpIcon className="size-3" />}
                     <span>
                       <T>Send</T>
                     </span>

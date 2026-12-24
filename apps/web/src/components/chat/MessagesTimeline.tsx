@@ -2061,6 +2061,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 {...(readFromHere ? { readFromHere } : {})}
               />
             ) : null}
+            {topFadeEnabled ? (
+              /* Overlay fade replaces a full-viewport CSS mask-image so live activity/shimmers never force a full-timeline mask render pass. */
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-0 z-10 mr-(--app-scrollbar-width) h-(--workspace-titlebar-scroll-fade-height) bg-linear-to-b from-background via-background/70 to-transparent pointer-coarse:hidden"
+              />
+            ) : null}
             <LegendList<MessagesTimelineRow>
               ref={setTimelineList}
               data={rows}
@@ -2096,7 +2103,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
               showsHorizontalScrollIndicator={false}
               className={cn(
                 "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none] [touch-action:pan-y]",
-                topFadeEnabled && "topbar-scroll-fade",
                 // Scrolling to an unmeasured row lands a frame late; don't paint the rows it passes.
                 restoringThreadPosition &&
                   anchorLastUserMessage &&

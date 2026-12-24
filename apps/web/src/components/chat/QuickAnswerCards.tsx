@@ -1,9 +1,10 @@
 import { T, useGT } from "gt-react";
-import { ArrowUpRightIcon, CornerDownRightIcon, Loader2Icon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, CornerDownRightIcon, XIcon, ZapIcon } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 
 import { registerReloadSnapshotParticipant } from "~/lib/reloadSnapshot";
 import { Button } from "../ui/button";
+import { Spinner } from "../ui/spinner";
 import type { QuickAnswerCard } from "./ThreadCompanionApi";
 
 let quickAskReplySnapshot: { readonly cardId: string; readonly draft: string } | null = null;
@@ -137,7 +138,9 @@ export function QuickAnswerCards(props: {
 
           {props.pendingQuestion !== null ? (
             <div className="flex items-center gap-2 rounded-xl border border-warning/35 bg-warning-surface px-3.5 py-2.5 text-xs text-foreground/85">
-              <Loader2Icon className="size-3.5 shrink-0 animate-spin text-warning" />
+              <span className="inline-flex shrink-0 text-warning">
+                <Spinner size="sm" />
+              </span>
               <span className="min-w-0 truncate">{gt`Checking "${props.pendingQuestion}"...`}</span>
             </div>
           ) : null}

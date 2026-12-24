@@ -699,38 +699,46 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 }
 
 @keyframes live-tool-shine {
-  from {
-    background-position:
-      -4.5rem 0,
-      0 0;
+  0%,
+  40% {
+    opacity: 1;
+    animation-timing-function: steps(6);
   }
-  to {
-    background-position:
-      calc(100% + 4.5rem) 0,
-      0 0;
+  50%,
+  90% {
+    opacity: 0.62;
+    animation-timing-function: steps(6);
+  }
+  100% {
+    opacity: 1;
   }
 }
 
 @utility live-tool-shine {
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    color: transparent;
-    background-image:
-      linear-gradient(to right, transparent, var(--contrast-foreground), transparent),
-      linear-gradient(var(--contrast-secondary-label), var(--contrast-secondary-label));
-    background-size:
-      4.5rem 100%,
-      100% 100%;
-    background-repeat: no-repeat;
-    background-clip: text;
-    animation: live-tool-shine 2.2s steps(30) infinite;
+    animation: live-tool-shine 2s infinite;
     animation-play-state: var(--visible-animation-state, paused);
   }
 }
 
 @utility visible-animate-spin {
-  animation: var(--animate-spin);
+  animation: spin 1s steps(12, end) infinite;
   animation-play-state: var(--visible-animation-state, paused);
-  will-change: var(--visible-animation-will-change, auto);
+}
+
+@utility visible-status-pulse {
+  animation: var(--animate-status-pulse);
+  animation-play-state: var(--visible-animation-state, paused);
+}
+
+@utility visible-status-ping {
+  animation: var(--animate-status-ping);
+  animation-play-state: var(--visible-animation-state, paused);
+}
+
+@utility visible-skeleton {
+  animation: var(--animate-skeleton);
+  animation-play-state: var(--visible-animation-state, paused);
 }
 
 @keyframes live-activity-focus {
@@ -781,7 +789,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     transparent 100%
   );
   mask-repeat: no-repeat;
-  animation: live-activity-focus 2.2s steps(30) infinite;
+  animation: live-activity-focus 2.2s steps(16) infinite;
   animation-play-state: var(--visible-animation-state, paused);
   will-change: var(--visible-animation-will-change, auto);
 
@@ -794,7 +802,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 
 @utility live-activity-focus-counter {
   width: 100%;
-  animation: live-activity-focus-counter 2.2s steps(30) infinite;
+  animation: live-activity-focus-counter 2.2s steps(16) infinite;
   animation-play-state: var(--visible-animation-state, paused);
   will-change: var(--visible-animation-will-change, auto);
 
@@ -3022,8 +3030,8 @@ code {
 }
 
 .t3-subagent-robot-head[data-pose="running"] {
-  will-change: transform;
-  animation: t3-subagent-robot-groove 1.85s ease-in-out infinite;
+  animation: t3-subagent-robot-groove 2s steps(8) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
 }
 
 .t3-subagent-robot-head[data-pose="sleeping"] {
@@ -3036,14 +3044,13 @@ code {
 
 .t3-subagent-robot-buffer {
   transform-origin: 21px 19.1px;
-  will-change: transform;
-  animation: t3-subagent-robot-spin 1.15s linear infinite;
+  animation: t3-subagent-robot-spin 1.2s steps(12, end) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .t3-subagent-robot-head[data-pose="running"],
   .t3-subagent-robot-buffer {
     animation: none;
-    will-change: auto;
   }
 }

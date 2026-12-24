@@ -142,7 +142,7 @@ function SubagentRobotChip(props: {
           brand={item.brand}
           pose={item.pose}
           needsAttention={item.needsAttention}
-          grooveDelaySeconds={-(props.index * 0.37)}
+          grooveDelaySeconds={-((props.index % 4) * 0.25)}
         />
       </PopoverTrigger>
       <PopoverPopup
@@ -301,7 +301,7 @@ export function SubagentRobotDock(props: {
       data-subagent-robot-dock="true"
       aria-label={gt`Subagents`}
       className={cn(
-        "pointer-events-none relative z-0 -mb-1.5 flex items-end justify-end gap-1 pr-4 select-none",
+        "pointer-events-none relative z-0 -mb-1.5 flex items-end justify-end gap-1 pr-4 select-none [clip-path:inset(-12px_-12px_6px_-12px)]",
         props.className,
       )}
     >

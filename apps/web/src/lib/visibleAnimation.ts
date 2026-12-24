@@ -3,18 +3,44 @@ interface ObservedAnimation {
   intersecting: boolean;
 }
 
+const SYNCED_ANIMATION_NAMES = new Set([
+  "status-pulse",
+  "status-ping",
+  "skeleton",
+  "spin",
+  "t3-subagent-robot-spin",
+  "live-tool-shine",
+]);
+
 const animations = new Map<Element, ObservedAnimation>();
 let observer: IntersectionObserver | null = null;
 let reducedMotion: MediaQueryList | null = null;
 
+export function synchronizeElementAnimations(element: Element) {
+  if (typeof element.getAnimations !== "function") return;
+  for (const animation of element.getAnimations({ subtree: true })) {
+    if (
+      "animationName" in animation &&
+      typeof animation.animationName === "string" &&
+      SYNCED_ANIMATION_NAMES.has(animation.animationName)
+    ) {
+      animation.startTime = 0;
+    }
+  }
+}
+
 function updateAnimation(animation: ObservedAnimation) {
+  const doc = animation.element.ownerDocument ?? document;
   const running =
-    animation.intersecting && document.visibilityState === "visible" && !reducedMotion?.matches;
+    animation.intersecting && doc.visibilityState === "visible" && !reducedMotion?.matches;
   animation.element.style.setProperty("--visible-animation-state", running ? "running" : "paused");
   animation.element.style.setProperty(
     "--visible-animation-will-change",
     running ? "transform" : "auto",
   );
+  if (running) {
+    synchronizeElementAnimations(animation.element);
+  }
 }
 
 function updateAnimations() {
