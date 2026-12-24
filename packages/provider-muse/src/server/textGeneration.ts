@@ -27,6 +27,7 @@ import {
   generatedThreadTitle,
   investigationUnsupported,
   timeoutResponse,
+  PapercutOutput,
   TranscriptionPostProcessingOutput,
 } from "@t3tools/provider-core/server/textGenerationOperations";
 import {
@@ -395,6 +396,16 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
         modelSelection: input.modelSelection,
       });
     });
+  const generatePapercuts: ProviderTextGeneration["generatePapercuts"] = Effect.fn(
+    "MuseTextGeneration.generatePapercuts",
+  )(function* (input) {
+    return yield* runMuseJson({
+      operation: "generatePapercuts",
+      prompt: input.prompt,
+      outputSchema: PapercutOutput,
+      modelSelection: input.modelSelection,
+    });
+  });
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = () =>
     Effect.fail(investigationUnsupported("generateReviewGuide", "Muse Code"));
   return {
@@ -404,5 +415,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generatePapercuts,
   } satisfies ProviderTextGeneration;
 });

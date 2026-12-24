@@ -27,6 +27,19 @@ export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: 
 const TRANSCRIPTION_JSON_REPLY_INSTRUCTION =
   'Return only a JSON object with a single "transcription" string containing the cleaned transcript. This response format overrides any output-format instructions above. Do not include Markdown fences or commentary.';
 
+export const PapercutOutput = Schema.Struct({
+  cards: Schema.Array(
+    Schema.Struct({
+      fingerprint: Schema.String,
+      title: Schema.String,
+      project: Schema.String,
+      whatHappened: Schema.String,
+      whyItHappened: Schema.String,
+      fixPrompt: Schema.String,
+    }),
+  ),
+});
+
 export type Operation = keyof ProviderTextGeneration;
 
 export interface Request<S extends Schema.Top> {
@@ -232,6 +245,18 @@ export function fromRunner(
       });
     });
 
+  const generatePapercuts: ProviderTextGeneration["generatePapercuts"] = Effect.fn(
+    `${name}.generatePapercuts`,
+  )(function* (input) {
+    return yield* run({
+      operation: "generatePapercuts",
+      cwd: input.cwd,
+      prompt: input.prompt,
+      outputSchema: PapercutOutput,
+      modelSelection: input.modelSelection,
+    });
+  });
+
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = Effect.fn(
     `${name}.generateReviewGuide`,
   )(function* (input) {
@@ -251,5 +276,6 @@ export function fromRunner(
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generatePapercuts,
   } satisfies ProviderTextGeneration;
 }

@@ -10,6 +10,8 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as PapercutFixes from "./papercuts/PapercutFixes.ts";
+import * as PapercutWatcher from "./papercuts/PapercutWatcher.ts";
 import * as RunSupervisor from "./orchestration-v2/RunSupervisor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
@@ -826,6 +828,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
   Layer.effectDiscard(
     Effect.gen(function* () {
+      const service = yield* PapercutWatcher.PapercutWatcher;
+      yield* service.start();
+    }),
+  ).pipe(Layer.provide(PapercutWatcher.layer), Layer.provide(ProjectionStoreV2.layer)),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
       const service = yield* RunSupervisor.RunSupervisor;
       yield* service.start();
     }),
@@ -1073,6 +1081,8 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(PreviewBrowser.layer),
+  // Before the links below, which its launches route through.
+  Layer.provide(PapercutFixes.layer),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(
     Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(

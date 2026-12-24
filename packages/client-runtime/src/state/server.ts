@@ -2213,6 +2213,10 @@ export function createServerEnvironmentAtoms<R, E>(
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
     }),
+    papercutsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:papercuts:live",
+      tag: WS_METHODS.papercutsSubscribe,
+    }),
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
@@ -2563,6 +2567,14 @@ export function createServerEnvironmentAtoms<R, E>(
     signalProcess: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:signal-process",
       tag: WS_METHODS.serverSignalProcess,
+    }),
+    updatePapercut: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:papercuts:update",
+      tag: WS_METHODS.papercutsUpdate,
+    }),
+    fixPapercuts: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:papercuts:fix",
+      tag: WS_METHODS.papercutsFix,
     }),
     upsertScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:upsert",

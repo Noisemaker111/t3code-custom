@@ -169,6 +169,8 @@ import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
+import * as PapercutFixes from "./papercuts/PapercutFixes.ts";
+import * as PapercutStore from "./papercuts/PapercutStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
   SHELL_EVENT_BATCH_SIZE,
@@ -3355,6 +3357,8 @@ const layerWsRpc = (
           new WorkflowRequestError({ message: error.message });
         const secretRequests = yield* SecretRequests.SecretRequests;
         const feedbackStore = yield* FeedbackStore.FeedbackStore;
+        const papercutStore = yield* PapercutStore.PapercutStore;
+        const papercutFixes = yield* PapercutFixes.PapercutFixes;
         const guestShares = yield* GuestShareService.GuestShareService;
         const pullRequests = yield* PullRequestService.PullRequestService;
         const issues = yield* IssueService.IssueService;
@@ -3962,6 +3966,9 @@ const layerWsRpc = (
               Effect.andThen(secretRequests.answer(input)),
             ),
           [WS_METHODS.agentFeedbackAnswerRequest]: (input) => feedbackStore.answer(input),
+          [WS_METHODS.papercutsSubscribe]: (_input) => papercutStore.changes,
+          [WS_METHODS.papercutsUpdate]: (input) => papercutStore.update(input),
+          [WS_METHODS.papercutsFix]: (input) => papercutFixes.fix(input),
           [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.listWebhookDeliveries(input)),

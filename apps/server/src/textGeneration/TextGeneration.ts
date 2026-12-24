@@ -33,6 +33,8 @@ export type {
   ReviewGuideGenerationResult,
   ThreadTitleGenerationInput,
   ThreadTitleGenerationResult,
+  PapercutGenerationInput,
+  PapercutGenerationResult,
   TranscriptionPostProcessingInput,
   TranscriptionPostProcessingResult,
 } from "@t3tools/provider-core/server/textGeneration";
@@ -47,7 +49,8 @@ type TextGenerationOp =
   | "generateBranchName"
   | "generateThreadTitle"
   | "generateReviewGuide"
-  | "generateTranscriptionPostProcessing";
+  | "generateTranscriptionPostProcessing"
+  | "generatePapercuts";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -174,6 +177,14 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    generatePapercuts: Effect.fn("TextGeneration.generatePapercuts")(function (input) {
+      return generate(
+        "generatePapercuts",
+        input.modelSelection,
+        input.projectId,
+        (service, modelSelection) => service.generatePapercuts({ ...input, modelSelection }),
+      );
+    }),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",

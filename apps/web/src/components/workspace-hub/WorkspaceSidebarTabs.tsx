@@ -1,7 +1,17 @@
-import { ActivityIcon, CpuIcon, DatabaseIcon, HomeIcon, PenToolIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  BandageIcon,
+  CpuIcon,
+  DatabaseIcon,
+  HomeIcon,
+  PenToolIcon,
+} from "lucide-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import { Badge } from "../ui/badge";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebarMobile } from "../ui/sidebar";
 import { useJonLabEnabled } from "../../hooks/useJonLabs";
+import { countByStatus } from "../papercuts/papercuts.logic";
+import { usePapercuts } from "../papercuts/usePapercuts";
 
 export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: () => void }) {
   const navigate = useNavigate();
@@ -17,11 +27,12 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
     if (isMobile) setOpenMobile(false);
   };
 
-  if (!sidebarTabsEnabled) return null;
+  const { environments, papercuts } = usePapercuts();
+  const openPapercuts = countByStatus(papercuts).open;
 
   const isDashboard = pathname === "/" || pathname.startsWith("/draft/");
 
-  const items = [
+  const tabs = [
     {
       id: "dashboard",
       label: "Dashboard",
@@ -89,6 +100,26 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
         ]
       : []),
   ] as const;
+  // Papercuts stays reachable with the tabs turned off.
+  const items = [
+    ...(sidebarTabsEnabled ? tabs : []),
+    ...(environments.length > 0
+      ? [
+          {
+            id: "papercuts",
+            label: "Papercuts",
+            icon: BandageIcon,
+            active: pathname === "/papercuts",
+            badge: openPapercuts,
+            onClick: () => {
+              closeIfMobile();
+              void navigate({ to: "/papercuts" });
+            },
+          },
+        ]
+      : []),
+  ];
+  if (items.length === 0) return null;
 
   return (
     // Off fine pointers the header's icon buttons reach 8px below the row; start clear of them.
@@ -101,6 +132,11 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
               <SidebarMenuButton isActive={item.active} onClick={item.onClick}>
                 <Icon className="size-4 shrink-0" />
                 <span className="truncate">{item.label}</span>
+                {"badge" in item && item.badge > 0 ? (
+                  <Badge className="ml-auto" variant="secondary" aria-label={`${item.badge} open`}>
+                    {item.badge}
+                  </Badge>
+                ) : null}
               </SidebarMenuButton>
             </SidebarMenuItem>
           );

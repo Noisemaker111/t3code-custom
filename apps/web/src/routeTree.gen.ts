@@ -25,6 +25,7 @@ import { Route as ChatTokenControlRouteImport } from './routes/_chat.token-contr
 import { Route as ChatTelemetryRouteImport } from './routes/_chat.telemetry'
 import { Route as ChatSettingsRouteImport } from './routes/_chat.settings'
 import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-requests'
+import { Route as ChatPapercutsRouteImport } from './routes/_chat.papercuts'
 import { Route as ChatNewRouteImport } from './routes/_chat.new'
 import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
 import { Route as ChatDesignRouteImport } from './routes/_chat.design'
@@ -140,6 +141,11 @@ const ChatSettingsRoute = ChatSettingsRouteImport.update({
 const ChatPullRequestsRoute = ChatPullRequestsRouteImport.update({
   id: '/pull-requests',
   path: '/pull-requests',
+  getParentRoute: () => ChatRoute,
+} as any)
+const ChatPapercutsRoute = ChatPapercutsRouteImport.update({
+  id: '/papercuts',
+  path: '/papercuts',
   getParentRoute: () => ChatRoute,
 } as any)
 const ChatNewRoute = ChatNewRouteImport.update({
@@ -350,6 +356,7 @@ export interface FileRoutesByFullPath {
   '/design': typeof ChatDesignRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
+  '/papercuts': typeof ChatPapercutsRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/settings': typeof ChatSettingsRouteWithChildren
   '/telemetry': typeof ChatTelemetryRoute
@@ -403,6 +410,7 @@ export interface FileRoutesByTo {
   '/design': typeof ChatDesignRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
+  '/papercuts': typeof ChatPapercutsRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/settings': typeof ChatSettingsRouteWithChildren
   '/telemetry': typeof ChatTelemetryRoute
@@ -459,6 +467,7 @@ export interface FileRoutesById {
   '/_chat/design': typeof ChatDesignRoute
   '/_chat/issues': typeof ChatIssuesRoute
   '/_chat/new': typeof ChatNewRoute
+  '/_chat/papercuts': typeof ChatPapercutsRoute
   '/_chat/pull-requests': typeof ChatPullRequestsRoute
   '/_chat/settings': typeof ChatSettingsRouteWithChildren
   '/_chat/telemetry': typeof ChatTelemetryRoute
@@ -516,6 +525,7 @@ export interface FileRouteTypes {
     | '/design'
     | '/issues'
     | '/new'
+    | '/papercuts'
     | '/pull-requests'
     | '/settings'
     | '/telemetry'
@@ -569,6 +579,7 @@ export interface FileRouteTypes {
     | '/design'
     | '/issues'
     | '/new'
+    | '/papercuts'
     | '/pull-requests'
     | '/settings'
     | '/telemetry'
@@ -624,6 +635,7 @@ export interface FileRouteTypes {
     | '/_chat/design'
     | '/_chat/issues'
     | '/_chat/new'
+    | '/_chat/papercuts'
     | '/_chat/pull-requests'
     | '/_chat/settings'
     | '/_chat/telemetry'
@@ -791,6 +803,13 @@ declare module '@tanstack/react-router' {
       path: '/pull-requests'
       fullPath: '/pull-requests'
       preLoaderRoute: typeof ChatPullRequestsRouteImport
+      parentRoute: typeof ChatRoute
+    }
+    '/_chat/papercuts': {
+      id: '/_chat/papercuts'
+      path: '/papercuts'
+      fullPath: '/papercuts'
+      preLoaderRoute: typeof ChatPapercutsRouteImport
       parentRoute: typeof ChatRoute
     }
     '/_chat/new': {
@@ -1127,6 +1146,7 @@ interface ChatRouteChildren {
   ChatDesignRoute: typeof ChatDesignRoute
   ChatIssuesRoute: typeof ChatIssuesRoute
   ChatNewRoute: typeof ChatNewRoute
+  ChatPapercutsRoute: typeof ChatPapercutsRoute
   ChatPullRequestsRoute: typeof ChatPullRequestsRoute
   ChatSettingsRoute: typeof ChatSettingsRouteWithChildren
   ChatTelemetryRoute: typeof ChatTelemetryRoute
@@ -1146,6 +1166,7 @@ const ChatRouteChildren: ChatRouteChildren = {
   ChatDesignRoute: ChatDesignRoute,
   ChatIssuesRoute: ChatIssuesRoute,
   ChatNewRoute: ChatNewRoute,
+  ChatPapercutsRoute: ChatPapercutsRoute,
   ChatPullRequestsRoute: ChatPullRequestsRoute,
   ChatSettingsRoute: ChatSettingsRouteWithChildren,
   ChatTelemetryRoute: ChatTelemetryRoute,
