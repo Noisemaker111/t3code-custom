@@ -73,7 +73,7 @@ import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
-import { readableProviderErrorMessage } from "./providerErrorMessage.ts";
+import { isProviderQuotaExhausted, readableProviderErrorMessage } from "./providerErrorMessage.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -3461,6 +3461,31 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               }
               if (event.properties.status.type === "busy") {
                 yield* updateProviderThread(state, { status: "active" });
+                return;
+              }
+              // OpenCode retries a spent quota forever and stays "running"; fail the turn so the
+              // run ends visibly and whoever waits on it is told.
+              if (
+                event.properties.status.type === "retry" &&
+                state.activeTurn !== null &&
+                isProviderQuotaExhausted(event.properties.status.message)
+              ) {
+                const failure = makeProviderFailure({
+                  message: event.properties.status.message,
+                  code: "usage_limit_reached",
+                  class: "usage_limit",
+                });
+                busySessionIds.delete(sessionId);
+                if (state.parentSubagent === null) {
+                  yield* updateProviderSession("error", failure.message);
+                }
+                yield* finalizeTurn(state, state.activeTurn, "failed", {
+                  failure,
+                  threadDisposition: "reusable",
+                });
+                yield* sdkCall("session.abort", { sessionID: sessionId }, (signal) =>
+                  client.session.abort({ sessionID: sessionId }, { signal }),
+                ).pipe(Effect.timeout("1 second"), Effect.ignore({ log: true }));
                 return;
               }
               if (event.properties.status.type === "idle" && state.activeTurn !== null) {

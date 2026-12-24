@@ -16,3 +16,8 @@ export function readableProviderErrorMessage(
     ? "The model provider failed the request and did not include an error message."
     : undefined;
 }
+
+/** A spent account quota: retrying cannot succeed until it resets, unlike a short rate limit. */
+export function isProviderQuotaExhausted(message: string): boolean {
+  return /usage_limit_reached|usage limit has been reached/i.test(message);
+}
