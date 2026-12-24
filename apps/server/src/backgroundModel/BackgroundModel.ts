@@ -53,7 +53,10 @@ export class BackgroundModel extends Context.Service<
       readonly entries: ReadonlyArray<BackgroundRecallEntry>;
       readonly maxResults: number;
       readonly timeout: Duration.Input;
-    }) => Effect.Effect<BackgroundReply<{ readonly ids: ReadonlyArray<number> }>, BackgroundModelError>;
+    }) => Effect.Effect<
+      BackgroundReply<{ readonly ids: ReadonlyArray<number> }>,
+      BackgroundModelError
+    >;
     /** Two-stage post-settle review over a distilled thread digest (`POST /v1/thread/review`). */
     readonly review: <S extends Schema.Top>(input: {
       readonly project: string;

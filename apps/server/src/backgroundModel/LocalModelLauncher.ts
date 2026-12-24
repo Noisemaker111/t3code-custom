@@ -21,9 +21,7 @@ const parseLocalPort = (
     const url = new URL(endpoint);
     if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") return null;
     const port = url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port);
-    return Number.isInteger(port) && port > 0 && port < 65536
-      ? { host: "127.0.0.1", port }
-      : null;
+    return Number.isInteger(port) && port > 0 && port < 65536 ? { host: "127.0.0.1", port } : null;
   } catch {
     return null;
   }
@@ -59,7 +57,8 @@ export const startLocalBackgroundModelIfInstalled: Effect.Effect<
   const http = yield* HttpClient.HttpClient;
 
   const modelDir =
-    environment.T3_BACKGROUND_MODEL_DIR ?? path.join(home, ".local", "share", "t3-background-model");
+    environment.T3_BACKGROUND_MODEL_DIR ??
+    path.join(home, ".local", "share", "t3-background-model");
   const scriptPath = path.join(modelDir, "server.py");
   const recallModel = path.join(modelDir, "bi_encoder", "model.onnx");
 
@@ -83,15 +82,7 @@ export const startLocalBackgroundModelIfInstalled: Effect.Effect<
   const handle = yield* spawner.spawn(
     ChildProcess.make(
       python,
-      [
-        scriptPath,
-        "--host",
-        target.host,
-        "--port",
-        String(target.port),
-        "--model-dir",
-        modelDir,
-      ],
+      [scriptPath, "--host", target.host, "--port", String(target.port), "--model-dir", modelDir],
       {
         cwd: modelDir,
         stdout: "ignore",

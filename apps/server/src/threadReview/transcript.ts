@@ -234,7 +234,13 @@ export function distillTranscript(input: {
   }
 
   if (userMsgs.length > 0) {
-    const selected = [userMsgs[0]!, ...userMsgs.slice(1).filter((m) => m.label === "USER").slice(-4)];
+    const selected = [
+      userMsgs[0]!,
+      ...userMsgs
+        .slice(1)
+        .filter((m) => m.label === "USER")
+        .slice(-4),
+    ];
     for (const msg of selected) {
       sections.push(`${msg.label}: ${clip(msg.text, 550)}`);
     }

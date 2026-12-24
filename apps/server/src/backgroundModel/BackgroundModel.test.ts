@@ -9,7 +9,10 @@ import * as BackgroundModel from "./BackgroundModel.ts";
 
 const Answer = Schema.Struct({ ok: Schema.Boolean });
 
-const harness = (status: number, responseBody: unknown = { choices: [{ message: { content: '{"ok":true}' } }] }) => {
+const harness = (
+  status: number,
+  responseBody: unknown = { choices: [{ message: { content: '{"ok":true}' } }] },
+) => {
   const sent: Array<{ url: string; authorization: string | undefined; body: string }> = [];
   const client = HttpClient.make((request) =>
     Effect.sync(() => {
