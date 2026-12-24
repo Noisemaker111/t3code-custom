@@ -53,14 +53,22 @@ synthesis, plus `/v1/chat/completions` compatibility) without a key.
 When the models are installed under `~/.local/share/t3-background-model` (override with
 `T3_BACKGROUND_MODEL_DIR`), T3 Code auto-starts the server script shipped with that build on
 `127.0.0.1:8088` and stops it on shutdown. A server left by another build is asked to stop and
-replaced. You can also run it manually from a checkout; `--database` adds history and project recall:
+replaced at startup. If it stops or hangs, T3 starts it again: at once when T3 started it, otherwise
+on the first request that cannot reach it, waiting longer (up to a minute) while it keeps dying. A
+turn whose recall failed says so in its prompt.
+
+Every T3 host runs its own, so recall keeps working when another machine sleeps. Earlier messages and
+existing tools come from that host's history and projects; notes are the shared fleet memory. The
+release copies the PC's models to each Linux host and sets up `venv/` and `bin/` beside them.
+
+You can also run it manually from a checkout; `--database` adds history and project recall:
 
 ```
 python apps/server/scripts/background-model-server.py --database ~/.t3/userdata/statev2.sqlite
 ```
 
 **Settings → Threads** has the **Background model endpoint** and the model name. Without a server
-there, recall adds nothing and Papercuts shows the error.
+there, turns say recall failed and Papercuts shows the error.
 
 Check a card against its source thread before fixing it, and check saved notes with `memo recall`.
 

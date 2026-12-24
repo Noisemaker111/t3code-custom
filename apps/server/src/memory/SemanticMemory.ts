@@ -10,6 +10,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -125,8 +126,14 @@ const formatRecall = (
 
 const NO_RECALL: Recall = { text: "", ids: [], delivered: Effect.void };
 
+/** Said in the prompt, so a turn without recall is never mistaken for one with nothing to recall. */
+const RECALL_DOWN: Recall = {
+  ...NO_RECALL,
+  text: "<memory-recall>\nMemory recall failed for this turn: the local background model did not answer (T3 restarts a stopped one). Nothing was checked, so search saved notes with `memo recall <regex>`.\n</memory-recall>",
+};
+
 interface SemanticMemoryShape {
-  /** Never fails or waits long: an unavailable model is logged and recalls nothing. */
+  /** Never fails or waits long: an unavailable model is logged and said in the text. */
   readonly recall: (input: {
     readonly threadId: ThreadId;
     readonly project: string;
@@ -183,20 +190,32 @@ export const make = Effect.gen(function* () {
         // Standing rules already reach every session.
         (entry) => !RULE.test(entry.text) && !told.has(`note:${entry.id}`),
       );
-      const reply = yield* model.recall({
-        threadId: input.threadId,
-        project: input.project,
-        task: input.task.slice(0, MAX_TASK_CHARS),
-        entries,
-        maxResults: MAX_RECALLED,
-        timeout: RECALL_MODEL_WAIT,
-      });
-      const picked = [...new Set(reply.value.ids)]
+      const reply = yield* model
+        .recall({
+          threadId: input.threadId,
+          project: input.project,
+          task: input.task.slice(0, MAX_TASK_CHARS),
+          entries,
+          maxResults: MAX_RECALLED,
+          timeout: RECALL_MODEL_WAIT,
+        })
+        .pipe(
+          Effect.tapError((error) =>
+            Effect.logError("memory recall failed; the turn starts without it", {
+              threadId: input.threadId,
+              error: error.message,
+            }),
+          ),
+          Effect.option,
+        );
+      if (Option.isNone(reply)) return RECALL_DOWN;
+      const picked = [...new Set(reply.value.value.ids)]
         .flatMap((id) => entries.find((entry) => entry.id === id) ?? [])
         .slice(0, MAX_RECALLED);
-      const history = reply.value.history.filter((found) => !told.has(found.key));
-      const tools = reply.value.tools.filter((found) => !told.has(found.key));
-      const text = formatRecall(picked, { ids: reply.value.ids, history, tools });
+      const { value } = reply.value;
+      const history = value.history.filter((found) => !told.has(found.key));
+      const tools = value.tools.filter((found) => !told.has(found.key));
+      const text = formatRecall(picked, { ids: value.ids, history, tools });
       if (text === "") return NO_RECALL;
       const ids = picked.map((entry) => entry.id);
       const keys = [

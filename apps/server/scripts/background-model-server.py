@@ -403,6 +403,12 @@ class LlamaBackend:
         with self._lock:
             if self.proc is not None and self.proc.poll() is None:
                 return
+            # One a killed predecessor left behind still holds the port and serves the same model.
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=0.5):
+                    return
+            except OSError:
+                pass
             if not self.gguf or not self.bin:
                 raise RuntimeError(f"Native F16 GGUF or llama-server missing (gguf={self.gguf}, bin={self.bin})")
             cmd = [

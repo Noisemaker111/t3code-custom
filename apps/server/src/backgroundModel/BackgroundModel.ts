@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import * as ServerSettings from "../serverSettings.ts";
+import { reviveLocalBackgroundModel } from "./LocalModelLauncher.ts";
 
 const SECRETS =
   /(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_.-]+|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)|(?<=(password|passwd|token|secret|api[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',}]{8,})/gi;
@@ -125,13 +126,25 @@ export const make = Effect.gen(function* () {
     Effect.mapError((error) => new BackgroundModelError({ message: error.message })),
   );
 
-  const wrapError = (endpoint: string) =>
-    Effect.mapError(
-      (error: { readonly _tag: string; readonly message?: string }) =>
-        new BackgroundModelError({
-          message: `Background model at ${endpoint}: ${error._tag === "BackgroundModelError" ? (error.message ?? error._tag) : error._tag}. Start the local background model server there, or change it in Settings.`,
-        }),
-    );
+  const wrapError =
+    (endpoint: string) =>
+    <A, E extends { readonly _tag: string; readonly message?: string }, R>(
+      effect: Effect.Effect<A, E, R>,
+    ) =>
+      effect.pipe(
+        // Nothing answered: the local server may have stopped or hung.
+        Effect.tapError((error) =>
+          error._tag === "HttpClientError" || error._tag === "TimeoutError"
+            ? reviveLocalBackgroundModel
+            : Effect.void,
+        ),
+        Effect.mapError(
+          (error) =>
+            new BackgroundModelError({
+              message: `Background model at ${endpoint}: ${error._tag === "BackgroundModelError" ? (error.message ?? error._tag) : error._tag}. Start the local background model server there, or change it in Settings.`,
+            }),
+        ),
+      );
 
   const ask: BackgroundModel["Service"]["ask"] = Effect.fn("BackgroundModel.ask")(
     function* (input) {
