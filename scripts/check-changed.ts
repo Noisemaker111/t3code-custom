@@ -59,6 +59,7 @@ export const DEFAULT_BUDGET_SECONDS = 300;
 // Test files too slow for the 60 s door, with their time alone.
 // the full suite door.json runs after landing has them; the summary names any a change selected.
 export const SLOW_TESTS: Record<string, string> = {
+  "apps/server/src/git/GitManager.test.ts": "117s, 106 tests that each spawn git",
   "apps/server/src/vcs/GitVcsDriverCore.test.ts": "281s+, 234 tests that each spawn git",
   "apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts": "102s",
   "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts": "32s on the runner, 220 tests",
