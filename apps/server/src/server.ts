@@ -1072,9 +1072,13 @@ const layerMakeRoutes = Layer.mergeAll(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
   // delegate_task to a linked environment, from /mcp and the follower above.
-  Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
-  // Wakes a thread when work it launched or sent ends.
-  Layer.provide(LaunchWatches.layer),
+  // Also here: what wakes a thread when work it launched or sent ends.
+  Layer.provide(
+    Layer.mergeAll(
+      RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+      LaunchWatches.layer,
+    ),
+  ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
   // Moving a thread to a linked environment, from Settings, menus and agents,

@@ -1,6 +1,5 @@
 import {
   CommandId,
-  type EnvironmentId,
   GitRefName,
   linkOriginIsFenced,
   MessageId,
