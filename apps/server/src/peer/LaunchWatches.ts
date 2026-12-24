@@ -18,7 +18,6 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -44,6 +43,8 @@ const Watch = Schema.Struct({
 });
 export type Watch = typeof Watch.Type;
 const WatchList = Schema.fromJsonString(Schema.Array(Watch));
+const decodeWatches = Schema.decodeEffect(WatchList);
+const encodeWatches = Schema.encodeEffect(WatchList);
 
 /** One wait on the thread; a run longer than this is simply waited on again. */
 const LOCAL_WAIT_MS = 10 * 60 * 1_000;
@@ -93,7 +94,7 @@ const make = Effect.gen(function* () {
 
   const open = new Map<string, Watch>(
     (yield* fileSystem.readFileString(file).pipe(
-      Effect.flatMap(Schema.decodeEffect(WatchList)),
+      Effect.flatMap(decodeWatches),
       Effect.catch((error) =>
         fileSystem.exists(file).pipe(
           Effect.flatMap((exists) =>
@@ -107,7 +108,7 @@ const make = Effect.gen(function* () {
   );
 
   const save = writing.withPermit(
-    Effect.suspend(() => Schema.encodeEffect(WatchList)([...open.values()])).pipe(
+    Effect.suspend(() => encodeWatches([...open.values()])).pipe(
       Effect.flatMap((contents) => writeFileStringAtomically({ filePath: file, contents })),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
@@ -133,8 +134,8 @@ const make = Effect.gen(function* () {
   });
 
   /** The run's outcome, or "gone" when its thread or run no longer exists. */
-  const ended = (watch: Watch) =>
-    Effect.gen(function* () {
+  const ended = Effect.fn("LaunchWatches.ended")(
+    function* (watch: Watch) {
       const wait = {
         threadId: watch.threadId,
         runId: watch.runId,
@@ -156,7 +157,9 @@ const make = Effect.gen(function* () {
         timeoutMs: 45_000,
       });
       return result.timedOut ? undefined : (result.resultRun?.status ?? result.status);
-    }).pipe(
+    },
+    (effect, watch) =>
+      effect.pipe(
       Effect.catch((error) =>
         "code" in error && (error.code === "thread_not_found" || error.code === "run_not_found")
           ? Effect.succeed("gone")
@@ -164,16 +167,19 @@ const make = Effect.gen(function* () {
               Effect.andThen(Effect.fail(error)),
             ),
       ),
-      Effect.retry(
-        Schedule.exponential(Duration.seconds(2)).pipe(
+      // About a week of an unreachable machine at the capped delay.
+      Effect.retry({
+        times: 2_000,
+        schedule: Schedule.exponential(Duration.seconds(2)).pipe(
           Schedule.modifyDelay(({ duration }) => Effect.succeed(Duration.min(duration, RETRY_MAX))),
         ),
-      ),
+      }),
       Effect.repeat({
         while: (status) => status === undefined,
         schedule: Schedule.spaced("1 second"),
       }),
-    );
+      ),
+  );
 
   const notify = Effect.fn("LaunchWatches.notify")(function* (watch: Watch, status: string) {
     const { thread: caller } = yield* threads.getThreadRecords(watch.callerId, []);
@@ -232,8 +238,8 @@ const make = Effect.gen(function* () {
       return save.pipe(Effect.andThen(follow(entry)));
     });
 
-  const watchSend: LaunchWatches["Service"]["watchSend"] = (scope, environmentId, sent) =>
-    Effect.gen(function* () {
+  const watchSend: LaunchWatches["Service"]["watchSend"] = Effect.fn("LaunchWatches.watchSend")(
+    function* (scope, environmentId, sent) {
       const callerId = scope.thread?.threadId;
       if (
         callerId === undefined ||
@@ -261,10 +267,10 @@ const make = Effect.gen(function* () {
         ...(environmentId === undefined ? {} : { environmentId }),
         ...(sent.link === undefined ? {} : { link: sent.link }),
       });
-    }).pipe(
-      // The message was sent; a failed watch must not turn that into an error.
-      Effect.catchCause((cause) => Effect.logError("launch-watches.watch-send-failed", cause)),
-    );
+    },
+    // The message was sent; a failed watch must not turn that into an error.
+    Effect.catchCause((cause) => Effect.logError("launch-watches.watch-send-failed", cause)),
+  );
 
   const start: LaunchWatches["Service"]["start"] = () =>
     forkParked(
