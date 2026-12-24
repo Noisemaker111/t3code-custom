@@ -2550,3 +2550,24 @@ it.effect("publishes edits made before the restored settings watch is registered
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it("replaces stored keep-everything worktree rules once", () => {
+  const stored = {
+    ...DEFAULT_SERVER_SETTINGS,
+    storageCleanup: {
+      ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+      worktreeKeepWhen: "any-local-files" as const,
+      worktreeAfterDays: null,
+      worktreeSettledAfterDays: null,
+    },
+  };
+  const migrated = ServerSettingsModule.migrateWorktreeRetention(stored);
+  assert.deepInclude(migrated.storageCleanup, {
+    worktreeKeepWhen: "uncommitted-changes",
+    worktreeAfterDays: 14,
+    worktreeSettledAfterDays: 0,
+  });
+  // A choice made after the migration stays.
+  const chosen = { ...migrated, storageCleanup: stored.storageCleanup };
+  assert.strictEqual(ServerSettingsModule.migrateWorktreeRetention(chosen), chosen);
+});

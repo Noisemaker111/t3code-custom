@@ -60,6 +60,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { fableReplacement, fableRefusal, isFableModel, noFableEnabled } from "../../noFable.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import { defaultLaunchTarget } from "./launchRouting.ts";
 import { findRelatedMemoryPasses, formatPriorThreadFindings } from "../../coldCompactHandoff.ts";
 import { runProjectAsk, type ProjectAskThreadContext } from "../../projectAsk.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
@@ -811,7 +812,24 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           `${environmentId}:${launched.threadId}`,
         );
         return launched;
-      }).pipe(Effect.orElseSucceed(() => launched)),
+      }).pipe(
+        Effect.orElseSucceed(() => launched),
+        // Every later read or message needs to name the machine it runs on.
+        Effect.map((result) => ({ ...result, environmentId })),
+      ),
+    (input, forwarding) =>
+      defaultLaunchTarget(
+        input,
+        forwarding,
+        Effect.gen(function* () {
+          if (input.clientRequestId === undefined) return false;
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const commandId = yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+          const shell = yield* threads.getThreadShell(ThreadId.make(commandId));
+          return shell !== null && shell.deletedAt === null;
+        }).pipe(Effect.orElseSucceed(() => false)),
+      ),
   ),
   t3_thread_import: McpToolAccess.startsThreads(
     (input) => input,

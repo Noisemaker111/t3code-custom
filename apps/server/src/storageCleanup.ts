@@ -1472,6 +1472,44 @@ const make = Effect.gen(function* () {
       });
       return merged.exitCode === 0 ? null : "has commits that are not merged or pushed";
     });
+    // Pushed, merged, or landed under new ids (a rebase or cherry-pick) all count as shipped.
+    const unpushedReason = Effect.fn("StorageCleanup.unpushedReason")(function* (
+      worktreePath: string,
+      repositoryPath: string,
+      head: string,
+    ) {
+      const pushed = yield* git.execute({
+        operation: "StorageCleanup.checkoutPushed",
+        cwd: worktreePath,
+        args: [
+          "for-each-ref",
+          "--count=1",
+          "--format=%(refname)",
+          "--contains",
+          head,
+          "refs/remotes",
+        ],
+      });
+      if (pushed.stdout.trim() !== "") return null;
+      const projectHead = (yield* git.resolveCommit({ cwd: repositoryPath, revision: "HEAD" }))
+        .commitSha;
+      const upstreams = yield* git.execute({
+        operation: "StorageCleanup.remoteDefaults",
+        cwd: worktreePath,
+        args: ["for-each-ref", "--format=%(symref)", "refs/remotes/*/HEAD"],
+      });
+      for (const target of [projectHead, ...upstreams.stdout.split("\n").filter(Boolean)]) {
+        const cherry = yield* git.execute({
+          operation: "StorageCleanup.checkoutLanded",
+          cwd: worktreePath,
+          args: ["cherry", target, head],
+          maxOutputBytes: 64 * 1024,
+          appendTruncationMarker: true,
+        });
+        if (!cherry.stdoutTruncated && !/^\+/m.test(cherry.stdout)) return null;
+      }
+      return "has commits that are not merged or pushed";
+    });
     // The checks a single worktree passes before removal, for one checkout of a task folder.
     const inspectCheckout = Effect.fn("StorageCleanup.inspectCheckout")(
       function* (
@@ -1695,7 +1733,7 @@ const make = Effect.gen(function* () {
         if (
           [...group, ...settlementChain.slice(1)].some(
             (member) =>
-              member.settledAt !== null &&
+              (member.settledAt !== null || member.archivedAt !== null) &&
               now - Math.max(DateTime.toEpochMillis(member.updatedAt), activityAt) <
                 SETTLE_SCRIPT_GRACE_MS,
           )
@@ -1705,10 +1743,12 @@ const make = Effect.gen(function* () {
           !deleted &&
           settings.worktreeAfterDays !== null &&
           activityAt < now - settings.worktreeAfterDays * DAY_MS;
+        // Archiving finishes a thread as settling does.
+        const finishedAt = settledThread?.settledAt ?? thread.archivedAt;
         const settledFor =
-          settledThread?.settledAt == null
+          finishedAt === null
             ? null
-            : now - Math.max(DateTime.toEpochMillis(settledThread.settledAt), activityAt);
+            : now - Math.max(DateTime.toEpochMillis(finishedAt), activityAt);
         const settledDays = settledFor === null ? null : Math.floor(settledFor / DAY_MS);
         const settled =
           settledFor !== null &&
@@ -2200,6 +2240,15 @@ const make = Effect.gen(function* () {
             );
         }
         if (!eligible) return yield* keepNotDue(notDueReason);
+        // Finishing a thread never takes the checkout of work that exists only on its branch.
+        if (!deleted && settled && !detached && taskFolder === null) {
+          const unpushed = yield* unpushedReason(
+            worktreePath,
+            project.workspaceRoot,
+            head.commitSha,
+          );
+          if (unpushed !== null) return keep(unpushed);
+        }
         const mergedHead = detached ? head.commitSha : undefined;
         if (taskFolder !== null)
           return yield* removeTaskFolder(taskFolder, head.commitSha, mergedHead);
@@ -2714,6 +2763,7 @@ const make = Effect.gen(function* () {
   });
 
   const start = Effect.fn("StorageCleanup.start")(function* () {
+    const scope = yield* Effect.scope;
     const changes = yield* settingsService.subscribeChanges;
     const events = engine.streamDomainEvents;
     let lastSettings = yield* settingsService.getSettings.pipe(Effect.orDie);
@@ -2738,6 +2788,16 @@ const make = Effect.gen(function* () {
     );
     yield* forkParked(
       Stream.runForEach(events, (event) => {
+        // A finished thread's worktree goes now, not at the next hourly sweep.
+        if (event.type === "thread.settled" || event.type === "thread.archived") {
+          if (!anyWorktreePolicy(lastSettings, (rules) => rules.worktreeSettledAfterDays !== null))
+            return Effect.void;
+          return Effect.sleep(SETTLE_SCRIPT_GRACE_MS + 1_000).pipe(
+            Effect.andThen(requestSweep),
+            Effect.forkIn(scope),
+            Effect.asVoid,
+          );
+        }
         if (event.type === "thread.deleted") deletions++;
         else if (
           event.type !== "provider-session.updated" ||

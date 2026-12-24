@@ -97,6 +97,12 @@ export const T3ProjectFile = Schema.Struct({
         'Where new threads start for this repository: "worktree" for a fresh git worktree, "local" for the current checkout. A per-project setting in T3 Code overrides this; when neither is set, the global default applies.',
     }),
   ),
+  preferredEnvironment: Schema.optionalKey(
+    Schema.Literals(["linux", "local"]).annotate({
+      description:
+        'Where an agent\'s new thread runs when it names no environment on a machine that is not Linux: "linux" for a linked Linux environment that has this repository, "local" for this machine. Unset picks Linux unless the repository root holds Visual Studio files.',
+    }),
+  ),
   worktreeSubmodules: Schema.optionalKey(
     WorktreeSubmodules.annotate({
       description:

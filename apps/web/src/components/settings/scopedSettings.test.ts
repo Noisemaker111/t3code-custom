@@ -435,7 +435,7 @@ describe("scoped settings writes", () => {
             mode: "custom",
             rules: {
               worktreeAfterDays: 30,
-              worktreeSettledAfterDays: null,
+              worktreeSettledAfterDays: 0,
               worktreeOnDelete: true,
               worktreeOnMerge: false,
               worktreeUnchanged: false,

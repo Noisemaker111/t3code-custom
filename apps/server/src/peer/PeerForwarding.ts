@@ -305,6 +305,7 @@ const make = Effect.gen(function* () {
           environmentId: link.environmentId,
           label: link.label,
           status: link.status,
+          ...(link.os === undefined ? {} : { os: link.os }),
           access: link.access,
           expiresAt: DateTime.formatIso(link.expiresAt),
           lastError: link.lastError,

@@ -18,6 +18,9 @@ import {
   ResponseStreamingMode,
   ServerSettings,
   ServerSettingsError,
+  DEFAULT_WORKTREE_AFTER_DAYS,
+  DEFAULT_WORKTREE_SETTLED_AFTER_DAYS,
+  type WorktreeCleanupRules,
   type ServerSettingsPatch,
   type ManagedPolicySummary,
   globalIdleCompaction,
@@ -930,6 +933,58 @@ function foldLegacyProjectSettings(
   };
 }
 
+/**
+ * Earlier builds could save rules that never removed a worktree: any ignored file, such as
+ * `node_modules`, held it, and no age limit applied. Replaces them once.
+ */
+export function migrateWorktreeRetention(settings: ServerSettings): ServerSettings {
+  if (settings.worktreeRetentionMigrated) return settings;
+  const upgrade = <R extends ServerSettings["storageCleanup"] | WorktreeCleanupRules>(
+    rules: R,
+  ): R =>
+    rules.worktreeKeepWhen !== "any-local-files"
+      ? rules
+      : {
+          ...rules,
+          worktreeKeepWhen: "uncommitted-changes",
+          worktreeAfterDays: rules.worktreeAfterDays ?? DEFAULT_WORKTREE_AFTER_DAYS,
+          worktreeSettledAfterDays:
+            rules.worktreeSettledAfterDays ?? DEFAULT_WORKTREE_SETTLED_AFTER_DAYS,
+        };
+  const policy = (value: ServerSettings["worktreeCleanup"]) =>
+    value?.mode === "custom" && value.rules.worktreeKeepWhen === "any-local-files"
+      ? { ...value, rules: upgrade(value.rules) }
+      : value;
+  const storageCleanup = upgrade(settings.storageCleanup);
+  const worktreeCleanup = policy(settings.worktreeCleanup);
+  const projectSettingsOverrides = Object.fromEntries(
+    Object.entries(settings.projectSettingsOverrides).map(([projectId, entry]) => {
+      const next = entry.worktreeCleanup === undefined ? undefined : policy(entry.worktreeCleanup);
+      return [
+        projectId,
+        next === undefined || next === entry.worktreeCleanup
+          ? entry
+          : { ...entry, worktreeCleanup: next },
+      ];
+    }),
+  ) as ServerSettings["projectSettingsOverrides"];
+  if (
+    storageCleanup === settings.storageCleanup &&
+    worktreeCleanup === settings.worktreeCleanup &&
+    Object.entries(projectSettingsOverrides).every(
+      ([projectId, entry]) => entry === settings.projectSettingsOverrides[projectId as ProjectId],
+    )
+  )
+    return settings;
+  return {
+    ...settings,
+    storageCleanup,
+    worktreeCleanup,
+    projectSettingsOverrides,
+    worktreeRetentionMigrated: true,
+  };
+}
+
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -1151,7 +1206,7 @@ const make = Effect.gen(function* () {
       ),
     );
     const folded = settingsFileTrusted
-      ? foldLegacyProjectSettings(loaded, legacyProjectRows)
+      ? migrateWorktreeRetention(foldLegacyProjectSettings(loaded, legacyProjectRows))
       : loaded;
     // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
     const legacySecretsCopied = yield* Effect.forEach(
@@ -1527,7 +1582,12 @@ const make = Effect.gen(function* () {
             managedBy: managedPolicy?.organization,
           });
         }
-        const vettedProviders = managedProviders.vetWrite(current, vetted.settings);
+        // Cleanup rules picked from here on are the user's own, so they are never migrated.
+        const chosen =
+          "storageCleanup" in patch || "worktreeCleanup" in patch
+            ? { ...vetted.settings, worktreeRetentionMigrated: true }
+            : vetted.settings;
+        const vettedProviders = managedProviders.vetWrite(current, chosen);
         if (vettedProviders._tag === "Locked") {
           return yield* new ServerSettingsError({
             settingsPath,

@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { AuthMcpClientAccess } from "./auth.ts";
+import { ExecutionEnvironmentPlatformOs } from "./environment.ts";
 import {
   ContextTransferId,
   EnvironmentId,
@@ -999,6 +1000,8 @@ export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   label: Schema.String,
   /** Whether it answered just now. An expired link must be linked again there. */
   status: Schema.Literals(["reachable", "unreachable", "expired"]),
+  /** Its operating system, when it answered. */
+  os: Schema.optionalKey(ExecutionEnvironmentPlatformOs),
   /** The most the linked environment lets this one's agents do there. */
   access: AuthMcpClientAccess,
   expiresAt: IsoDateTime,

@@ -15,12 +15,14 @@ import {
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
@@ -39,6 +41,58 @@ import * as ProjectHandlers from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const environmentId = EnvironmentId.make("environment");
+
+const repositoryIdentity = {
+  canonicalKey: "github.com/example/client-target",
+  locator: {
+    source: "git-remote" as const,
+    remoteName: "origin",
+    remoteUrl: "https://github.com/example/client-target.git",
+  },
+};
+const linuxEnvironmentId = EnvironmentId.make("linux-box");
+
+/** One linked Linux environment holding the same repository under its own project id. */
+const linkedLinux = (
+  forwarded: Array<{ readonly environmentId: EnvironmentId; readonly params: unknown }>,
+  status: "reachable" | "unreachable" = "reachable",
+) =>
+  ({
+    links: () =>
+      Effect.succeed({
+        environmentId,
+        links: [
+          {
+            environmentId: linuxEnvironmentId,
+            label: "linux-box",
+            status,
+            ...(status === "reachable" ? { os: "linux" as const } : {}),
+            access: "full-access" as const,
+            expiresAt: "2030-01-01T00:00:00.000Z",
+            lastError: null,
+          },
+        ],
+        notListed: "",
+      }),
+    call: (_scope: unknown, tool: { name: string }, target: EnvironmentId, params: unknown) => {
+      if (tool.name === "t3_project_list")
+        return Effect.succeed({
+          projects: [{ id: ProjectId.make("project:on-linux"), repositoryIdentity }],
+          nextCursor: null,
+        });
+      forwarded.push({ environmentId: target, params });
+      return Effect.succeed({
+        threadId: ThreadId.make("thread:on-linux"),
+        projectId: ProjectId.make("project:on-linux"),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        },
+        runId: null,
+        status: null,
+      });
+    },
+  }) as unknown as PeerForwarding.PeerForwarding["Service"];
 
 const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;
@@ -61,6 +115,11 @@ const clientLaunchHarness = (input: {
   readonly isScratchProject?: (projectId: ProjectId) => boolean;
   readonly onDeleteProject?: (projectId: ProjectId) => void;
   readonly importThread?: ThreadImportService.ThreadImportService["Service"]["importThread"];
+  /** This machine's operating system, its project's repository and its links. */
+  readonly routing?: {
+    readonly platform: NodeJS.Platform;
+    readonly forwarding: PeerForwarding.PeerForwarding["Service"];
+  };
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const modelSelection = {
@@ -201,6 +260,20 @@ const clientLaunchHarness = (input: {
       Project.ProjectService.of({
         ...real,
         workspaceScanDirectory: Effect.succeed,
+        ...(input.routing === undefined
+          ? {}
+          : {
+              listPage: (page) =>
+                real.listPage(page).pipe(
+                  Effect.map((listed) => ({
+                    ...listed,
+                    projects: listed.projects.map((project) => ({
+                      ...project,
+                      repositoryIdentity,
+                    })),
+                  })),
+                ),
+            }),
         ...(input.onDeleteProject === undefined
           ? {}
           : {
@@ -270,6 +343,12 @@ const clientLaunchHarness = (input: {
       capabilities: new Set(["orchestration" as const]),
     }),
     DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+    input.routing === undefined
+      ? Layer.empty
+      : Layer.merge(
+          Layer.succeed(PeerForwarding.PeerForwarding, input.routing.forwarding),
+          Layer.succeed(HostProcess.Platform, input.routing.platform),
+        ),
   );
 
   return Effect.gen(function* () {
@@ -1151,4 +1230,57 @@ it.effect("a project read reports the automatic pull that Settings applies", () 
       expect(result.at(-1)?.result).toMatchObject({ id: projectId, autoPull: true });
     }),
   ),
+);
+
+it.effect.each([
+  { case: "a Linux-capable repository on Windows", routed: true },
+  { case: "this environment named", routed: false, explicit: true },
+  { case: 'a t3.json that prefers "local"', routed: false, file: ["t3.json", "local"] },
+  { case: "a Visual Studio solution", routed: false, file: ["Game.sln", ""] },
+  { case: 'a solution whose t3.json prefers "linux"', routed: true, file: ["Game.sln", "linux"] },
+  { case: "the Linux environment offline", routed: false, offline: true },
+  { case: "a Linux caller", routed: false, platform: "linux" as const },
+])("a launch that names no environment: $case", (row) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const repo = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-route-" });
+    if (row.file !== undefined) {
+      const [name, preferred] = row.file as [string, string];
+      yield* fileSystem.writeFileString(`${repo}/${name}`, "");
+      if (preferred !== "")
+        yield* fileSystem.writeFileString(
+          `${repo}/t3.json`,
+          JSON.stringify({ preferredEnvironment: preferred }),
+        );
+    }
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const forwarded: Array<{ readonly environmentId: EnvironmentId; readonly params: unknown }> =
+      [];
+    const { projectId, call } = yield* clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched,
+      workspaceRoot: repo,
+      routing: {
+        platform: row.platform ?? "win32",
+        forwarding: linkedLinux(forwarded, row.offline ? "unreachable" : "reachable"),
+      },
+    });
+
+    const [result] = yield* call("t3_thread_launch", {
+      title: "Fix",
+      projectId,
+      ...(row.explicit ? { environmentId } : {}),
+    });
+
+    expect({ here: launched.length, there: forwarded.length }).toEqual(
+      row.routed ? { here: 0, there: 1 } : { here: 1, there: 0 },
+    );
+    if (row.routed) {
+      expect(forwarded[0]).toMatchObject({
+        environmentId: linuxEnvironmentId,
+        params: { projectId: "project:on-linux", workspaceStrategy: { type: "worktree" } },
+      });
+      expect(result?.result).toMatchObject({ environmentId: linuxEnvironmentId });
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

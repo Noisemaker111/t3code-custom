@@ -37,6 +37,7 @@ The first time an outside agent connects, approve its sign-in page (via your T3 
 Tools that act as a running T3 thread (`delegate_task`, `create_threads`, `request_secret`, `html_render`, `preview_*`, `device_*`, `t3_worktree_handoff`) only work for agents running **inside** T3 Code.
 
 - Use `t3_thread_launch` + `t3_thread_wait` / `t3_thread_read` to run and follow work.
+- On a machine that is not Linux, `t3_thread_launch` without `environmentId` runs the thread in a reachable linked Linux environment that has the same repository, in a new worktree, and returns that `environmentId`. It stays local if you pass this environment's `environmentId`, the repository's `t3.json` sets `"preferredEnvironment": "local"` (or its root holds Visual Studio files and `t3.json` does not say `"linux"`), or the launch carries attachments, an existing worktree or an unpublished local base.
 - Pass `projectId` or `threadId` explicitly (or `allProjects: true` on `t3_thread_list`).
 - `t3_fleet_digest` checks every active thread, here and in linked environments, in one call. Add `recentHours` for recently finished ones.
 - Agents running inside T3 Code get compact `t3_thread_list`, `t3_thread_read` and `t3_project_list` results: empty, false and default fields are left out, and `verbose: true` restores every field. Outside clients always get every field.

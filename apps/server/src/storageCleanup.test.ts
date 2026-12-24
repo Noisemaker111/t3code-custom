@@ -315,9 +315,16 @@ const allocatedBytes = (fs: FileSystem.FileSystem, file: string) =>
     ),
   );
 
+/** The shipped cleanup settings with both age rules off, so each test turns on what it covers. */
+const NO_AGE_RULES: StorageCleanupSettings = {
+  ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+  worktreeAfterDays: null,
+  worktreeSettledAfterDays: null,
+};
+
 const cleanupFixture = (
   storageCleanup: StorageCleanupSettings = {
-    ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+    ...NO_AGE_RULES,
     worktreeAfterDays: 8,
     worktreeOnDelete: true,
   },
@@ -711,7 +718,7 @@ const legacyCheckpointRef = (threadId: string, turn: number) =>
 const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const git = yield* GitVcsDriver.GitVcsDriver;
-  const fixture = yield* cleanupFixture(DEFAULT_SERVER_SETTINGS.storageCleanup, sql);
+  const fixture = yield* cleanupFixture(NO_AGE_RULES, sql);
   const { repo, worktree, command } = fixture;
   const timestamp = DateTime.formatIso(at(0));
   yield* sql`INSERT INTO projection_projects ${sql.insert({
@@ -1181,7 +1188,7 @@ it.live.each([
     Effect.gen(function* () {
       const { service, fs, repo, command, setTaskFolders, setThreads, setBranchPullRequests } =
         yield* cleanupFixture({
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          ...NO_AGE_RULES,
           worktreeOnMerge: true,
           worktreeOnDelete: true,
           worktreeAfterDays: null,
@@ -1289,7 +1296,7 @@ const mergedTaskFolderWithNestedCheckout = (
         setDeletedThreads,
         setBranchPullRequests,
       } = yield* cleanupFixture({
-        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        ...NO_AGE_RULES,
         ...(ignoredNestedCheckout ? { worktreeKeepWhen: "tracked-changes" } : {}),
         worktreeOnMerge: true,
         worktreeOnDelete: true,
@@ -1691,7 +1698,7 @@ describe("subagent worktree ownership", () => {
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const fixture = yield* cleanupFixture({
-        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        ...NO_AGE_RULES,
         worktreeSettledAfterDays: scenario === "immediate" ? 0 : 8,
       });
       const root = shell({
@@ -1770,7 +1777,7 @@ describe("subagent worktree ownership", () => {
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
         const fixture = yield* cleanupFixture({
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          ...NO_AGE_RULES,
           worktreeOnMerge: true,
           worktreeOnDelete: true,
           worktreeAfterDays: 30,
@@ -1851,7 +1858,7 @@ describe("subagent worktree ownership", () => {
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
         const fixture = yield* cleanupFixture({
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          ...NO_AGE_RULES,
           worktreeOnMerge: true,
           worktreeOnDelete: true,
           worktreeAfterDays: 30,
@@ -1921,7 +1928,7 @@ describe("subagent worktree ownership", () => {
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
         const fixture = yield* pausedMeasurementFixture({
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          ...NO_AGE_RULES,
           worktreeSettledAfterDays: 0,
         });
         const root = shell({ settledAt: at(-20 * DAY_MS), settledOverride: "settled" });
@@ -2003,7 +2010,7 @@ describe("subagent worktree ownership", () => {
       const fixture = yield* cleanupFixture();
       fixture.setSettings({
         storageCleanup: {
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          ...NO_AGE_RULES,
           worktreeSettledAfterDays: scenario === "recent-inactive" ? null : 8,
           worktreeAfterDays: scenario === "recent-inactive" ? 8 : null,
         },
@@ -2207,7 +2214,7 @@ describe("deleted thread worktrees", () => {
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
         const fixture = yield* cleanupFixture({
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          ...NO_AGE_RULES,
           worktreeAfterDays: null,
           worktreeOnDelete: true,
         });
@@ -2303,7 +2310,7 @@ describe("deleted thread worktrees", () => {
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const fixture = yield* cleanupFixture({
-        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        ...NO_AGE_RULES,
         worktreeAfterDays: null,
         worktreeOnDelete: true,
         worktreeKeepWhen: "tracked-changes",
@@ -2330,7 +2337,7 @@ describe("deleted thread worktrees", () => {
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const fixture = yield* cleanupFixture({
-        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        ...NO_AGE_RULES,
         worktreeAfterDays: null,
         worktreeOnDelete: true,
       });
@@ -2352,7 +2359,7 @@ describe("deleted thread worktrees", () => {
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const fixture = yield* cleanupFixture({
-        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        ...NO_AGE_RULES,
         worktreeAfterDays: null,
         worktreeOnDelete: true,
       });
@@ -2846,7 +2853,7 @@ describe("storage cleanup reports and local file policies", () => {
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
         const fixture = yield* cleanupFixture({
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          ...NO_AGE_RULES,
           worktreeAfterDays: days,
           worktreeOnDelete: true,
         });
@@ -3122,7 +3129,7 @@ describe("storage cleanup reports and local file policies", () => {
         yield* TestClock.setTime(NOW_MS);
         const { service, fs, repo, worktree, command, setThreads, statusCommands } =
           yield* cleanupFixture({
-            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+            ...NO_AGE_RULES,
             worktreeUnchanged: state !== "merged-only",
             worktreeOnMerge: true,
           });
@@ -3152,7 +3159,7 @@ describe("storage cleanup reports and local file policies", () => {
         Effect.gen(function* () {
           yield* TestClock.setTime(NOW_MS);
           const fixture = yield* cleanupFixture({
-            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+            ...NO_AGE_RULES,
             worktreeOnMerge: true,
             worktreeUnchanged: true,
             worktreeAfterDays: null,
@@ -3207,7 +3214,7 @@ describe("storage cleanup reports and local file policies", () => {
     runCleanupTest(
       Effect.gen(function* () {
         const { service, fs, worktree, setThreads } = yield* cleanupFixture({
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          ...NO_AGE_RULES,
           worktreeSettledAfterDays: 11,
           worktreeOnMerge: true,
           worktreeUnchanged: true,
@@ -3581,7 +3588,7 @@ describe("settled worktree rechecks", () => {
           });
           fixture.setSettings({
             storageCleanup: {
-              ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+              ...NO_AGE_RULES,
               worktreeSettledAfterDays: 0,
             },
           });
@@ -3597,5 +3604,126 @@ describe("settled worktree rechecks", () => {
           expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
         }),
       ),
+  );
+});
+
+describe("shipped worktree retention", () => {
+  const shipped = () => cleanupFixture({ ...DEFAULT_SERVER_SETTINGS.storageCleanup });
+  type Fixture = Effect.Success<ReturnType<typeof cleanupFixture>>;
+  const buildOutput = Effect.fnUntraced(function* ({ fs, worktree }: Fixture) {
+    yield* fs.makeDirectory(`${worktree}/node_modules/pkg`, { recursive: true });
+    yield* fs.writeFileString(`${worktree}/node_modules/pkg/index.js`, "export {};\n");
+    yield* fs.makeDirectory(`${worktree}/dist`, { recursive: true });
+    yield* fs.writeFileString(`${worktree}/dist/app.js`, "built\n");
+  });
+  const finished = (fixture: Fixture, state: "settled" | "archived") =>
+    fixture.setThreads([
+      shell({
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        updatedAt: at(-DAY_MS),
+        ...(state === "settled"
+          ? { settledAt: at(-DAY_MS), settledOverride: "settled" as const }
+          : { archivedAt: at(-DAY_MS) }),
+      }),
+    ]);
+
+  it.effect.each(["settled", "archived"] as const)(
+    "reaps a %s thread's worktree that holds only ignored build output",
+    (state) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* shipped();
+          yield* buildOutput(fixture);
+          finished(fixture, state);
+          const report = yield* fixture.service.runNow;
+          expect(report.entries[0]).toMatchObject({ outcome: "removed" });
+          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+        }),
+      ),
+  );
+
+  it.effect("keeps a settled worktree with uncommitted tracked work", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* shipped();
+        yield* buildOutput(fixture);
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "edited\n");
+        finished(fixture, "settled");
+        const report = yield* fixture.service.runNow;
+        expect(report.entries[0]).toMatchObject({ outcome: "kept" });
+        expect(yield* fixture.fs.readFileString(`${fixture.worktree}/tracked.txt`)).toBe(
+          "edited\n",
+        );
+      }),
+    ),
+  );
+
+  it.effect("keeps a settled thread's unpushed commit until it lands under a new id", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* shipped();
+        const { command, fs, worktree, repo } = fixture;
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "committed\n");
+        yield* command(worktree, ["commit", "-am", "work"]);
+        finished(fixture, "settled");
+        expect((yield* fixture.service.runNow).entries[0]).toMatchObject({
+          outcome: "kept",
+          reason: "Has commits that are not merged or pushed",
+        });
+        yield* command(repo, ["commit", "--allow-empty", "-m", "trunk moved"]);
+        yield* command(repo, ["cherry-pick", "feature"]);
+        expect((yield* fixture.service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
+      }),
+    ),
+  );
+
+  it.effect("sweeps when a thread settles instead of waiting for the hourly pass", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* shipped();
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            latestUserMessageAt: at(-DAY_MS),
+          }),
+        ]);
+        const settle = yield* Deferred.make<void>();
+        const delivered = yield* Deferred.make<void>();
+        yield* fixture.activate(
+          Stream.fromEffect(Deferred.await(settle)).pipe(
+            Stream.map(() => ({ type: "thread.settled" }) as unknown as OrchestrationV2DomainEvent),
+            Stream.concat(
+              Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+            ),
+          ),
+        );
+        // The startup sweep sees a thread that is not finished.
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        finished(fixture, "settled");
+        yield* Deferred.succeed(settle, undefined);
+        yield* Deferred.await(delivered);
+        const removed = yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null && report.counts.removed === 1),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("62 seconds");
+        yield* Fiber.join(removed);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }),
+    ),
   );
 });
