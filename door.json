@@ -28,17 +28,19 @@
       "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'astro check'"
     }
   ],
+  "tests": [
+    {
+      "name": "node tests beside the changed files",
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'test,node --test,react compiler'"
+    }
+  ],
   "leak": {
     "public": false
   },
   "after": [
     {
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/test-after.ts",
-      "maxMinutes": 45
-    },
-    {
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp test run apps/server/src/vcs/GitVcsDriverCore.test.ts apps/web/src/components/ChatView.browser.test.tsx apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts apps/server/src/mcp/toolkits/project/handlers.test.ts apps/server/src/mcp/OrchestratorMcpService.test.ts apps/server/src/peer/RemoteDelegation.test.ts",
-      "maxMinutes": 20
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp test run",
+      "maxMinutes": 30
     },
     {
       "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run check",

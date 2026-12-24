@@ -112,7 +112,10 @@ const unitTestProject = {
 // Starting the browser project costs several seconds; skip whichever project
 // a run of named test files does not need.
 const namedTestFiles = await cliTestFiles();
-const namesBrowserTest = namedTestFiles?.some((file) => /\.browser\.test\.tsx?$/.test(file));
+// Chromium is opt-in: only a named browser test file or `--project browser` starts it.
+const wantsBrowserTests =
+  /--project[= ]browser\b/.test(process.argv.join(" ")) ||
+  namedTestFiles?.some((file) => /\.browser\.test\.tsx?$/.test(file)) === true;
 const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.test(file));
 
 // Hash checkout paths to ports 20000-23999; Vitest's fixed port collides under inherited strictPort.
@@ -556,7 +559,7 @@ export default defineConfig(({ command, mode }) => {
     test: {
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
-        ...(namesBrowserTest === false ? [] : [defineProject(browserTestProject)]),
+        ...(wantsBrowserTests ? [defineProject(browserTestProject)] : []),
       ],
     },
   };

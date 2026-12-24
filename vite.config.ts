@@ -2,12 +2,13 @@ import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 import * as NodeURL from "node:url";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
-import { cachedTestInclude, cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
 import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.json" with { type: "json" };
 
 const TEST_EXCLUDE = [
   "**/.repos/**",
+  // node:test files; check:changed runs them with `node --test`.
+  "**/.github/**",
   "**/.t3/**",
   "**/node_modules/**",
   "**/dist/**",
@@ -43,7 +44,6 @@ const ownedTestProjects = await (async () => {
   return new Set(files.map(owner));
 })();
 const includesTestProject = (project: string) => ownedTestProjects?.has(project) ?? true;
-const cachedInclude = await cachedTestInclude();
 
 const RESTRICTED_IMPORT_PATHS = [
   {
@@ -277,9 +277,6 @@ const EFFECT_RULES = {
 export default defineConfig({
   run: {
     cache: taskCacheConfig,
-    tasks: {
-      ...cachedTestTasks(process.env.T3_CACHED_TESTS),
-    },
   },
   resolve: {
     alias: {
@@ -289,8 +286,8 @@ export default defineConfig({
   test: {
     environment: "node",
     // Fixture subprocesses must not inherit the outer task runner’s cache policy.
-    env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "", T3_CACHED_TEST_INCLUDE: "" },
-    include: cachedInclude ?? ["**/*.{test,spec,story}.?(c|m)[jt]s?(x)"],
+    env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "" },
+    include: ["**/*.{test,spec,story}.?(c|m)[jt]s?(x)"],
     exclude: TEST_EXCLUDE,
     hookTimeout: 60_000,
     testTimeout: 60_000,

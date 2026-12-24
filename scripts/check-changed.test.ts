@@ -14,7 +14,6 @@ import * as TestClock from "effect/testing/TestClock";
 
 import {
   agentContextTests,
-  capServerTests,
   changedInputCategories,
   compactStepOutput,
   comparisonBase,
@@ -408,51 +407,6 @@ it("runs the agent context budget test only for changes to model-facing text", (
   expect(agentContextTests(["packages/contracts/src/jonLabs.ts"])).toEqual(budget);
 });
 
-it("caps the server test files a change runs and keeps every other package's", () => {
-  // What the helper-queue change selected, in selection order, after SLOW_TESTS.
-  const selected = [
-    "apps/server/src/provider/AgentContextBudget.test.ts",
-    "apps/server/src/mcp/OrchestratorMcpService.activity.test.ts",
-    "apps/server/src/mcp/OrchestratorMcpService.schedules.test.ts",
-    "apps/server/src/orchestration-v2/Orchestrator.pull-request-fold.test.ts",
-    "apps/server/src/orchestration-v2/Orchestrator.receipt-race.test.ts",
-    "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
-    "apps/server/src/orchestration-v2/ThreadManagementService.test.ts",
-    "apps/web/src/components/settings/settingsSearch.test.ts",
-    "packages/contracts/src/orchestrationV2.test.ts",
-  ];
-  expect(capServerTests(selected, Option.some(2))).toEqual({
-    run: [
-      "apps/server/src/provider/AgentContextBudget.test.ts",
-      "apps/server/src/mcp/OrchestratorMcpService.activity.test.ts",
-      "apps/web/src/components/settings/settingsSearch.test.ts",
-      "packages/contracts/src/orchestrationV2.test.ts",
-    ],
-    deferred: selected.slice(2, 7),
-  });
-  expect(capServerTests(selected, Option.none())).toEqual({ run: selected, deferred: [] });
-
-  using project = launcherFixture();
-  for (const file of ["Hub.ts", "Hub.b.test.ts", "Hub.a.test.ts"]) {
-    project.write(`apps/server/src/mcp/${file}`, "export {};\n");
-  }
-  project.write("packages/example/foo.test.ts", "export {};\n");
-  const result = project.run("", ["--only", "test", "--max-server-tests", "2"]);
-  expect(result.status, result.stdout + result.stderr).toBe(0);
-  expect(project.calls().map(({ args }) => args)).toEqual([
-    [
-      "test",
-      "run",
-      "--passWithNoTests",
-      "apps/server/src/provider/AgentContextBudget.test.ts",
-      "apps/server/src/mcp/Hub.a.test.ts",
-      "packages/example/foo.test.ts",
-    ],
-  ]);
-  expect(result.stdout).toContain(
-    "not run here (--max-server-tests): vp test run apps/server/src/mcp/Hub.b.test.ts",
-  );
-});
 
 it("--compact omits passing step output, shows failing diagnostics, preserves exit code, and reports cache status", () => {
   using project = launcherFixture();
