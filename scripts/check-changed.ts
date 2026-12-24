@@ -357,7 +357,8 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
 // CI's lint and knip also read Astro components' frontmatter.
 const CODE = /\.(?:[cm]?[jt]sx?|astro)$/;
 const TEST = /\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
-const BROWSER_TEST = /\.browser\.test\.[cm]?[jt]sx?$/;
+// apps/web runs these in Chromium. A `.browser.test` file elsewhere is an ordinary Node test.
+const BROWSER_TEST = /^apps\/web\/.*\.browser\.test\.[cm]?[jt]sx?$/;
 // CI runs the .github/scripts tests with `node --test`; vitest passes a failing node:test file.
 const NODE_TEST = /^\.github[/\\]scripts[/\\]/;
 export const splitTests = (tests: Iterable<string>) => {

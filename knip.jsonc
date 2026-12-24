@@ -119,6 +119,8 @@
         "scripts/warm-dep-cache.ts",
         "scripts/verify-eager-chunks.ts",
         "test/fixtures/**/*.mjs",
+        // Set up by the opt-in Chromium project, which the config only builds when asked for it.
+        "test/browserSetup.ts",
       ],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
