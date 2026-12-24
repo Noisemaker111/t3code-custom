@@ -54,6 +54,7 @@ import {
   refuseAgentModePick,
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
+import { compactProjectList, wantsCompact } from "../../compactResults.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
@@ -921,15 +922,23 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     // A moved thread carries the link that moved it, like a launch.
     "stamped",
   ),
-  t3_project_list: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const projects = yield* access;
-      // Identities are resolved: linked environments find this side's project by repository.
-      const page = yield* projects
-        .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
-        .pipe(Effect.mapError(unavailable));
-      return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
-    }),
+  t3_project_list: McpToolAccess.afterForwarding(
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const projects = yield* access;
+        // Identities are resolved: linked environments find this side's project by repository.
+        const page = yield* projects
+          .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
+          .pipe(Effect.mapError(unavailable));
+        const listed = { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
+        return wantsCompact(scope, input) ? compactProjectList(listed) : listed;
+      }),
+    ),
+    (input, _environmentId, listed) =>
+      Effect.map(McpInvocationContext.McpInvocationContext, (scope) =>
+        wantsCompact(scope, input) ? compactProjectList(listed) : listed,
+      ),
   ),
   t3_project_read: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

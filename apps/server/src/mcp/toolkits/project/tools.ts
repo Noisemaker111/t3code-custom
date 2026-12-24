@@ -14,6 +14,7 @@ import {
   RuntimeMode,
   ProviderInteractionMode,
   Project,
+  RepositoryIdentity,
   ProjectCreatePayload,
   ProjectUpdatePayload,
   ProjectId,
@@ -58,6 +59,23 @@ const shared = {
     SecureRandom.SecureRandom,
   ],
 };
+/** A project as listed: compact results leave out what `t3_project_read` answers. */
+export const ListedProject = Schema.Struct({
+  ...Project.fields,
+  repositoryIdentity: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        ...RepositoryIdentity.fields,
+        locator: Schema.optionalKey(RepositoryIdentity.fields.locator),
+      }),
+    ),
+  ),
+  defaultModelSelection: Schema.optional(Project.fields.defaultModelSelection),
+  scripts: Schema.optional(Project.fields.scripts),
+  createdAt: Schema.optional(Project.fields.createdAt),
+  deletedAt: Schema.optional(Project.fields.deletedAt),
+});
+
 const ProjectListTool = Tool.make("t3_project_list", {
   ...shared,
   description: "List projects. Pages can shift.",
@@ -65,9 +83,10 @@ const ProjectListTool = Tool.make("t3_project_list", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(100)),
+    verbose: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Struct({
-    projects: Schema.Array(Project),
+    projects: Schema.Array(ListedProject),
     nextCursor: Schema.NullOr(NonNegativeInt),
   }),
 })

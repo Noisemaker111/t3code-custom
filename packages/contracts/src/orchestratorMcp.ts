@@ -509,6 +509,9 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   includeSubagents: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
+  verbose: Schema.optional(
+    Schema.Boolean.annotate({ description: "Every field, not the compact default." }),
+  ),
 });
 export type OrchestratorMcpThreadListInput = typeof OrchestratorMcpThreadListInput.Type;
 
@@ -539,23 +542,23 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   projectId: ProjectId,
   title: Schema.String,
   link: Schema.optional(Schema.String),
-  createdBy: OrchestrationV2Actor,
-  creationSource: OrchestrationV2CreationSource,
+  createdBy: Schema.optional(OrchestrationV2Actor),
+  creationSource: Schema.optional(OrchestrationV2CreationSource),
   status: OrchestratorMcpThreadStatus,
-  latestRunId: Schema.NullOr(RunId),
+  latestRunId: Schema.optional(Schema.NullOr(RunId)),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
-  runtimeMode: RuntimeMode,
-  interactionMode: ProviderInteractionMode,
-  linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
+  runtimeMode: Schema.optional(RuntimeMode),
+  interactionMode: Schema.optional(ProviderInteractionMode),
+  linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   /** Up to 5 open linked pull requests, watched first; list_thread_pull_requests pages all of them. */
   pullRequests: Schema.optional(Schema.Array(OrchestratorMcpThreadPullRequest)),
   pullRequestCount: Schema.optional(NonNegativeInt),
   openPullRequestCount: Schema.optional(NonNegativeInt),
-  settled: Schema.Boolean,
-  settledAt: Schema.NullOr(IsoDateTime),
-  snoozed: Schema.Boolean,
-  snoozedUntil: Schema.NullOr(IsoDateTime),
+  settled: Schema.optional(Schema.Boolean),
+  settledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  snoozed: Schema.optional(Schema.Boolean),
+  snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
   /** Absent from linked environments that predate it. */
   pinned: Schema.optional(Schema.Boolean),
   group: Schema.optional(ThreadGroup),
@@ -565,13 +568,13 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
   /** A question or approval waits on an answer. Absent from linked environments that predate it. */
   waitingForInput: Schema.optional(Schema.Boolean),
-  parentThreadId: Schema.NullOr(ThreadId),
-  relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  parentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  relationshipToParent: Schema.optional(Schema.NullOr(Schema.Literals(["fork", "subagent"]))),
   readOnly: OrchestratorMcpThreadReadOnly,
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
-  itemCount: NonNegativeInt,
-  createdAt: IsoDateTime,
+  itemCount: Schema.optional(NonNegativeInt),
+  createdAt: Schema.optional(IsoDateTime),
   updatedAt: IsoDateTime,
 });
 export type OrchestratorMcpThreadListItem = typeof OrchestratorMcpThreadListItem.Type;
@@ -585,6 +588,37 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
   total: NonNegativeInt,
 });
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
+
+export const OrchestratorMcpFleetDigestInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  recentHours: Schema.optional(
+    Schema.Number.annotate({
+      description: "Also list unsettled or settled threads updated within this many hours.",
+    }),
+  ),
+  limit: Schema.optional(clampedPositiveInt(100)).annotate({
+    description: "Threads per environment. Default 30.",
+  }),
+});
+export type OrchestratorMcpFleetDigestInput = typeof OrchestratorMcpFleetDigestInput.Type;
+
+export const OrchestratorMcpFleetDigestEnvironment = Schema.Struct({
+  env: Schema.String,
+  environmentId: EnvironmentId,
+  /** A thread's link is this followed by its id. */
+  linkBase: Schema.optional(Schema.String),
+  /** `status · age · threadId · title | latest reply or running tool`, newest first. */
+  threads: Schema.Array(Schema.String),
+  omitted: Schema.optional(NonNegativeInt),
+  error: Schema.optional(Schema.String),
+});
+export type OrchestratorMcpFleetDigestEnvironment =
+  typeof OrchestratorMcpFleetDigestEnvironment.Type;
+
+export const OrchestratorMcpFleetDigestResult = Schema.Struct({
+  environments: Schema.Array(OrchestratorMcpFleetDigestEnvironment),
+});
+export type OrchestratorMcpFleetDigestResult = typeof OrchestratorMcpFleetDigestResult.Type;
 
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
@@ -601,6 +635,9 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   maxCharsPerItem: Schema.optional(clampedPositiveInt(20_000)).annotate({
     description: "Max 20000.",
   }),
+  verbose: Schema.optional(
+    Schema.Boolean.annotate({ description: "Every field, not the compact default." }),
+  ),
 });
 export type OrchestratorMcpThreadReadInput = typeof OrchestratorMcpThreadReadInput.Type;
 
@@ -609,26 +646,26 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   projectId: ProjectId,
   title: Schema.String,
   link: Schema.optional(Schema.String),
-  createdBy: OrchestrationV2Actor,
-  creationSource: OrchestrationV2CreationSource,
+  createdBy: Schema.optional(OrchestrationV2Actor),
+  creationSource: Schema.optional(OrchestrationV2CreationSource),
   status: OrchestratorMcpThreadStatus,
   latestRunId: Schema.NullOr(RunId),
-  activeRunId: Schema.NullOr(RunId),
+  activeRunId: Schema.optional(Schema.NullOr(RunId)),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
-  runtimeMode: RuntimeMode,
-  interactionMode: ProviderInteractionMode,
-  linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
+  runtimeMode: Schema.optional(RuntimeMode),
+  interactionMode: Schema.optional(ProviderInteractionMode),
+  linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   /** Up to 5 open linked pull requests, watched first, on the first page only; list_thread_pull_requests pages all of them. */
   pullRequests: Schema.optional(Schema.Array(OrchestratorMcpThreadPullRequest)),
   pullRequestCount: Schema.optional(NonNegativeInt),
   openPullRequestCount: Schema.optional(NonNegativeInt),
-  titleRegeneration: Schema.NullOr(ThreadTitleRegeneration),
+  titleRegeneration: Schema.optional(Schema.NullOr(ThreadTitleRegeneration)),
   lastTitleRegeneration: Schema.optional(Schema.NullOr(LastThreadTitleRegeneration)),
-  branch: Schema.NullOr(Schema.String),
-  worktreePath: Schema.NullOr(Schema.String),
-  parentThreadId: Schema.NullOr(ThreadId),
-  relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  branch: Schema.optional(Schema.NullOr(Schema.String)),
+  worktreePath: Schema.optional(Schema.NullOr(Schema.String)),
+  parentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  relationshipToParent: Schema.optional(Schema.NullOr(Schema.Literals(["fork", "subagent"]))),
   readOnly: OrchestratorMcpThreadReadOnly,
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
@@ -637,11 +674,11 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   pendingRequestCount: NonNegativeInt,
   /** Live questions the active turn waits on; answer them with `t3_pending_request`. Absent when none. */
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
-  archived: Schema.Boolean,
-  settled: Schema.Boolean,
-  settledAt: Schema.NullOr(IsoDateTime),
-  snoozed: Schema.Boolean,
-  snoozedUntil: Schema.NullOr(IsoDateTime),
+  archived: Schema.optional(Schema.Boolean),
+  settled: Schema.optional(Schema.Boolean),
+  settledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  snoozed: Schema.optional(Schema.Boolean),
+  snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
   /** Absent from linked environments that predate it. */
   pinned: Schema.optional(Schema.Boolean),
   group: Schema.optional(ThreadGroup),
@@ -649,7 +686,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Absent from linked environments that predate it. */
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
-  createdAt: IsoDateTime,
+  createdAt: Schema.optional(IsoDateTime),
   updatedAt: IsoDateTime,
 });
 export type OrchestratorMcpThreadDetail = typeof OrchestratorMcpThreadDetail.Type;
@@ -669,18 +706,18 @@ export type OrchestratorMcpThreadRun = typeof OrchestratorMcpThreadRun.Type;
 
 export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   position: NonNegativeInt,
-  visibility: Schema.Literals(["local", "inherited", "synthetic"]),
-  sourceThreadId: ThreadId,
+  visibility: Schema.optional(Schema.Literals(["local", "inherited", "synthetic"])),
+  sourceThreadId: Schema.optional(ThreadId),
   itemId: TurnItemId,
   subagentId: Schema.optional(NodeId),
   runId: Schema.NullOr(RunId),
-  messageId: Schema.NullOr(MessageId),
-  createdBy: Schema.NullOr(OrchestrationV2Actor),
-  creationSource: Schema.NullOr(OrchestrationV2CreationSource),
+  messageId: Schema.optional(Schema.NullOr(MessageId)),
+  createdBy: Schema.optional(Schema.NullOr(OrchestrationV2Actor)),
+  creationSource: Schema.optional(Schema.NullOr(OrchestrationV2CreationSource)),
   senderThreadId: Schema.optional(ThreadId),
   type: Schema.String,
   status: OrchestrationV2TurnItemStatus,
-  title: Schema.NullOr(Schema.String),
+  title: Schema.optional(Schema.NullOr(Schema.String)),
   text: Schema.NullOr(Schema.String),
   textTruncated: Schema.Boolean,
   nextTextOffset: Schema.optional(Schema.NullOr(NonNegativeInt)),
@@ -696,6 +733,8 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
   hasMore: Schema.Boolean,
   /** null when nothing is older than the page. Missing from peers that only read forward. */
   earlierPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  /** The newest work, when a messages page holds no assistant reply. */
+  latestActivity: Schema.optional(Schema.String),
   /** How to read the rest of cut-off items; present only when an item has `textTruncated`. */
   note: Schema.optional(Schema.String),
 });

@@ -34,6 +34,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { compactProjectList, compactThreadList, compactThreadRead } from "./compactResults.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
@@ -1786,5 +1787,166 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(writtenFiles.some((name) => name.endsWith(".md"))).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(baseLayer));
       }),
+  );
+});
+
+it.layer(layerBase)("compact agent results", (it) => {
+  const prompt = "Read every file, then rewrite the whole engine. ".repeat(110);
+  const reply = "Renderer is ported and the parity gate passes; next is input handling. ".repeat(6);
+  const promptRow = (threadId: ThreadId) => {
+    const row = makeAssistantMessageTimelineRow({
+      position: 0,
+      sourceThreadId: threadId,
+      sourceItemId: TurnItemId.make(`item:${threadId}:prompt`),
+      messageId: MessageId.make(`msg:${threadId}:prompt`),
+      text: prompt,
+    });
+    return {
+      ...row,
+      visibility: "local" as const,
+      item: { ...row.item, type: "user_message" as const, inputIntent: "turn_start" as const },
+    } as typeof row;
+  };
+  const toolRow = (threadId: ThreadId) => {
+    const row = makeDynamicToolTimelineRow({
+      position: 1,
+      sourceThreadId: threadId,
+      sourceItemId: TurnItemId.make(`item:${threadId}:tool`),
+      runId: activeRunId,
+      toolName: "Grep",
+      toolInput: { pattern: "x" },
+      toolOutput: "y".repeat(4_000),
+    });
+    return { ...row, item: { ...row.item, status: "running" as const } };
+  };
+  const replyRow = (threadId: ThreadId) =>
+    makeAssistantMessageTimelineRow({
+      position: 1,
+      sourceThreadId: threadId,
+      sourceItemId: TurnItemId.make(`item:${threadId}:reply`),
+      messageId: MessageId.make(`msg:${threadId}:reply`),
+      text: reply,
+    });
+  const shells = Array.from({ length: 12 }, (_, index) =>
+    makeShell({
+      threadId: ThreadId.make(`thread:0f8fad5b-d9cb-469f-a165-7086772895${10 + index}`),
+      title: `Port the inventory screen, slice ${index}`,
+    }),
+  );
+  const done = makeShell({
+    threadId: ThreadId.make("thread:done"),
+    title: "Finished work",
+    status: "completed",
+  });
+  const all = [...shells, done];
+  const projectionOf = (threadId: ThreadId) =>
+    makeProjection(
+      all.find((shell) => shell.id === threadId) ??
+        makeShell({ threadId: parentThreadId, title: "HQ" }),
+    );
+  const fleetLayer = layerService({
+    listProjectThreads: () => Effect.succeed(all as never),
+    getShellSnapshot: () =>
+      Effect.succeed({ threads: all } as unknown as OrchestrationV2ShellSnapshot),
+    getThreadShell: (threadId) =>
+      Effect.succeed(all.find((shell) => shell.id === threadId) ?? null),
+    getThreadRecords: (threadId) => Effect.succeed(projectionOf(threadId)),
+    getProjectThreadRecords: (input) => Effect.succeed(projectionOf(input.threadId)),
+    getRunCount: () => Effect.succeed(0),
+    getTimelinePage: (threadId, options) => {
+      const rows = [
+        promptRow(threadId),
+        threadId === shells[0]!.id ? toolRow(threadId) : replyRow(threadId),
+      ];
+      return Effect.succeed({
+        items: rows.slice(-options.limit),
+        totalItems: rows.length,
+        hasMore: false,
+        hasEarlier: false,
+      });
+    },
+  });
+
+  it.effect("digests twelve active threads under 4 KB without echoing prompts", () =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const digest = yield* service.fleetDigest(makeScope(), {});
+      expect(digest.threads).toHaveLength(12);
+      expect(Buffer.byteLength(JSON.stringify({ environments: [digest] }))).toBeLessThan(4_096);
+      expect(digest.threads.join("\n")).not.toContain("rewrite the whole engine");
+      expect(digest.threads[0]).toContain(`running · 0m · ${shells[0]!.id} · Port the inventory`);
+      expect(digest.threads[0]).toContain("| running dynamic: Grep");
+      expect(digest.threads[1]).toContain("| Renderer is ported");
+      const recent = yield* service.fleetDigest(makeScope(), { recentHours: 1 });
+      expect(recent.threads.some((line) => line.startsWith("completed · "))).toBe(true);
+    }).pipe(Effect.provide(fleetLayer)),
+  );
+
+  it.effect("compacts list and read results without losing state", () =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const listed = yield* service.listThreads(makeScope(), { allProjects: true, limit: 100 });
+      const compact = compactThreadList(listed);
+      expect(compact.threads[0]).toEqual({
+        threadId: shells[0]!.id,
+        projectId,
+        title: shells[0]!.title,
+        link: listed.threads[0]!.link,
+        status: "running",
+        providerInstanceId: parentInstanceId,
+        model: "gpt-5.4",
+        updatedAt: DateTime.formatIso(now),
+      });
+      expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(listed).length * 0.6);
+
+      const input = { threadId: shells[1]!.id };
+      const read = yield* service.readThread(makeScope(), input);
+      const short = compactThreadRead(input, read);
+      expect(short.items[0]).toMatchObject({ textTruncated: true, nextTextOffset: 200 });
+      expect(short.items[1]!.text).toBe(read.items[1]!.text);
+      expect(short.thread).toMatchObject({ threadId: shells[1]!.id, status: "running" });
+      expect(short.thread).not.toHaveProperty("createdBy");
+      expect(short.thread).not.toHaveProperty("titleRegeneration");
+      // Asking for the text by size keeps it.
+      const sized = { ...input, maxCharsPerItem: 500 };
+      expect(compactThreadRead(sized, read).items[0]!.text).toBe(read.items[0]!.text);
+
+      // No reply yet: the messages page says what the thread is doing.
+      const working = yield* service.readThread(makeScope(), { threadId: shells[0]!.id });
+      expect(working.latestActivity).toBe("running dynamic: Grep");
+      expect(read.latestActivity).toBeUndefined();
+    }).pipe(Effect.provide(fleetLayer)),
+  );
+
+  it.effect("compacts projects to what an agent acts on", () =>
+    Effect.sync(() => {
+      const page = {
+        nextCursor: null,
+        projects: [
+          {
+            id: projectId,
+            title: "compute",
+            workspaceRoot: "/srv/compute",
+            updatedAt: "2026-08-04T12:00:00.000Z",
+            faviconPath: "favicon.png",
+            scripts: [],
+            defaultModelSelection: null,
+            repositoryIdentity: {
+              canonicalKey: "github.com/acme/compute",
+              rootPath: "/srv/compute",
+            },
+          },
+        ],
+      };
+      expect(compactProjectList(page).projects).toEqual([
+        {
+          id: projectId,
+          title: "compute",
+          workspaceRoot: "/srv/compute",
+          updatedAt: "2026-08-04T12:00:00.000Z",
+          repositoryIdentity: { canonicalKey: "github.com/acme/compute" },
+        },
+      ]);
+    }),
   );
 });

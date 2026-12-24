@@ -13,6 +13,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
+import { compactThreadList, compactThreadRead, wantsCompact } from "../../compactResults.ts";
 
 // A linked machine with Thread groups on answers with groups; this machine's setting still decides.
 const groupsHidden = Effect.map(
@@ -200,26 +201,73 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.listThreads(scope, input);
+        const listed = yield* service.listThreads(scope, input);
+        return wantsCompact(scope, input) ? compactThreadList(listed) : listed;
       }),
     ),
-    (_input, _environmentId, listed) =>
-      Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...listed, threads: listed.threads.map(withoutGroup) } : listed,
-      ),
+    (input, _environmentId, listed) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const shown = (yield* groupsHidden)
+          ? { ...listed, threads: listed.threads.map(withoutGroup) }
+          : listed;
+        return wantsCompact(scope, input) ? compactThreadList(shown) : shown;
+      }),
+  ),
+  t3_fleet_digest: McpToolAccess.afterForwarding(
+    McpToolAccess.readsHistory((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const local = yield* service.fleetDigest(scope, input);
+        // A linked caller is asking for this machine alone; work it started never uses links.
+        if (scope.client?.linked === true) return { environments: [local] };
+        const forwarding = yield* PeerForwarding.PeerForwarding;
+        const linked = yield* forwarding.links(scope).pipe(
+          Effect.map((listed) => listed.links),
+          // No links here, or none this caller may use: the local digest still answers.
+          Effect.orElseSucceed(() => []),
+        );
+        const remote = yield* Effect.forEach(
+          linked,
+          ({ environmentId, label }) =>
+            forwarding
+              .call(scope, OrchestratorToolkit.tools.t3_fleet_digest, environmentId, {
+                ...input,
+                environmentId,
+              })
+              .pipe(
+                Effect.map((digest) =>
+                  digest.environments.map((entry) => ({ ...entry, env: label })),
+                ),
+                Effect.catch((error) =>
+                  Effect.succeed([
+                    { env: label, environmentId, threads: [], error: error.message.slice(0, 200) },
+                  ]),
+                ),
+              ),
+          { concurrency: "unbounded" },
+        );
+        return { environments: [local, ...remote.flat()] };
+      }),
+    ),
+    (_input, _environmentId, digest) => Effect.succeed(digest),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(
     McpToolAccess.readsHistory((input) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.readThread(scope, input);
+        const read = yield* service.readThread(scope, input);
+        return wantsCompact(scope, input) ? compactThreadRead(input, read) : read;
       }),
     ),
-    (_input, _environmentId, read) =>
-      Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...read, thread: withoutGroup(read.thread) } : read,
-      ),
+    (input, _environmentId, read) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const shown = (yield* groupsHidden) ? { ...read, thread: withoutGroup(read.thread) } : read;
+        return wantsCompact(scope, input) ? compactThreadRead(input, shown) : shown;
+      }),
   ),
   t3_thread_update: McpToolAccess.writesThreads(
     (input) => [input.threadId],

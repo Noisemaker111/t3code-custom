@@ -33,6 +33,8 @@ import {
   OrchestratorMcpThreadForceStopInput,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
+  OrchestratorMcpFleetDigestInput,
+  OrchestratorMcpFleetDigestResult,
   OrchestratorMcpThreadListInput,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadInput,
@@ -274,6 +276,20 @@ const ThreadListTool = Tool.make("t3_thread_list", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
+const FleetDigestTool = Tool.make("t3_fleet_digest", {
+  description:
+    "Check on many threads in one call: every active thread here and in linked environments, one line each with status, age, id, title and latest reply or running tool. `recentHours` adds recently finished ones. A thread's link is its `linkBase` plus its id.",
+  parameters: OrchestratorMcpFleetDigestInput,
+  success: OrchestratorMcpFleetDigestResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: linkDependencies,
+})
+  .annotate(Tool.Title, "Check on all active threads")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
 const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
     "Read any thread by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Cut-off text: `itemId`, `textOffset=nextTextOffset`. Reading a child's final result marks it delivered. In your reply, name it as its `link` verbatim.",
@@ -428,6 +444,7 @@ export const OrchestratorToolkit = Toolkit.make(
   RequestSecretTool,
   CreateThreadsTool,
   ThreadListTool,
+  FleetDigestTool,
   ThreadReadTool,
   ThreadUpdateTool,
   ThreadSendTool,

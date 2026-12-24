@@ -1001,6 +1001,37 @@ it.effect("runs any tool that takes a linked environment there", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("digests this and linked environments in one call, compact only for agents", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a } = yield* setupLinked("auto");
+
+      const digest = yield* a.call("thread:laptop-full", "t3_fleet_digest", { recentHours: 1 });
+      const { environments } = digest.structuredContent as {
+        environments: Array<{ environmentId: string; env: string; error?: string }>;
+      };
+      expect(environments.map(({ environmentId }) => environmentId)).toEqual([
+        laptop.environmentId,
+        box.environmentId,
+      ]);
+      expect(environments.map(({ error }) => error)).toEqual([undefined, undefined]);
+      expect(environments[1]!.env).not.toBe("local");
+
+      // An agent gets the compact thread; a client outside a thread gets every field.
+      const there = { environmentId: box.environmentId, threadId: boxThread };
+      const agent = yield* a.call("thread:laptop-full", "t3_thread_read", there);
+      const client = yield* a.callAsClient("t3_thread_read", there);
+      expect(agent.structuredContent).not.toHaveProperty("thread.createdBy");
+      expect(client.structuredContent).toHaveProperty("thread.createdBy");
+      const verbose = yield* a.call("thread:laptop-full", "t3_thread_read", {
+        ...there,
+        verbose: true,
+      });
+      expect(verbose.structuredContent).toHaveProperty("thread.createdBy");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("refuses what a linked environment cannot take before anything leaves", () =>
   Effect.scoped(
     Effect.gen(function* () {

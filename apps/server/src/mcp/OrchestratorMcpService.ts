@@ -32,6 +32,8 @@ import {
   PositiveInt,
   type OrchestratorMcpDelegateTaskResult,
   type OrchestratorMcpDeleteScheduledTaskInput,
+  type OrchestratorMcpFleetDigestEnvironment,
+  type OrchestratorMcpFleetDigestInput,
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
   type OrchestratorMcpDeleteScheduledTaskResult,
@@ -301,6 +303,11 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadListInput,
   ) => Effect.Effect<OrchestratorMcpThreadListResult, OrchestratorMcpFailure>;
+  /** This environment's active threads, one line each. */
+  readonly fleetDigest: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpFleetDigestInput,
+  ) => Effect.Effect<OrchestratorMcpFleetDigestEnvironment, OrchestratorMcpFailure>;
   readonly readThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadReadInput,
@@ -1507,6 +1514,59 @@ function timelineItem(input: {
     updatedAt: DateTime.formatIso(input.row.item.updatedAt),
   };
 }
+
+const DIGEST_SUMMARY_MAX_CHARS = 160;
+const DIGEST_TITLE_MAX_CHARS = 60;
+const DIGEST_ITEM_SCAN_LIMIT = 12;
+const DEFAULT_DIGEST_LIMIT = 30;
+
+const oneLine = (text: string, max: number) => {
+  const flat = text
+    .slice(0, max * 4)
+    .replace(/\s+/g, " ")
+    .trim();
+  return flat.length <= max ? flat : `${flat.slice(0, textPageEnd(flat, 0, max - 1))}…`;
+};
+
+/** What a tool is doing, without its output or arguments beyond the command itself. */
+function activityText(item: OrchestrationV2TurnItem): string | null {
+  switch (item.type) {
+    case "user_message":
+    case "reasoning":
+      return null;
+    case "command_execution":
+      return `$ ${item.input}`;
+    case "dynamic_tool":
+      return item.toolName;
+    case "file_change":
+      return `edit ${item.fileName}`;
+    default:
+      return turnItemText(item);
+  }
+}
+
+/** The newest running tool or assistant reply in `items` (oldest first), else the newest other work. */
+function latestActivityLine(items: ReadonlyArray<OrchestrationV2TurnItem>): string | null {
+  const newest = items.toReversed();
+  const pick =
+    newest.find(
+      (item) =>
+        (item.status === "running" || item.type === "assistant_message") &&
+        activityText(item)?.trim(),
+    ) ?? newest.find((item) => activityText(item)?.trim());
+  if (pick === undefined) return null;
+  const text = withoutWebhookUrlToken(activityText(pick)!);
+  return oneLine(
+    pick.type === "assistant_message" ? text : `${pick.status} ${pick.type.split("_")[0]}: ${text}`,
+    DIGEST_SUMMARY_MAX_CHARS,
+  );
+}
+
+const digestAge = (ms: number) => {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  if (minutes < 60) return `${minutes}m`;
+  return minutes < 48 * 60 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
+};
 
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
 
@@ -4665,6 +4725,74 @@ const make = Effect.gen(function* () {
         total,
       } satisfies OrchestratorMcpThreadListResult;
     }),
+    fleetDigest: Effect.fn("OrchestratorMcpService.fleetDigest")(function* (scope, input) {
+      const { parent } = yield* loadCaller(scope, []);
+      const listFailure = (error: unknown) =>
+        failure("orchestration_error", `Unable to list threads: ${errorMessage(error)}`);
+      const projectThreads = yield* threadManagement
+        .listProjectThreads({
+          includeSubagents: false,
+          liveCandidatesOnly: input.recentHours === undefined,
+        })
+        .pipe(Effect.mapError(listFailure));
+      const candidates = projectThreads.filter((thread) => thread.id !== parent?.thread.id);
+      const shells =
+        candidates.length === 0
+          ? []
+          : (yield* threadManagement
+              .getShellSnapshot({ location: "active", threadIds: candidates.map(({ id }) => id) })
+              .pipe(Effect.mapError(listFailure))).threads;
+      const nowMs = yield* Clock.currentTimeMillis;
+      const sinceMs = nowMs - (input.recentHours ?? 0) * 3_600_000;
+      const wanted = shells
+        .filter((shell) => shell.id !== parent?.thread.id)
+        .filter(
+          (shell) =>
+            LIVE_LISTED_THREAD_STATUSES.has(threadStatus(shell)) ||
+            shell.pendingRuntimeRequest !== null ||
+            (input.recentHours !== undefined && DateTime.toEpochMillis(shell.updatedAt) >= sinceMs),
+        )
+        .toSorted(
+          (left, right) =>
+            DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
+        );
+      const limit = input.limit ?? DEFAULT_DIGEST_LIMIT;
+      const threads = yield* Effect.forEach(
+        wanted.slice(0, limit),
+        (shell) =>
+          threadManagement
+            .getTimelinePage(shell.id, {
+              beforePosition: Number.POSITIVE_INFINITY,
+              limit: DIGEST_ITEM_SCAN_LIMIT,
+              view: "activity",
+            })
+            .pipe(
+              Effect.map((page) => latestActivityLine(page.items.map((row) => row.item))),
+              // One unreadable thread must not cost the caller the rest of the fleet.
+              Effect.orElseSucceed(() => "(unreadable)"),
+              Effect.map((latest) => {
+                const background = shell.pendingBackgroundTasks?.[0]?.description;
+                const summary =
+                  latest ??
+                  (background === undefined
+                    ? "(no reply yet)"
+                    : oneLine(`background: ${background}`, DIGEST_SUMMARY_MAX_CHARS));
+                const status =
+                  shell.pendingRuntimeRequest === null ? threadStatus(shell) : "NEEDS-ANSWER";
+                const age = digestAge(nowMs - DateTime.toEpochMillis(shell.updatedAt));
+                return `${status} · ${age} · ${shell.id} · ${oneLine(shell.title, DIGEST_TITLE_MAX_CHARS)} | ${summary}`;
+              }),
+            ),
+        { concurrency: 4 },
+      );
+      return {
+        env: "local",
+        environmentId: scope.environmentId,
+        linkBase: `t3-thread://v2/${scope.environmentId}/`,
+        threads,
+        ...(wanted.length > limit ? { omitted: wanted.length - limit } : {}),
+      };
+    }),
     readThread: Effect.fn("OrchestratorMcpService.readThread")(function* (scope, input) {
       const requestedRunLimit =
         input.runLimit ??
@@ -4800,6 +4928,23 @@ const make = Effect.gen(function* () {
       const earlierPosition =
         timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;
       if (!readPastEnd) observe?.(view === "messages" ? "agentMessages" : "agentActivity", page);
+      // A thread that has not replied yet would otherwise cost a second, activity read.
+      const latestActivity =
+        view === "messages" &&
+        firstPage &&
+        items.length > 0 &&
+        !items.some((item) => item.type === "assistant_message")
+          ? yield* threadManagement
+              .getTimelinePage(shell.id, {
+                beforePosition: Number.POSITIVE_INFINITY,
+                limit: DIGEST_ITEM_SCAN_LIMIT,
+                view: "activity",
+              })
+              .pipe(
+                Effect.map((activity) => latestActivityLine(activity.items.map((row) => row.item))),
+                Effect.mapError(threadManagementFailure),
+              )
+          : null;
       return {
         thread,
         recentRuns,
@@ -4807,6 +4952,7 @@ const make = Effect.gen(function* () {
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
         ...(earlierPosition === null ? {} : { earlierPosition }),
+        ...(latestActivity === null ? {} : { latestActivity }),
         ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
       } satisfies OrchestratorMcpThreadReadResult;
     }),
