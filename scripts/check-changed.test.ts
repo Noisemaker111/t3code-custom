@@ -407,7 +407,6 @@ it("runs the agent context budget test only for changes to model-facing text", (
   expect(agentContextTests(["packages/contracts/src/jonLabs.ts"])).toEqual(budget);
 });
 
-
 it("--compact omits passing step output, shows failing diagnostics, preserves exit code, and reports cache status", () => {
   using project = launcherFixture();
   project.write(project.source, "export const value = 2;\n");
