@@ -1,18 +1,25 @@
 /**
  * Auto-starts the local native-precision background model server on 127.0.0.1:8088 when T3 runs
  * with the default local endpoint and the trained models exist under ~/.local/share/t3-background-model.
+ * The server script is the one shipped with this build; one started by another build is replaced.
  * Never touches external endpoints and never leaves orphan child processes on shutdown.
  */
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+
+const Health = Schema.Struct({ script: Schema.optionalKey(Schema.String) });
 
 const parseLocalPort = (
   endpoint: string,
@@ -36,6 +43,7 @@ export const startLocalBackgroundModelIfInstalled: Effect.Effect<
   never,
   | Scope.Scope
   | ServerSettings.ServerSettingsService
+  | ServerConfig.ServerConfig
   | FileSystem.FileSystem
   | Path.Path
   | ChildProcessSpawner.ChildProcessSpawner
@@ -59,30 +67,68 @@ export const startLocalBackgroundModelIfInstalled: Effect.Effect<
   const modelDir =
     environment.T3_BACKGROUND_MODEL_DIR ??
     path.join(home, ".local", "share", "t3-background-model");
-  const scriptPath = path.join(modelDir, "server.py");
+  // Beside the bundle in a build, under scripts/ when run from source.
+  const candidates = yield* Effect.forEach(
+    ["./background-model-server.py", "../../scripts/background-model-server.py"],
+    (relative) => path.fromFileUrl(new URL(relative, import.meta.url)),
+  );
+  const [scriptPath] = yield* Effect.filter(candidates, (file) => fileSystem.exists(file));
+  const { dbPath } = yield* ServerConfig.ServerConfig;
   const recallModel = path.join(modelDir, "bi_encoder", "model.onnx");
 
-  const installed = yield* Effect.all([
-    fileSystem.exists(scriptPath),
-    fileSystem.exists(recallModel),
-  ]).pipe(Effect.map(([hasScript, hasModel]) => hasScript && hasModel));
-  if (!installed) return;
+  if (!(yield* fileSystem.exists(recallModel))) return;
+  if (scriptPath === undefined) {
+    yield* Effect.logWarning("this build has no background model server script", { candidates });
+    return;
+  }
 
-  const healthy = yield* http
-    .execute(HttpClientRequest.get(`http://${target.host}:${target.port}/health`))
+  const address = `http://${target.host}:${target.port}`;
+  const running = http
+    .execute(HttpClientRequest.get(`${address}/health`))
     .pipe(
-      Effect.map((response) => response.status === 200),
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(Health)),
       Effect.timeout("500 millis"),
-      Effect.orElseSucceed(() => false),
+      Effect.option,
     );
-  if (healthy) return;
+  const health = yield* running;
+  if (Option.isSome(health)) {
+    if (health.value.script === scriptPath) return;
+    yield* http
+      .execute(HttpClientRequest.post(`${address}/shutdown`))
+      .pipe(Effect.timeout("2 seconds"), Effect.ignore);
+    const stopped = yield* running.pipe(
+      Effect.repeat({
+        until: Option.isNone,
+        schedule: Schedule.spaced("200 millis"),
+        times: 20,
+      }),
+    );
+    if (Option.isSome(stopped)) {
+      yield* Effect.logWarning("another background model server would not stop; using it", {
+        address,
+      });
+      return;
+    }
+  }
 
   const python =
     environment.T3_BACKGROUND_MODEL_PYTHON ?? (platform === "win32" ? "python" : "python3");
   const handle = yield* spawner.spawn(
     ChildProcess.make(
       python,
-      [scriptPath, "--host", target.host, "--port", String(target.port), "--model-dir", modelDir],
+      // -B: a release folder stays as it was installed.
+      [
+        "-B",
+        scriptPath,
+        "--host",
+        target.host,
+        "--port",
+        String(target.port),
+        "--model-dir",
+        modelDir,
+        "--database",
+        dbPath,
+      ],
       {
         cwd: modelDir,
         stdout: "ignore",

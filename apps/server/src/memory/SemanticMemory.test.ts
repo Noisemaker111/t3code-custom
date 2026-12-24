@@ -55,7 +55,11 @@ const harness = (
                 const ids = replies[next++];
                 return ids === null || ids === undefined
                   ? Effect.fail(new BackgroundModel.BackgroundModelError({ message: "down" }))
-                  : Effect.succeed({ value: { ids }, model: "free", millis: 1 });
+                  : Effect.succeed({
+                      value: { ids, history: [], tools: [] },
+                      model: "free",
+                      millis: 1,
+                    });
               }),
           }),
           Layer.succeed(ProcessRunner.ProcessRunner, {
@@ -91,6 +95,7 @@ const turn = {
   project: "OpenARK",
   task: "the sea creature looks washed out",
   cwd: "/repo",
+  compactions: 0,
 };
 
 it.layer(NodeServices.layer)("SemanticMemory", (it) => {

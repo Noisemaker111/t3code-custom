@@ -21,6 +21,7 @@ import * as PapercutIssues from "../papercuts/PapercutIssues.ts";
 import * as PapercutStore from "../papercuts/PapercutStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { type ReviewOutput, statedByUser } from "./prompt.ts";
 import * as ThreadReviewer from "./ThreadReviewer.ts";
@@ -97,6 +98,9 @@ const harness = () => {
         }),
         ServerSettings.layerTest({ papercutAutoIssues: true }),
         NodeServices.layer,
+        ServerConfig.layerTest("/repo", { prefix: "thread-review-" }).pipe(
+          Layer.provide(NodeServices.layer),
+        ),
       ),
     ),
   );

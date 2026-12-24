@@ -4,7 +4,8 @@ Local native-precision background model server for T3 Code (default 127.0.0.1:80
 
 Serves:
   - GET  /health
-  - POST /v1/memory/recall      (<50ms CPU: cached FP32 bi-encoder + Colab-trained FP32 cross-encoder reranker)
+  - POST /v1/memory/recall      (cached FP32 bi-encoder + FP32 cross-encoder reranker over `memo` notes and,
+                                 given --database, earlier thread messages and what the repos can do)
   - POST /v1/thread/review      (Stage 2A FP32 ModernBERT gatekeeper ~50ms + Stage 2B F16 LFM2.5-350M ~1.5-3s only on signal)
   - POST /v1/chat/completions   (OpenAI-compatible proxy to internal native-F16 llama-server)
 
@@ -28,13 +29,19 @@ import sys
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+# The vector sums here are tiny; a BLAS pool only spins against the model threads.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
+
+import recall_sources
 
 DEFAULT_MODEL_DIR = Path.home() / ".local" / "share" / "t3-background-model"
 REVIEW_PROMPT_PREFIX = (
@@ -105,6 +112,8 @@ def _make_ort_session(onnx_path: Path, threads: int) -> ort.InferenceSession:
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = threads
     opts.inter_op_num_threads = 1
+    # Two searches run side by side; idle workers that spin would take the other one's cores.
+    opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     return ort.InferenceSession(str(onnx_path), opts, providers=["CPUExecutionProvider"])
 
@@ -204,6 +213,21 @@ class RecallEngine:
         norms = np.linalg.norm(out, axis=-1, keepdims=True)
         return out / np.maximum(norms, 1e-9)
 
+    def embed(self, texts: list[str], kind: str) -> np.ndarray:
+        return self._embed_batch(texts, self.q_prefix if kind == "query" else self.d_prefix)
+
+    def rerank(self, query: str, passages: list[str]) -> np.ndarray:
+        """Cross-encoder logit per passage; all zero when no reranker is installed."""
+        if not passages or not self.use_reranker or self.rr_tok is None or self.rr_sess is None:
+            return np.zeros(len(passages), dtype=np.float64)
+        encs = self.rr_tok.encode_batch([(query, p) for p in passages])
+        ids = np.array([e.ids for e in encs], dtype=np.int64)
+        mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
+        feeds: dict[str, Any] = {"input_ids": ids, "attention_mask": mask}
+        if "token_type_ids" in self.rr_inputs:
+            feeds["token_type_ids"] = np.array([e.type_ids for e in encs], dtype=np.int64)
+        return self.rr_sess.run(None, feeds)[0].reshape(-1).astype(np.float64)
+
     def _get_entry_vectors(self, entries: list[dict[str, Any]]) -> np.ndarray:
         sig = tuple((int(e["id"]), len(e["text"])) for e in entries)
         if sig == self._last_sig and self._last_mat is not None:
@@ -244,16 +268,24 @@ class RecallEngine:
                 self._get_entry_vectors(entries)
         return len(entries)
 
-    def recall(self, project: str, task: str, entries: list[dict[str, Any]], max_results: int | None = None) -> dict[str, Any]:
+    def query(self, project: str, task: str) -> tuple[str, np.ndarray]:
+        text = f"Project: {project}. Task: {task[:800]}"
+        return text, self.embed([text], "query")[0]
+
+    def recall(
+        self,
+        query: tuple[str, np.ndarray],
+        entries: list[dict[str, Any]],
+        max_results: int | None = None,
+    ) -> dict[str, Any]:
         t0 = time.perf_counter()
         if not entries:
             return {"ids": [], "scores": [], "model": self.model_label, "millis": 0}
         limit = min(self.max_recalled, max_results or self.max_recalled)
-        query_text = f"Project: {project}. Task: {task[:800]}"
+        query_text, q_vec = query
 
         with self._lock:
             entry_vecs = self._get_entry_vectors(entries)
-            q_vec = self._embed_batch([query_text], self.q_prefix)[0]
 
         sims = entry_vecs @ q_vec
         k = min(self.top_k, len(entries))
@@ -264,17 +296,7 @@ class RecallEngine:
         top1_sim = float(cand_sims[0]) if len(cand_sims) > 0 else 0.0
         cand_gaps = cand_sims - top1_sim
 
-        if self.use_reranker and self.rr_tok is not None and self.rr_sess is not None:
-            pairs = [(query_text, e["text"]) for e in cand_entries]
-            encs = self.rr_tok.encode_batch(pairs)
-            ids = np.array([e.ids for e in encs], dtype=np.int64)
-            mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
-            feeds: dict[str, Any] = {"input_ids": ids, "attention_mask": mask}
-            if "token_type_ids" in self.rr_inputs:
-                feeds["token_type_ids"] = np.array([e.type_ids for e in encs], dtype=np.int64)
-            logits = self.rr_sess.run(None, feeds)[0].reshape(-1).astype(np.float64)
-        else:
-            logits = np.zeros(len(cand_entries), dtype=np.float64)
+        logits = self.rerank(query_text, [e["text"] for e in cand_entries])
 
         if self.fusion is not None:
             z = (
@@ -392,6 +414,8 @@ class LlamaBackend:
                 "--threads", str(self.threads),
                 "--threads-batch", str(self.threads),
                 "--parallel", "1",
+                # Waiting threads that spin all but stall it on a busy machine.
+                "--poll", "0",
             ]
             kwargs: dict[str, Any] = {
                 "stdout": subprocess.DEVNULL,
@@ -474,7 +498,15 @@ def _sanitize_review(obj: Any) -> dict[str, Any]:
     }
 
 
-def make_handler(recall_engine: RecallEngine, gatekeeper: GatekeeperEngine | None, llama: LlamaBackend):
+def make_handler(
+    recall_engine: RecallEngine,
+    sources: recall_sources.Sources | None,
+    gatekeeper: GatekeeperEngine | None,
+    llama: LlamaBackend,
+):
+    # Notes and sources are searched side by side; each mostly waits on native code.
+    beside = ThreadPoolExecutor(max_workers=4)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
             return
@@ -498,6 +530,8 @@ def make_handler(recall_engine: RecallEngine, gatekeeper: GatekeeperEngine | Non
                     200,
                     {
                         "ok": True,
+                        # Which build's script this is, so another build replaces it.
+                        "script": str(Path(__file__).resolve()),
                         "precision": "native-fp32-fp16",
                         "models": {
                             "recall": recall_engine.model_label,
@@ -513,13 +547,31 @@ def make_handler(recall_engine: RecallEngine, gatekeeper: GatekeeperEngine | Non
             path = self.path.split("?", 1)[0].rstrip("/")
             try:
                 body = self._read_json()
+                if path == "/shutdown":
+                    self._send_json(200, {"ok": True})
+                    llama.stop()
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
+                    return
+
                 if path == "/v1/memory/recall":
+                    t0 = time.perf_counter()
+                    project = str(body.get("project", ""))
+                    task = str(body.get("task", ""))
+                    thread_id = str(body.get("threadId", ""))
+                    query = recall_engine.query(project, task)
+                    searching = (
+                        beside.submit(sources.search, query[1], task, thread_id)
+                        if sources is not None and thread_id
+                        else None
+                    )
                     res = recall_engine.recall(
-                        project=str(body.get("project", "")),
-                        task=str(body.get("task", "")),
+                        query,
                         entries=list(body.get("entries") or []),
                         max_results=body.get("maxResults"),
                     )
+                    if searching is not None:
+                        res = {**res, **searching.result()}
+                        res["millis"] = round((time.perf_counter() - t0) * 1000)
                     self._send_json(200, res)
                     return
 
@@ -616,6 +668,11 @@ def main() -> None:
     parser.add_argument("--llama-port", type=int, default=int(os.environ.get("T3_LLAMA_INTERNAL_PORT", "8089")))
     parser.add_argument("--model-dir", default=os.environ.get("T3_BACKGROUND_MODEL_DIR", str(DEFAULT_MODEL_DIR)))
     parser.add_argument("--threads", type=int, default=min(8, max(2, (os.cpu_count() or 4) // 2)))
+    parser.add_argument(
+        "--database",
+        default=os.environ.get("T3_BACKGROUND_MODEL_DATABASE", ""),
+        help="T3's statev2.sqlite, read only, for recall of earlier messages and the projects' tools",
+    )
     parser.add_argument("--warm-llama", action="store_true", help="Pre-start native-F16 llama-server on boot")
     args = parser.parse_args()
 
@@ -626,6 +683,13 @@ def main() -> None:
     t0 = time.perf_counter()
     recall_engine = RecallEngine(model_dir, threads=args.threads)
     warmed = recall_engine.warm_log_file(Path.home() / ".optmem" / "memory" / "LOG.txt")
+    sources = (
+        recall_sources.Sources(
+            args.database, recall_engine.embed, recall_engine.rerank, model_dir, recall_engine.cfg
+        )
+        if args.database and Path(args.database).exists()
+        else None
+    )
     gatekeeper = (
         GatekeeperEngine(model_dir, threads=args.threads)
         if (model_dir / "gatekeeper" / "model.onnx").exists()
@@ -635,7 +699,7 @@ def main() -> None:
     if args.warm_llama and llama.gguf and llama.bin:
         llama.ensure_started()
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(recall_engine, gatekeeper, llama))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(recall_engine, sources, gatekeeper, llama))
     print(
         f"[t3-background-model] listening on http://{args.host}:{args.port} "
         f"(boot {(time.perf_counter()-t0)*1000:.0f}ms, cached {warmed} memories, "

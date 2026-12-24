@@ -1,6 +1,7 @@
 /**
- * The fleet memory (`memo`, ~/.optmem/memory): before a turn a tiny model picks the saved notes the
- * task needs, and thread review saves what finished work found out.
+ * What a turn should know before it starts, picked by tiny local models: notes from the fleet memory
+ * (`memo`, ~/.optmem/memory), earlier thread messages the task points back to, and tools the
+ * projects already have. Thread review saves what finished work found out.
  */
 import type { ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -92,6 +93,36 @@ interface Recall {
   readonly delivered: Effect.Effect<void>;
 }
 
+const formatRecall = (
+  notes: ReadonlyArray<MemoryEntry>,
+  { history, tools }: BackgroundModel.BackgroundRecall,
+) => {
+  const sections: Array<string> = [];
+  if (notes.length > 0) {
+    sections.push(
+      `Saved notes from earlier sessions that may matter here (search more with \`memo recall <regex>\`):\n${listEntries(notes)}`,
+    );
+  }
+  if (history.length > 0) {
+    const lines = history.map(
+      (found) =>
+        `- ${found.date} "${found.title}" (thread ${found.threadId}), ${found.role === "user" ? "user" : "agent"}: ${found.text}`,
+    );
+    sections.push(
+      `Said earlier, in this thread before it left your context or in another one (read more with \`t3_thread_read\`):\n${lines.join("\n")}`,
+    );
+  }
+  if (tools.length > 0) {
+    const lines = tools.map(
+      (found) => `- ${found.name === "" ? "" : `${found.name}: `}${found.text} (${found.path})`,
+    );
+    sections.push(
+      `The projects already have this, so check it before building it again:\n${lines.join("\n")}`,
+    );
+  }
+  return sections.length === 0 ? "" : `<memory-recall>\n${sections.join("\n\n")}\n</memory-recall>`;
+};
+
 const NO_RECALL: Recall = { text: "", ids: [], delivered: Effect.void };
 
 interface SemanticMemoryShape {
@@ -101,6 +132,8 @@ interface SemanticMemoryShape {
     readonly project: string;
     readonly task: string;
     readonly cwd: string;
+    /** Compactions the thread has had: what it was told before one is gone from its context. */
+    readonly compactions: number;
   }) => Effect.Effect<Recall>;
   /** Saves the new notes through `memo`; returns those saved. Never fails. */
   readonly remember: (
@@ -128,7 +161,8 @@ export const make = Effect.gen(function* () {
   const environment = yield* HostProcess.Environment;
   const directory =
     environment.MEMORY_DIR ?? path.join(yield* HostProcess.HomeDirectory, ".optmem", "memory");
-  const delivered = new Map<ThreadId, Set<number>>();
+  // What each thread was told since its last compaction.
+  const delivered = new Map<ThreadId, { compactions: number; keys: Set<string> }>();
   // Two runs that found the same thing must not both pass the duplicate check.
   const writing = yield* Semaphore.make(1);
 
@@ -143,13 +177,14 @@ export const make = Effect.gen(function* () {
   const recall: SemanticMemoryShape["recall"] = Effect.fn("SemanticMemory.recall")(
     function* (input) {
       if (!(yield* enabled)) return NO_RECALL;
-      const told = delivered.get(input.threadId);
+      const earlier = delivered.get(input.threadId);
+      const told = earlier?.compactions === input.compactions ? earlier.keys : new Set<string>();
       const entries = (yield* readLog).active.filter(
         // Standing rules already reach every session.
-        (entry) => !RULE.test(entry.text) && !told?.has(entry.id),
+        (entry) => !RULE.test(entry.text) && !told.has(`note:${entry.id}`),
       );
-      if (entries.length === 0) return NO_RECALL;
       const reply = yield* model.recall({
+        threadId: input.threadId,
         project: input.project,
         task: input.task.slice(0, MAX_TASK_CHARS),
         entries,
@@ -159,16 +194,24 @@ export const make = Effect.gen(function* () {
       const picked = [...new Set(reply.value.ids)]
         .flatMap((id) => entries.find((entry) => entry.id === id) ?? [])
         .slice(0, MAX_RECALLED);
-      if (picked.length === 0) return NO_RECALL;
+      const history = reply.value.history.filter((found) => !told.has(found.key));
+      const tools = reply.value.tools.filter((found) => !told.has(found.key));
+      const text = formatRecall(picked, { ids: reply.value.ids, history, tools });
+      if (text === "") return NO_RECALL;
       const ids = picked.map((entry) => entry.id);
+      const keys = [
+        ...ids.map((id) => `note:${id}`),
+        ...history.map((found) => found.key),
+        ...tools.map((found) => found.key),
+      ];
       return {
         ids,
-        text: `<memory-recall>\nSaved notes from earlier sessions that may matter here (search more with \`memo recall <regex>\`):\n${listEntries(picked)}\n</memory-recall>`,
+        text,
         delivered: Effect.sync(() => {
-          delivered.set(
-            input.threadId,
-            new Set([...(delivered.get(input.threadId) ?? []), ...ids]),
-          );
+          delivered.set(input.threadId, {
+            compactions: input.compactions,
+            keys: new Set([...told, ...keys]),
+          });
         }),
       } satisfies Recall;
     },

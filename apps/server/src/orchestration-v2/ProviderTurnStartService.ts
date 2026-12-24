@@ -1156,15 +1156,29 @@ export const layer: Layer.Layer<
         isSlashCommandMessage(providerMessage) ||
         isProviderCommand(providerMessage)
           ? undefined
-          : yield* projects.getById(projection.thread.projectId).pipe(
-              Effect.orElseSucceed(() => Option.none()),
-              Effect.map(Option.getOrUndefined),
-              Effect.flatMap((project) =>
+          : yield* Effect.all({
+              project: projects.getById(projection.thread.projectId).pipe(
+                Effect.orElseSucceed(() => Option.none()),
+                Effect.map(Option.getOrUndefined),
+              ),
+              // The turn-start projection holds only this run's items.
+              compactions: projectionStore
+                .getThreadRecords(threadId, ["turnItems"], {
+                  turnItemTypes: ["compaction"],
+                  turnItemStatuses: ["completed"],
+                })
+                .pipe(
+                  Effect.map((records) => records.turnItems.length),
+                  Effect.orElseSucceed(() => 0),
+                ),
+            }).pipe(
+              Effect.flatMap(({ project, compactions }) =>
                 semanticMemory.recall({
                   threadId,
                   project: project?.title ?? projection.thread.projectId,
                   cwd: projection.thread.worktreePath ?? project?.workspaceRoot ?? serverConfig.cwd,
                   task: providerMessage.text,
+                  compactions,
                 }),
               ),
               Effect.forkDetach,

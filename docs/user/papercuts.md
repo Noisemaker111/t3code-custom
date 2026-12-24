@@ -27,21 +27,36 @@ Open **Papercuts** in the sidebar; the number is the open cards.
   way for a fix that runs in a linked environment). If the cause comes back, the card reopens.
 - **Dismiss** keeps a card away even when its cause recurs.
 
+## Recall before a turn
+
+With **Semantic Memory** on, a turn starts with what the local model picks for it:
+
+- **Notes** from the fleet memory (`memo`) that the task needs.
+- **Earlier messages**, when your message points back ("didn't we already…", "remember…", "what
+  happened with…"). It searches T3's own message history: other threads, and this thread's messages
+  from before its last compaction (or older than its newest 30 when none is recorded). Each result
+  names its thread. A plain request searches no history.
+- **What already exists**, read from disk: scripts in each project's `tools/` folder, README
+  sections, recent commit subjects and commands in `~/.local/bin`. New ones appear on their own.
+
+A thread is not told the same thing twice until it compacts. Recall can miss: ask the agent to search
+when you know something is there.
+
 ## The background model
 
 Review and memory recall use tiny native-precision (FP32/F16, unquantized) local models on CPU,
 never your coding providers or a cloud service. By default the server talks to
 `http://127.0.0.1:8088/v1` (`POST /v1/memory/recall` for cached bi-encoder + cross-encoder recall
-across all active notes, and `POST /v1/thread/review` for two-stage gatekeeper + native-F16
+over notes, history and the projects, and `POST /v1/thread/review` for two-stage gatekeeper + native-F16
 synthesis, plus `/v1/chat/completions` compatibility) without a key.
 
-When `apps/server/scripts/background-model-server.py` and its models are installed under
-`~/.local/share/t3-background-model` (override with `T3_BACKGROUND_MODEL_DIR`), T3 Code auto-starts
-the local server on `127.0.0.1:8088` if nothing is listening there and stops it on shutdown. You can
-also run it manually:
+When the models are installed under `~/.local/share/t3-background-model` (override with
+`T3_BACKGROUND_MODEL_DIR`), T3 Code auto-starts the server script shipped with that build on
+`127.0.0.1:8088` and stops it on shutdown. A server left by another build is asked to stop and
+replaced. You can also run it manually from a checkout; `--database` adds history and project recall:
 
 ```
-python ~/.local/share/t3-background-model/server.py --host 127.0.0.1 --port 8088
+python apps/server/scripts/background-model-server.py --database ~/.t3/userdata/statev2.sqlite
 ```
 
 **Settings → Threads** has the **Background model endpoint** and the model name. Without a server

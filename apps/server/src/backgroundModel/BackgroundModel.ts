@@ -37,6 +37,31 @@ export interface BackgroundRecallEntry {
   readonly text: string;
 }
 
+/** A message from earlier in this thread, or from another, that the task points back to. */
+const RecalledHistory = Schema.Struct({
+  key: Schema.String,
+  threadId: Schema.String,
+  title: Schema.String,
+  role: Schema.String,
+  date: Schema.String,
+  text: Schema.String,
+});
+
+/** A tool, documented feature or commit the projects on disk already have. */
+const RecalledTool = Schema.Struct({
+  key: Schema.String,
+  name: Schema.String,
+  path: Schema.String,
+  text: Schema.String,
+});
+
+export interface BackgroundRecall {
+  /** Saved notes the task needs. */
+  readonly ids: ReadonlyArray<number>;
+  readonly history: ReadonlyArray<typeof RecalledHistory.Type>;
+  readonly tools: ReadonlyArray<typeof RecalledTool.Type>;
+}
+
 export class BackgroundModel extends Context.Service<
   BackgroundModel,
   {
@@ -48,15 +73,14 @@ export class BackgroundModel extends Context.Service<
     }) => Effect.Effect<BackgroundReply<S["Type"]>, BackgroundModelError, S["DecodingServices"]>;
     /** Fast native-precision vector + cross-encoder recall (`POST /v1/memory/recall`). */
     readonly recall: (input: {
+      /** Whose context to leave out of the history search. */
+      readonly threadId: string;
       readonly project: string;
       readonly task: string;
       readonly entries: ReadonlyArray<BackgroundRecallEntry>;
       readonly maxResults: number;
       readonly timeout: Duration.Input;
-    }) => Effect.Effect<
-      BackgroundReply<{ readonly ids: ReadonlyArray<number> }>,
-      BackgroundModelError
-    >;
+    }) => Effect.Effect<BackgroundReply<BackgroundRecall>, BackgroundModelError>;
     /** Two-stage post-settle review over a distilled thread digest (`POST /v1/thread/review`). */
     readonly review: <S extends Schema.Top>(input: {
       readonly project: string;
@@ -75,6 +99,9 @@ const Completion = Schema.Struct({
 
 const RecallResponse = Schema.Struct({
   ids: Schema.Array(Schema.Number),
+  // A server started without T3's database searches the notes alone.
+  history: Schema.optionalKey(Schema.Array(RecalledHistory)),
+  tools: Schema.optionalKey(Schema.Array(RecalledTool)),
   model: Schema.optionalKey(Schema.String),
   millis: Schema.optionalKey(Schema.Number),
 });
@@ -141,6 +168,7 @@ export const make = Effect.gen(function* () {
       const { endpoint, model } = yield* readEndpoint;
       const request = HttpClientRequest.post(`${endpoint}/memory/recall`).pipe(
         HttpClientRequest.bodyJsonUnsafe({
+          threadId: input.threadId,
           project: input.project,
           task: redact(input.task),
           entries: input.entries.map((entry) => ({ id: entry.id, text: redact(entry.text) })),
@@ -155,7 +183,11 @@ export const make = Effect.gen(function* () {
         return yield* HttpClientResponse.schemaBodyJson(RecallResponse)(response);
       }).pipe(Effect.timeout(input.timeout), Effect.timed, wrapError(endpoint));
       return {
-        value: { ids: body.ids },
+        value: {
+          ids: body.ids,
+          history: (body.history ?? []).map((found) => ({ ...found, text: redact(found.text) })),
+          tools: (body.tools ?? []).map((found) => ({ ...found, text: redact(found.text) })),
+        },
         model: body.model ?? model,
         millis: body.millis ?? Math.round(Duration.toMillis(duration)),
       };

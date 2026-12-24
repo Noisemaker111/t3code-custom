@@ -21,6 +21,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as BackgroundModel from "../backgroundModel/BackgroundModel.ts";
 import { startLocalBackgroundModelIfInstalled } from "../backgroundModel/LocalModelLauncher.ts";
 import * as SemanticMemory from "../memory/SemanticMemory.ts";
+import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PapercutIssues from "../papercuts/PapercutIssues.ts";
@@ -75,6 +76,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const config = yield* ServerConfig.ServerConfig;
   const locks = new Map<ThreadId, Semaphore.Semaphore>();
 
   const lockFor = (threadId: ThreadId) => {
@@ -234,6 +236,7 @@ const make = Effect.gen(function* () {
   const start: ThreadReviewer["Service"]["start"] = Effect.fn("ThreadReviewer.start")(function* () {
     yield* startLocalBackgroundModelIfInstalled.pipe(
       Effect.provideService(ServerSettings.ServerSettingsService, settingsService),
+      Effect.provideService(ServerConfig.ServerConfig, config),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
