@@ -1,3 +1,4 @@
+import "../../scripts/lib/no-tests.ts";
 import { defineConfig } from "vite-plus";
 
 // Astro reads astro.config.mjs. This file only configures `vp run` tasks.

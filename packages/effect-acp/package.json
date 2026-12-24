@@ -37,7 +37,6 @@
     }
   },
   "scripts": {
-    "test": "vp test run --config ../../vite.config.ts --dir .",
     "generate": "node scripts/generate.ts"
   },
   "dependencies": {

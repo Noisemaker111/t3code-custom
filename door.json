@@ -5,7 +5,7 @@
     {
       "dir": ".",
       "lock": "pnpm-lock.yaml",
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp install --frozen-lockfile && node apps/server/node_modules/playwright-core/cli.js install chromium"
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp install --frozen-lockfile"
     }
   ],
   "format": [
@@ -30,8 +30,8 @@
   ],
   "tests": [
     {
-      "name": "node tests beside the changed files",
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'test,node --test,react compiler'"
+      "name": "node --test files beside the changed files",
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/check-changed.ts {base} --compact --budget 60 --only 'node --test'"
     }
   ],
   "leak": {

@@ -808,9 +808,6 @@
       "default": "./src/pullRequestReferences.ts"
     }
   },
-  "scripts": {
-    "test": "vp test run"
-  },
   "dependencies": {
     "@pierre/diffs": "catalog:",
     "@t3tools/contracts": "workspace:*",

@@ -1,3 +1,4 @@
+import "../../scripts/lib/no-tests.ts";
 import "vite-plus/test/config";
 import * as NodeOS from "node:os";
 

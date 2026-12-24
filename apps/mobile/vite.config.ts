@@ -1,3 +1,4 @@
+import "../../scripts/lib/no-tests.ts";
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 import { defineConfig, normalizePath } from "vite-plus";

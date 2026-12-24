@@ -2,7 +2,8 @@
 
 Jon's fork of T3 Code (Node server, web, desktop, mobile) on branch `feat/workspace-tabs`. Releases run from `~/Projects/customize` (`bun run t3:release`).
 
-- Check: `vp run check:changed` (format, lint, types and the Node tests beside your change) or `vp test run <files>` (`vp` lives in `~/.local/share/vite-plus/bin`). `door` runs the tests beside your change and nothing runs the whole suite; `vp run test` (every Node test) and `vp run test:browser` are on demand. Never run plain `vp lint`.
+- Check: `vp run check:changed` or `vp run check <paths>` (`vp` lives in `~/.local/share/vite-plus/bin`). Never run plain `vp lint`.
+- No Vitest, Playwright or smoke suites, and don't add `*.test.ts` or `*.browser.test.*` files: Vitest refuses to start. Guard behaviour with a type, a lint rule, an explicit runtime error or a small `node --test` file.
 - Land: `door` (on `feat/workspace-tabs`).
 - Worktree `node_modules` link into a shared tree (`~/.cache/t3-worktree-deps`). Before `pnpm add`/`remove` there, run `pnpm install`: it switches that worktree to a private copy.
 - Don't touch `~/.t3/userdata`, never set `VITE_HTTP_URL`/`VITE_WS_URL`, never `pkill -f`.

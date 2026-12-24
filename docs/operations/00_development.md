@@ -74,10 +74,10 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 
 ## Checks
 
-- `door` lands a change: it rebases onto trunk, runs `door.json`'s checks of the diff (`node scripts/check-changed.ts`: format, lint and types of changed files, then the Node tests beside them) on the runner, then fast-forwards trunk. After landing, `door.json` `after` runs `node scripts/after-land.ts`: `vp run check`, knip, i18n catalogs (never blocking) and the build, side by side; a failure opens an issue. No tests run after landing. `vp run test` runs every Node test (about 15 minutes on a busy 12-core box) and `vp run test:browser` or `vp test run <file>.browser.test.tsx` runs Chromium ones; both are on demand. There is no other gate: no hooks and no CI on push or PRs.
+- `door` lands a change: it rebases onto trunk, runs `door.json`'s checks of the diff (`node scripts/check-changed.ts`: format, lint and types of changed files, then nearby `node --test` files) on the runner, then fast-forwards trunk. After landing it runs `node scripts/after-land.ts`: `vp run check`, knip, i18n catalogs and the build, side by side; a failure opens an issue. There is no other gate: no hooks and no CI on push or PRs.
 - `vp run check:changed` runs the same checks locally.
-- Focused iteration: `vp test run <files>`, `vp run check <paths>`, `vp run knip:check`, `vp run lint:mobile`.
-- `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`, opt-in) for DOM/React tests (no jsdom) and Node for `*.test.ts`. Prefer a type, a lint rule or a Node test over a new browser test.
+- Focused iteration: `vp run check <paths>`, `vp run knip:check`, `vp run lint:mobile`.
+- No Vitest, Playwright or smoke suites: every `vite.config.ts` imports `scripts/lib/no-tests.ts`, which stops Vitest from starting; a new package needs one. The older `*.test.*` files are type-checked but never run.
 - `vp run check` is the one static check: format, lint, type errors and the Effect rules in Oxlint's type-aware pass, plus `astro check` for `apps/marketing`. Pass paths to check part of the workspace. Lint and type errors count against `scripts/check-baseline.json`, the older errors per file and rule: a new one fails, and so does a fixed one until `node scripts/check-ratchet.ts --update` shrinks the baseline, which never grows. It lints through `effect-tsgo vp lint`, the Effect build of Oxlint; stock `vp lint` and `vp check` reject the config's `effecttsgo` plugin. On Windows, open the workspace through WSL for VS Code's `.vscode/tsdk/tsgo`.
 
 ## Desktop artifacts

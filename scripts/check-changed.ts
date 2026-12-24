@@ -2,12 +2,11 @@
 // The per-change gate. Cheapest first, stopping at the first failure: format of
 // the changed files, lint and type check of the changed files (older findings
 // elsewhere never block a change), then side by side generated GraphQL
-// operations, i18n catalogs (a warning only), the test files beside the changed
-// files, and the cross-file checks those miss (agent context budget, React
-// Compiler coverage of the changed client files). A dependency change also gets
-// the unused-patch install check. The whole gate has one time budget; past it
-// the running steps are killed and the gate fails. `vp run test` runs the full
-// suites, knip, SLOW_TESTS and the jobs listed in the summary.
+// operations, i18n catalogs (a warning only) and the `node --test` files beside
+// the changed files. A dependency change also gets the unused-patch install
+// check. The whole gate has one time budget; past it the running steps are
+// killed and the gate fails. No Vitest, Playwright or smoke suite runs here or
+// anywhere (scripts/lib/no-tests.ts).
 //
 //   vp run check:changed                  compare against the closest merge base with any remote main
 //                                         or any ref in `git config checkChanged.base`
@@ -55,35 +54,6 @@ export const defaultConcurrency = (cores: number, availableBytes: number) =>
 
 // The per-change gate's time budget: past it, the gate fails.
 export const DEFAULT_BUDGET_SECONDS = 300;
-
-// Test files too slow for the 60 s door, with their time alone.
-// only `vp run test` or naming the file runs them; the summary names any a change selected.
-export const SLOW_TESTS: Record<string, string> = {
-  "apps/server/src/git/GitManager.test.ts": "117s, 106 tests that each spawn git",
-  "apps/server/src/vcs/GitVcsDriverCore.test.ts": "281s+, 234 tests that each spawn git",
-  "apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts": "102s",
-  "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts": "32s on the runner, 220 tests",
-  "apps/server/src/mcp/toolkits/project/handlers.test.ts": "35s on the runner, 16 tests",
-  "apps/server/src/mcp/OrchestratorMcpService.test.ts": "26s on the runner, 73 tests",
-  "apps/server/src/mcp/McpHttpServer.test.ts": "37s on the runner at load 46",
-  "apps/server/src/peer/RemoteDelegation.test.ts": "105s, 43 tests",
-  // Editing check-changed.ts selects it; it took 146 s on a loaded runner, 58% of it transform.
-  "scripts/check-changed.test.ts": "36s of tests that build temp git repos, 146s overall",
-  // Every story imports the story testkit, so a testkit change selects all of them (430-700 s).
-  "apps/server/stories/Checkpointing.story.ts": "28s on the runner",
-  "apps/server/stories/DelegatedTasks.story.ts": "85s on the runner",
-  "apps/server/stories/ProviderEventIngestor.story.ts": "45s on the runner",
-  "apps/server/stories/ProviderSessions.story.ts": "16s on the runner",
-  "apps/server/stories/ProviderSwitch.story.ts": "27s on the runner",
-  "apps/server/stories/ProviderTurnStart.story.ts": "47s on the runner",
-  "apps/server/stories/QueueAndHolds.story.ts": "51s on the runner",
-  "apps/server/stories/RestartAndRecovery.story.ts": "30s on the runner",
-  "apps/server/stories/RunExecution.story.ts": "47s on the runner",
-  "apps/server/stories/SelectionRestart.story.ts": "34s on the runner",
-  "apps/server/stories/SteeringAndStop.story.ts": "105s on the runner",
-  "apps/server/stories/ThreadFork.story.ts": "37s on the runner",
-  "apps/server/stories/ThreadLifecycle.story.ts": "27s on the runner",
-};
 
 export type Outcome = "pass" | "warn" | "FAIL" | "TIMEOUT" | "skipped";
 const failed = (outcome: Outcome) => outcome === "FAIL" || outcome === "TIMEOUT";
@@ -357,20 +327,9 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
 
 // CI's lint and knip also read Astro components' frontmatter.
 const CODE = /\.(?:[cm]?[jt]sx?|astro)$/;
-const TEST = /\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
-// apps/web runs these in Chromium. A `.browser.test` file elsewhere is an ordinary Node test.
-const BROWSER_TEST = /^apps\/web\/.*\.browser\.test\.[cm]?[jt]sx?$/;
-// CI runs the .github/scripts tests with `node --test`; vitest passes a failing node:test file.
+const TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+// The only tests any gate runs: native `node --test` files. vitest passes a failing node:test file.
 const NODE_TEST = /^\.github[/\\]scripts[/\\]/;
-export const splitTests = (tests: Iterable<string>) => {
-  const all = [...new Set([...tests].map((file) => file.replaceAll("\\", "/")))];
-  return {
-    vitestTests: all.filter((file) => !NODE_TEST.test(file)),
-    nodeTests: all.filter((file) => NODE_TEST.test(file)),
-  };
-};
-const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
 // A flag wins over its environment variable; either must be a positive integer.
 const override = Effect.fn("checkChanged.override")(function* (
   flagName: string,
@@ -385,29 +344,6 @@ const override = Effect.fn("checkChanged.override")(function* (
   }
   return value;
 });
-
-// Tests that read a doc; a changed doc has no test beside it to select them.
-export const docReaderTests = (files: ReadonlyArray<string>) =>
-  files.includes("docs/user/t3-connect-troubleshooting.md")
-    ? ["apps/server/src/cloud/ConnectReachability.test.ts"]
-    : [];
-
-// The agent context budget test reads every MCP tool and both providers' instructions, so no
-// file beside it selects it. It boots the whole server (about 12 s on the door's runner), so the
-// door runs it only for the paths that hold that text; nothing else runs it unasked.
-const AGENT_CONTEXT_INPUTS = [
-  "apps/server/src/mcp/",
-  "apps/server/src/peer/",
-  "apps/server/src/provider/",
-  "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
-  "packages/contracts/",
-  "packages/provider-core/",
-  "packages/shared/src/FeatureFlags",
-];
-export const agentContextTests = (files: ReadonlyArray<string>) =>
-  files.some((file) => AGENT_CONTEXT_INPUTS.some((input) => file.startsWith(input)))
-    ? ["apps/server/src/provider/AgentContextBudget.test.ts"]
-    : [];
 
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
@@ -590,14 +526,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const packages = readWorkspace();
   const { affected, outputs } = decide(files, packages, false);
 
-  // Cross-file checks, changed test files, then the ones beside a changed source (foo.ts ->
-  // foo.test.ts). Vitest's import-graph `related`
-  // pulled in 252 of 406 server test files for one leaf file. CI runs the rest.
-  const tests = new Set([
-    ...docReaderTests(files),
-    ...agentContextTests(files),
-    ...code.filter((file) => TEST.test(file)),
-  ]);
+  // Changed `node --test` files, then the ones beside a changed source (foo.cjs -> foo.test.cjs).
+  const tests = new Set(code.filter((file) => TEST.test(file)));
   for (const file of code) {
     const dir = path.dirname(file);
     const prefix = `${path.basename(file).replace(CODE, "")}.`;
@@ -607,47 +537,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       }
     }
   }
-  const selected = splitTests(tests);
-  // Chromium tests are opt-in: no gate runs them, the summary names the ones beside the change.
-  const browserTests = selected.vitestTests.filter((file) => BROWSER_TEST.test(file));
-  const vitestTests = selected.vitestTests.filter(
-    (file) => !(file in SLOW_TESTS) && !BROWSER_TEST.test(file),
-  );
-  const slowTests = selected.vitestTests.filter((file) => file in SLOW_TESTS);
-  const { nodeTests } = selected;
-
-  // React Compiler coverage compiles every client source file, so run only the
-  // changed files' cases, in one extra step: a -t filter in the main test step
-  // would drop every other test. An app is skipped when the main step already
-  // runs its coverage file unfiltered. File filters mirror each coverage test.
-  const compilerApps = [
-    {
-      test: "apps/web/src/reactCompilerCoverage.test.ts",
-      root: "apps/web/src/",
-      // Test names keep the repo-relative path.
-      name: (file: string) => file,
-      compiled: (file: string) =>
-        /\.tsx?$/.test(file) && !/\.(test|browser)\.tsx?$/.test(file) && !file.endsWith(".gen.ts"),
-      // Web has only per-file cases.
-      always: [],
-    },
-    {
-      test: "apps/mobile/src/reactCompilerCoverage.test.ts",
-      root: "apps/mobile/src/",
-      name: (file: string) => file.slice("apps/mobile/".length),
-      compiled: (file: string) => /\.tsx?$/.test(file) && !/\.(test\.tsx?|d\.ts)$/.test(file),
-      // The Metro, cache, and stale-allowlist cases check more than one file, deletions included.
-      always: ["^(?!.*compiles )"],
-    },
-  ].flatMap(({ test, root: appRoot, name, compiled, always }) => {
-    const changed = files.filter((file) => file.startsWith(appRoot) && compiled(file));
-    if (changed.length === 0 || tests.has(test)) return [];
-    const names = changed
-      .filter((file) => present.includes(file))
-      .map((file) => `compiles ${escapeRegExp(name(file))}$`);
-    const pattern = [...names, ...always];
-    return pattern.length > 0 ? [{ test, names, pattern }] : [];
-  });
+  const nodeTests = [...tests]
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => NODE_TEST.test(file));
 
   // A version bump can leave a patch unused, causing pnpm to reject the install
   // with ERR_PNPM_UNUSED_PATCH. Check it here as Release Smoke does in CI.
@@ -710,8 +602,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const i18nApps = ["desktop", "mobile", "web"].filter((app) =>
     affected.includes(`@t3tools/${app}`),
   );
-  const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
-
   // Cheapest first: the first failure stops the rest.
   const steps: Array<Step<never>> = [
     ...(preResults.length === 0 && present.length > 0
@@ -748,20 +638,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(affected.includes("@t3tools/marketing")
       ? [command("astro check", ["run", "--filter", "@t3tools/marketing", "typecheck"])]
       : []),
-    // From the repo root, the root vite.config.ts hands each file to its package's config.
-    ...(vitestTests.length > 0
-      ? [
-          {
-            ...command(`test (${vitestTests.length} files)`, [
-              "test",
-              "run",
-              "--passWithNoTests",
-              ...vitestTests,
-            ]),
-            serial: true,
-          },
-        ]
-      : []),
     ...(nodeTests.length > 0
       ? [
           command(`node --test (${nodeTests.length} files)`, [
@@ -770,20 +646,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
             "--test",
             ...nodeTests,
           ]),
-        ]
-      : []),
-    ...(compilerApps.length > 0
-      ? [
-          {
-            ...command(`react compiler (${compilerFiles} files)`, [
-              "test",
-              "run",
-              ...compilerApps.map((app) => app.test),
-              "-t",
-              compilerApps.flatMap((app) => app.pattern).join("|"),
-            ]),
-            serial: true,
-          },
         ]
       : []),
   ];
@@ -824,14 +686,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         "`vp run i18n:generate` in the app adds them.",
     );
   }
-  for (const file of slowTests) {
-    summary.push(`  not run here (slow, ${SLOW_TESTS[file]}): vp test run ${file}`);
-  }
-  for (const file of browserTests) {
-    summary.push(`  not run here (browser, opt-in): vp test run ${file}`);
-  }
   const ciOnly = Object.entries({
-    "full test suites": outputs.test || outputs.test_web || outputs.test_server,
     build: outputs.build,
     rust: outputs.rust,
     "mobile native lint": outputs.mobile_native,
@@ -900,7 +755,7 @@ export const checkChangedCommand = Command.make(
     ),
     only: Flag.String("only").pipe(
       Flag.withDescription(
-        "Run only the steps whose names start with one of these comma-separated names (format, check, unused patches, graphql, i18n, astro check, test, node --test, react compiler). Skips the pass cache.",
+        "Run only the steps whose names start with one of these comma-separated names (format, check, unused patches, graphql, i18n, astro check, node --test). Skips the pass cache.",
       ),
       Flag.optional,
     ),

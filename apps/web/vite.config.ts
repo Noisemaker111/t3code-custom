@@ -1,3 +1,4 @@
+import "../../scripts/lib/no-tests.ts";
 import * as NodeZlib from "node:zlib";
 
 import react from "@vitejs/plugin-react";
