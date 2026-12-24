@@ -236,20 +236,10 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.generateReviewGuide(input),
         v2: v2.generateReviewGuide(input),
       }),
-    generatePapercuts: (input) =>
-      byOpenCodeRuntime(resolve, {
-        v1: v1.generatePapercuts(input),
-        v2: v2.generatePapercuts(input),
-      }),
     generateTranscriptionPostProcessing: (input) =>
       byOpenCodeRuntime(resolve, {
         v1: v1.generateTranscriptionPostProcessing(input),
         v2: v2.generateTranscriptionPostProcessing(input),
-      }),
-    generateMemory: (input) =>
-      byOpenCodeRuntime(resolve, {
-        v1: v1.generateMemory(input),
-        v2: v2.generateMemory(input),
       }),
   };
 }

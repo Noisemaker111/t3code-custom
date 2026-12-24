@@ -17,9 +17,12 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
-/** A card as the watcher found it in one thread. */
+/** A card as thread review found it in one thread. */
 export interface PapercutSighting {
   readonly id: string;
+  readonly category: PapercutCard["category"];
+  /** The stale doc or CLI, or where the problem sits; may be empty. */
+  readonly target: string;
   readonly projectId: ProjectId;
   readonly repoName: string;
   readonly title: string;
@@ -34,13 +37,12 @@ export class PapercutStore extends Context.Service<
     readonly list: Effect.Effect<ReadonlyArray<PapercutCard>, PapercutError>;
     /** The current snapshot, then a new one after every change. */
     readonly changes: Stream.Stream<PapercutSnapshot, PapercutError>;
-    /** True the first time a run is offered. */
-    readonly claimRun: (runId: string) => Effect.Effect<boolean, PapercutError>;
-    /** Adds a card, or counts another hit of the same fingerprint. */
+    /** Adds a card, or counts another hit of the same fingerprint; true when it is new. */
     readonly record: (
       sighting: PapercutSighting,
       threadId: ThreadId,
-    ) => Effect.Effect<void, PapercutError>;
+    ) => Effect.Effect<boolean, PapercutError>;
+    readonly setIssueUrl: (id: string, url: string) => Effect.Effect<void, PapercutError>;
     readonly update: (input: PapercutUpdateInput) => Effect.Effect<void, PapercutError>;
     /** Marks a card fixing before its thread launches, so a second click cannot launch another. */
     readonly claimFix: (
@@ -55,7 +57,12 @@ export class PapercutStore extends Context.Service<
     readonly releaseFix: (id: string) => Effect.Effect<void, PapercutError>;
     /** A settled fix thread closes its cards. */
     readonly markFixedByThread: (threadId: ThreadId) => Effect.Effect<void, PapercutError>;
-    readonly setWatcherError: (error: string | null) => Effect.Effect<void>;
+    /** The last model call of thread review that answered; clears the error. */
+    readonly setClassifier: (run: {
+      readonly model: string;
+      readonly millis: number;
+    }) => Effect.Effect<void>;
+    readonly setClassifierError: (error: string) => Effect.Effect<void>;
   }
 >()("t3/papercuts/PapercutStore") {}
 
@@ -71,11 +78,14 @@ const failed = (cause: unknown) =>
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const changed = yield* PubSub.sliding<void>(1);
-  const watcherError = yield* Ref.make<string | null>(null);
+  const classifier = yield* Ref.make<Pick<PapercutSnapshot, "watcherError" | "classifier">>({
+    watcherError: null,
+    classifier: null,
+  });
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const publish = PubSub.publish(changed, undefined).pipe(Effect.asVoid);
 
-  const columns = sql.literal(`id, project_id AS "projectId", repo_name AS "repoName", title,
+  const columns = sql.literal(`id, category, target, issue_url AS "issueUrl", project_id AS "projectId", repo_name AS "repoName", title,
     what_happened AS "whatHappened", why_it_happened AS "whyItHappened", fix_prompt AS "fixPrompt",
     status, occurrences, source_thread_ids AS "sourceThreadIds", fix_thread_id AS "fixThreadId",
     fix_environment_id AS "fixEnvironmentId", created_at AS "createdAt", updated_at AS "updatedAt"`);
@@ -89,19 +99,15 @@ const make = Effect.gen(function* () {
     Effect.flatMap(decodeRows),
     Effect.mapError(failed),
   );
-  const snapshot = Effect.all({ cards: list, watcherError: Ref.get(watcherError) });
+  const snapshot = Effect.all({ cards: list, state: Ref.get(classifier) }).pipe(
+    Effect.map(({ cards, state }) => ({ cards, ...state })),
+  );
 
   const write = <A, E>(effect: Effect.Effect<A, E>) =>
     effect.pipe(
       Effect.mapError(failed),
       Effect.tap(() => publish),
     );
-
-  const claimRun = Effect.fn("PapercutStore.claimRun")(function* (runId: string) {
-    const rows =
-      yield* sql`INSERT OR IGNORE INTO papercut_runs (run_id) VALUES (${runId}) RETURNING run_id`;
-    return rows.length > 0;
-  }, Effect.mapError(failed));
 
   const record = Effect.fn("PapercutStore.record")(
     function* (sighting: PapercutSighting, threadId: ThreadId) {
@@ -110,6 +116,8 @@ const make = Effect.gen(function* () {
       if (card === undefined) {
         yield* sql`INSERT INTO papercut_cards ${sql.insert({
           id: sighting.id,
+          category: sighting.category,
+          target: sighting.target,
           project_id: sighting.projectId,
           repo_name: sighting.repoName,
           title: sighting.title,
@@ -122,7 +130,7 @@ const make = Effect.gen(function* () {
           created_at: at,
           updated_at: at,
         })}`;
-        return;
+        return true;
       }
       const sources = [...card.sourceThreadIds.filter((id) => id !== threadId), threadId];
       // Hit again after a fix: the fix did not hold. A dismissed card stays dismissed.
@@ -136,6 +144,7 @@ const make = Effect.gen(function* () {
         fix_environment_id = ${reopen ? null : card.fixEnvironmentId},
         updated_at = ${at}
         WHERE id = ${card.id}`;
+      return false;
     },
     sql.withTransaction,
     write,
@@ -194,10 +203,23 @@ const make = Effect.gen(function* () {
     if (rows.length > 0) yield* publish;
   }, Effect.mapError(failed));
 
-  const setWatcherError = Effect.fn("PapercutStore.setWatcherError")(function* (
-    error: string | null,
+  const setIssueUrl = Effect.fn("PapercutStore.setIssueUrl")(function* (id: string, url: string) {
+    yield* sql`UPDATE papercut_cards SET issue_url = ${url} WHERE id = ${id}`;
+  }, write);
+
+  const setClassifier = Effect.fn("PapercutStore.setClassifier")(function* (run: {
+    readonly model: string;
+    readonly millis: number;
+  }) {
+    yield* Ref.set(classifier, { watcherError: null, classifier: run });
+    yield* publish;
+  });
+
+  const setClassifierError = Effect.fn("PapercutStore.setClassifierError")(function* (
+    error: string,
   ) {
-    if ((yield* Ref.getAndSet(watcherError, error)) !== error) yield* publish;
+    yield* Ref.update(classifier, (state) => ({ ...state, watcherError: error }));
+    yield* publish;
   });
 
   return PapercutStore.of({
@@ -213,14 +235,15 @@ const make = Effect.gen(function* () {
         ),
       ),
     ),
-    claimRun,
     record,
+    setIssueUrl,
     update,
     claimFix,
     setFixThread,
     releaseFix,
     markFixedByThread,
-    setWatcherError,
+    setClassifier,
+    setClassifierError,
   });
 });
 

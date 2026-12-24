@@ -492,6 +492,8 @@ import {
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
+  PapercutCreateIssueInput,
+  PapercutCreateIssueResult,
   PapercutError,
   PapercutFixInput,
   PapercutFixResult,
@@ -713,6 +715,7 @@ export const WS_METHODS = {
   papercutsSubscribe: "papercuts.subscribe",
   papercutsUpdate: "papercuts.update",
   papercutsFix: "papercuts.fix",
+  papercutsCreateIssue: "papercuts.createIssue",
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
@@ -2691,6 +2694,12 @@ const WsPapercutsFixRpc = Rpc.make(WS_METHODS.papercutsFix, {
   error: Schema.Union([PapercutError, EnvironmentAuthorizationError]),
 });
 
+const WsPapercutsCreateIssueRpc = Rpc.make(WS_METHODS.papercutsCreateIssue, {
+  payload: PapercutCreateIssueInput,
+  success: PapercutCreateIssueResult,
+  error: Schema.Union([PapercutError, EnvironmentAuthorizationError]),
+});
+
 const WsAgentFeedbackAnswerRequestRpc = Rpc.make(WS_METHODS.agentFeedbackAnswerRequest, {
   payload: AgentFeedbackAnswerInput,
   error: Schema.Union([AgentFeedbackRequestError, EnvironmentAuthorizationError]),
@@ -2844,6 +2853,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPapercutsSubscribeRpc,
   WsPapercutsUpdateRpc,
   WsPapercutsFixRpc,
+  WsPapercutsCreateIssueRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsServerReportClientActivityRpc,

@@ -2576,6 +2576,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:papercuts:fix",
       tag: WS_METHODS.papercutsFix,
     }),
+    createPapercutIssue: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:papercuts:create-issue",
+      tag: WS_METHODS.papercutsCreateIssue,
+    }),
     upsertScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:upsert",
       tag: WS_METHODS.scheduledTasksUpsert,

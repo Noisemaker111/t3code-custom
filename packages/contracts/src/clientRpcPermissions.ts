@@ -115,6 +115,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
   [WS_METHODS.papercutsUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.papercutsFix]: AuthOrchestrationOperateScope,
+  [WS_METHODS.papercutsCreateIssue]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

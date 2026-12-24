@@ -147,6 +147,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.papercutsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.papercutsUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.papercutsFix]: AuthOrchestrationOperateScope,
+  [WS_METHODS.papercutsCreateIssue]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsCounts]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGet]: AuthOrchestrationReadScope,

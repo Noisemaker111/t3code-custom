@@ -1,6 +1,11 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { EnvironmentId, IsoDateTime, PositiveInt, ProjectId, ThreadId } from "./baseSchemas.ts";
+
+/** Quick friction, a doc or --help that misled, or a bug worth an issue. */
+export const PapercutCategory = Schema.Literals(["papercut", "stale_doc", "issue"]);
+export type PapercutCategory = typeof PapercutCategory.Type;
 
 export const PapercutStatus = Schema.Literals(["open", "fixing", "fixed", "dismissed"]);
 export type PapercutStatus = typeof PapercutStatus.Type;
@@ -9,6 +14,11 @@ export type PapercutStatus = typeof PapercutStatus.Type;
 export const PapercutCard = Schema.Struct({
   /** The fingerprint: a stable slug of the root cause. */
   id: Schema.String,
+  category: PapercutCategory.pipe(Schema.withDecodingDefault(Effect.succeed("papercut" as const))),
+  /** The stale doc or CLI, or where the problem sits; may be empty. */
+  target: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** The GitHub issue filed from this card. */
+  issueUrl: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   projectId: ProjectId,
   repoName: Schema.String,
   title: Schema.String,
@@ -29,8 +39,12 @@ export type PapercutCard = typeof PapercutCard.Type;
 
 export const PapercutSnapshot = Schema.Struct({
   cards: Schema.Array(PapercutCard),
-  /** Why the last watcher call failed, so a broken watcher model never reads as a quiet day. */
+  /** Why the last review failed, so a broken background model never reads as a quiet day. */
   watcherError: Schema.NullOr(Schema.String),
+  /** The free model that answered the last review, and how fast. */
+  classifier: Schema.NullOr(
+    Schema.Struct({ model: Schema.String, millis: Schema.Number }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 export type PapercutSnapshot = typeof PapercutSnapshot.Type;
 
@@ -63,6 +77,9 @@ export const PapercutFixResult = Schema.Struct({
   ),
 });
 export type PapercutFixResult = typeof PapercutFixResult.Type;
+
+export const PapercutCreateIssueInput = Schema.Struct({ id: Schema.String });
+export const PapercutCreateIssueResult = Schema.Struct({ url: Schema.String });
 
 export class PapercutError extends Schema.TaggedError<PapercutError>()("PapercutError", {
   message: Schema.String,

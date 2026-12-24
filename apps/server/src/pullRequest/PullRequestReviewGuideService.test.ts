@@ -213,8 +213,6 @@ const makeService = (input: {
     });
     const textGeneration = TextGeneration.TextGeneration.of({
       generateTranscriptionPostProcessing: () => Effect.die("unused"),
-      generateMemory: () => Effect.die("unused"),
-      generatePapercuts: () => Effect.die("unused"),
       generateCommitMessage: () => Effect.die("unused"),
       generatePrContent: () => Effect.die("unused"),
       generateBranchName: () => Effect.die("unused"),

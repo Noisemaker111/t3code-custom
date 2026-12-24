@@ -140,6 +140,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.papercutsSubscribe]: "papercuts",
   [WS_METHODS.papercutsUpdate]: "papercuts",
   [WS_METHODS.papercutsFix]: "papercuts",
+  [WS_METHODS.papercutsCreateIssue]: "papercuts",
   [WS_METHODS.guestShareCreate]: "guest-share",
   [WS_METHODS.cloudGetRelayClientStatus]: "cloud",
   [WS_METHODS.cloudInstallRelayClient]: "cloud",

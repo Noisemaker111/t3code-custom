@@ -156,8 +156,6 @@ const baseDependencies = Layer.mergeAll(
       generateThreadTitle: () => Effect.die("not used"),
       generateReviewGuide: () => Effect.die("not used"),
       generateTranscriptionPostProcessing: () => Effect.die("not used"),
-      generateMemory: () => Effect.die("not used"),
-      generatePapercuts: () => Effect.die("not used"),
     }),
   ),
 );

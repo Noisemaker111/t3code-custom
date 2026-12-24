@@ -170,6 +170,7 @@ import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as PapercutFixes from "./papercuts/PapercutFixes.ts";
+import * as PapercutIssues from "./papercuts/PapercutIssues.ts";
 import * as PapercutStore from "./papercuts/PapercutStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
@@ -3359,6 +3360,7 @@ const layerWsRpc = (
         const feedbackStore = yield* FeedbackStore.FeedbackStore;
         const papercutStore = yield* PapercutStore.PapercutStore;
         const papercutFixes = yield* PapercutFixes.PapercutFixes;
+        const papercutIssues = yield* PapercutIssues.PapercutIssues;
         const guestShares = yield* GuestShareService.GuestShareService;
         const pullRequests = yield* PullRequestService.PullRequestService;
         const issues = yield* IssueService.IssueService;
@@ -3969,6 +3971,8 @@ const layerWsRpc = (
           [WS_METHODS.papercutsSubscribe]: (_input) => papercutStore.changes,
           [WS_METHODS.papercutsUpdate]: (input) => papercutStore.update(input),
           [WS_METHODS.papercutsFix]: (input) => papercutFixes.fix(input),
+          [WS_METHODS.papercutsCreateIssue]: ({ id }) =>
+            papercutIssues.create(id).pipe(Effect.map((url) => ({ url }))),
           [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.listWebhookDeliveries(input)),

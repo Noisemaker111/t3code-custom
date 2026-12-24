@@ -32,5 +32,6 @@ export function usePapercuts() {
   const errors = snapshots.flatMap((snapshot, index) =>
     snapshot?.watcherError ? [`${watching[index]!.label}: ${snapshot.watcherError}`] : [],
   );
-  return { environments: watching, papercuts, errors };
+  const classifier = snapshots.find((snapshot) => snapshot?.classifier)?.classifier ?? null;
+  return { environments: watching, papercuts, errors, classifier };
 }

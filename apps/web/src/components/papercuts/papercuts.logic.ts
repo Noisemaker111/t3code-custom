@@ -1,4 +1,9 @@
-import type { EnvironmentId, PapercutCard, PapercutStatus } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  PapercutCard,
+  PapercutCategory,
+  PapercutStatus,
+} from "@t3tools/contracts";
 
 export interface EnvironmentPapercut {
   readonly key: string;
@@ -22,6 +27,21 @@ export function mergePapercuts(
         b.card.occurrences - a.card.occurrences || b.card.updatedAt.localeCompare(a.card.updatedAt),
     );
 }
+
+export const CATEGORY_LABELS: Record<PapercutCategory, string> = {
+  papercut: "Papercut",
+  stale_doc: "Stale Doc",
+  issue: "Issue",
+};
+
+/** `all` keeps every category. */
+export const inCategory = (
+  papercuts: ReadonlyArray<EnvironmentPapercut>,
+  category: PapercutCategory | "all",
+) =>
+  category === "all"
+    ? papercuts
+    : papercuts.filter((papercut) => papercut.card.category === category);
 
 export function countByStatus(
   papercuts: ReadonlyArray<EnvironmentPapercut>,

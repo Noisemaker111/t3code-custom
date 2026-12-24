@@ -17,7 +17,7 @@ it.effect("a thread's first turn carries the recalled notes", () =>
   ).pipe(
     Effect.provideService(SemanticMemory.SemanticMemory, {
       recall: () => Effect.succeed({ text: recalled, ids: [1], delivered: Effect.void }),
-      learn: () => Effect.succeed([]),
+      remember: () => Effect.succeed([]),
     }),
   ),
 );

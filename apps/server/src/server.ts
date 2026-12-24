@@ -11,7 +11,10 @@ import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReact
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as PapercutFixes from "./papercuts/PapercutFixes.ts";
-import * as PapercutWatcher from "./papercuts/PapercutWatcher.ts";
+import * as PapercutIssues from "./papercuts/PapercutIssues.ts";
+import * as ThreadReviewer from "./threadReview/ThreadReviewer.ts";
+import * as BackgroundModel from "./backgroundModel/BackgroundModel.ts";
+import * as SemanticMemory from "./memory/SemanticMemory.ts";
 import * as RunSupervisor from "./orchestration-v2/RunSupervisor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
@@ -106,7 +109,6 @@ import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts"
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
-import * as SemanticMemoryReactor from "./memory/SemanticMemoryReactor.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
@@ -827,13 +829,17 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
-  Layer.effectDiscard(SemanticMemoryReactor.start()).pipe(Layer.provide(ProjectionStoreV2.layer)),
   Layer.effectDiscard(
     Effect.gen(function* () {
-      const service = yield* PapercutWatcher.PapercutWatcher;
+      const service = yield* ThreadReviewer.ThreadReviewer;
       yield* service.start();
     }),
-  ).pipe(Layer.provide(PapercutWatcher.layer), Layer.provide(ProjectionStoreV2.layer)),
+  ).pipe(
+    Layer.provide(ThreadReviewer.layer),
+    Layer.provide(PapercutIssues.layer.pipe(Layer.provide(layerIssueService))),
+    Layer.provide(Layer.merge(SemanticMemory.layer, BackgroundModel.layer)),
+    Layer.provide(ProjectionStoreV2.layer),
+  ),
   Layer.effectDiscard(
     Effect.gen(function* () {
       const service = yield* RunSupervisor.RunSupervisor;
@@ -1084,7 +1090,12 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.provide(PreviewBrowser.layer),
   // Before the links below, which its launches route through.
-  Layer.provide(PapercutFixes.layer),
+  Layer.provide(
+    Layer.merge(
+      PapercutFixes.layer,
+      PapercutIssues.layer.pipe(Layer.provide(layerIssueService)),
+    ),
+  ),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(
     Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(

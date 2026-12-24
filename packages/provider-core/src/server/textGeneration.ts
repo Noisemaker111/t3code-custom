@@ -121,44 +121,7 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
-export interface PapercutGenerationInput {
-  cwd: string;
-  prompt: string;
-  modelSelection: ModelSelection;
-  projectId?: ProjectId | null | undefined;
-}
-
-export interface PapercutGenerationResult {
-  cards: ReadonlyArray<{
-    fingerprint: string;
-    title: string;
-    project: string;
-    whatHappened: string;
-    whyItHappened: string;
-    fixPrompt: string;
-  }>;
-}
-
-export interface MemoryGenerationInput {
-  cwd: string;
-  prompt: string;
-  modelSelection: ModelSelection;
-}
-
-/** Memory picks which saved entries matter (`ids`) or what to save (`notes`). */
-export interface MemoryGenerationResult {
-  readonly ids: ReadonlyArray<number>;
-  readonly notes: ReadonlyArray<string>;
-}
-
 export interface ProviderTextGeneration {
-  readonly generatePapercuts: (
-    input: PapercutGenerationInput,
-  ) => Effect.Effect<PapercutGenerationResult, TextGenerationError>;
-  readonly generateMemory: (
-    input: MemoryGenerationInput,
-  ) => Effect.Effect<MemoryGenerationResult, TextGenerationError>;
-
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

@@ -1,11 +1,14 @@
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
   ModelSelection,
+  PapercutCategory,
   PapercutStatus,
   ServerSettingsPatch,
   ThreadId,
 } from "@t3tools/contracts";
 import { WrenchIcon } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { isElectron } from "../../env";
@@ -20,7 +23,13 @@ import { ToggleGroup, Toggle } from "../ui/toggle-group";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { PapercutCardView } from "./PapercutCardView";
 import { PapercutModelPicker } from "./PapercutModelPicker";
-import { countByStatus, selectedByEnvironment, type EnvironmentPapercut } from "./papercuts.logic";
+import {
+  CATEGORY_LABELS,
+  countByStatus,
+  inCategory,
+  selectedByEnvironment,
+  type EnvironmentPapercut,
+} from "./papercuts.logic";
 import { usePapercuts } from "./usePapercuts";
 
 const STATUSES: ReadonlyArray<readonly [PapercutStatus, string]> = [
@@ -30,11 +39,14 @@ const STATUSES: ReadonlyArray<readonly [PapercutStatus, string]> = [
   ["dismissed", "Dismissed"],
 ];
 
+const CATEGORIES = ["all", "papercut", "stale_doc", "issue"] as const;
+
 const failureToast = (title: string, description: string) =>
   toastManager.add({ type: "error", title, description });
 
 export function PapercutsPage() {
-  const { environments, papercuts, errors } = usePapercuts();
+  const { environments, papercuts, errors, classifier } = usePapercuts();
+  const [category, setCategory] = useState<PapercutCategory | "all">("all");
   const primaryId = usePrimaryEnvironmentId();
   // The pickers list one environment's providers; a choice is saved to all of them.
   const anchorId =
@@ -43,15 +55,17 @@ export function PapercutsPage() {
   const [status, setStatus] = useState<PapercutStatus>("open");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
-  const counts = countByStatus(papercuts);
-  const shown = papercuts.filter((papercut) => papercut.card.status === status);
-  const batch = selectedByEnvironment(papercuts, selected);
+  const filtered = inCategory(papercuts, category);
+  const counts = countByStatus(filtered);
+  const shown = filtered.filter((papercut) => papercut.card.status === status);
+  // Only cards on screen launch, so a filtered-out tick never does.
+  const batch = selectedByEnvironment(shown, selected);
   const batchSize = [...batch.values()].reduce((sum, group) => sum + group.length, 0);
   const settingsOf = (environmentId: EnvironmentId) =>
     environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
       ?.settings;
   const fixModel = anchorId ? (settingsOf(anchorId)?.papercutFixModel ?? null) : null;
-  const watcherModel = anchorId ? (settingsOf(anchorId)?.papercutWatcherModel ?? null) : null;
+  const chosenModel = anchorId ? settingsOf(anchorId)?.backgroundModel : undefined;
 
   const threads = useThreadShells();
   const threadTitle = (environmentId: EnvironmentId, threadId: ThreadId) =>
@@ -63,6 +77,9 @@ export function PapercutsPage() {
   });
   const update = useAtomCommand(serverEnvironment.updatePapercut, { label: "papercut update" });
   const fix = useAtomCommand(serverEnvironment.fixPapercuts, { label: "papercut fix" });
+  const createIssue = useAtomCommand(serverEnvironment.createPapercutIssue, {
+    label: "papercut issue",
+  });
   const saveEverywhere = (patch: ServerSettingsPatch) => {
     for (const { environmentId } of environments) {
       void updateSettings({ environmentId, input: { patch } });
@@ -138,6 +155,21 @@ export function PapercutsPage() {
               </Toggle>
             ))}
           </ToggleGroup>
+          <ToggleGroup
+            size="xs"
+            variant="outline"
+            value={[category]}
+            onValueChange={(value) => {
+              const next = CATEGORIES.find((id) => id === value[0]);
+              if (next) setCategory(next);
+            }}
+          >
+            {CATEGORIES.map((id) => (
+              <Toggle key={id} value={id}>
+                {id === "all" ? "All" : CATEGORY_LABELS[id]}
+              </Toggle>
+            ))}
+          </ToggleGroup>
           {anchorId ? (
             <>
               <PapercutModelPicker
@@ -147,28 +179,28 @@ export function PapercutsPage() {
                 selection={fixModel}
                 onChange={(papercutFixModel) => saveEverywhere({ papercutFixModel })}
               />
-              <PapercutModelPicker
-                environmentId={anchorId}
-                label="Watcher"
-                placeholder="Text generation model"
-                selection={watcherModel}
-                onChange={(papercutWatcherModel) => saveEverywhere({ papercutWatcherModel })}
-              />
+              <Link
+                to="/settings/threads"
+                className="text-xs text-muted-foreground underline-offset-2 hover:underline"
+              >
+                Review model: {classifier?.model ?? (chosenModel ?? "local")}
+                {classifier ? ` · ${(classifier.millis / 1000).toFixed(1)}s` : ""}
+              </Link>
             </>
           ) : null}
         </div>
         {errors.map((error) => (
           <div key={error} className="border-b border-border bg-warning-surface px-3 py-1 text-xs">
-            The watcher could not read a turn. {error}
+            Thread review failed. {error}
           </div>
         ))}
         <div className="min-h-0 flex-1 overflow-y-auto p-3 scrollbar-gutter-both">
           {shown.length === 0 ? (
             <p className="p-6 text-center text-sm text-muted-foreground">
               {environments.length === 0
-                ? "No connected environment watches for papercuts yet."
+                ? "No connected environment reviews threads yet."
                 : status === "open"
-                  ? "No open papercuts. Cards appear when a turn hits a failure worth fixing."
+                  ? "No open cards. They appear when a settled or compacted thread had something to fix."
                   : "Nothing here."}
             </p>
           ) : (
@@ -195,6 +227,19 @@ export function PapercutsPage() {
                         new Map([[papercut.environmentId, [papercut]]]),
                         fixModel,
                         prompt,
+                      );
+                    }
+                  }}
+                  onCreateIssue={async () => {
+                    const result = await createIssue({
+                      environmentId: papercut.environmentId,
+                      input: { id: papercut.card.id },
+                    });
+                    if (result._tag === "Failure") {
+                      const error = squashAtomCommandFailure(result);
+                      failureToast(
+                        "Issue not created",
+                        error instanceof Error ? error.message : String(error),
                       );
                     }
                   }}

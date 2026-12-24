@@ -1,6 +1,6 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { ChevronRightIcon, WrenchIcon } from "lucide-react";
+import { ChevronRightIcon, CircleDotIcon, WrenchIcon } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "../../lib/utils";
@@ -9,7 +9,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Textarea } from "../ui/textarea";
-import type { EnvironmentPapercut } from "./papercuts.logic";
+import { CATEGORY_LABELS, type EnvironmentPapercut } from "./papercuts.logic";
 
 const LINK = "min-w-0 max-w-56 truncate underline underline-offset-2 hover:text-foreground";
 
@@ -23,6 +23,7 @@ export function PapercutCardView({
   onFix,
   onStatus,
   onPrompt,
+  onCreateIssue,
 }: {
   readonly papercut: EnvironmentPapercut;
   readonly threadTitle: (environmentId: EnvironmentId, threadId: ThreadId) => string | undefined;
@@ -33,10 +34,12 @@ export function PapercutCardView({
   readonly onFix: (fixPrompt: string) => void;
   readonly onStatus: (status: "open" | "fixed" | "dismissed") => void;
   readonly onPrompt: (fixPrompt: string) => void;
+  readonly onCreateIssue: () => Promise<unknown>;
 }) {
   const { card, environmentId } = papercut;
   const [expanded, setExpanded] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
+  const [filing, setFiling] = useState(false);
   const prompt = draft ?? card.fixPrompt;
   const selectable = card.status === "open";
   return (
@@ -65,6 +68,9 @@ export function PapercutCardView({
           />
         ) : null}
         <h3 className="min-w-0 flex-1 text-sm font-semibold">{card.title}</h3>
+        <Badge variant={card.category === "papercut" ? "outline" : "secondary"}>
+          {CATEGORY_LABELS[card.category]}
+        </Badge>
         <Badge variant="outline">{card.repoName}</Badge>
         {card.occurrences > 1 ? <Badge variant="secondary">×{card.occurrences}</Badge> : null}
         <span className="shrink-0 text-2xs text-muted-foreground">
@@ -74,9 +80,17 @@ export function PapercutCardView({
       <dl className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
         <dt className="text-muted-foreground">How</dt>
         <dd className="font-mono whitespace-pre-wrap break-words">{card.whatHappened}</dd>
-        <dt className="text-muted-foreground">Why</dt>
+        <dt className="text-muted-foreground">Fix</dt>
         <dd className="break-words">{card.whyItHappened}</dd>
-        <dt className="text-muted-foreground">Where</dt>
+        {card.target ? (
+          <>
+            <dt className="text-muted-foreground">
+              {card.category === "stale_doc" ? "Doc" : "In"}
+            </dt>
+            <dd className="font-mono break-words">{card.target}</dd>
+          </>
+        ) : null}
+        <dt className="text-muted-foreground">Seen</dt>
         <dd className="flex min-w-0 flex-wrap gap-x-2 text-muted-foreground">
           {card.sourceThreadIds
             .slice(-3)
@@ -121,10 +135,29 @@ export function PapercutCardView({
               <WrenchIcon />
               Fix &amp; Update
             </Button>
+            {card.issueUrl === null ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={filing}
+                onClick={() => {
+                  setFiling(true);
+                  void onCreateIssue().finally(() => setFiling(false));
+                }}
+              >
+                <CircleDotIcon />
+                Create Issue
+              </Button>
+            ) : null}
             <Button size="xs" variant="ghost" onClick={() => onStatus("dismissed")}>
               Dismiss
             </Button>
           </>
+        ) : null}
+        {card.issueUrl !== null ? (
+          <a className={cn(LINK, "text-xs")} href={card.issueUrl} target="_blank" rel="noreferrer">
+            Open the issue
+          </a>
         ) : null}
         {card.fixThreadId !== null ? (
           <span className="flex min-w-0 text-xs">

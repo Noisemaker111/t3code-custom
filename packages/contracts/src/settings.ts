@@ -1524,11 +1524,6 @@ export const ServerSettings = Schema.Struct({
   speechPostProcessingModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  // The small model that reads a turn's failures into papercut cards. Null follows
-  // textGenerationModelSelection.
-  papercutWatcherModel: Schema.NullOr(ModelSelection).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
   // The model of the threads that fix papercuts. Null until chosen; nothing launches without it.
   papercutFixModel: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -1692,10 +1687,15 @@ export const ServerSettings = Schema.Struct({
   ghqCloneLayout: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // A small model picks the saved `memo` entries a turn needs and saves what runs find out.
   semanticMemory: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  // Null uses DEFAULT_MEMORY_MODEL_SELECTION.
-  semanticMemoryModelSelection: Schema.NullOr(ModelSelection).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
+  // Thread review: on settle, archive, compaction and handoff, the background model sorts new work
+  // into memories, papercuts, stale docs and issues, with the background model.
+  threadReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // The tiny model for recall and review, and the local OpenAI-compatible server that serves it.
+  backgroundModel: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("local"))),
+  backgroundModelEndpoint: TrimmedString.pipe(
+    Schema.withDecodingDefault(Effect.succeed("http://127.0.0.1:8088/v1")),
   ),
+  papercutAutoIssues: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   textGenerationModelSelection: ModelSelection.pipe(
     Schema.withDecodingDefault(
       Effect.succeed({
@@ -2297,7 +2297,6 @@ export const ServerSettingsPatch = Schema.Struct({
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   speechPostProcessingModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
-  papercutWatcherModel: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   papercutFixModel: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
@@ -2385,7 +2384,10 @@ export const ServerSettingsPatch = Schema.Struct({
   addProjectBaseDirectory: Schema.optionalKey(TrimmedString),
   ghqCloneLayout: Schema.optionalKey(Schema.Boolean),
   semanticMemory: Schema.optionalKey(Schema.Boolean),
-  semanticMemoryModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  threadReview: Schema.optionalKey(Schema.Boolean),
+  backgroundModel: Schema.optionalKey(TrimmedString),
+  backgroundModelEndpoint: Schema.optionalKey(TrimmedString),
+  papercutAutoIssues: Schema.optionalKey(Schema.Boolean),
   textGenerationModelSelection: Schema.optionalKey(ModelSelectionPatch),
   threadTitleInstructions: Schema.optionalKey(TrimmedString),
   branchNamingMode: Schema.optionalKey(BranchNamingMode),

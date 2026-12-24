@@ -1,7 +1,12 @@
 import { EnvironmentId, type PapercutCard } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { countByStatus, mergePapercuts, selectedByEnvironment } from "./papercuts.logic";
+import {
+  countByStatus,
+  inCategory,
+  mergePapercuts,
+  selectedByEnvironment,
+} from "./papercuts.logic";
 
 const card = (id: string, occurrences: number, status: PapercutCard["status"] = "open") =>
   ({ id, occurrences, status, updatedAt: "2026-12-24T00:00:00.000Z" }) as PapercutCard;
@@ -25,5 +30,12 @@ describe("papercut cards", () => {
       [box, ["a"]],
       [pc, ["a"]],
     ]);
+  });
+
+  it("filters by category", () => {
+    const doc = { ...card("d", 1), category: "stale_doc" as const };
+    const all = mergePapercuts([{ environmentId: pc, cards: [card("a", 1), doc] }]);
+    expect(inCategory(all, "stale_doc").map((entry) => entry.card.id)).toEqual(["d"]);
+    expect(inCategory(all, "all")).toHaveLength(2);
   });
 });
