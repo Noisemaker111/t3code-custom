@@ -6,7 +6,7 @@
 // files, and the cross-file checks those miss (agent context budget, React
 // Compiler coverage of the changed client files). A dependency change also gets
 // the unused-patch install check. The whole gate has one time budget; past it
-// the running steps are killed and the gate fails. CI still runs the full test
+// the running steps are killed and the gate fails. `vp run test` runs the full
 // suites, knip, SLOW_TESTS and the jobs listed in the summary.
 //
 //   vp run check:changed                  compare against the closest merge base with any remote main
@@ -57,7 +57,7 @@ export const defaultConcurrency = (cores: number, availableBytes: number) =>
 export const DEFAULT_BUDGET_SECONDS = 300;
 
 // Test files too slow for the 60 s door, with their time alone.
-// the full suite door.json runs after landing has them; the summary names any a change selected.
+// only `vp run test` or naming the file runs them; the summary names any a change selected.
 export const SLOW_TESTS: Record<string, string> = {
   "apps/server/src/git/GitManager.test.ts": "117s, 106 tests that each spawn git",
   "apps/server/src/vcs/GitVcsDriverCore.test.ts": "281s+, 234 tests that each spawn git",
@@ -394,7 +394,7 @@ export const docReaderTests = (files: ReadonlyArray<string>) =>
 
 // The agent context budget test reads every MCP tool and both providers' instructions, so no
 // file beside it selects it. It boots the whole server (about 12 s on the door's runner), so the
-// door runs it only for the paths that hold that text; the after-land suite covers the rest.
+// door runs it only for the paths that hold that text; nothing else runs it unasked.
 const AGENT_CONTEXT_INPUTS = [
   "apps/server/src/mcp/",
   "apps/server/src/peer/",

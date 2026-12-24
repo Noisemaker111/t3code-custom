@@ -49,6 +49,8 @@
         "scenarios/*.ts",
         "setup-worktree.ts",
         "sign-macos.ts",
+        // door.json's after-land entry runs it directly.
+        "after-land.ts",
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
         "verify-windows-desktop-artifact.ts",

@@ -3,7 +3,7 @@
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 
 // About 2,000 tokens, which a CPU model reads in seconds.
-export const CHUNK_CHARS = 8_000;
+const CHUNK_CHARS = 8_000;
 
 /** Errors end their output and requests open their text, so both ends stay. */
 const clip = (text: string, max: number) =>

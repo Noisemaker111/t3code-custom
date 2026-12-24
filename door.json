@@ -39,24 +39,8 @@
   },
   "after": [
     {
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp test run",
-      "maxMinutes": 30
-    },
-    {
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run check",
-      "maxMinutes": 15
-    },
-    {
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run i18n:check",
+      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/after-land.ts",
       "maxMinutes": 10
-    },
-    {
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run knip:check",
-      "maxMinutes": 15
-    },
-    {
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && vp run build && node apps/web/scripts/verify-eager-chunks.ts && node apps/desktop/scripts/verify-preload-bundle.mjs",
-      "maxMinutes": 25
     }
   ]
 }

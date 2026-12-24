@@ -21,14 +21,14 @@ export class PapercutIssues extends Context.Service<
 >()("t3/papercuts/PapercutIssues") {}
 
 /** `owner/name` of a github.com remote URL, in any of Git's spellings. */
-export const githubScope = (remoteUrl: string) =>
+const githubScope = (remoteUrl: string) =>
   /github\.com[:/]([^/]+\/[^/]+?)(\.git)?\/?$/.exec(remoteUrl.trim())?.[1];
 
 // Repositories may be public, so a home folder's account name stays out of the issue.
 const scrub = (text: string) =>
   redact(text).replace(/(\/home\/|\/Users\/|\/srv\/|[A-Za-z]:\\Users\\)[^/\\\s"']+/g, "~");
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const store = yield* PapercutStore.PapercutStore;
   const projects = yield* ProjectService.ProjectService;
   const git = yield* GitVcsDriver.GitVcsDriver;
