@@ -117,6 +117,7 @@ import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrid
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
+import * as LaunchWatches from "./peer/LaunchWatches.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerClientPairingHttp from "./peer/http.ts";
@@ -1058,6 +1059,10 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
+  // Follows launch and send watches, including after a restart.
+  Layer.effectDiscard(
+    LaunchWatches.LaunchWatches.pipe(Effect.flatMap((watches) => watches.start())),
+  ),
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
@@ -1068,6 +1073,8 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   // delegate_task to a linked environment, from /mcp and the follower above.
   Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+  // Wakes a thread when work it launched or sent ends.
+  Layer.provide(LaunchWatches.layer),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
   // Moving a thread to a linked environment, from Settings, menus and agents,

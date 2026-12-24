@@ -1,10 +1,12 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
+import * as LaunchWatches from "../../../peer/LaunchWatches.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { readCaller } from "../../threadAccess.ts";
@@ -285,7 +287,9 @@ const handlers = {
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.sendToThread(scope, input);
+          const sent = yield* service.sendToThread(scope, input);
+          yield* watchSend(scope, undefined, sent);
+          return sent;
         }),
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.
@@ -293,7 +297,9 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
-        return yield* remote.followUp(scope, environmentId, input, sent);
+        const followed = yield* remote.followUp(scope, environmentId, input, sent);
+        yield* watchSend(scope, environmentId, followed);
+        return followed;
       }),
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>
@@ -389,5 +395,15 @@ const handlers = {
       }),
   ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
+
+/** A send wakes its sender when the run it started ends, unless a delegated task already does. */
+const watchSend = (
+  ...args: Parameters<LaunchWatches.LaunchWatches["Service"]["watchSend"]>
+) =>
+  Effect.serviceOption(LaunchWatches.LaunchWatches).pipe(
+    Effect.flatMap(
+      Option.match({ onNone: () => Effect.void, onSome: (watches) => watches.watchSend(...args) }),
+    ),
+  );
 
 export const layer = McpToolAccess.toLayer(OrchestratorToolkit, handlers);
