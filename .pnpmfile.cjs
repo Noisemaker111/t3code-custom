@@ -32,6 +32,13 @@ module.exports = {
             "an app's deps directory. Change the fork and replace the tarball instead (deps/README.md).",
         );
       }
+      // Worktree setup (scripts/setup-worktree.ts) asks for one virtual store per lockfile, shared by
+      // every worktree on it, so a worktree holds links instead of ~230k files of its own. Any other
+      // install keeps a private one, so changing dependencies never writes into the shared tree.
+      if (process.env.T3_SHARED_VIRTUAL_STORE) {
+        config.virtualStoreDir = process.env.T3_SHARED_VIRTUAL_STORE;
+        config.enableGlobalVirtualStore = false;
+      }
       // Windows installs need Linux x64 glibc binaries because WSL shares node_modules.
       // Keep other platforms native; release scripts set their own architectures.
       // oxlint-disable-next-line t3code/no-global-process-runtime -- pnpm loads this file before any Effect runtime exists.

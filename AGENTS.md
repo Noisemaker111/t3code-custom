@@ -4,6 +4,7 @@ Jon's fork of T3 Code (Node server, web, desktop, mobile) on branch `feat/worksp
 
 - Check: `vp run check <paths>` and `vp test run <files>` (`vp` lives in `~/.local/share/vite-plus/bin`). Never run `vp run -r test` or plain `vp lint`.
 - Land: `door` (on `feat/workspace-tabs`).
+- Worktree `node_modules` link into a shared tree (`~/.cache/t3-worktree-deps`). Before `pnpm add`/`remove` there, run `pnpm install`: it switches that worktree to a private copy.
 - Don't touch `~/.t3/userdata`, never set `VITE_HTTP_URL`/`VITE_WS_URL`, never `pkill -f`.
 
 ## Landed is not live
