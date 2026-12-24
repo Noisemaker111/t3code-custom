@@ -188,16 +188,14 @@ export const make = Effect.gen(function* () {
       .withPermit(drain(threadId))
       .pipe(
         Effect.tapError((error) =>
-          store
-            .setClassifierError(error.message)
-            .pipe(
-              Effect.andThen(
-                Effect.logWarning("thread review did not finish", {
-                  threadId,
-                  error: error.message,
-                }),
-              ),
+          store.setClassifierError(error.message).pipe(
+            Effect.andThen(
+              Effect.logWarning("thread review did not finish", {
+                threadId,
+                error: error.message,
+              }),
             ),
+          ),
         ),
         Effect.retry(RETRY),
         Effect.catchCause((cause) =>

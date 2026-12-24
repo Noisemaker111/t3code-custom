@@ -183,7 +183,7 @@ export function PapercutsPage() {
                 to="/settings/threads"
                 className="text-xs text-muted-foreground underline-offset-2 hover:underline"
               >
-                Review model: {classifier?.model ?? (chosenModel ?? "local")}
+                Review model: {classifier?.model ?? chosenModel ?? "local"}
                 {classifier ? ` · ${(classifier.millis / 1000).toFixed(1)}s` : ""}
               </Link>
             </>

@@ -72,11 +72,7 @@ const SECRET =
   /(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.|-----BEGIN [A-Z ]*PRIVATE KEY|(password|passwd|token|secret|api[_-]?key)\s*[:=]\s*\S{8,})/i;
 
 /** Why a suggested note must not be saved, or undefined when it may be. */
-const rejectedNote = (
-  note: string,
-  statedByUser: boolean,
-  log: MemoryLog,
-): string | undefined => {
+const rejectedNote = (note: string, statedByUser: boolean, log: MemoryLog): string | undefined => {
   if (note === "") return "empty";
   if (Buffer.byteLength(note) > MAX_NOTE_BYTES) return `over ${MAX_NOTE_BYTES} bytes`;
   // Rulings are the user's to make, and retiring hides entries: neither is a model's call.
@@ -245,9 +241,7 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
 
-  const save = Effect.fnUntraced(function* (
-    notes: Parameters<SemanticMemoryShape["remember"]>[0],
-  ) {
+  const save = Effect.fnUntraced(function* (notes: Parameters<SemanticMemoryShape["remember"]>[0]) {
     const saved: Array<string> = [];
     for (const suggestion of notes) {
       const note = suggestion.note.replace(/\s+/g, " ").trim();

@@ -1091,10 +1091,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(PreviewBrowser.layer),
   // Before the links below, which its launches route through.
   Layer.provide(
-    Layer.merge(
-      PapercutFixes.layer,
-      PapercutIssues.layer.pipe(Layer.provide(layerIssueService)),
-    ),
+    Layer.merge(PapercutFixes.layer, PapercutIssues.layer.pipe(Layer.provide(layerIssueService))),
   ),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(

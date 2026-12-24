@@ -37,9 +37,12 @@ export const cardSlug = (value: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
 
-
 const RULE_WORDS = /\b(rule|always|never|from now on|every time|don'?t ever|do not ever)\b/i;
-const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const squash = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
 
 /** A model may not invent a standing rule: the rule must be in the person's own words. */
 export const statedByUser = (quote: string, humanText: string) =>

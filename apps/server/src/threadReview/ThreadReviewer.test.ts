@@ -62,9 +62,7 @@ const harness = () => {
     failures: 0,
   };
   const layer = ThreadReviewer.layer.pipe(
-    Layer.provideMerge(
-      PapercutStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
-    ),
+    Layer.provideMerge(PapercutStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
     Layer.provide(
       Layer.mergeAll(
         stub(Orchestrator.OrchestratorV2, { streamDomainEvents: Stream.empty }),
@@ -165,10 +163,11 @@ it.effect("reviews each item once and sorts what it finds", () => {
     assert.notInclude(state.prompts[1], "first-command");
 
     const cards = yield* store.list;
-    assert.deepStrictEqual(
-      cards.map((card) => card.category).toSorted(),
-      ["issue", "papercut", "stale_doc"],
-    );
+    assert.deepStrictEqual(cards.map((card) => card.category).toSorted(), [
+      "issue",
+      "papercut",
+      "stale_doc",
+    ]);
     assert.strictEqual(cards.find((card) => card.category === "stale_doc")?.target, "AGENTS.md");
     assert.strictEqual(cards[0]?.occurrences, 2);
     assert.deepStrictEqual(state.filed, ["issue-title"]);

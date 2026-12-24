@@ -41,9 +41,9 @@ export const make = Effect.gen(function* () {
     const card = (yield* store.list).find((candidate) => candidate.id === id);
     if (card === undefined) return yield* failed("the card no longer exists.");
     if (card.issueUrl !== null) return card.issueUrl;
-    const project = yield* projects.getById(card.projectId).pipe(
-      Effect.mapError((cause) => failed(cause.message)),
-    );
+    const project = yield* projects
+      .getById(card.projectId)
+      .pipe(Effect.mapError((cause) => failed(cause.message)));
     if (Option.isNone(project)) return yield* failed(`project ${card.repoName} no longer exists.`);
     // Named from `origin`, so a fork never files on its upstream.
     const remote = yield* git

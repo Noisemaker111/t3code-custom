@@ -85,7 +85,8 @@ const make = Effect.gen(function* () {
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const publish = PubSub.publish(changed, undefined).pipe(Effect.asVoid);
 
-  const columns = sql.literal(`id, category, target, issue_url AS "issueUrl", project_id AS "projectId", repo_name AS "repoName", title,
+  const columns =
+    sql.literal(`id, category, target, issue_url AS "issueUrl", project_id AS "projectId", repo_name AS "repoName", title,
     what_happened AS "whatHappened", why_it_happened AS "whyItHappened", fix_prompt AS "fixPrompt",
     status, occurrences, source_thread_ids AS "sourceThreadIds", fix_thread_id AS "fixThreadId",
     fix_environment_id AS "fixEnvironmentId", created_at AS "createdAt", updated_at AS "updatedAt"`);

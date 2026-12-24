@@ -42,9 +42,9 @@ export const PapercutSnapshot = Schema.Struct({
   /** Why the last review failed, so a broken background model never reads as a quiet day. */
   watcherError: Schema.NullOr(Schema.String),
   /** The free model that answered the last review, and how fast. */
-  classifier: Schema.NullOr(
-    Schema.Struct({ model: Schema.String, millis: Schema.Number }),
-  ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  classifier: Schema.NullOr(Schema.Struct({ model: Schema.String, millis: Schema.Number })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type PapercutSnapshot = typeof PapercutSnapshot.Type;
 

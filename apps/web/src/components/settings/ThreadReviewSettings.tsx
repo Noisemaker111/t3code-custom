@@ -13,10 +13,7 @@ export function ThreadReviewRows() {
   const setting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const toggle = (
-    key: "semanticMemory" | "threadReview" | "papercutAutoIssues",
-    label: string,
-  ) => (
+  const toggle = (key: "semanticMemory" | "threadReview" | "papercutAutoIssues", label: string) => (
     <ScopedSwitch
       settingKeys={[key]}
       checked={settings[key]}
