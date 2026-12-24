@@ -22,6 +22,11 @@ import {
 
 export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
 
+export const MemoryOutput = Schema.Struct({
+  ids: Schema.Array(Schema.Number),
+  notes: Schema.Array(Schema.String),
+});
+
 // Only for runners that decode JSON from plain text: with an enforced schema, also asking for
 // a JSON object makes some models put a JSON string inside the "transcription" field.
 const TRANSCRIPTION_JSON_REPLY_INSTRUCTION =
@@ -257,6 +262,18 @@ export function fromRunner(
     });
   });
 
+  const generateMemory: ProviderTextGeneration["generateMemory"] = Effect.fn(
+    `${name}.generateMemory`,
+  )(function* (input) {
+    return yield* run({
+      operation: "generateMemory",
+      cwd: input.cwd,
+      prompt: input.prompt,
+      outputSchema: MemoryOutput,
+      modelSelection: input.modelSelection,
+    });
+  });
+
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = Effect.fn(
     `${name}.generateReviewGuide`,
   )(function* (input) {
@@ -277,5 +294,6 @@ export function fromRunner(
     generateReviewGuide,
     generateTranscriptionPostProcessing,
     generatePapercuts,
+    generateMemory,
   } satisfies ProviderTextGeneration;
 }

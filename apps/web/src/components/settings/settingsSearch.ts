@@ -1254,6 +1254,20 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("generated thread titles source control content default provider")],
   },
   {
+    id: "semantic-memory",
+    title: msg("Memory"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("memo recall remember notes small model semantic")],
+  },
+  {
+    id: "semantic-memory-model",
+    title: msg("Memory model"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("memo recall remember notes small model semantic haiku")],
+  },
+  {
     id: "prompt-suggestions",
     title: msg("Suggest next prompt"),
     to: "/settings/threads",

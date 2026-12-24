@@ -61,6 +61,7 @@ const unsupportedTextGeneration: ProviderTextGeneration = (() => {
     generateReviewGuide: () => unsupported("generateReviewGuide"),
     generateTranscriptionPostProcessing: () => unsupported("generateTranscriptionPostProcessing"),
     generatePapercuts: () => unsupported("generatePapercuts"),
+    generateMemory: () => unsupported("generateMemory"),
   };
 })();
 

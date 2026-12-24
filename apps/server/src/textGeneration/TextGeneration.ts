@@ -50,7 +50,8 @@ type TextGenerationOp =
   | "generateThreadTitle"
   | "generateReviewGuide"
   | "generateTranscriptionPostProcessing"
-  | "generatePapercuts";
+  | "generatePapercuts"
+  | "generateMemory";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -183,6 +184,11 @@ export const make = Effect.gen(function* () {
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.generatePapercuts({ ...input, modelSelection }),
+      );
+    }),
+    generateMemory: Effect.fn("TextGeneration.generateMemory")(function (input) {
+      return generate("generateMemory", input.modelSelection, null, (service, modelSelection) =>
+        service.generateMemory({ ...input, modelSelection }),
       );
     }),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {

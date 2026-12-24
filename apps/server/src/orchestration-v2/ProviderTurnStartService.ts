@@ -30,6 +30,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -40,6 +41,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import * as SemanticMemory from "../memory/SemanticMemory.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -482,6 +484,8 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const semanticMemory = yield* SemanticMemory.SemanticMemory;
+    const serverConfig = yield* ServerConfig.ServerConfig;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1143,6 +1147,28 @@ export const layer: Layer.Layer<
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
       const providerMessage = unsentResumeMessage ?? message;
+      // Started now so the small model answers while the session opens.
+      const memoryRecall =
+        providerMessage === undefined ||
+        providerMessage.notification !== undefined ||
+        manualResume ||
+        run.restartContinuationOfRunId !== undefined ||
+        isSlashCommandMessage(providerMessage) ||
+        isProviderCommand(providerMessage)
+          ? undefined
+          : yield* projects.getById(projection.thread.projectId).pipe(
+              Effect.orElseSucceed(() => Option.none()),
+              Effect.map(Option.getOrUndefined),
+              Effect.flatMap((project) =>
+                semanticMemory.recall({
+                  threadId,
+                  project: project?.title ?? projection.thread.projectId,
+                  cwd: projection.thread.worktreePath ?? project?.workspaceRoot ?? serverConfig.cwd,
+                  task: providerMessage.text,
+                }),
+              ),
+              Effect.forkDetach,
+            );
       const settleStartFailure = Effect.fn("ProviderTurnStartService.settleStartFailure")(
         function* (failed: {
           readonly signal: string;
@@ -3045,7 +3071,8 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
+          const recalled = compact || turnInput.resume ? undefined : recall;
+          const context = [delivery.context, sideChatContext, recalled?.text ?? "", restartNote]
             .filter((part) => part !== "")
             .join("\n\n");
           const missedAttachments =
@@ -3094,6 +3121,7 @@ export const layer: Layer.Layer<
                     : { inlineContextLength: text.length - userText.length }),
                 });
           yield* operation.pipe(
+            Effect.tap(() => recalled?.delivered ?? Effect.void),
             // Clear pending handoff markers for refused prompts so the next turn retains the native session.
             Effect.tapError((error) =>
               refusedBeforePrompt(error) || nativeSessionLoadFailed(error)
@@ -3272,9 +3300,11 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
-        : session;
+      const recall = memoryRecall === undefined ? undefined : yield* Fiber.join(memoryRecall);
+      const deliverySession =
+        carriesPendingContext || (recall !== undefined && recall.text !== "")
+          ? makeDeliverySession(session, startWithHandoffs)
+          : session;
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
