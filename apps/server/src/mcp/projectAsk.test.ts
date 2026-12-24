@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -156,9 +156,18 @@ describe("projectAsk & coldCompactHandoff", () => {
 
       expect(handoff.mode).toBe("ember");
       expect(handoff.archivePath).toContain(tmp);
+      expect(handoff.handoffUrl).toMatch(/^file:\/\/\//);
       expect(handoff.packet).toContain("<CONTEXT_HANDOFF>");
       expect(handoff.packet).toContain("docs/system-protection.md");
-      expect(handoff.packet).toContain("Most Recent Turns (verbatim)");
+      expect(handoff.packet).toContain(handoff.handoffUrl!);
+      expect(handoff.packet).not.toContain("## 1. Jon's Exact Words");
+      expect(handoff.packet).not.toContain("Most Recent Turns (verbatim)");
+      expect(handoff.packet.length).toBeLessThan(800);
+
+      const fileContent = readFileSync(handoff.archivePath!, "utf8");
+      expect(fileContent).toContain("docs/system-protection.md");
+      expect(fileContent).toContain("Most Recent Turns (verbatim)");
+      expect(fileContent).toContain("## 1. Jon's Exact Words & Standing Rulings");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

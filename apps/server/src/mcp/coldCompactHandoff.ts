@@ -3,13 +3,17 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import * as DateTime from "effect/DateTime";
 
 import { DEFAULT_LOCAL_EMBER_MODEL, DEFAULT_LOCAL_EMBER_URL } from "./projectAsk.ts";
 
+/** Minimum active context size before a cold wake rotates to a fresh session. */
+export const COLD_CACHE_MIN_TOKENS = 80_000;
+
 const MEMORY_PASS_MAX_FILES = 25;
 const MEMORY_PASS_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
-const GIT_DELTA_BUDGET_MS = 180;
+const GIT_DELTA_BUDGET_MS = 1_000;
 const VERIFIED_COMMAND_PATTERN =
   /(\btest\b|\bcheck\b|\btypecheck\b|\blint\b|\bbuild\b|\bdoor\b|\bpytest\b|\bcargo\s+(?:test|check|build)\b|\bgo\s+(?:test|build)\b|\bgit\s+(?:commit|push|ls-remote)\b|\bverify\b|\bbun\s+run\b|\bvp\s+(?:test|run|check|build)\b|\bnpm\s+(?:test|run)\b|\bpnpm\s+(?:test|run)\b)/i;
 
@@ -157,6 +161,7 @@ export interface ColdCompactHandoffInput {
 export interface ColdCompactHandoffResult {
   readonly packet: string;
   readonly archivePath: string | null;
+  readonly handoffUrl: string | null;
   readonly mode: "ember" | "deterministic";
   readonly summary: string | null;
 }
@@ -202,18 +207,21 @@ interface HandoffArtifactPendingTask {
   readonly command?: string | undefined;
 }
 
-/** Empirical prompt-cache TTL windows (minutes) before a send pays a cold-cache rewrite. */
+/** Idle threshold (minutes) before a large thread rotates on cold wake when no explicit expiry is reported. */
 export function resolvePromptCacheTtlMinutes(providerRaw: string): number {
   const normalized = providerRaw.toLowerCase();
   if (/claude|anthropic/.test(normalized)) return 55;
   if (/codex|gpt-/.test(normalized)) return 55;
   if (/muse|ember|vertex/.test(normalized)) return 55;
-  if (/antigravity|gemini/.test(normalized)) return 15;
-  return 15;
+  if (/antigravity|gemini/.test(normalized)) return 45;
+  return 30;
 }
 
 function defaultArchiveDir(): string {
-  return NodePath.join(NodeOS.homedir(), ".t3", "userdata", "compactions");
+  const override = process.env.T3CODE_COMPACTIONS_DIR?.trim();
+  if (override) return override;
+  const t3Home = process.env.T3CODE_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".t3");
+  return NodePath.join(t3Home, "userdata", "compactions");
 }
 
 function defaultMemoryPassDir(): string {
@@ -480,24 +488,73 @@ export function probeGitDelta(
   }
 }
 
-function writeRawArchive(input: ColdCompactHandoffInput): string | null {
+function writeHandoffDocument(input: ColdCompactHandoffInput, body: string): string | null {
   try {
     const dir = input.archiveDir ?? defaultArchiveDir();
     NodeFS.mkdirSync(dir, { recursive: true });
     const safeId = safeIdSegment(input.threadId);
     const stamp = DateTime.formatIso(DateTime.nowUnsafe()).replace(/[:.]/g, "-");
     const filePath = NodePath.join(dir, `${safeId}-handoff-${stamp}.md`);
-    const body = [
-      `# Raw Handoff Archive: ${input.threadTitle} (${input.threadId})`,
-      `Reason: ${input.reason} | Prior context: ~${Math.round(input.usedTokens / 1000)}k tok | Idle: ${Math.round(input.idleMinutes)}m`,
-      "",
-      ...input.messages.map((m, idx) => `## #item-${idx + 1} [${m.role}]\n\n${m.text}\n`),
-    ].join("\n");
     NodeFS.writeFileSync(filePath, body, "utf8");
     return filePath;
   } catch {
     return null;
   }
+}
+
+function formatCompactStateLines(input: {
+  readonly summary: string | null;
+  readonly humanAsks: ReadonlyArray<string>;
+  readonly modifiedFiles: ReadonlyArray<string>;
+  readonly verifiedReceipts: ReadonlyArray<VerifiedReceiptEntry>;
+  readonly failedCommands: ReadonlyArray<FailedCommandEntry>;
+  readonly runningJobs: ReadonlyArray<string>;
+  readonly gitDelta: GitDeltaSnapshot | null | undefined;
+}): ReadonlyArray<string> {
+  const lines: Array<string> = [];
+  if (input.summary) {
+    lines.push(`Summary: ${singleLine(input.summary, 220)}`);
+    if (input.runningJobs.length > 0) {
+      lines.push(`Active: ${singleLine(input.runningJobs.join("; "), 140)}`);
+    }
+    return lines;
+  }
+
+  const parts: Array<string> = [];
+  if (input.gitDelta?.branch) {
+    parts.push(
+      `branch ${input.gitDelta.branch}${input.gitDelta.dirty > 0 ? ` (${input.gitDelta.dirty} dirty)` : ""}`,
+    );
+  }
+  if (input.modifiedFiles.length > 0) {
+    parts.push(
+      `${input.modifiedFiles.length} ${input.modifiedFiles.length === 1 ? "file" : "files"} touched`,
+    );
+  }
+  if (input.verifiedReceipts.length > 0) {
+    parts.push(`${input.verifiedReceipts.length} verified`);
+  }
+  if (input.failedCommands.length > 0) {
+    parts.push(
+      `${input.failedCommands.length} ${input.failedCommands.length === 1 ? "dead end" : "dead ends"}`,
+    );
+  }
+  if (input.runningJobs.length > 0) {
+    parts.push(
+      `${input.runningJobs.length} active ${input.runningJobs.length === 1 ? "job" : "jobs"}`,
+    );
+  }
+  const latestAsk = input.humanAsks.at(-1);
+  if (latestAsk) {
+    parts.push(`latest ask: "${singleLine(latestAsk, 100)}"`);
+  }
+
+  lines.push(
+    parts.length > 0
+      ? `State: ${singleLine(parts.join(" | "), 240)}`
+      : "State: prior thread context archived.",
+  );
+  return lines;
 }
 
 function maskForSummary(messages: ReadonlyArray<HandoffTimelineMessage>): string {
@@ -576,7 +633,6 @@ export function verifyColdCompactMustKeep(
 export async function buildColdCompactHandoff(
   input: ColdCompactHandoffInput,
 ): Promise<ColdCompactHandoffResult> {
-  const archivePath = input.messages.length > 0 ? writeRawArchive(input) : null;
   const tailTurns = renderTailTurns(input.messages, 4);
   const olderMessages = input.messages.slice(0, Math.max(0, input.messages.length - 4));
 
@@ -622,8 +678,8 @@ export async function buildColdCompactHandoff(
 
   const header =
     input.reason === "quota-handoff"
-      ? `[CONTEXT_HANDOFF from "${input.threadTitle}" (${input.threadId}): auto-compacted and routed to a healthy provider because the prior provider hit quota/429]`
-      : `[CONTEXT_HANDOFF for "${input.threadTitle}": auto-compacted on cold wake (${Math.round(input.usedTokens / 1000)}k tok, ${Math.round(input.idleMinutes)}m idle) to preserve state without a cold-cache rewrite]`;
+      ? `[CONTEXT_HANDOFF from "${input.threadTitle}" (${input.threadId}): moved to a healthy provider after quota/429]`
+      : `[CONTEXT_HANDOFF for "${input.threadTitle}": fresh session on cold wake (${Math.round(input.usedTokens / 1000)}k tok, ${Math.round(input.idleMinutes)}m idle)]`;
 
   const humanAsks = extractHumanMessages(input.messages);
   const rulings = input.rulings ?? [];
@@ -640,7 +696,6 @@ export async function buildColdCompactHandoff(
   const section3Lines = [
     ...modifiedFiles.map((file) => `- File: ${file}`),
     ...verifiedReceipts.map((r) => `- Verified: \`${r.cmd}\` (${r.summary})`),
-    ...(archivePath ? [`- Full raw transcript archive (reversible): ${archivePath}`] : []),
   ];
 
   const runningJobs = input.runningJobs ?? [];
@@ -663,19 +718,45 @@ export async function buildColdCompactHandoff(
     section6Parts.push(`### Most Recent Turns (verbatim)\n${tailTurns}`);
   }
 
-  const sections = [
-    header,
+  const fullDocumentSections = [
+    `# Context Handoff: ${input.threadTitle} (${input.threadId})`,
+    `${header}\nReason: ${input.reason} | Prior context: ~${Math.round(input.usedTokens / 1000)}k tok | Idle: ${Math.round(input.idleMinutes)}m`,
     `## 1. Jon's Exact Words & Standing Rulings\n${section1Lines.length > 0 ? section1Lines.join("\n") : "- (none captured)"}`,
     `## 2. What Was Tried & Failed (Dead-End Ledger)\n${section2Lines.length > 0 ? section2Lines.join("\n") : "- (none recorded)"}`,
     `## 3. Verified Outcomes, Modified Files & Refs\n${section3Lines.length > 0 ? section3Lines.join("\n") : "- (none recorded)"}`,
     `## 4. Open Work & Running Jobs\n${section4Lines.length > 0 ? section4Lines.join("\n") : "- (none active)"}`,
     `## 5. What Changed Since Last Run\n${section5Lines.join("\n")}`,
     `## 6. Anchored Summary & Most Recent Turns\n${section6Parts.join("\n\n")}`,
+    ...(input.messages.length > 0
+      ? [
+          `## 7. Raw Transcript Archive\n${input.messages.map((m, idx) => `### #item-${idx + 1} [${m.role}]\n\n${m.text}`).join("\n\n")}`,
+        ]
+      : []),
   ];
 
+  const archivePath = writeHandoffDocument(input, `${fullDocumentSections.join("\n\n")}\n`);
+  const handoffUrl = archivePath ? NodeURL.pathToFileURL(archivePath).href : null;
+
+  const stateLines = formatCompactStateLines({
+    summary,
+    humanAsks,
+    modifiedFiles,
+    verifiedReceipts,
+    failedCommands,
+    runningJobs,
+    gitDelta: input.gitDelta,
+  });
+  const pointerLine =
+    archivePath && handoffUrl
+      ? `Full handoff (read only if needed): [${NodePath.basename(archivePath)}](${handoffUrl})`
+      : "Full handoff file unavailable (disk write failed).";
+
+  const packet = `<CONTEXT_HANDOFF>\n${[header, ...stateLines, pointerLine].join("\n")}\n</CONTEXT_HANDOFF>`;
+
   return {
-    packet: `<CONTEXT_HANDOFF>\n${sections.join("\n\n")}\n</CONTEXT_HANDOFF>`,
+    packet,
     archivePath,
+    handoffUrl,
     mode: summary ? "ember" : "deterministic",
     summary,
   };

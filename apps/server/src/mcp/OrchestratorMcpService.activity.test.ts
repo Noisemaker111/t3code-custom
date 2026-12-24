@@ -1,4 +1,4 @@
-import { expect, it } from "@effect/vitest";
+import { expect, it, vi } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
@@ -1501,18 +1501,30 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         });
         const currentNowMs = yield* Clock.currentTimeMillis;
         let lastCompletedAt = DateTime.makeUnsafe(currentNowMs - 40 * 60_000);
+        let targetUsedTokens = 120_000;
+        let targetProviderInstanceId = parentInstanceId;
+        let targetModel = "gpt-5.4";
         const resetsAtFuture = new Date(currentNowMs + 3 * 3_600_000).toISOString();
 
+        const currentTargetShell = (): OrchestrationV2ThreadShell => ({
+          ...targetShell,
+          providerInstanceId: targetProviderInstanceId,
+          modelSelection: {
+            instanceId: targetProviderInstanceId,
+            model: targetModel,
+          },
+        });
+
         const targetProjection = (): OrchestrationV2ThreadProjection =>
-          makeProjection(targetShell, {
+          makeProjection(currentTargetShell(), {
             runs: [
               {
                 id: RunId.make("run-stale-1"),
                 threadId: targetId,
                 ordinal: 1,
                 status: "completed",
-                providerInstanceId: parentInstanceId,
-                model: "gpt-5.4",
+                providerInstanceId: targetProviderInstanceId,
+                model: targetModel,
                 requestedAt: lastCompletedAt,
                 startedAt: lastCompletedAt,
                 completedAt: lastCompletedAt,
@@ -1522,7 +1534,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             providerThreads: [
               {
                 id: targetShell.activeProviderThreadId ?? ("pt-stale" as any),
-                contextUsage: { usedTokens: 45_000, maxTokens: 258_400 },
+                contextUsage: { usedTokens: targetUsedTokens, maxTokens: 258_400 },
               } as any,
             ],
           });
@@ -1562,7 +1574,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
                         input.threadId === targetId ? targetProjection() : parentProjection,
                       ),
                     getThreadShell: (threadId) =>
-                      Effect.succeed(threadId === targetId ? targetShell : parentShell),
+                      Effect.succeed(threadId === targetId ? currentTargetShell() : parentShell),
                     getTimelinePage: () =>
                       Effect.succeed({
                         items: [],
@@ -1677,9 +1689,22 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         );
 
         yield* Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const compactionsDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-mcp-cold-handoff-",
+          });
+          yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              vi.stubEnv("T3CODE_COMPACTIONS_DIR", compactionsDir);
+            }),
+            () =>
+              Effect.sync(() => {
+                vi.unstubAllEnvs();
+              }),
+          );
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
 
-          // 1. Quota-exhausted with a healthy fallback -> auto-compact & route to continuation thread!
+          // 1. Quota-exhausted with a healthy fallback -> auto-compact & route to continuation thread with compact file-URL pointer!
           const handedOff = yield* service.sendToThread(makeScope(), {
             threadId: targetId,
             message: "apply the concrete patch",
@@ -1688,6 +1713,9 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(launches).toHaveLength(1);
           expect(launches[0]?.instanceId).toBe("claudeAgent");
           expect(launches[0]?.text).toContain("<CONTEXT_HANDOFF>");
+          expect(launches[0]?.text).toContain("file:///");
+          expect(launches[0]?.text).not.toContain("## 1. Jon's Exact Words");
+          expect(launches[0]?.text.length).toBeLessThan(900);
           expect(launches[0]?.text).toContain("apply the concrete patch");
 
           // 2. Quota-exhausted with NO healthy fallback -> fails cleanly pointing to t3_project_ask
@@ -1699,7 +1727,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(noFallback.message).toContain("quota-exhausted");
           expect(noFallback.message).toContain("t3_project_ask");
 
-          // 3. Healthy provider + Codex 40m idle (<55m empirical TTL) -> stays hot, NO cold compaction!
+          // 3. Healthy provider + Codex 40m idle (<55m TTL) -> stays hot, NO cold compaction!
           exhaustedPercent = 40;
           const warmSend = yield* service.sendToThread(makeScope(), {
             threadId: targetId,
@@ -1710,18 +1738,53 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(sends[0]?.freshContext).toBeUndefined();
           expect(sends[0]?.text).toBe("keep warm cache");
 
-          // 4. Healthy provider + Codex 60m idle (>=55m TTL) -> auto-compacts & sends with freshContext: true (NEVER blocks!)
+          // 4. Small context (<80k tokens) even after 60m idle -> stays in session, NO freshContext!
+          targetUsedTokens = 45_000;
+          lastCompletedAt = DateTime.makeUnsafe(currentNowMs - 60 * 60_000);
+          const smallContextSend = yield* service.sendToThread(makeScope(), {
+            threadId: targetId,
+            message: "small context stays in session",
+          });
+          expect(smallContextSend.threadId).toBe(targetId);
+          expect(sends).toHaveLength(2);
+          expect(sends[1]?.freshContext).toBeUndefined();
+          expect(sends[1]?.text).toBe("small context stays in session");
+
+          // 5. Antigravity active thread (295k tokens, 16m idle < 45m TTL) -> stays in session, NO freshContext!
+          targetUsedTokens = 295_000;
+          targetProviderInstanceId = ProviderInstanceId.make("antigravity");
+          targetModel = "gemini-4-neon";
+          lastCompletedAt = DateTime.makeUnsafe(currentNowMs - 16 * 60_000);
+          const shortPauseAntigravity = yield* service.sendToThread(makeScope(), {
+            threadId: targetId,
+            message: "short pause on antigravity stays in session",
+          });
+          expect(shortPauseAntigravity.threadId).toBe(targetId);
+          expect(sends).toHaveLength(3);
+          expect(sends[2]?.freshContext).toBeUndefined();
+          expect(sends[2]?.text).toBe("short pause on antigravity stays in session");
+
+          // 6. Healthy provider + Codex 120k tokens + 60m idle (>=55m TTL) -> auto-compacts & sends compact file-URL pointer with freshContext: true!
+          targetProviderInstanceId = parentInstanceId;
+          targetModel = "gpt-5.4";
+          targetUsedTokens = 120_000;
           lastCompletedAt = DateTime.makeUnsafe(currentNowMs - 60 * 60_000);
           const coldCompacted = yield* service.sendToThread(makeScope(), {
             threadId: targetId,
             message: "continue from compacted state",
           });
           expect(coldCompacted.threadId).toBe(targetId);
-          expect(sends).toHaveLength(2);
-          expect(sends[1]?.freshContext).toBe(true);
-          expect(sends[1]?.text).toContain("<CONTEXT_HANDOFF>");
-          expect(sends[1]?.text).toContain("continue from compacted state");
-        }).pipe(Effect.provide(baseLayer));
+          expect(sends).toHaveLength(4);
+          expect(sends[3]?.freshContext).toBe(true);
+          expect(sends[3]?.text).toContain("<CONTEXT_HANDOFF>");
+          expect(sends[3]?.text).toContain("file:///");
+          expect(sends[3]?.text).not.toContain("## 1. Jon's Exact Words");
+          expect(sends[3]?.text.length).toBeLessThan(900);
+          expect(sends[3]?.text).toContain("continue from compacted state");
+
+          const writtenFiles = yield* fs.readDirectory(compactionsDir);
+          expect(writtenFiles.some((name) => name.endsWith(".md"))).toBe(true);
+        }).pipe(Effect.scoped, Effect.provide(baseLayer));
       }),
   );
 });

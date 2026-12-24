@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
@@ -42,12 +43,12 @@ describe("coldCompactHandoff", () => {
     expect(resolvePromptCacheTtlMinutes("openai gpt-5-codex")).toBe(55);
     expect(resolvePromptCacheTtlMinutes("muse muse-ember-1.1")).toBe(55);
     expect(resolvePromptCacheTtlMinutes("vertex ember-fast")).toBe(55);
-    expect(resolvePromptCacheTtlMinutes("antigravity gemini-2.5-pro")).toBe(15);
-    expect(resolvePromptCacheTtlMinutes("google gemini-3-flash")).toBe(15);
-    expect(resolvePromptCacheTtlMinutes("opencode deepseek-r1")).toBe(15);
+    expect(resolvePromptCacheTtlMinutes("antigravity gemini-2.5-pro")).toBe(45);
+    expect(resolvePromptCacheTtlMinutes("google gemini-3-flash")).toBe(45);
+    expect(resolvePromptCacheTtlMinutes("opencode deepseek-r1")).toBe(30);
   });
 
-  it("includes all 6 must-keep sections deterministically and passes verifyColdCompactMustKeep", async () => {
+  it("writes all 6 must-keep sections to disk and returns a compact file-URL pointer packet", async () => {
     const tmp = makeTempDir("t3-handoff-verify-");
     const input: ColdCompactHandoffInput = {
       threadId: "thread-must-keep-1",
@@ -148,17 +149,50 @@ describe("coldCompactHandoff", () => {
     const handoff = await buildColdCompactHandoff(input);
     expect(handoff.mode).toBe("deterministic");
     expect(handoff.archivePath).toContain(tmp);
-    expect(handoff.packet).toContain("## 1. Jon's Exact Words & Standing Rulings");
-    expect(handoff.packet).toContain("## 2. What Was Tried & Failed (Dead-End Ledger)");
-    expect(handoff.packet).toContain("## 3. Verified Outcomes, Modified Files & Refs");
-    expect(handoff.packet).toContain("## 4. Open Work & Running Jobs");
-    expect(handoff.packet).toContain("## 5. What Changed Since Last Run");
-    expect(handoff.packet).toContain("## 6. Anchored Summary & Most Recent Turns");
-    expect(handoff.packet).not.toContain("Old compacted blob that must not count");
-    expect(verifyColdCompactMustKeep(input, handoff.packet)).toEqual({
+    expect(handoff.handoffUrl).toBe(NodeURL.pathToFileURL(handoff.archivePath!).href);
+    expect(handoff.handoffUrl).toMatch(/^file:\/\/\//);
+
+    // Full structured handoff lives in the .md file on disk.
+    const fileContent = NodeFS.readFileSync(handoff.archivePath!, "utf8");
+    expect(fileContent).toContain("## 1. Jon's Exact Words & Standing Rulings");
+    expect(fileContent).toContain("## 2. What Was Tried & Failed (Dead-End Ledger)");
+    expect(fileContent).toContain("## 3. Verified Outcomes, Modified Files & Refs");
+    expect(fileContent).toContain("## 4. Open Work & Running Jobs");
+    expect(fileContent).toContain("## 5. What Changed Since Last Run");
+    expect(fileContent).toContain("## 6. Anchored Summary & Most Recent Turns");
+    expect(fileContent).toContain("## 7. Raw Transcript Archive");
+    const section1Slice = fileContent.slice(
+      fileContent.indexOf("## 1. Jon's Exact Words & Standing Rulings"),
+      fileContent.indexOf("## 2. What Was Tried & Failed (Dead-End Ledger)"),
+    );
+    expect(section1Slice).not.toContain("Old compacted blob that must not count");
+    expect(verifyColdCompactMustKeep(input, fileContent)).toEqual({
       ok: true,
       missing: [],
     });
+
+    // Inline packet stays a tiny 2-4 line pointer with clickable file:/// URL (never a giant wall of text).
+    expect(handoff.packet).toContain("<CONTEXT_HANDOFF>");
+    expect(handoff.packet).toContain("</CONTEXT_HANDOFF>");
+    expect(handoff.packet).toContain(handoff.handoffUrl!);
+    expect(handoff.packet).not.toContain("## 1. Jon's Exact Words");
+    expect(handoff.packet).not.toContain("## 2. What Was Tried");
+    expect(handoff.packet).not.toContain("Most Recent Turns (verbatim)");
+    expect(handoff.packet).not.toContain("Old compacted blob that must not count");
+    const packetLines = handoff.packet.trim().split("\n");
+    expect(packetLines.length).toBeLessThanOrEqual(6);
+    expect(handoff.packet.length).toBeLessThan(800);
+
+    // Quota handoff also produces a tiny file-URL pointer packet.
+    const quotaHandoff = await buildColdCompactHandoff({
+      ...input,
+      reason: "quota-handoff",
+    });
+    expect(quotaHandoff.handoffUrl).toMatch(/^file:\/\/\//);
+    expect(quotaHandoff.packet).toContain("quota/429");
+    expect(quotaHandoff.packet).toContain(quotaHandoff.handoffUrl!);
+    expect(quotaHandoff.packet).not.toContain("## 1. Jon's Exact Words");
+    expect(quotaHandoff.packet.length).toBeLessThan(800);
   });
 
   it("extracts failed commands, modified files, verified receipts, and active jobs from records", () => {

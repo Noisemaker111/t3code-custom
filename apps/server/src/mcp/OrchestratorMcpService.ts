@@ -138,6 +138,7 @@ import {
   withoutFable,
 } from "./noFable.ts";
 import {
+  COLD_CACHE_MIN_TOKENS,
   buildColdCompactHandoff,
   extractHumanMessages,
   extractThreadHandoffArtifacts,
@@ -4875,17 +4876,31 @@ const make = Effect.gen(function* () {
             Date.parse(right.tokenUsage?.updatedAt ?? "") -
             Date.parse(left.tokenUsage?.updatedAt ?? ""),
         )[0];
+      const latestUsageUpdatedAtMs = latestUsageTurn?.tokenUsage?.updatedAt
+        ? Date.parse(latestUsageTurn.tokenUsage.updatedAt)
+        : Number.NaN;
+      const latestRunStartedAtMs = latestRun?.startedAt
+        ? DateTime.toEpochMillis(latestRun.startedAt)
+        : Number.NaN;
+      const usageBelongsToLatestRun =
+        !Number.isFinite(latestRunStartedAtMs) ||
+        !Number.isFinite(latestUsageUpdatedAtMs) ||
+        latestUsageUpdatedAtMs >= latestRunStartedAtMs;
       const promptCacheExpiresAt =
         (
           activeProviderThread?.contextUsage as
             | { readonly promptCacheExpiresAt?: string }
             | null
             | undefined
-        )?.promptCacheExpiresAt ?? latestUsageTurn?.tokenUsage?.promptCacheExpiresAt;
+        )?.promptCacheExpiresAt ??
+        (usageBelongsToLatestRun ? latestUsageTurn?.tokenUsage?.promptCacheExpiresAt : undefined);
       const promptCacheExpiresAtMs =
         typeof promptCacheExpiresAt === "string" ? Date.parse(promptCacheExpiresAt) : Number.NaN;
-      const cacheExpired =
-        Number.isFinite(promptCacheExpiresAtMs) && nowMs >= promptCacheExpiresAtMs;
+      const hasExplicitCacheExpiry = Number.isFinite(promptCacheExpiresAtMs);
+      const cacheExpired = hasExplicitCacheExpiry && nowMs >= promptCacheExpiresAtMs;
+      const cacheIsCold = hasExplicitCacheExpiry
+        ? cacheExpired && idleMinutes >= 15
+        : idleMinutes >= ttlMinutes;
 
       const providers = isIdle
         ? yield* providerRegistry.getProviders.pipe(
@@ -4916,8 +4931,8 @@ const make = Effect.gen(function* () {
       const coldCache =
         isIdle &&
         !input.freshContext &&
-        usedTokens >= 30_000 &&
-        (idleMinutes >= ttlMinutes || cacheExpired) &&
+        usedTokens >= COLD_CACHE_MIN_TOKENS &&
+        cacheIsCold &&
         !/\bNeeds cold wake:\s*\S+/i.test(input.message);
 
       const loadHandoffMessages = Effect.fn("OrchestratorMcpService.loadHandoffMessages")(
