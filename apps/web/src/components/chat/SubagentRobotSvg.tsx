@@ -190,7 +190,9 @@ export function SubagentRobotSvg(props: {
       width="38"
       height="39"
       aria-hidden="true"
-      className={props.className ? `block overflow-visible ${props.className}` : "block overflow-visible"}
+      className={
+        props.className ? `block overflow-visible ${props.className}` : "block overflow-visible"
+      }
     >
       <defs>
         <linearGradient
