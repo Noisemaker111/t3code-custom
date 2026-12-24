@@ -134,7 +134,9 @@ export function useCompactComposerEditor(
     },
     editorProps: {
       singleLineCentered: !isExpanded,
-      scrollEnabled: Platform.OS === "android" || contentHeight >= text.lineHeight * 4,
+      // Enable vertical scrolling slightly before the 4-line clamp so fractional glyph
+      // rounding never traps a 4-line draft with clipping enabled and scrolling off.
+      scrollEnabled: Platform.OS === "android" || contentHeight >= text.lineHeight * 3.5,
       contentInsetVertical: inset,
       onContentSizeChange: (size: { width: number; height: number }) => {
         setContentSize(size);

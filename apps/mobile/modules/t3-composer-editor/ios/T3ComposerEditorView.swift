@@ -649,6 +649,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
 
   @objc private func openContext(_ recognizer: UITapGestureRecognizer) {
     guard let (index, attachment) = contextAttachment(at: recognizer.location(in: textView)) else {
+      guard textView.isEditable, !isReadOnly else { return }
       textView.becomeFirstResponder()
       if selectionBeforeFocusingTap != nil {
         // UIKit places the caret from its own tap recognizer during this same touch.

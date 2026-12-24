@@ -1,80 +1,90 @@
+import {
+  computeMobileViewportState,
+  isEditableElement,
+  type MobileViewportBaseline,
+} from "./mobileViewport";
+
 type VirtualKeyboard = EventTarget & {
   readonly boundingRect: Pick<DOMRectReadOnly, "height">;
   readonly overlaysContent: boolean;
 };
 
 type KeyboardWindow = Pick<Window, "innerHeight" | "visualViewport"> & {
+  readonly document?: Pick<Document, "activeElement" | "addEventListener" | "removeEventListener">;
   readonly navigator: Navigator & { readonly virtualKeyboard?: VirtualKeyboard };
 };
 
-const KEYBOARD_THRESHOLD = 150;
-
-function viewportSnapshot(viewport: VisualViewport) {
-  return {
-    width: Math.round(viewport.width),
-    height: Math.round(viewport.height),
-    scale: viewport.scale,
-  };
-}
-
 export function createSoftwareKeyboardStore(win: KeyboardWindow | undefined, isDesktop: boolean) {
   const listeners = new Set<() => void>();
-  let viewportOpen = false;
+  let keyboardOpen = false;
+  let baseline: MobileViewportBaseline | null = null;
   const viewport = isDesktop ? undefined : win?.visualViewport;
   const keyboard = isDesktop ? undefined : win?.navigator.virtualKeyboard;
-  let previous = viewport ? viewportSnapshot(viewport) : undefined;
+  const doc = isDesktop ? undefined : win?.document;
+
+  const computeCurrent = () => {
+    const virtualKeyboardHeight =
+      keyboard && (keyboard.overlaysContent || keyboard.boundingRect.height > 0)
+        ? keyboard.boundingRect.height
+        : 0;
+    if (!viewport || !win) {
+      return virtualKeyboardHeight > 0;
+    }
+    const next = computeMobileViewportState(
+      {
+        innerHeight: win.innerHeight,
+        visualHeight: viewport.height,
+        visualWidth: viewport.width,
+        visualOffsetTop: viewport.offsetTop,
+        visualScale: viewport.scale,
+        editableFocused: isEditableElement(doc?.activeElement ?? null),
+        virtualKeyboardHeight,
+      },
+      baseline,
+    );
+    baseline = next.baseline;
+    return next.keyboardOpen;
+  };
 
   const getSnapshot = () => {
-    // Chromium can expose the API while withholding geometry outside overlay mode.
-    // Keep the browser's automatic viewport resizing instead of enabling overlays.
     if (keyboard && (keyboard.overlaysContent || keyboard.boundingRect.height > 0)) {
       return keyboard.boundingRect.height > 0;
     }
-    return viewportOpen;
+    return keyboardOpen;
   };
 
   const notify = () => {
     for (const listener of listeners) listener();
   };
 
-  const onViewportResize = () => {
-    if (!viewport || !win) return;
-    const current = viewportSnapshot(viewport);
-    // Adapted from Ionic's keyboard assist, MIT, Copyright (c) 2015-present Drifty Co.
-    // https://github.com/ionic-team/ionic-framework/blob/main/core/src/utils/keyboard/keyboard.ts
-    const scaledHeightDifference = previous
-      ? (previous.height - current.height) * current.scale
-      : 0;
-    if (Math.abs(current.height - win.innerHeight / current.scale) <= 1) {
-      viewportOpen = false;
-    } else if (
-      !viewportOpen &&
-      previous?.width === current.width &&
-      scaledHeightDifference > KEYBOARD_THRESHOLD
-    ) {
-      viewportOpen = true;
+  const sync = () => {
+    const nextOpen = computeCurrent();
+    if (nextOpen !== keyboardOpen) {
+      keyboardOpen = nextOpen;
+      notify();
     }
-    previous = current;
-    notify();
   };
 
   const subscribe = (listener: () => void) => {
     if (isDesktop || !win) return () => {};
     if (listeners.size === 0) {
-      if (viewport) {
-        previous = viewportSnapshot(viewport);
-        // A composer can mount after the keyboard has already opened.
-        viewportOpen = win.innerHeight - previous.height * previous.scale > KEYBOARD_THRESHOLD;
-        viewport.addEventListener("resize", onViewportResize);
-      }
-      keyboard?.addEventListener("geometrychange", notify);
+      baseline = null;
+      keyboardOpen = computeCurrent();
+      viewport?.addEventListener("resize", sync);
+      viewport?.addEventListener("scroll", sync);
+      doc?.addEventListener("focusin", sync, true);
+      doc?.addEventListener("focusout", sync, true);
+      keyboard?.addEventListener("geometrychange", sync);
     }
     listeners.add(listener);
     return () => {
       listeners.delete(listener);
       if (listeners.size === 0) {
-        viewport?.removeEventListener("resize", onViewportResize);
-        keyboard?.removeEventListener("geometrychange", notify);
+        viewport?.removeEventListener("resize", sync);
+        viewport?.removeEventListener("scroll", sync);
+        doc?.removeEventListener("focusin", sync, true);
+        doc?.removeEventListener("focusout", sync, true);
+        keyboard?.removeEventListener("geometrychange", sync);
       }
     };
   };

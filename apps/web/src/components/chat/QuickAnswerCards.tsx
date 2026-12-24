@@ -56,7 +56,7 @@ export function QuickAnswerCards(props: {
   return (
     <div className="flex flex-col gap-2">
       {hasCards ? (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2 pointer-coarse:max-h-[30dvh] pointer-coarse:overflow-y-auto pointer-coarse:overscroll-contain">
           {props.cards.map((card) => {
             const isReplying = replyCardId === card.cardId;
             return (

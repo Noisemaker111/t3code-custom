@@ -239,6 +239,9 @@ class T3ComposerEditorModule : Module() {
       AsyncFunction("setSelection") { view: T3ComposerEditorView, start: Int, end: Int ->
         view.setSelection(start, end)
       }
+      AsyncFunction("readState") { view: T3ComposerEditorView ->
+        view.readState()
+      }
     }
   }
 }

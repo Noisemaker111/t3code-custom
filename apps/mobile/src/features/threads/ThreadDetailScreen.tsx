@@ -1481,15 +1481,21 @@ function ThreadDetailBody(
     });
     setAnchorMessageId(nextAnchorMessageId);
     if (!dismissingKeyboard) composerEditorRef.current?.blur();
+    // Always follow newly submitted user messages to the end on both iOS and Android
+    // (including follow-ups sent when the keyboard was closed or on Android).
     const followSubmission =
       contentPresentationKind === "ready" &&
-      (dismissingKeyboard || nextAnchorMessageId === messageId);
+      (dismissingKeyboard || nextAnchorMessageId === messageId || hasUserMessage);
     if (dismissingKeyboard || followSubmission) {
       // Commit the optimistic row before UIKit chooses the closing scroll offset.
       requestAnimationFrame(() => {
         if (scope.aborted) return;
         // Scrolling freezes the keyboard inset, so wait until dismissal has removed it.
-        void KeyboardController.dismiss()
+        const dismissPromise =
+          dismissingKeyboard || KeyboardController.isVisible()
+            ? KeyboardController.dismiss()
+            : Promise.resolve();
+        void dismissPromise
           .then(() => {
             if (!followSubmission || scope.aborted) return;
             return scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false });
@@ -1592,13 +1598,17 @@ function ThreadDetailBody(
   };
 
   const handleFeedTouchStart = (event: GestureResponderEvent) => {
+    // Only treat background / non-button touches as tap-to-blur or text-selection long-press;
+    // touches targeting interactive children (Copy, Fork, tool toggles, chips) keep the keyboard
+    // intact and must not cancel end-following on Android long-press menus.
+    const isDirectSurfaceTouch = event.target === event.currentTarget;
     feedTouchStartRef.current = {
       pageX: event.nativeEvent.pageX,
       pageY: event.nativeEvent.pageY,
       timestamp: event.nativeEvent.timestamp,
     };
     clearFeedLongPress();
-    if (Platform.OS === "android") {
+    if (Platform.OS === "android" && isDirectSurfaceTouch) {
       feedLongPressTimerRef.current = setTimeout(
         releaseEndFollowForSelection,
         ANDROID_LONG_PRESS_MS,
@@ -1630,7 +1640,7 @@ function ThreadDetailBody(
       releaseEndFollowForSelection();
     }
     clearFeedLongPress();
-    if (start) {
+    if (start && KeyboardController.isVisible() && event.target === event.currentTarget) {
       collapseComposer();
     }
     feedTouchStartRef.current = null;

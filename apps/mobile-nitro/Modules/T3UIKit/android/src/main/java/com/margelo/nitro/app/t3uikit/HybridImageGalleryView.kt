@@ -229,6 +229,9 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
         lastX = event.x
         lastY = event.y
       }
+      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+        parent?.requestDisallowInterceptTouchEvent(false)
+      }
     }
     return true
   }

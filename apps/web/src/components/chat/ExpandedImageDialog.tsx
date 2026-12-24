@@ -177,7 +177,16 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const close = () => {
     flushSync(onClose);
     const { target, focusVisible } = returnFocus;
-    if (target?.isConnected) target.focus({ preventScroll: true, focusVisible });
+    // On touch devices, returning focus to an editable composer pops the soft keyboard back up.
+    const isCoarse =
+      typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+    const isEditableTarget =
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target?.isContentEditable === true;
+    if (target?.isConnected && !(isCoarse && isEditableTarget)) {
+      target.focus({ preventScroll: true, focusVisible });
+    }
   };
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   // Only a press that starts and ends on the empty area closes; a drag across it does not.
@@ -498,7 +507,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         showCloseButton={false}
         bottomStickOnMobile={false}
         className={cn(
-          "row-start-1 h-full max-h-[92vh] w-[92vw] max-w-[92vw] items-center justify-center overflow-visible [--media-width:92vw] [--media-height:min(calc((100vh-var(--native-titlebar-height,0px))*0.86),calc(100vh-var(--native-titlebar-height,0px)-160px))] sm:[--media-width:calc(92vw-96px)]",
+          "row-start-1 h-full max-h-[92dvh] w-[92vw] max-w-[92vw] items-center justify-center overflow-visible [--media-width:92vw] [--media-height:min(calc((100dvh-var(--native-titlebar-height,0px))*0.86),calc(100dvh-var(--native-titlebar-height,0px)-160px))] sm:[--media-width:calc(92vw-96px)]",
           !showingAccessibilityDetails && !editing && "touch-none",
         )}
         onKeyDown={onKeyDown}

@@ -104,10 +104,11 @@ export function ZoomableImage({
   useLayoutEffect(() => {
     zoomRef.current = zoom;
   }, [zoom]);
-  // A resized viewer refits the image.
-  const [zoomViewerSize, setZoomViewerSize] = useState(viewerSize);
-  if (zoomViewerSize !== viewerSize) {
-    setZoomViewerSize(viewerSize);
+  // A resized viewer width (orientation/window resize) refits the image; mobile address-bar
+  // height changes must not reset the user's pinch zoom mid-pan.
+  const [zoomViewerWidth, setZoomViewerWidth] = useState(viewerSize.width);
+  if (Math.abs(zoomViewerWidth - viewerSize.width) > 2) {
+    setZoomViewerWidth(viewerSize.width);
     setZoom(1);
     onZoomChange?.(1);
   }
@@ -302,6 +303,19 @@ export function ZoomableImage({
     const onTouchEnd = (event: TouchEvent) => {
       if (event.touches.length < 2) {
         pinch = null;
+      }
+      if (event.touches.length === 1 && zoomRef.current > 1.01) {
+        // Transition smoothly from 2-finger pinch to 1-finger pan without stranding the finger.
+        const remaining = event.touches[0]!;
+        touchPan = {
+          startX: remaining.clientX,
+          startY: remaining.clientY,
+          scrollLeft: viewport.scrollLeft,
+          scrollTop: viewport.scrollTop,
+          moved: true,
+        };
+        tapCandidate = null;
+        return;
       }
       if (event.touches.length === 0) {
         const completedTap = tapCandidate;

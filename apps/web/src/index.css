@@ -1979,7 +1979,7 @@ body {
   overflow-x: clip;
   overflow-y: hidden;
   overscroll-behavior-y: none;
-  padding-top: max(env(safe-area-inset-top), 0px);
+  padding-top: var(--app-safe-area-top-active, max(env(safe-area-inset-top), 0px));
   padding-right: var(--desktop-window-right-resize-inset);
 }
 

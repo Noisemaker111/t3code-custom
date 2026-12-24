@@ -28,7 +28,7 @@ export function ThreadOpenAsksBar(props: {
   return (
     <div
       aria-label={count === 1 ? gt`1 open ask` : gt`${count} open asks`}
-      className="mb-1.5 flex flex-col gap-0.5"
+      className="mb-1.5 flex flex-col gap-0.5 pointer-coarse:max-h-[28dvh] pointer-coarse:overflow-y-auto pointer-coarse:overscroll-contain"
       onMouseLeave={() => setHoveredAskId(null)}
     >
       {sorted.map((ask, index) => {

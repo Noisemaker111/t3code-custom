@@ -2,6 +2,7 @@ import { useGT } from "gt-react-native";
 import { useEffectEvent, useState } from "react";
 import { View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { MOBILE_GESTURE_CONTRACT } from "../../../lib/gestureContract";
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
 
@@ -24,7 +25,8 @@ export function SettingsDragHandle(props: {
   // so the drop reads its translation from the final event rather than a tracked variable.
   const [gesture] = useState(() =>
     Gesture.Pan()
-      .minDistance(0)
+      .activeOffsetY(MOBILE_GESTURE_CONTRACT.verticalHandleActiveOffsetY)
+      .failOffsetX(MOBILE_GESTURE_CONTRACT.verticalHandleFailOffsetX)
       .shouldCancelWhenOutside(false)
       .runOnJS(true)
       .onStart(() => onStart())

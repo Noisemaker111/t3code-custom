@@ -4795,7 +4795,7 @@ export default function ChatView(props: ChatViewProps) {
                       className={
                         isDraftHeroState
                           ? "h-0"
-                          : "h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                          : "h-[calc(var(--app-safe-area-bottom-active,env(safe-area-inset-bottom))+1rem)] sm:h-[calc(var(--app-safe-area-bottom-active,env(safe-area-inset-bottom))+1.25rem)]"
                       }
                     />
                   </div>

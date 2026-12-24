@@ -750,7 +750,7 @@ function GuestComposer({
         }}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
-        className="max-h-60 min-h-12 w-full resize-none bg-transparent text-sm outline-none field-sizing-content placeholder:text-placeholder"
+        className="max-h-60 min-h-12 w-full resize-none bg-transparent text-base sm:text-sm pointer-coarse:text-base overscroll-contain outline-none field-sizing-content placeholder:text-placeholder"
       />
       <div className="flex items-center gap-3">
         <input

@@ -1,5 +1,9 @@
 import { View } from "react-native";
-import { KeyboardAvoidingView, KeyboardStickyView } from "react-native-keyboard-controller";
+import {
+  KeyboardAvoidingView,
+  KeyboardStickyView,
+  useKeyboardState,
+} from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { KeyboardSheetBodyProps } from "./KeyboardSheetBody.types";
@@ -10,6 +14,7 @@ const TOOLBAR_CLEARANCE = 72;
 /** The toolbar sticks to the keyboard on its own, over the body's bottom edge. */
 export function KeyboardSheetBody(props: KeyboardSheetBodyProps) {
   const insets = useSafeAreaInsets();
+  const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
   return (
     <>
       <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1">
@@ -30,7 +35,7 @@ export function KeyboardSheetBody(props: KeyboardSheetBodyProps) {
         >
           <View
             className="flex-row items-center gap-3 border-t border-border bg-sheet px-5 pt-2"
-            style={{ paddingBottom: Math.max(insets.bottom, 10) }}
+            style={{ paddingBottom: isKeyboardVisible ? 10 : Math.max(insets.bottom, 10) }}
           >
             {props.toolbar}
           </View>

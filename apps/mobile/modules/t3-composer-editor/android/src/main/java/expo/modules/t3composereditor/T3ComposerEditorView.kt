@@ -94,6 +94,9 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
   private var autoCorrect = true
   private var spellCheck = true
   private var nativeEventCount = 0
+  private var nativeResetGeneration = 0
+  private var pasteEventCount = 0
+  private var verticalScrollEnabled = true
 
   init {
     editor.setBackgroundColor(Color.TRANSPARENT)
@@ -123,10 +126,12 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     }
     editor.pasteContextListener = { payload ->
       nativeEventCount += 1
+      pasteEventCount = nativeEventCount
       onComposerPasteContext(
         payload + mapOf(
           "value" to editor.text.toString(),
           "eventCount" to nativeEventCount,
+          "resetGeneration" to nativeResetGeneration,
           "selection" to currentSelectionPayload(),
         )
       )
@@ -162,16 +167,30 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
           }
         }
       )
-    editor.setOnTouchListener { _, event ->
+    editor.setOnTouchListener { view, event ->
       contextGestures.onTouchEvent(event)
+      if (!verticalScrollEnabled) {
+        view.parent?.requestDisallowInterceptTouchEvent(false)
+      } else if (event.actionMasked == MotionEvent.ACTION_DOWN ||
+        event.actionMasked == MotionEvent.ACTION_MOVE
+      ) {
+        val canScrollVertically = view.canScrollVertically(1) || view.canScrollVertically(-1)
+        view.parent?.requestDisallowInterceptTouchEvent(canScrollVertically)
+      } else if (event.actionMasked == MotionEvent.ACTION_UP ||
+        event.actionMasked == MotionEvent.ACTION_CANCEL
+      ) {
+        view.parent?.requestDisallowInterceptTouchEvent(false)
+      }
       false
     }
     editor.pasteTextListener = { text, start, end ->
       nativeEventCount += 1
+      pasteEventCount = nativeEventCount
       onComposerPasteText(
         mapOf(
           "value" to editor.text.toString(),
           "eventCount" to nativeEventCount,
+          "resetGeneration" to nativeResetGeneration,
           "text" to text,
           "selection" to currentSelectionPayload(start, end),
         ),
@@ -208,6 +227,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
               "value" to nextValue,
               "selection" to selection,
               "eventCount" to nativeEventCount,
+              "resetGeneration" to nativeResetGeneration,
             ),
           )
           emitContentSizeIfNeeded()
@@ -232,7 +252,14 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
       return
     }
     val mostRecentEventCount = document.optInt("mostRecentEventCount", -1)
-    if (mostRecentEventCount < nativeEventCount) return
+    val resetGeneration = document.optInt("resetGeneration", 0)
+    if (resetGeneration < nativeResetGeneration) return
+    val isReset = resetGeneration > nativeResetGeneration
+    if (!isReset && mostRecentEventCount < nativeEventCount) return
+    if (isReset) {
+      nativeResetGeneration = resetGeneration
+      nativeEventCount = max(nativeEventCount, mostRecentEventCount)
+    }
 
     val value = document.optString("value")
     if (document.optBoolean("isNativeEcho") && editor.text.toString() != value) return
@@ -355,7 +382,11 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
   }
 
   fun setScrollEnabled(scrollEnabled: Boolean) {
+    verticalScrollEnabled = scrollEnabled
     editor.isVerticalScrollBarEnabled = scrollEnabled
+    if (!scrollEnabled && editor.scrollY != 0) {
+      editor.scrollTo(0, 0)
+    }
   }
 
   fun setAutoFocus(autoFocus: Boolean) {
@@ -400,6 +431,15 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
   fun setSelection(start: Int, end: Int) {
     applySelection(start, end)
   }
+
+  fun readState(): Map<String, Any> =
+    mapOf(
+      "value" to editor.text.toString(),
+      "selection" to currentSelectionPayload(),
+      "eventCount" to nativeEventCount,
+      "resetGeneration" to nativeResetGeneration,
+      "pasteEventCount" to pasteEventCount,
+    )
 
   private fun applySelection(start: Int, end: Int) {
     val textLength = editor.text?.length ?: 0
@@ -464,6 +504,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
         "value" to editor.text.toString(),
         "selection" to currentSelectionPayload(start, end),
         "eventCount" to nativeEventCount,
+        "resetGeneration" to nativeResetGeneration,
       ),
     )
   }

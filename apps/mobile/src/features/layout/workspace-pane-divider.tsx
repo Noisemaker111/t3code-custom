@@ -1,4 +1,5 @@
 import { useGT } from "gt-react-native";
+import { MOBILE_GESTURE_CONTRACT } from "../../lib/gestureContract";
 import { useEffectEvent, useState } from "react";
 import { Platform, Pressable, StyleSheet, View, type AccessibilityActionEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -32,8 +33,8 @@ export function WorkspacePaneDivider(props: WorkspacePaneDividerProps) {
   });
   const [resizeGesture] = useState(() =>
     Gesture.Pan()
-      .activeOffsetX([-4, 4])
-      .failOffsetY([-24, 24])
+      .activeOffsetX(MOBILE_GESTURE_CONTRACT.paneDividerActiveOffsetX)
+      .failOffsetY(MOBILE_GESTURE_CONTRACT.paneDividerFailOffsetY)
       .onStart(() => {
         runOnJS(handleResizeStart)();
       })

@@ -78,9 +78,10 @@ export function useThreadSettingsSheetPresentation(input: {
   const restoreEditorFocus = () => {
     const focusRestoreId = focusRestoreIdRef.current + 1;
     focusRestoreIdRef.current = focusRestoreId;
-    let attemptsRemaining = 20;
+    let attemptsRemaining = 6;
 
-    // Retry focus restoration if UIKit briefly refuses first responder at the dismissal boundary.
+    // Retry briefly if UIKit refuses first responder right at the dismissal boundary,
+    // without polling for a full second and stealing focus back after user interaction.
     const restoreFocus = () => {
       if (focusRestoreIdRef.current !== focusRestoreId) {
         return;

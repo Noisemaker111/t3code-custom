@@ -33,6 +33,7 @@ export function ScreenScrollView(props: ComponentProps<typeof ScrollView>) {
           width: "100%",
           maxWidth: 720,
           alignSelf: "center",
+          ...(bottomInset > 0 ? { paddingBottom: bottomInset } : {}),
         },
       ]}
     />

@@ -303,7 +303,7 @@ private class SwipeActionsHostView(context: Context) : NitroViewGroup(context) {
       MotionEvent.ACTION_MOVE -> {
         val dx = event.x - downX
         val dy = event.y - downY
-        if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.15f) {
+        if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.5f) {
           if (dx < 0f || revealPx > 0.5f) {
             ensureActionsLoaded()
             if (resolvedActions.isNotEmpty()) {
@@ -335,7 +335,7 @@ private class SwipeActionsHostView(context: Context) : NitroViewGroup(context) {
       MotionEvent.ACTION_MOVE -> {
         val dx = event.x - downX
         val dy = event.y - downY
-        if (!dragging && abs(dx) > touchSlop && abs(dx) > abs(dy)) {
+        if (!dragging && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.5f && (dx < 0f || revealPx > 0.5f)) {
           ensureActionsLoaded()
           if (resolvedActions.isNotEmpty()) {
             dragging = true

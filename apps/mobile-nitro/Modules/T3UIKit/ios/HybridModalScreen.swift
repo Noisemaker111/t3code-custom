@@ -255,7 +255,8 @@ private final class ModalScreenController: UIViewController, UIAdaptivePresentat
       let next = queue.removeFirst()
       if next !== view && (next.isHidden || next.alpha < 0.01) { continue }
       if let scrollView = next as? UIScrollView, !(scrollView is UITextView), !scrollView.isHidden,
-        scrollView.bounds.height > scrollView.bounds.width * 0.5
+        scrollView.bounds.height >= 120,
+        scrollView.contentSize.height >= scrollView.bounds.height || !scrollView.alwaysBounceHorizontal
       {
         return scrollView
       }

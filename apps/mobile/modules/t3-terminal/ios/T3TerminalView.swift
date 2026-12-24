@@ -169,7 +169,7 @@ private extension UIColor {
   }
 }
 
-public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInteractionDelegate {
+public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate {
   private static let minimumVerticalScrollStepPoints: CGFloat = 18
   private static let verticalScrollStepMultiplier: CGFloat = 1.15
 
@@ -368,6 +368,7 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     scrollPanGesture.addTarget(self, action: #selector(handleViewportPan(_:)))
     scrollPanGesture.maximumNumberOfTouches = 1
     scrollPanGesture.cancelsTouchesInView = false
+    scrollPanGesture.delegate = self
     terminalViewport.addGestureRecognizer(scrollPanGesture)
     editMenuGesture.addTarget(self, action: #selector(handleViewportLongPress(_:)))
     terminalViewport.addGestureRecognizer(editMenuGesture)
@@ -448,6 +449,13 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
 
   private func readViewportText() -> String? {
     return terminalViewport.viewportText()
+  }
+
+  public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard gestureRecognizer === scrollPanGesture else { return true }
+    let velocity = scrollPanGesture.velocity(in: terminalViewport)
+    // Only claim vertical drags so horizontal edge/full-screen back-swipe always wins.
+    return abs(velocity.y) > abs(velocity.x) * 1.25
   }
 
   @objc

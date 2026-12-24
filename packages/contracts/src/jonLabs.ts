@@ -150,7 +150,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "chat-swipe-sidebar",
     title: "Swipe to sidebar",
     description:
-      "On a touch screen in a chat, swiping right from the left portion of the chat (or swiping left anywhere) opens the sidebar (the mobile drawer, or the desktop sidebar if it was collapsed), so you can leave the chat and pick a thread without reaching for the toggle button. On mobile the drawer follows your finger while swiping: drag back or release short to cancel, and swipe left on the open drawer (or tap the backdrop, or tap the thread you are already on) to return to the chat. Vertical scrolling, text fields, code and diff panels, dialogs, previews, and terminals are left alone.",
+      "On a touch screen in a chat, swiping right from the left portion of the chat (past the browser back-edge zone) pulls open the sidebar, and swiping left on the open drawer pushes it shut. On mobile the drawer follows your finger 1:1 while swiping. Vertical scrolling, horizontal code/diff/table scrollers, text fields, composer, dialogs, popovers, previews, and terminals are never intercepted.",
     offDescription: "Touch swipes in the chat do nothing. Use the sidebar toggle button as before.",
     defaultEnabled: true,
   },

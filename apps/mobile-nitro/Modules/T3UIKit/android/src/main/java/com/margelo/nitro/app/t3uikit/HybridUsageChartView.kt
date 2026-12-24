@@ -144,22 +144,46 @@ private class UsageBarChartCanvasView(context: Context) : View(context) {
     }
   }
 
+  private var downX = 0f
+  private var downY = 0f
+  private var scrubbing = false
+
   override fun onTouchEvent(event: MotionEvent): Boolean {
     if (buckets.isEmpty() || width <= 0) return false
     when (event.actionMasked) {
-      MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-        parent?.requestDisallowInterceptTouchEvent(true)
-        val ratio = (event.x / width.toFloat()).coerceIn(0f, 0.9999f)
-        val index = max(0, min(buckets.size - 1, floor(ratio * buckets.size).toInt()))
-        if (index != selectedIndex) {
-          selectedIndex = index
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-          invalidate()
-          onSelectIndex?.callAndForget(index.toDouble())
+      MotionEvent.ACTION_DOWN -> {
+        downX = event.x
+        downY = event.y
+        scrubbing = false
+        return true
+      }
+      MotionEvent.ACTION_MOVE -> {
+        val dx = kotlin.math.abs(event.x - downX)
+        val dy = kotlin.math.abs(event.y - downY)
+        if (!scrubbing) {
+          if (dy > dx * 1.2f && dy > 16f) {
+            parent?.requestDisallowInterceptTouchEvent(false)
+            return false
+          }
+          if (dx >= 8f) {
+            scrubbing = true
+            parent?.requestDisallowInterceptTouchEvent(true)
+          }
+        }
+        if (scrubbing) {
+          val ratio = (event.x / width.toFloat()).coerceIn(0f, 0.9999f)
+          val index = max(0, min(buckets.size - 1, floor(ratio * buckets.size).toInt()))
+          if (index != selectedIndex) {
+            selectedIndex = index
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            invalidate()
+            onSelectIndex?.callAndForget(index.toDouble())
+          }
         }
         return true
       }
       MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+        scrubbing = false
         parent?.requestDisallowInterceptTouchEvent(false)
         if (selectedIndex != -1) {
           selectedIndex = -1

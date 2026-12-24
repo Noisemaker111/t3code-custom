@@ -104,43 +104,81 @@ export function attachTimelineViewport(
     emit({ source: "wheel", direction: event.deltaY < 0 ? "up" : "down" });
   };
   const TOUCH_MOMENTUM_WINDOW_MS = 1800;
+  const TOUCH_VERTICAL_INTENT_PX = 6;
+  let touchStartX: number | null = null;
+  let touchStartY: number | null = null;
   let lastTouchY: number | null = null;
   let touchActive = false;
   let lastTouchEndAt = 0;
+  let cachedTouchTarget: {
+    readonly target: EventTarget | null;
+    readonly up: boolean | null;
+    readonly down: boolean | null;
+  } | null = null;
+  const isTouchTimelineTarget = (target: EventTarget | null, deltaY: number): boolean => {
+    const direction = deltaY < 0 ? "up" : "down";
+    if (!cachedTouchTarget || cachedTouchTarget.target !== target) {
+      cachedTouchTarget = { target, up: null, down: null };
+    }
+    const existing = direction === "up" ? cachedTouchTarget.up : cachedTouchTarget.down;
+    if (existing !== null) return existing;
+    const allowed = isTimelineScrollTarget(target, scrollNode, deltaY);
+    cachedTouchTarget = {
+      ...cachedTouchTarget,
+      [direction]: allowed,
+    };
+    return allowed;
+  };
   const handleTouchStart = (event: TouchEvent) => {
+    cachedTouchTarget = null;
     if (event.touches.length !== 1) {
+      touchStartX = null;
+      touchStartY = null;
       lastTouchY = null;
       touchActive = false;
       return;
     }
     touchActive = true;
-    lastTouchY = event.touches[0]!.clientY;
+    touchStartX = event.touches[0]!.clientX;
+    touchStartY = event.touches[0]!.clientY;
+    lastTouchY = touchStartY;
   };
   const handleTouchMove = (event: TouchEvent) => {
     if (event.touches.length !== 1) {
+      touchStartX = null;
+      touchStartY = null;
       lastTouchY = null;
       return;
     }
+    const x = event.touches[0]!.clientX;
     const y = event.touches[0]!.clientY;
     const previousY = lastTouchY;
     lastTouchY = y;
-    if (previousY === null) {
-      emit({ source: "touch" });
+    if (previousY === null || touchStartX === null || touchStartY === null) {
       return;
     }
+    const totalDx = Math.abs(x - touchStartX);
+    const totalDy = Math.abs(y - touchStartY);
+    // Ignore tiny finger wobbles and horizontal swipes so they never break live follow.
+    if (totalDy < TOUCH_VERTICAL_INTENT_PX || totalDy <= totalDx) return;
     // Dragging finger downward (y > previousY) scrolls the viewport UP toward history (deltaY < 0).
     const deltaY = previousY - y;
     if (Math.abs(deltaY) < 0.5) return;
-    if (!isTimelineScrollTarget(event.target, scrollNode, deltaY)) return;
+    if (!isTouchTimelineTarget(event.target, deltaY)) return;
     emit({ source: "touch", direction: deltaY < 0 ? "up" : "down" });
   };
   const handleTouchEnd = (event: TouchEvent) => {
+    cachedTouchTarget = null;
     if (event.touches.length === 0) {
       touchActive = false;
+      touchStartX = null;
+      touchStartY = null;
       lastTouchY = null;
       lastTouchEndAt = performance.now();
     } else if (event.touches.length === 1) {
-      lastTouchY = event.touches[0]!.clientY;
+      touchStartX = event.touches[0]!.clientX;
+      touchStartY = event.touches[0]!.clientY;
+      lastTouchY = touchStartY;
     }
   };
   const touchMomentumActive = () =>
@@ -214,7 +252,11 @@ export function attachTimelineViewport(
     scrollNode.querySelector("iframe:hover") !== null ||
     (doc.activeElement instanceof HTMLIFrameElement && scrollNode.contains(doc.activeElement));
   const handleScroll = () => {
+    // Ignore iOS bottom rubber-band overscroll settling back to the bottom edge.
+    const pastBottomOverscroll =
+      scrollNode.scrollTop + scrollNode.clientHeight > scrollNode.scrollHeight + 1;
     if (
+      !pastBottomOverscroll &&
       scrolledUp({
         top: scrollNode.scrollTop,
         height: scrollNode.scrollHeight,

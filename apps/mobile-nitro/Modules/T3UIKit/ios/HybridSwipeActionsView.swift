@@ -374,7 +374,8 @@ final class SwipeActionsHostView: UIView, UIGestureRecognizerDelegate {
     }
     guard !dismissed else { return false }
     let velocity = pan.velocity(in: self)
-    guard abs(velocity.x) > abs(velocity.y) else { return false }
+    // Require clear horizontal dominance (1.5x) so diagonal vertical scrolls never twitch rows open.
+    guard abs(velocity.x) > abs(velocity.y) * 1.5 else { return false }
     guard reveal > 0 || velocity.x < 0 else { return false }
     resolveLazyActions()
     return !actions.isEmpty
@@ -405,15 +406,19 @@ final class SwipeActionsHostView: UIView, UIGestureRecognizerDelegate {
       Self.openRow = self
       haptics.prepare()
     case .changed:
-      let limit = actions.first?.fullSwipe == "none" ? actionsWidth : bounds.width
+      let allowsFullSwipe =
+        actions.first?.fullSwipe != "none" && (actions.first?.menu.isEmpty ?? true)
+      let limit = allowsFullSwipe ? bounds.width : actionsWidth
       reveal = min(max(panStartReveal - recognizer.translation(in: self).x, 0), limit)
-      let nowArmed = reveal >= fullSwipeThreshold
+      let nowArmed = allowsFullSwipe && reveal >= fullSwipeThreshold
       if nowArmed, !armed { haptics.impactOccurred() }
       armed = nowArmed
       apply()
     case .ended, .cancelled, .failed:
       let velocity = recognizer.velocity(in: self).x
-      if recognizer.state == .ended, reveal >= fullSwipeThreshold {
+      let allowsFullSwipe =
+        actions.first?.fullSwipe != "none" && (actions.first?.menu.isEmpty ?? true)
+      if recognizer.state == .ended, allowsFullSwipe, reveal >= fullSwipeThreshold {
         commitFullSwipe()
         return
       }

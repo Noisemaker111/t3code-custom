@@ -198,6 +198,7 @@ export function CommentComposer(props: {
   const theme = useTheme();
   const sides = useSafeArea("bottom", "left", "right");
   const input = useRef<TextInputRef>(null);
+  const draftRef = useRef("");
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -205,7 +206,7 @@ export function CommentComposer(props: {
 
   const send = () => {
     if (!canSend) return;
-    const body = draft;
+    const body = draftRef.current;
     setSending(true);
     setError(null);
     void props.onSend(body).then((failure) => {
@@ -214,9 +215,13 @@ export function CommentComposer(props: {
         setError(failure);
         return;
       }
-      setDraft("");
-      input.current?.setText("");
-      input.current?.blur();
+      // Only clear if the user did not start typing a follow-up while the request was in flight.
+      if (draftRef.current === body) {
+        draftRef.current = "";
+        setDraft("");
+        input.current?.setText("");
+        input.current?.blur();
+      }
     });
   };
 
@@ -267,7 +272,10 @@ export function CommentComposer(props: {
           multiline
           defaultValue={draft}
           placeholder={props.placeholder}
-          onTextChanged={(change) => setDraft(change.text)}
+          onTextChanged={(change) => {
+            draftRef.current = change.text;
+            setDraft(change.text);
+          }}
           layout={{
             flex: 1,
             height: undefined,

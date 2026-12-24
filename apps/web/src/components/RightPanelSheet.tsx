@@ -1,34 +1,24 @@
 import { T } from "gt-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { hasHorizontalScroller } from "./HistorySwipeNavigation";
 import { useMediaQuery } from "../hooks/useMediaQuery";
+import {
+  applySheetSlideProgress,
+  classifySwipeAxis,
+  clearSheetSlideStyles,
+  createSwipeClickGuard,
+  isBlockedCloseSwipePath,
+  pushVelocitySample,
+  resolveSheetBackdrop,
+  settleSheetSlideClosed,
+  settleSheetSlideOpen,
+  shouldCommitHorizontalSwipe,
+  SWIPE_PINCH_ZOOM_GUARD,
+  SWIPE_SHEET_CLOSE_SETTLE_MS,
+  type SheetSlideTarget,
+  type VelocitySample,
+} from "../lib/mobileSwipeEngine";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "./ui/sheet";
-
-const RIGHT_SWIPE_AXIS_LOCK_PX = 12;
-const RIGHT_SWIPE_DOMINANCE = 2;
-const RIGHT_SWIPE_CLOSE_DISTANCE_PX = 80;
-const RIGHT_SWIPE_FLICK_MIN_PX = 36;
-const RIGHT_SWIPE_FLICK_VELOCITY = 0.45;
-const RIGHT_SWIPE_SETTLE_MS = 280;
-
-function isIgnoredRightSwipePath(path: readonly EventTarget[], popup: HTMLElement): boolean {
-  const insidePopup: EventTarget[] = [];
-  for (const node of path) {
-    if (node === popup) break;
-    insidePopup.push(node);
-    if (!(node instanceof Element)) continue;
-    if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) return true;
-    if (
-      node.matches(
-        '[role="menu"], [role="listbox"], [role="slider"], [data-slot="slider"], [data-slot="combobox-popup"], [data-preview-viewport], [data-server-browser-surface], [contenteditable="true"], canvas',
-      )
-    ) {
-      return true;
-    }
-  }
-  return hasHorizontalScroller(insidePopup);
-}
 
 export function RightPanelSheet(props: {
   animationDurationMs: number;
@@ -39,166 +29,180 @@ export function RightPanelSheet(props: {
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const onCloseRef = useRef(props.onClose);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest close callback accessible to touch gesture listeners
+  const openRef = useRef(props.open);
+  const pendingCleanupRef = useRef<{
+    timer: ReturnType<typeof setTimeout> | null;
+    onTransitionEnd: ((event: TransitionEvent) => void) | null;
+    target: SheetSlideTarget;
+  } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest close callback and open state accessible to long-lived gesture listeners
   useEffect(() => {
     onCloseRef.current = props.onClose;
+    openRef.current = props.open;
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches rightward swipe-to-close gesture on the open mobile right-panel sheet
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches rightward swipe-to-close gesture for the lifetime of the kept-mounted right panel popup so close animations settle cleanly
   useEffect(() => {
-    if (!props.open || !popup) return;
+    if (!popup) return;
     const viewport = popup.closest('[data-slot="sheet-viewport"]');
-    const backdrop =
-      viewport?.parentElement?.querySelector<HTMLElement>(
-        ':scope > [data-slot="sheet-backdrop"]',
-      ) ??
-      (viewport?.previousElementSibling instanceof HTMLElement
-        ? viewport.previousElementSibling
-        : null);
-    let settleTimer: ReturnType<typeof setTimeout> | null = null;
-    const clearStyles = () => {
-      if (settleTimer !== null) {
-        clearTimeout(settleTimer);
-        settleTimer = null;
+    const clickGuard = createSwipeClickGuard();
+
+    const flushPendingCleanup = () => {
+      const pending = pendingCleanupRef.current;
+      if (!pending) return;
+      pendingCleanupRef.current = null;
+      if (pending.timer !== null) clearTimeout(pending.timer);
+      if (pending.onTransitionEnd !== null) {
+        pending.target.popup.removeEventListener("transitionend", pending.onTransitionEnd);
       }
-      popup.style.transition = "";
-      popup.style.translate = "";
-      popup.style.transform = "";
-      popup.style.opacity = "";
-      if (backdrop) {
-        backdrop.style.transition = "";
-        backdrop.style.opacity = "";
-      }
+      clearSheetSlideStyles(pending.target);
     };
+
+    const scheduleCleanup = (target: SheetSlideTarget) => {
+      flushPendingCleanup();
+      const finish = () => {
+        if (pendingCleanupRef.current?.target === target) flushPendingCleanup();
+      };
+      const onTransitionEnd = (event: TransitionEvent) => {
+        if (event.target === target.popup && event.propertyName === "transform") finish();
+      };
+      target.popup.addEventListener("transitionend", onTransitionEnd);
+      pendingCleanupRef.current = {
+        target,
+        onTransitionEnd,
+        timer: setTimeout(finish, SWIPE_SHEET_CLOSE_SETTLE_MS),
+      };
+    };
+
     type Drag = {
-      pointerId: number;
-      startX: number;
-      startY: number;
-      width: number;
-      path: readonly EventTarget[];
+      readonly pointerId: number;
+      readonly startX: number;
+      readonly startY: number;
+      readonly target: SheetSlideTarget;
       horizontal: boolean;
       ignored: boolean;
-      samples: Array<{ x: number; time: number }>;
+      lastMoveX: number;
+      lastMoveY: number;
+      lastMoveTime: number;
+      samples: VelocitySample[];
     };
+
     let drag: Drag | null = null;
     let touchMoveAttached = false;
-    const applyDrag = (current: Drag, clientX: number, timeStamp: number) => {
-      const dx = clientX - current.startX;
-      current.samples.push({ x: clientX, time: timeStamp });
-      const cutoff = timeStamp - 120;
-      while (current.samples.length > 2 && current.samples[0]!.time < cutoff) {
-        current.samples.shift();
-      }
-      const offset = Math.max(0, Math.min(current.width, dx));
-      popup.style.transition = "none";
-      popup.style.translate = "none";
-      popup.style.transform = `translate3d(${offset}px, 0, 0)`;
-      if (backdrop) {
-        backdrop.style.transition = "none";
-        backdrop.style.opacity = String(1 - offset / current.width);
-      }
-    };
-    const onTouchMove = (event: TouchEvent) => {
-      if (!drag || drag.ignored) return;
-      if (event.touches.length !== 1) {
-        drag.ignored = true;
-        detachTouchMove();
-        clearStyles();
-        return;
-      }
-      const touch = event.touches[0]!;
-      const dx = touch.clientX - drag.startX;
-      const dy = touch.clientY - drag.startY;
-      if (drag.horizontal) {
-        if (event.cancelable) event.preventDefault();
-        applyDrag(drag, touch.clientX, event.timeStamp);
-        return;
-      }
-      if (Math.abs(dy) >= RIGHT_SWIPE_AXIS_LOCK_PX && Math.abs(dy) > Math.abs(dx)) {
-        drag.ignored = true;
-        detachTouchMove();
-        return;
-      }
-      if (
-        Math.max(Math.abs(dx), Math.abs(dy)) >= RIGHT_SWIPE_AXIS_LOCK_PX &&
-        Math.abs(dx) >= RIGHT_SWIPE_DOMINANCE * Math.abs(dy)
-      ) {
-        if (dx <= 0 || isIgnoredRightSwipePath(drag.path, popup)) {
-          drag.ignored = true;
-          detachTouchMove();
-          return;
-        }
-        drag.horizontal = true;
-        if (event.cancelable) event.preventDefault();
-        applyDrag(drag, touch.clientX, event.timeStamp);
-      }
-    };
+
     const detachTouchMove = () => {
       if (!touchMoveAttached) return;
       touchMoveAttached = false;
       window.removeEventListener("touchmove", onTouchMove, { capture: true });
     };
-    const settleDrag = (clientX: number, timeStamp: number, cancelled: boolean) => {
+
+    const cancelActiveDrag = () => {
+      const current = drag;
+      drag = null;
+      detachTouchMove();
+      if (current?.horizontal) {
+        settleSheetSlideOpen(current.target);
+      }
+    };
+
+    const updateMove = (
+      clientX: number,
+      clientY: number,
+      timeStamp: number,
+      fromTouch: boolean,
+    ) => {
+      if (!drag || drag.ignored) return false;
+      const dx = clientX - drag.startX;
+      const dy = clientY - drag.startY;
+      if (!drag.horizontal) {
+        const decision = classifySwipeAxis(dx, dy);
+        if (decision === "pending") return false;
+        if (decision === "vertical" || dx <= 0) {
+          drag.ignored = true;
+          detachTouchMove();
+          return false;
+        }
+        drag.horizontal = true;
+      }
+      drag.lastMoveX = clientX;
+      drag.lastMoveY = clientY;
+      drag.lastMoveTime = timeStamp;
+      pushVelocitySample(drag.samples, clientX, timeStamp);
+      if (fromTouch || !touchMoveAttached) {
+        const revealed = drag.target.width - Math.min(drag.target.width, Math.max(0, dx));
+        applySheetSlideProgress(drag.target, "right", revealed);
+      }
+      return true;
+    };
+
+    const onTouchMove = (event: TouchEvent) => {
+      if (!drag || drag.ignored) return;
+      if (event.touches.length !== 1) {
+        cancelActiveDrag();
+        return;
+      }
+      const touch = event.touches[0]!;
+      const locked = updateMove(touch.clientX, touch.clientY, event.timeStamp, true);
+      if (locked && event.cancelable) {
+        event.preventDefault();
+      }
+    };
+
+    const settleDrag = (endX: number, endY: number, endTime: number, stopEvent?: Event) => {
       if (!drag) return;
       const current = drag;
       drag = null;
       detachTouchMove();
       if (current.ignored || !current.horizontal) return;
-      const last = current.samples.at(-1)!;
-      const endX = cancelled ? last.x : clientX;
-      const endTime = cancelled ? last.time : timeStamp;
       const dx = endX - current.startX;
-      const oldest = current.samples[0]!;
-      const elapsed = endTime - oldest.time;
-      const velocity = elapsed > 0 ? (endX - oldest.x) / elapsed : 0;
-      const shouldClose =
-        dx >= RIGHT_SWIPE_CLOSE_DISTANCE_PX ||
-        (dx >= RIGHT_SWIPE_FLICK_MIN_PX && velocity >= RIGHT_SWIPE_FLICK_VELOCITY);
-      popup.style.transition = "";
-      popup.style.translate = "";
-      void popup.offsetWidth;
+      const dy = endY - current.startY;
+      const shouldClose = shouldCommitHorizontalSwipe({
+        dx,
+        dy,
+        direction: 1,
+        samples: current.samples,
+        endX,
+        endTime,
+      });
+      stopEvent?.stopPropagation();
+      if (stopEvent?.cancelable) stopEvent.preventDefault();
+      clickGuard.engage();
       if (shouldClose) {
-        popup.style.transform = `translate3d(${current.width}px, 0, 0)`;
-        popup.style.opacity = "0";
-        if (backdrop) {
-          backdrop.style.transition = "";
-          backdrop.style.opacity = "0";
-        }
-        onCloseRef.current();
-        settleTimer = setTimeout(clearStyles, RIGHT_SWIPE_SETTLE_MS);
+        settleSheetSlideClosed({
+          target: current.target,
+          side: "right",
+          close: () => onCloseRef.current(),
+          onScheduleCleanup: scheduleCleanup,
+        });
       } else {
-        popup.style.transform = "";
-        popup.style.opacity = "";
-        if (backdrop) {
-          backdrop.style.transition = "";
-          backdrop.style.opacity = "";
-        }
+        settleSheetSlideOpen(current.target);
       }
     };
-    const onTouchEnd = (event: TouchEvent) => {
-      if (!drag || event.touches.length > 0) return;
-      const touch = event.changedTouches[0];
-      if (!touch) return;
-      settleDrag(touch.clientX, event.timeStamp, false);
-    };
-    const onTouchCancel = (event: TouchEvent) => {
-      if (!drag) return;
-      const last = drag.samples.at(-1)!;
-      settleDrag(last.x, event.timeStamp, true);
-    };
+
     const onPointerDown = (event: PointerEvent) => {
-      if (event.pointerType !== "touch" || drag !== null) return;
+      clickGuard.clear();
+      if (!openRef.current || event.pointerType !== "touch" || drag !== null) return;
+      if ((window.visualViewport?.scale ?? 1) > SWIPE_PINCH_ZOOM_GUARD) return;
+      const backdrop = resolveSheetBackdrop(popup);
       const path = event.composedPath();
       if (!path.includes(popup) && path[0] !== backdrop && path[0] !== viewport) return;
-      clearStyles();
+      if (isBlockedCloseSwipePath(path, popup)) return;
+      flushPendingCleanup();
       drag = {
         pointerId: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
-        width: popup.offsetWidth || window.innerWidth,
-        path,
+        target: {
+          popup,
+          backdrop,
+          width: popup.offsetWidth || window.innerWidth,
+        },
         horizontal: false,
         ignored: false,
+        lastMoveX: event.clientX,
+        lastMoveY: event.clientY,
+        lastMoveTime: event.timeStamp,
         samples: [{ x: event.clientX, time: event.timeStamp }],
       };
       if (!touchMoveAttached) {
@@ -206,41 +210,38 @@ export function RightPanelSheet(props: {
         window.addEventListener("touchmove", onTouchMove, { capture: true, passive: false });
       }
     };
+
     const onPointerMove = (event: PointerEvent) => {
       if (!drag || drag.pointerId !== event.pointerId || drag.ignored) return;
-      const dx = event.clientX - drag.startX;
-      const dy = event.clientY - drag.startY;
-      if (!drag.horizontal) {
-        if (Math.abs(dy) >= RIGHT_SWIPE_AXIS_LOCK_PX && Math.abs(dy) > Math.abs(dx)) {
-          drag.ignored = true;
-          detachTouchMove();
-          return;
-        }
-        if (
-          Math.max(Math.abs(dx), Math.abs(dy)) >= RIGHT_SWIPE_AXIS_LOCK_PX &&
-          Math.abs(dx) >= RIGHT_SWIPE_DOMINANCE * Math.abs(dy)
-        ) {
-          if (dx <= 0 || isIgnoredRightSwipePath(drag.path, popup)) {
-            drag.ignored = true;
-            detachTouchMove();
-            return;
-          }
-          drag.horizontal = true;
-        } else {
-          return;
-        }
-      }
-      applyDrag(drag, event.clientX, event.timeStamp);
+      updateMove(event.clientX, event.clientY, event.timeStamp, false);
     };
-    const finish = (event: PointerEvent, cancelled: boolean) => {
+
+    const onPointerUp = (event: PointerEvent) => {
       if (!drag || drag.pointerId !== event.pointerId) return;
-      // On touch-action: auto Chromium may cancel the pointer while touchmove continues;
-      // let touchend settle once horizontal tracking is active.
-      if (cancelled && drag.horizontal) return;
-      settleDrag(event.clientX, event.timeStamp, cancelled);
+      settleDrag(event.clientX, event.clientY, event.timeStamp, event);
     };
-    const onPointerUp = (event: PointerEvent) => finish(event, false);
-    const onPointerCancel = (event: PointerEvent) => finish(event, true);
+
+    const onPointerCancel = (event: PointerEvent) => {
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (drag.horizontal && touchMoveAttached) return;
+      settleDrag(drag.lastMoveX, drag.lastMoveY, drag.lastMoveTime);
+    };
+
+    const onTouchEnd = (event: TouchEvent) => {
+      if (!drag || event.touches.length > 0) return;
+      const touch = event.changedTouches[0];
+      if (!touch) {
+        settleDrag(drag.lastMoveX, drag.lastMoveY, drag.lastMoveTime);
+        return;
+      }
+      settleDrag(touch.clientX, touch.clientY, event.timeStamp);
+    };
+
+    const onTouchCancel = () => {
+      if (!drag) return;
+      settleDrag(drag.lastMoveX, drag.lastMoveY, drag.lastMoveTime);
+    };
+
     window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
     window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
     window.addEventListener("pointerup", onPointerUp, { capture: true });
@@ -249,7 +250,8 @@ export function RightPanelSheet(props: {
     window.addEventListener("touchcancel", onTouchCancel, { capture: true, passive: true });
     return () => {
       detachTouchMove();
-      clearStyles();
+      clickGuard.clear();
+      flushPendingCleanup();
       window.removeEventListener("pointerdown", onPointerDown, { capture: true });
       window.removeEventListener("pointermove", onPointerMove, { capture: true });
       window.removeEventListener("pointerup", onPointerUp, { capture: true });
@@ -257,7 +259,7 @@ export function RightPanelSheet(props: {
       window.removeEventListener("touchend", onTouchEnd, { capture: true });
       window.removeEventListener("touchcancel", onTouchCancel, { capture: true });
     };
-  }, [popup, props.open]);
+  }, [popup]);
 
   return (
     <Sheet
@@ -282,7 +284,7 @@ export function RightPanelSheet(props: {
         showCloseButton={false}
         keepMounted
         data-right-panel-sheet="true"
-        className="w-[min(42vw,28rem)] min-w-80 max-w-[28rem] max-[760px]:w-[min(88vw,24rem)] max-[760px]:min-w-0 touch-pan-y wco:mt-(--workspace-topbar-height) wco:h-[calc(100%-var(--workspace-topbar-height))] wco:max-h-[calc(100%-var(--workspace-topbar-height))]"
+        className="w-[min(42vw,28rem)] min-w-80 max-w-[28rem] max-[760px]:w-[min(88vw,24rem)] max-[760px]:min-w-0 wco:mt-(--workspace-topbar-height) wco:h-[calc(100%-var(--workspace-topbar-height))] wco:max-h-[calc(100%-var(--workspace-topbar-height))]"
       >
         <SheetHeader className="sr-only">
           <SheetTitle>

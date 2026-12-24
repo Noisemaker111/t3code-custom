@@ -55,16 +55,14 @@ async function renderChat() {
 }
 
 describe("ChatSwipeSidebar", () => {
-  it("a leftward touch swipe in the chat opens the mobile sidebar", async () => {
+  it("a leftward touch swipe in the chat does not open the left sidebar backwards", async () => {
     await using screen = await renderChat();
     const trigger = screen.getByRole("button", { name: "Toggle Sidebar" });
     await expect.element(trigger).toHaveAttribute("aria-pressed", "false");
 
     touchSwipe(screen.getByText("Chat").element(), 300, 180);
 
-    // The opened sheet makes the background (including the trigger) inert, so
-    // assert on the sheet content becoming visible instead of the trigger.
-    await expect.element(screen.getByText("Thread list")).toBeVisible();
+    await expect.element(trigger).toHaveAttribute("aria-pressed", "false");
   });
 
   it("a rightward swipe starting well inside the chat opens the mobile sidebar", async () => {

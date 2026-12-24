@@ -184,7 +184,9 @@ final class ToastView: UIVisualEffectView {
     switch recognizer.state {
     case .changed:
       transform = CGAffineTransform(translationX: translation.x, y: max(0, translation.y))
-    case .ended, .cancelled:
+    case .cancelled, .failed:
+      UIView.animate(withDuration: 0.2) { self.transform = .identity }
+    case .ended:
       let velocity = recognizer.velocity(in: superview)
       let dismissed =
         abs(translation.x) > bounds.width * 0.3 || translation.y > bounds.height * 0.5

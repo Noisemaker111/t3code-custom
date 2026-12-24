@@ -120,6 +120,7 @@
         "src/epubPreviewMain.tsx!",
         "scripts/warm-dep-cache.ts",
         "scripts/verify-eager-chunks.ts",
+        "scripts/verify-mobile-machines.ts",
         "test/fixtures/**/*.mjs",
         // Set up by the opt-in Chromium project, which the config only builds when asked for it.
         "test/browserSetup.ts",

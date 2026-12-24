@@ -118,7 +118,7 @@ export function IssueCommentComposer({
                 dir={markdownProseDirection(body)}
                 rows={2}
                 className={cn(
-                  "field-sizing-content max-h-64 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-base text-foreground outline-none wrap-anywhere placeholder:text-muted-foreground/70 disabled:opacity-64 sm:text-sm",
+                  "field-sizing-content max-h-64 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-base text-foreground outline-none wrap-anywhere placeholder:text-muted-foreground/70 disabled:opacity-64 sm:text-sm pointer-coarse:text-base",
                   // Two full lines above the audience row; the padding counts against min-height.
                   audiences ? "min-h-[calc(2lh+1rem)]" : "min-h-[2lh]",
                 )}
@@ -201,7 +201,7 @@ export function IssueCommentComposer({
       {/* The chat composer's bottom inset, so the two cards line up side by side. */}
       <div
         aria-hidden
-        className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+        className="h-[calc(var(--app-safe-area-bottom-active,env(safe-area-inset-bottom))+1rem)] sm:h-[calc(var(--app-safe-area-bottom-active,env(safe-area-inset-bottom))+1.25rem)]"
       />
     </div>
   );

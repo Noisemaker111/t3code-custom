@@ -17,6 +17,7 @@ import { Sheet } from "../../components/ui/Sheet";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListSection } from "../../components/ui/ListSection";
 import { collectMobileAssistantTextSelectors } from "../../lib/assistantCitationSelection";
+import { MOBILE_GESTURE_CONTRACT } from "../../lib/gestureContract";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
@@ -414,7 +415,7 @@ import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
 
 // iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
 // composer, so a drag toward older messages dismisses it explicitly.
-const KEYBOARD_DISMISS_DRAG_DISTANCE = 16;
+const KEYBOARD_DISMISS_DRAG_DISTANCE = MOBILE_GESTURE_CONTRACT.androidScrollDismissDistancePx;
 
 const linkedThreadEnvironmentIds = (markdown: string, environmentId: EnvironmentId) =>
   hasThreadLinks(markdown)
@@ -4572,7 +4573,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     handleMetricsChange();
     readAloudFeedScrolled();
     const dragOrigin = keyboardDismissDragOriginRef.current;
+    // On iOS `keyboardDismissMode="interactive"` natively handles drag-to-dismiss; only run
+    // the deliberate upward-scroll dismiss on Android so iOS rubber-banding is never interrupted.
     if (
+      Platform.OS === "android" &&
       dragOrigin !== null &&
       dragOrigin - nativeEvent.contentOffset.y > KEYBOARD_DISMISS_DRAG_DISTANCE
     ) {
@@ -5261,7 +5265,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               if (resumeScroll) setLandedListKey(feedThreadKey);
               reportMetrics(true);
               // Never leave the feed hidden if end following stalls short of the end.
-              landingFallback.current = setTimeout(() => setLandedListKey(feedThreadKey), 1000);
+              landingFallback.current = setTimeout(() => setLandedListKey(feedThreadKey), 240);
             }}
             onLayout={handleMetricsChange}
             onMetricsChange={({ headerSize }) => {
@@ -5274,7 +5278,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onScrollBeginDrag={(event) => {
               isDraggingRef.current = true;
               keyboardDismissDragOriginRef.current =
-                Platform.OS === "ios" && KeyboardController.isVisible()
+                Platform.OS === "android" && KeyboardController.isVisible()
                   ? event.nativeEvent.contentOffset.y
                   : null;
               reflowAnchorRef.current = null;

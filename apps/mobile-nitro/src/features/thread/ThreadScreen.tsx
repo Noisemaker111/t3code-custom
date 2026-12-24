@@ -1407,8 +1407,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       lastUserMessage !== undefined &&
       lastUserMessage.key !== openAnchorKey
     ) {
-      // A message sent after opening takes the anchor, so its turn comes into view.
-      setOpenAnchorKey(lastUserMessage.key);
+      // Clear the opening anchor once the user sends a new message so end-follow streams smoothly.
+      setOpenAnchorKey(null);
     }
     // Retaining row versions alone still queues a UIKit snapshot.
     if (

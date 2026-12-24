@@ -184,21 +184,30 @@ Touch input and mobile WebKit behave differently enough from desktop tests to hi
   `Combobox` backdrops add `touch-none overscroll-none` to match `Popover`, and `Select` hides
   desktop scroll arrows on touch.
 - **Keep root height, fixed controls, and overlays inside safe areas and `visualViewport`.**
-  `#root` owns `padding-top: max(env(safe-area-inset-top), 0px)`, so pages inside it use `h-full`
-  rather than `h-dvh` (which overflowed by the notch inset). Fixed header controls
-  (`SidebarControl`, `WorkspaceTitlebarControls`) use `--workspace-fixed-controls-top` to clear the
-  status bar. `MobileViewportChrome` pins `#root` to `window.visualViewport` when iOS Safari opens
-  the soft keyboard without shrinking the layout viewport, and surfaces a compact offline pill on
-  any route when `navigator.onLine === false`. Bottom-stuck `Dialog`/`AlertDialog`/`Sheet` overlays
-  and `RightPanelSheet` apply safe-area insets.
-- **Sheet transitions must include `transform` for smooth swipe settle.**
-  `ChatSwipeSidebar` and `RightPanelSheet` drag sheets via `style.transform = translate3d(...)`, so
-  `SheetPopup` transitions `opacity, transform, translate` with `--ease-drawer`.
-  `ChatSwipeSidebar` uses a rolling 120 ms velocity window (mobile `pointerup` often repeats the last
-  `clientX`), cancels cleanly on multi-touch pinch zoom, clears inline preview styles on
-  `transitionend`, and sets `opacity: 1`/`visibility: visible` from pixel 1 of a drag. The mobile
-  sidebar drawer caps its width at `min(calc(100vw - 3rem), 22rem)` so a real right-edge backdrop
-  strip remains visible to tap closed.
+  `lib/mobileViewport.ts` (`computeMobileViewportState`, `readVisibleViewportRect`) is the single
+  source of truth shared by `MobileViewportChrome`, `lib/softwareKeyboard.ts`, and
+  `ComposerCommandMenuLayer`. `#root` uses `--app-safe-area-top-active` (collapsing to `0px` when
+  `visualViewport.offsetTop > 0` so iOS Safari never double-insets the notch), and composer bottom
+  spacers use `--app-safe-area-bottom-active` (collapsing to `0px` when `data-keyboard-open="true"`
+  on both iOS overlay keyboards and Android `interactive-widget=resizes-content`).
+  `MobileViewportChrome` also reconciles on `focusin`/`focusout` so `#root` never sticks pinned
+  after an input blurs, and `ComposerCommandMenuLayer` subscribes to `window.visualViewport` so
+  `/` and `@` menus stay above the soft keyboard.
+- **One unified mobile swipe engine and no ancestor `touch-action: pan-y` over horizontal scrollers.**
+  `lib/mobileSwipeEngine.ts` owns axis locking (`12px` threshold, `2:1` horizontal dominance),
+  rolling velocity sampling, click suppression, multi-touch/pinch-zoom cancellation, and blocked
+  surfaces (inputs, dialogs, popovers, menus, backdrops of other sheets, composer, terminal, and
+  horizontal scrollers) for both `ChatSwipeSidebar` and `RightPanelSheet`. Physical directions match
+  drawer geometry: swipe right from the left-to-center zone (past the 24 px browser back-edge dead
+  zone; 0 px in standalone PWA) pulls open the left sidebar, swipe left closes it, and swipe right
+  closes the right panel (keeping its close transition alive until `transitionend`). Neither
+  `MessagesTimeline`, `RightPanelSheet`, nor `Sidebar` sets ancestor `touch-action: pan-y`, so
+  nested code blocks, Markdown tables, diagrams, diffs, tab strips, and Ghostty terminals always
+  pan horizontally on touch. `RightPanelTabs` excludes touch pointers from its 6 px drag-to-reorder
+  sensor, and `preserveReadingPosition` / `timelineViewport` skip synchronous `caretRangeFromPoint`
+  and repeated `getComputedStyle` scans during active touch scrolls. Run
+  `bun apps/web/scripts/verify-mobile-machines.ts` to check the viewport, keyboard, swipe, and
+  timeline-follow state machines.
 - **Inputs under 16 px trigger iOS Safari auto-zoom, and focus tooltips stick on touch.**
   Inputs, textareas, prompt editors, and inline rename fields use `pointer-coarse:text-base` (or
   `--font-size-prompt-touch`) at all widths so iPads and landscape phones stay zoom-free.

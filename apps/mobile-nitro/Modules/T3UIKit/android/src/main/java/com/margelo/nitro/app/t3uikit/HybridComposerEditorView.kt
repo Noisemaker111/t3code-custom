@@ -119,6 +119,19 @@ private constructor(
     }
 
   override var lineHeight: Double = 22.0
+    set(value) {
+      if (field == value) return
+      field = value
+      applyDesiredLineHeight()
+    }
+
+  private fun applyDesiredLineHeight() {
+    val desiredPx = (lineHeight * editor.resources.displayMetrics.density).toInt()
+    if (desiredPx <= 0) return
+    val fontHeight = editor.paint.fontMetricsInt.descent - editor.paint.fontMetricsInt.ascent
+    editor.setLineSpacing(maxOf(0, desiredPx - fontHeight).toFloat(), 1f)
+  }
+
   override var contentInsetVertical: Double = 0.0
     set(value) {
       if (field == value) return
@@ -131,14 +144,26 @@ private constructor(
     set(value) {
       if (field == value) return
       field = value
-      editor.isEnabled = value
+      editor.isFocusable = value
+      editor.isFocusableInTouchMode = value
+      editor.isCursorVisible = value
+      editor.showSoftInputOnFocus = value
     }
 
   override var scrollEnabled: Boolean = false
     set(value) {
       if (field == value) return
       field = value
+      editor.verticalScrollEnabled = value
       editor.isVerticalScrollBarEnabled = value
+      editor.gravity = if (value) {
+        Gravity.TOP or Gravity.START
+      } else {
+        Gravity.CENTER_VERTICAL or Gravity.START
+      }
+      if (!value && editor.scrollY != 0) {
+        editor.scrollTo(0, 0)
+      }
     }
 
   override var enterBehavior: String = "newline"
@@ -457,6 +482,7 @@ internal class ComposerChipSpan(
 
 class ComposerEditText(context: Context) : EditText(context) {
   var applying = false
+  var verticalScrollEnabled = false
   var textPasteThresholdBytes = 0
   var maxInputChars = 0
   var hasImagePasteHandler = false
@@ -604,8 +630,19 @@ class ComposerEditText(context: Context) : EditText(context) {
       MotionEvent.ACTION_DOWN -> {
         downX = event.x
         downY = event.y
+        if (verticalScrollEnabled && (canScrollVertically(1) || canScrollVertically(-1))) {
+          parent?.requestDisallowInterceptTouchEvent(true)
+        }
+      }
+      MotionEvent.ACTION_MOVE -> {
+        if (verticalScrollEnabled && (canScrollVertically(1) || canScrollVertically(-1))) {
+          parent?.requestDisallowInterceptTouchEvent(true)
+        } else {
+          parent?.requestDisallowInterceptTouchEvent(false)
+        }
       }
       MotionEvent.ACTION_UP -> {
+        parent?.requestDisallowInterceptTouchEvent(false)
         if (abs(event.x - downX) < touchSlop && abs(event.y - downY) < touchSlop) {
           val hit = findChipAt(event.x, event.y)
           if (hit != null) {
@@ -613,6 +650,9 @@ class ComposerEditText(context: Context) : EditText(context) {
             return true
           }
         }
+      }
+      MotionEvent.ACTION_CANCEL -> {
+        parent?.requestDisallowInterceptTouchEvent(false)
       }
     }
     return super.onTouchEvent(event)

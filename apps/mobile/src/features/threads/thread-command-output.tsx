@@ -9,6 +9,7 @@ import Animated, { clamp, useAnimatedStyle, useSharedValue } from "react-native-
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
+import { MOBILE_GESTURE_CONTRACT } from "../../lib/gestureContract";
 import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
@@ -117,6 +118,8 @@ function ResizableOutput({ label, children }: { label: string; children: React.R
   const height = useSharedValue(64);
   const start = useSharedValue(0);
   const gesture = usePanGesture({
+    activeOffsetY: MOBILE_GESTURE_CONTRACT.verticalHandleActiveOffsetY,
+    failOffsetX: MOBILE_GESTURE_CONTRACT.verticalHandleFailOffsetX,
     onBegin: () => {
       start.set(Math.min(height.value, max));
     },
@@ -140,7 +143,7 @@ function ResizableOutput({ label, children }: { label: string; children: React.R
             const delta = event.nativeEvent.actionName === "increment" ? 32 : -32;
             height.set(clamp(Math.min(height.value, max) + delta, 32, max));
           }}
-          className="-mt-8 h-14 w-24 self-center items-center justify-end pb-2"
+          className="h-8 w-24 self-center items-center justify-center"
         >
           <View className="h-1 w-9 rounded-full bg-foreground-muted/40" />
         </View>

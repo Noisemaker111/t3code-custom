@@ -284,7 +284,6 @@ class T3ReviewDiffView(context: Context, appContext: AppContext) : ExpoView(cont
         horizontalDragTarget = canvasView.horizontalPanTarget(event.y)
         lastTouchX = event.x
         lastTouchY = event.y
-        parent?.requestDisallowInterceptTouchEvent(scrollEnabled)
         return false
       }
       MotionEvent.ACTION_MOVE -> {
@@ -293,15 +292,23 @@ class T3ReviewDiffView(context: Context, appContext: AppContext) : ExpoView(cont
           val deltaY = event.y - lastTouchY
           if (max(abs(deltaX), abs(deltaY)) > touchSlop) {
             dragAxis = if (abs(deltaY) >= abs(deltaX)) {
-              if (scrollEnabled) DragAxis.VERTICAL else null
+              // Yield top downward pulls to parent sheets when already scrolled to the top.
+              if (scrollEnabled && !(deltaY > 0f && canvasView.verticalOffset() == 0)) {
+                DragAxis.VERTICAL
+              } else {
+                null
+              }
             } else {
               horizontalDragTarget
-                ?.takeIf { canvasView.maxHorizontalOffset(it) > 0 }
+                ?.takeIf { target ->
+                  canvasView.maxHorizontalOffset(target) > 0 &&
+                    !(deltaX > 0f && target.kind == HorizontalPanKind.CODE && canvasView.horizontalOffset() == 0)
+                }
                 ?.let { DragAxis.HORIZONTAL }
             }
           }
         }
-        if (dragAxis == DragAxis.HORIZONTAL) parent?.requestDisallowInterceptTouchEvent(true)
+        if (dragAxis != null) parent?.requestDisallowInterceptTouchEvent(true)
         return dragAxis != null
       }
       MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return dragAxis != null

@@ -93,7 +93,10 @@ private constructor(
   }
 
   internal fun handleUserDismissed(closed: DialogFragment) {
-    if (dialogFragment === closed) dialogFragment = null
+    // Both onCancel and onDismiss fire when a sheet/dialog is cancelled by the user;
+    // only dispatch onDismiss once per presented fragment.
+    if (dialogFragment !== closed) return
+    dialogFragment = null
     wantsPresented = false
     if (!dismissingProgrammatically) {
       onDismiss?.callAndForget()

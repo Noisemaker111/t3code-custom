@@ -40,12 +40,13 @@ export function preserveReadingPosition(
   let width: number | null = null;
   let anchor: { range: Range; top: number; container: Node; text: string } | null = null;
   let frame: number | null = null;
+  let touchActive = false;
   let touchMomentumUntil = 0;
 
   const capture = () => {
     width ??= scroller.clientWidth;
     if (frame !== null || scroller.clientWidth !== width) return;
-    if (touchMomentumUntil > 0 && performance.now() < touchMomentumUntil) {
+    if (touchActive || (touchMomentumUntil > 0 && performance.now() < touchMomentumUntil)) {
       anchor = null;
       return;
     }
@@ -138,6 +139,10 @@ export function preserveReadingPosition(
   const interrupt = () => {
     if (frame !== null) cancelAnimationFrame(frame);
     anchor = null;
+    if (touchActive) {
+      frame = null;
+      return;
+    }
     // Scrolling wins over a pending resize correction; the next frame captures the reader's new place.
     frame = requestAnimationFrame(() => {
       frame = null;
@@ -145,12 +150,22 @@ export function preserveReadingPosition(
       capture();
     });
   };
+  const onTouchStart = () => {
+    touchActive = true;
+    if (frame !== null) {
+      cancelAnimationFrame(frame);
+      frame = null;
+    }
+    anchor = null;
+  };
   const onTouchEnd = () => {
-    touchMomentumUntil = performance.now() + 600;
+    touchActive = false;
+    touchMomentumUntil = performance.now() + 800;
   };
   scroller.addEventListener("pointerdown", interrupt);
   scroller.addEventListener("keydown", interrupt);
   scroller.addEventListener("wheel", interrupt, { passive: true });
+  scroller.addEventListener("touchstart", onTouchStart, { passive: true });
   scroller.addEventListener("touchmove", interrupt, { passive: true });
   scroller.addEventListener("touchend", onTouchEnd, { passive: true });
   scroller.addEventListener("touchcancel", onTouchEnd, { passive: true });
@@ -163,6 +178,7 @@ export function preserveReadingPosition(
     scroller.removeEventListener("pointerdown", interrupt);
     scroller.removeEventListener("keydown", interrupt);
     scroller.removeEventListener("wheel", interrupt);
+    scroller.removeEventListener("touchstart", onTouchStart);
     scroller.removeEventListener("touchmove", interrupt);
     scroller.removeEventListener("touchend", onTouchEnd);
     scroller.removeEventListener("touchcancel", onTouchEnd);

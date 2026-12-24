@@ -13,7 +13,8 @@ export function SheetScrollView(
       contentInsetAdjustmentBehavior={Platform.OS === "ios" ? "automatic" : "never"}
       contentContainerStyle={[
         props.contentContainerStyle,
-        { paddingBottom: Math.max(20, insets.bottom) },
+        // iOS `contentInsetAdjustmentBehavior="automatic"` already adds safe-area bottom inset.
+        { paddingBottom: Platform.OS === "ios" ? 20 : Math.max(20, insets.bottom) },
       ]}
     />
   );

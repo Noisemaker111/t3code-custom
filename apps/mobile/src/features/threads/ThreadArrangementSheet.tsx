@@ -18,6 +18,7 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { MOBILE_GESTURE_CONTRACT } from "../../lib/gestureContract";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { deriveThreadArrangementSizing } from "../../lib/layout";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -132,7 +133,8 @@ function DragHandle(props: {
       // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
       Gesture.Pan()
         .enabled(!props.disabled)
-        .minDistance(0)
+        .activeOffsetY(MOBILE_GESTURE_CONTRACT.verticalHandleActiveOffsetY)
+        .failOffsetX(MOBILE_GESTURE_CONTRACT.verticalHandleFailOffsetX)
         .shouldCancelWhenOutside(false)
         .runOnJS(true)
         .onStart(() => latest.current.onStart())

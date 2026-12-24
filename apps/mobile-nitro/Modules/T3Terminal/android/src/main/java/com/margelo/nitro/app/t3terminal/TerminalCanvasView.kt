@@ -232,7 +232,6 @@ internal class TerminalCanvasView(context: Context) : View(context) {
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-      parent?.requestDisallowInterceptTouchEvent(true)
       scroller.forceFinished(true)
       removeCallbacks(flingRunnable)
     } else if (event.actionMasked == MotionEvent.ACTION_UP ||
@@ -242,16 +241,21 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     }
     return when {
       dragSelecting -> {
+        parent?.requestDisallowInterceptTouchEvent(true)
         when (event.actionMasked) {
           MotionEvent.ACTION_MOVE -> extendSelectionTo(event.x, event.y)
           MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
             dragSelecting = false
+            parent?.requestDisallowInterceptTouchEvent(false)
             showSelectionActions()
           }
         }
         true
       }
-      event.actionMasked == MotionEvent.ACTION_DOWN && grabHandleAt(event.x, event.y) -> true
+      event.actionMasked == MotionEvent.ACTION_DOWN && grabHandleAt(event.x, event.y) -> {
+        parent?.requestDisallowInterceptTouchEvent(true)
+        true
+      }
       else -> gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
     }
   }

@@ -305,10 +305,12 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
     props.item.type === "pull-request" ? resolvePullRequestState(props.item.pullRequest, m) : null;
   const descriptionRef = useRef<HTMLSpanElement>(null);
   const [descriptionTruncated, setDescriptionTruncated] = useState(false);
+  const isCoarsePointer =
+    typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the rendered description so only cut-off text gets a tooltip
   useLayoutEffect(() => {
     const description = descriptionRef.current;
-    if (!props.isActive || !description) {
+    if (!props.isActive || !description || isCoarsePointer) {
       setDescriptionTruncated(false);
       return;
     }
@@ -316,7 +318,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
       setDescriptionTruncated(description.scrollWidth > description.clientWidth);
     measure();
     return observeResize(description, measure);
-  }, [props.isActive]);
+  }, [props.isActive, isCoarsePointer]);
 
   return (
     <CommandItem
@@ -325,17 +327,20 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
       value={props.item.id}
       data-composer-item-id={props.item.id}
       active={props.isActive}
-      onMouseMove={() => {
+      onPointerMove={(event) => {
+        if (event.pointerType === "touch") return;
         if (!props.isActive) props.onPointerHighlight(props.item.id);
       }}
-      onMouseEnter={() => {
+      onPointerEnter={(event) => {
+        if (event.pointerType === "touch") return;
         if (props.isActive) props.onDescriptionDismissedChange(false);
       }}
-      onMouseLeave={() => {
+      onPointerLeave={(event) => {
+        if (event.pointerType === "touch") return;
         if (props.isActive) props.onDescriptionDismissedChange(true);
       }}
-      onMouseDown={(event) => {
-        event.preventDefault();
+      onPointerDown={(event) => {
+        if (event.pointerType !== "touch") event.preventDefault();
       }}
       onClick={() => {
         props.onSelect(props.item);

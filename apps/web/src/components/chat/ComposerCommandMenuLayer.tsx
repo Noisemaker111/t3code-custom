@@ -1,5 +1,6 @@
 import { type ReactNode, useDeferredValue, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { readVisibleViewportRect } from "~/lib/mobileViewport";
 import { observeResize } from "~/lib/observeResize";
 import { usePortalContainer } from "../ui/portal-container";
 
@@ -61,14 +62,18 @@ export function ComposerCommandMenuLayer(props: {
         setPosition(null);
         return;
       }
+      const visibleViewport = readVisibleViewportRect(view);
       const composerOverlap = rootFontSizePx + 1;
-      const spaceAbove = rect.top + composerOverlap;
-      const bottom = view.innerHeight - spaceAbove;
+      const spaceAbove = rect.top - visibleViewport.top + composerOverlap;
+      const bottom = view.innerHeight - (rect.top + composerOverlap);
       const floorHeight = Math.max(96, spaceAbove - 24);
-      const maxHeight = canOverflowTop ? floorHeight : Math.min(floorHeight, view.innerHeight);
+      const maxHeight = canOverflowTop
+        ? floorHeight
+        : Math.min(floorHeight, Math.max(96, visibleViewport.height - 16));
+      const minBottomFromTop = view.innerHeight - (visibleViewport.top + maxHeight);
       const next = {
-        // With too little room above, the menu slides down over the composer instead of past the window top.
-        bottom: canOverflowTop ? bottom : Math.min(bottom, view.innerHeight - maxHeight),
+        // With too little room above, the menu slides down over the composer instead of past the visible viewport top.
+        bottom: canOverflowTop ? bottom : Math.min(bottom, minBottomFromTop),
         left: rect.left + drawerInset,
         maxHeight,
         width,
@@ -81,6 +86,8 @@ export function ComposerCommandMenuLayer(props: {
     updatePosition();
     view.addEventListener("resize", updatePosition);
     view.addEventListener("scroll", updatePosition, true);
+    view.visualViewport?.addEventListener("resize", updatePosition);
+    view.visualViewport?.addEventListener("scroll", updatePosition);
 
     const observed: Element[] = [anchor];
     for (let element = anchor.parentElement; element; element = element.parentElement) {
@@ -92,6 +99,8 @@ export function ComposerCommandMenuLayer(props: {
       stopObserving();
       view.removeEventListener("resize", updatePosition);
       view.removeEventListener("scroll", updatePosition, true);
+      view.visualViewport?.removeEventListener("resize", updatePosition);
+      view.visualViewport?.removeEventListener("scroll", updatePosition);
     };
   }, [anchor, canOverflowTop]);
 

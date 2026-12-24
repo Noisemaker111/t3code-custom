@@ -912,9 +912,22 @@ export function Composer(props: {
   });
   const failureText = (cause: Cause.Cause<unknown>) => Cause.pretty(cause).split("\n")[0] ?? null;
 
+  // Synchronous ref lock prevents rapid double-taps or repeated Return keys from sending twice
+  // in the same frame before React commits cleared draft / uploading state.
+  const inFlightSendRef = useRef(false);
+
   // Attachments upload with their progress in the strip, then leave the draft with the text.
   const send = async (followUp?: ActiveTurnComposerAction) => {
-    if (!canSend) return;
+    if (!canSend || inFlightSendRef.current) return;
+    inFlightSendRef.current = true;
+    try {
+      await sendInner(followUp);
+    } finally {
+      inFlightSendRef.current = false;
+    }
+  };
+
+  const sendInner = async (followUp?: ActiveTurnComposerAction) => {
     setError(null);
     const sending = attachments;
     const text = trimMessageText(draftRef.current);

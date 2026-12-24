@@ -181,17 +181,26 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     }
   }
 
+  private fun isBottomOverlayChild(child: View): Boolean {
+    if (child === scrollToEndButton || child.visibility == View.GONE) return false
+    if (child is HybridListView.ListViewShell) return false
+    val childHeight = child.height.takeIf { it > 0 } ?: child.measuredHeight
+    if (childHeight <= 0 || height <= 0) return false
+    val fullScreenCutoff = height - (48 * density).roundToInt()
+    if (childHeight >= fullScreenCutoff) return false
+    // Only bottom-anchored overlays (composer/action bars) lift with the IME; top-pinned
+    // chrome like floating browser pills or nav bars must stay anchored at the top.
+    val centerY = child.top + childHeight / 2
+    return centerY >= height / 2
+  }
+
   private fun computeComposerOverlayHeightPx(): Int {
     var maxOverlay = 0
     for (i in 0 until childCount) {
       val child = getChildAt(i)
-      if (child === scrollToEndButton || child.visibility == View.GONE) continue
-      // The first child is typically the scrolling List; subsequent absolute children are overlays (composer).
-      if (child is HybridListView.ListViewShell) continue
+      if (!isBottomOverlayChild(child)) continue
       val childHeight = child.height.takeIf { it > 0 } ?: child.measuredHeight
-      if (childHeight > 0 && height > 0 && childHeight < height - (48 * density).roundToInt()) {
-        maxOverlay = max(maxOverlay, childHeight)
-      }
+      maxOverlay = max(maxOverlay, childHeight)
     }
     return maxOverlay
   }
@@ -204,13 +213,9 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     var coveredPx = 0
     for (i in 0 until childCount) {
       val child = getChildAt(i)
-      if (child === scrollToEndButton) continue
-      if (child is HybridListView.ListViewShell) continue
-      val childHeight = child.height.takeIf { it > 0 } ?: child.measuredHeight
-      if (height > 0 && childHeight > 0 && childHeight < height - (48 * density).roundToInt()) {
-        child.translationY = translation
-        coveredPx = max(coveredPx, height - child.top + imeBottomPx)
-      }
+      if (!isBottomOverlayChild(child)) continue
+      child.translationY = translation
+      coveredPx = max(coveredPx, height - child.top + imeBottomPx)
     }
     // Content placed part-way down keeps that place in the space the composer and keyboard leave.
     val rise = -coveredPx * contentRise
