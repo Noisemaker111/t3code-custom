@@ -33,7 +33,7 @@ Configure worktrees in **Settings → Worktrees** (environment default or projec
 - **Submodules** (under Advanced): Defaults to recursive checkout; set to **Top level only** or **Skip** (or `"worktreeSubmodules"` in `t3.json`) for repos with heavy nested submodules.
 - **Sparse checkout**: Set `"worktreeSparsePatternsPath"` in `t3.json` to a repo-relative file of Git sparse-checkout patterns (non-cone syntax; requires Git 2.35+; enables `extensions.worktreeConfig`). Set Submodules to **Skip** if you don't want submodules initialized under excluded paths.
 - **Worktree location** (per machine): Set an absolute path (e.g. `D:\worktrees` or `~/worktrees`) to store new worktrees elsewhere. Existing worktrees stay where they are; cleanup covers both folders.
-- **Fast worktree checkout (macOS beta)**: Enable **Settings → Labs → Fast worktree checkout** (Git 2.42+) to clone new worktrees via APFS copy-on-write from a local cache. Falls back to normal checkout for cross-drive paths, sparse checkouts, or Git LFS/filter repos.
+- **Fast worktree checkout (beta)**: Enable **Settings → Labs → Fast worktree checkout** (Git 2.42+) to start new worktrees from a checkout cached in the T3 home folder. macOS clones it with APFS copy-on-write. Windows and Linux move it into place and write a replacement in the background, keeping up to two spares per repository, each a full copy of the tracked files on disk. Falls back to normal checkout for cross-drive paths, sparse checkouts, Git LFS/filter repos, or when no spare is ready.
 
 ### Storage cleanup
 

@@ -17,7 +17,12 @@ export interface IndexEntryStat {
 
 export interface ParsedIndex {
   readonly bytes: Uint8Array;
-  readonly entries: ReadonlyArray<{ readonly offset: number; readonly path: string }>;
+  readonly entries: ReadonlyArray<{
+    readonly offset: number;
+    readonly path: string;
+    /** A submodule, which is a folder in the worktree. */
+    readonly gitlink: boolean;
+  }>;
 }
 
 const ENTRY_FIXED_BYTES = 62;
@@ -53,7 +58,7 @@ export function parseIndex(bytes: Uint8Array): ParsedIndex | null {
   if (!expected.equals(bytes.subarray(bytes.length - SHA1_BYTES))) return null;
 
   const count = view.getUint32(8);
-  const entries: Array<{ offset: number; path: string }> = [];
+  const entries: Array<{ offset: number; path: string; gitlink: boolean }> = [];
   let offset = 12;
   for (let index = 0; index < count; index++) {
     if (offset + ENTRY_FIXED_BYTES > bytes.length - SHA1_BYTES) return null;
@@ -68,7 +73,11 @@ export function parseIndex(bytes: Uint8Array): ParsedIndex | null {
     const nameEnd =
       nameLength < FLAG_NAME_LENGTH ? nameStart + nameLength : bytes.indexOf(0, nameStart);
     if (nameEnd < 0 || bytes[nameEnd] !== 0) return null;
-    entries.push({ offset, path: decoder.decode(bytes.subarray(nameStart, nameEnd)) });
+    entries.push({
+      offset,
+      path: decoder.decode(bytes.subarray(nameStart, nameEnd)),
+      gitlink: (view.getUint32(offset + 24) & MODE_TYPE_MASK) === MODE_GITLINK,
+    });
     // Entries are NUL-padded to a multiple of eight bytes, with at least one NUL.
     offset += (nameEnd - offset + 8) & ~7;
   }

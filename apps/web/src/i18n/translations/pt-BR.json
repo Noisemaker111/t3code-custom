@@ -9454,6 +9454,7 @@
   "bd43ef78050fc7b2": [["hours"], "h ", ["minutes"], "min"],
   "d982aa7a55f924d6": [["minutes"], "min"],
   "288031dec53431e0": [["hours"], "h"],
+  "5fd3e9d8430ef53c": "Queued",
   "f1a84eb2e1519fa6": [
     [
       "count",
@@ -10610,6 +10611,7 @@
   "01c4c228140e4c4d": ["Mover ", ["name"]],
   "3ed9c97f8d57c3ee": "Detalhes da thread",
   "43c5fbd02c6f330a": "Mostrar menos",
+  "a1a8bff9951dfaa6": "Show full",
   "28d123ab4d64cf98": [
     "Mostrar mais ",
     {
@@ -11058,6 +11060,7 @@
       "v": "v"
     }
   ],
+  "7a67e61edaf6c666": "From",
   "31c5a7eb89641aba": "Editar a partir daqui",
   "918cd5477d0c0e9b": "Mostrar mensagem completa",
   "b11d48e47593e6a3": ["Entrada da ferramenta\n", ["input"]],
@@ -11080,6 +11083,7 @@
   "f6d3932712b66fe8": [["label"], ", falha na chamada de ferramenta"],
   "e294915783acc627": "Falha na chamada de ferramenta",
   "8ecb601325fea12b": ["Abrir ", ["title"]],
+  "293b64d19e015f9b": "Loading full text…",
   "bbe34284050132a0": "Abrir a thread criada",
   "8fb2556815ae2a75": "Abrir a thread do subagente",
   "d75cf9ecf4f0be12": [
@@ -17670,7 +17674,7 @@
   "4674823505f89562": "Os agentes acessam servidores MCP HTTP pelo T3 Code, que faz o login neles e mantém o login fora da configuração do agente. Servidores conectados em outro lugar fazem login de novo aqui. Threads abertas mudam quando o agente reinicia.",
   "889c35cc22f62748": "Gateway MCP",
   "a9a30551ce8c448f": "Hosts de dispositivos Simlock",
-  "852caba091be79ab": "No Mac, clona novos worktrees a partir de um checkout em cache na pasta T3 home em vez de gravar cada arquivo. Usa o checkout normal do Git quando não consegue. Desativar exclui o cache.",
+  "738b9b7183c42649": "Cria novos worktrees a partir de um checkout em cache na pasta inicial do T3, em vez de gravar cada arquivo. Macs o clonam; outras máquinas o movem para o lugar e gravam um substituto em segundo plano. Quando não é possível, usa o checkout normal do Git. Ao desativar, o cache é apagado.",
   "eaa192350a5a77de": "Checkout rápido de worktree",
   "c883c4e2a030429c": "As máquinas selecionadas usam modos diferentes de feedback dos agentes.",
   "81db114dcfa23e26": "Feedback dos agentes",
@@ -18914,6 +18918,9 @@
   "fcc3128b08de70fe": "Selecione um projeto",
   "855b8ea5de8616f2": "Caminho do checkout",
   "86d681e02962bb29": "Prompt",
+  "9a726dafca1759f6": "Reply",
+  "9a8993669356aabd": "Launched thread",
+  "af72647a40943a95": "Agent thread",
   "e5e19dc51cb59522": "O que o agente deve fazer a cada execução?",
   "01782108a7ae1111": [
     ["webhookDenial"],
@@ -20583,6 +20590,7 @@
   "5351d8c32e601f49": "Seleção da barra lateral",
   "4206a8260db40259": "Fundo do terminal",
   "921e608e5fef7ef6": "Erro",
+  "2a5a8df8e48a6371": "Progress",
   "f9dacebb4b0c056b": [
     "“",
     ["label"],

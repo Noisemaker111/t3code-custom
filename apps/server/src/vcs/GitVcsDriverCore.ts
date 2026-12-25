@@ -9263,9 +9263,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       { concurrency: "unbounded" },
     );
     const checkoutWorkers = configuredCheckoutWorkers ?? "0";
-    // The cache clones a full checkout, so a sparse worktree uses Git's own checkout.
-    const fastCheckout =
-      checkoutCache !== undefined && options?.fastCheckout === true && sparsePatterns === null;
+    // The cache holds full checkouts, so a sparse worktree uses Git's own checkout.
+    const fastCheckout = options?.fastCheckout === true && sparsePatterns === null;
     const cacheGeneration = fastCheckout ? yield* checkoutCache.currentGeneration : 0;
     // Each is set inside the uninterruptible step it records: a pending cancel surfaces as it ends,
     // so the cleanup below never deletes a branch this call did not create.
@@ -9373,13 +9372,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   checkoutWorkers,
                   lockReason,
                 })
-                .pipe(Effect.flatMap((cloned) => (cloned ? Effect.void : stockCheckout)))
+                .pipe(
+                  Effect.flatMap((cloned) =>
+                    cloned ? Effect.void : checkoutCache.yieldTo(stockCheckout),
+                  ),
+                )
             : stockCheckout
         ).pipe(
           Effect.andThen(sparseCheckout),
-          Effect.andThen(
-            fastCheckout ? checkoutCache.schedule(worktreePath, cacheGeneration) : Effect.void,
-          ),
           Effect.andThen(
             onWorktreeClaimed
               ? Effect.uninterruptible(
@@ -9466,6 +9466,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         }),
       );
     }
+
+    // Last, so that writing the next cached checkout does not slow the steps above.
+    if (fastCheckout) yield* checkoutCache.schedule(worktreePath, cacheGeneration);
 
     return {
       worktree: {
@@ -10525,7 +10528,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
     }),
     updateWorktreeSubmodules,
-    clearWorktreeCheckoutCache: checkoutCache?.clear ?? Effect.void,
+    clearWorktreeCheckoutCache: checkoutCache.clear,
     fetchRefIntoBranch: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, fetchRefIntoBranch(input));
     }),

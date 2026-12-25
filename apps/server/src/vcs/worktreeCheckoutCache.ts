@@ -5,8 +5,10 @@ import * as NodeFSP from "node:fs/promises";
 import { GitCommandError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -15,9 +17,18 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
-import { indexEntryStat, parseIndex, restatIndex, type IndexEntryStat } from "./gitIndexStat.ts";
+import {
+  indexEntryStat,
+  parseIndex,
+  restatIndex,
+  type IndexEntryStat,
+  type ParsedIndex,
+} from "./gitIndexStat.ts";
 
 const KEEP_PER_REPOSITORY = 3;
+// Where checkouts are moved rather than cloned, each worktree uses one up, and replacing it means
+// writing a whole checkout. Two cover a launch that starts before the first replacement is written.
+const SPARES_PER_REPOSITORY = 2;
 // Moving a cached checkout costs about 0.1 ms per changed file when a worktree is created, while
 // replacing it means writing and later deleting a whole checkout, which slows the next clone.
 const REBUILD_AFTER_CHANGED_FILES = 500;
@@ -29,7 +40,8 @@ const ABANDONED_TRASH_MS = 10 * 60 * 1000;
 const STAT_BATCH = 512;
 const TREE_ID = /^[0-9a-f]{40}$/;
 // `<tree>-<fingerprint>`: checkouts of one tree under different settings never replace each other.
-const ENTRY_NAME = /^([0-9a-f]{40})-([0-9a-f]{16})$/;
+// Spares that are moved add their own id, as two of one tree can exist.
+const ENTRY_NAME = /^([0-9a-f]{40})-([0-9a-f]{16})(?:-[0-9a-f]{8})?$/;
 const GIT_FALSE = new Set(["false", "no", "off", "0"]);
 const MAX_LIST_BYTES = 256 * 1024 * 1024;
 const NULL_OID = "0".repeat(40);
@@ -51,6 +63,18 @@ const CACHE_INDEX_CONFIG = [
   "checkout.workers=0",
   "submodule.recurse=false",
 ].flatMap((setting) => ["-c", setting]);
+
+// Git compares each file with the index and re-reads those whose stat data differs.
+const VERIFY_ARGS = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.preloadindex=true",
+  "update-index",
+  "--refresh",
+];
 
 // How a case- and normalization-insensitive volume such as default APFS compares names.
 const foldCase = (file: string) => file.normalize("NFC").toLowerCase();
@@ -95,23 +119,26 @@ interface CacheEntry {
 }
 
 /**
- * Clones a private, Git-written checkout with APFS copy-on-write, then rewrites the index's stat
- * data so Git trusts the clones without re-reading them. An older cached checkout is moved to the
- * requested tree with `read-tree -m -u`. Undefined where the platform cannot clone a folder.
+ * Turns a private, Git-written checkout into a worktree: cloned with its index restated where the
+ * platform can clone a folder, else moved, which uses it up and keeps the stat data Git checks. An
+ * older checkout is brought to the requested tree with `read-tree -m -u`.
  */
 export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")(function* (input: {
   readonly cacheDir: string;
   readonly execute: GitVcsDriver.GitVcsDriver["Service"]["execute"];
 }) {
   const clone = yield* CheckoutCloner.CheckoutCloner;
-  if (clone === undefined) return undefined;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const scope = yield* Effect.scope;
   const homeDirectory = yield* HostProcess.HomeDirectory;
   const environment = yield* HostProcess.Environment;
   const builds = yield* Semaphore.make(1);
-  const pendingBuilds = new Set<string>();
+  // By worktree path, with the generation each started from.
+  const waitingBuilds = new Map<string, number>();
+  const runningBuilds = new Map<string, { generation: number; fiber?: Fiber.Fiber<void> }>();
+  // Git checkouts writing a whole worktree right now, which a build would slow to a crawl.
+  let writing = 0;
   // Bumped by `clear`, so a build that started before it does not publish its result.
   let generation = 0;
   const { cacheDir, execute } = input;
@@ -328,7 +355,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
         .writeFile(temporary, restated)
         .pipe(Effect.andThen(fileSystem.rename(temporary, input.target))),
     );
-    return { paths, stats };
+    return parsed.entries;
   });
 
   // Untraced: one stat per folder, already covered by the caller's span.
@@ -355,14 +382,11 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
   // Adding or removing a file changes its folder's mtime, so this catches files the index lacks.
   const recordDirectories = Effect.fn("WorktreeCheckoutCache.recordDirectories")(function* (
     entryDirectory: string,
-    recorded: {
-      readonly paths: ReadonlyArray<string>;
-      readonly stats: ReadonlyArray<IndexEntryStat | undefined>;
-    },
+    entries: ParsedIndex["entries"],
   ) {
-    const directories = parentDirectories(recorded.paths);
-    for (const [index, entryPath] of recorded.paths.entries()) {
-      if (recorded.stats[index]?.kind === "directory") directories.add(entryPath);
+    const directories = parentDirectories(entries.map((entry) => entry.path));
+    for (const entry of entries) {
+      if (entry.gitlink) directories.add(entry.path);
     }
     // Folders whose names differ only in case share one spelling on disk, which depends on history.
     const folded = new Set([...directories].map((directory) => foldCase(directory)));
@@ -499,6 +523,37 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     (effect) => Effect.ignore(Effect.uninterruptible(effect)),
   );
 
+  // Moves a half-written folder out of the way. Deleting it takes seconds, which whoever
+  // interrupted should not wait for, so the next build does that.
+  const setAside = (target: string) =>
+    fileSystem.rename(target, `${target}.paused-${NodeCrypto.randomUUID()}`).pipe(Effect.ignore);
+
+  // Takes a spare for this caller alone: of two renames of one folder, only one succeeds. Windows
+  // also refuses while any file inside is open, which is a miss. Deleted when the scope closes,
+  // with whatever was not moved out of it.
+  const claim = (entry: CacheEntry) =>
+    Effect.acquireRelease(
+      Effect.suspend(() => {
+        const claimed = `${entry.directory}.claimed-${NodeCrypto.randomUUID()}`;
+        return fileSystem.rename(entry.directory, claimed).pipe(
+          // Its age says whether a later build may delete it after a crash.
+          Effect.andThen(touch(claimed)),
+          Effect.as(claimed),
+          Effect.catch((cause) =>
+            Effect.logDebug("spare worktree checkout not claimed", { reason: cause.message }).pipe(
+              Effect.as(null),
+            ),
+          ),
+        );
+      }),
+      (claimed, exit) =>
+        claimed === null
+          ? Effect.void
+          : Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)
+            ? setAside(claimed)
+            : discard(claimed),
+    );
+
   const gitDirOf = Effect.fn("WorktreeCheckoutCache.gitDirOf")(function* (worktreePath: string) {
     const contents = (yield* fileSystem.readFileString(path.join(worktreePath, ".git"))).replace(
       /[\r\n]+$/u,
@@ -512,6 +567,13 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     }
     return path.resolve(worktreePath, contents.slice(prefix.length));
   });
+
+  // Neither a clone nor a move works across volumes.
+  const sameVolume = (left: string, right: string) =>
+    Effect.all([fileSystem.stat(left), fileSystem.stat(right)]).pipe(
+      Effect.map(([a, b]) => a.dev === b.dev),
+      Effect.orElseSucceed(() => false),
+    );
 
   /**
    * Creates the worktree from the cache. False means nothing was created and the caller should
@@ -530,16 +592,9 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     if (requested === null) return false;
     const entries = yield* listEntries(requested.bucket);
     if (entries.length === 0) return false;
-    // A clone only works within one volume.
     const parent = path.dirname(worktreePath);
     yield* fileSystem.makeDirectory(parent, { recursive: true }).pipe(Effect.ignore);
-    const [bucketInfo, parentInfo] = yield* Effect.all([
-      fileSystem.stat(requested.bucket),
-      fileSystem.stat(parent),
-    ]).pipe(Effect.orElseSucceed(() => [null, null] as const));
-    if (bucketInfo === null || parentInfo === null || bucketInfo.dev !== parentInfo.dev) {
-      return false;
-    }
+    if (!(yield* sameVolume(requested.bucket, parent))) return false;
 
     const populate = Effect.gen(function* () {
       // What Git checked out, which can differ from `requested` when a tag shares the branch name.
@@ -548,14 +603,21 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       const worktreeFingerprint = yield* fingerprint(worktreePath, target.commonDir);
       if (worktreeFingerprint === null) return null;
       const compatible = entries.filter((entry) => entry.fingerprint === worktreeFingerprint);
-      let base = compatible.find((entry) => entry.tree === target.tree);
+      let base: CacheEntry | undefined;
       let changes: Effect.Success<ReturnType<typeof changedPaths>> = null;
-      for (const entry of base === undefined ? compatible : []) {
-        changes = yield* changedPaths(worktreePath, entry.tree, target.tree);
-        if (changes !== null && !changes.attributes) {
-          base = entry;
-          break;
-        }
+      for (const entry of compatible.toSorted(
+        (left, right) => Number(right.tree === target.tree) - Number(left.tree === target.tree),
+      )) {
+        const difference =
+          entry.tree === target.tree
+            ? null
+            : yield* changedPaths(worktreePath, entry.tree, target.tree);
+        if (entry.tree !== target.tree && (difference === null || difference.attributes)) continue;
+        const directory = clone ? entry.directory : yield* claim(entry);
+        if (directory === null) continue;
+        base = { ...entry, directory };
+        changes = difference;
+        break;
       }
       if (base === undefined) return null;
       // A cached file changed after Git wrote it; never hand it out again.
@@ -567,40 +629,65 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       yield* Effect.all([touch(base.directory), touch(requested.bucket)], { discard: true });
 
       const files = path.join(base.directory, "files");
-      // The worktree folder already holds Git's `.git` file, so its entries are cloned one by one.
-      yield* Effect.forEach(
-        yield* fileSystem.readDirectory(files),
-        (name) => clone(path.join(files, name), path.join(worktreePath, name)),
-        { discard: true },
-      );
+      // The worktree folder already holds Git's `.git` file, so its entries are placed one by one.
+      const names = yield* fileSystem.readDirectory(files);
+      if (clone) {
+        yield* Effect.forEach(
+          names,
+          (name) => clone(path.join(files, name), path.join(worktreePath, name)),
+          { discard: true },
+        );
+      } else {
+        // Not interrupted halfway: the rollback must not run beside a rename.
+        yield* Effect.uninterruptible(
+          Effect.forEach(
+            names,
+            (name) => fileSystem.rename(path.join(files, name), path.join(worktreePath, name)),
+            { discard: true },
+          ),
+        );
+      }
       // Checked again: a file added during the clone would otherwise come along unnoticed.
-      if (!(yield* directoriesUnchanged(base))) return yield* reject(base);
+      if (clone && !(yield* directoriesUnchanged(base))) return yield* reject(base);
       // A tracked hooks folder only exists once the files do; Git would have run this hook.
       if (yield* fileSystem.exists(target.indexHook)) return null;
-      const restated = yield* restate({
-        source: path.join(base.directory, "index"),
-        target: path.join(yield* gitDirOf(worktreePath), "index"),
-        root: worktreePath,
-        verify: true,
-      });
-      if (restated === null) return yield* reject(base);
+      const index = path.join(yield* gitDirOf(worktreePath), "index");
+      let indexed: ParsedIndex["entries"];
+      if (clone) {
+        const restated = yield* restate({
+          source: path.join(base.directory, "index"),
+          target: index,
+          root: worktreePath,
+          verify: true,
+        });
+        if (restated === null) return yield* reject(base);
+        indexed = restated;
+      } else {
+        const parsed = parseIndex(yield* fileSystem.readFile(path.join(base.directory, "index")));
+        if (parsed === null) return yield* reject(base);
+        yield* fileSystem.copyFile(path.join(base.directory, "index"), index);
+        // Fails for any file that no longer matches what Git checked out.
+        if ((yield* git("verify", worktreePath, [...VERIFY_ARGS])) === null) {
+          return yield* reject(base);
+        }
+        indexed = parsed.entries;
+      }
       if (base.tree === target.tree || changes === null) return target;
       // On a case-insensitive volume an added path can land on a file the cached tree kept.
       const deleted = new Set(changes.deleted);
-      const kept = restated.paths.filter((file) => !deleted.has(file));
-      const names = new Set(kept.map((file) => foldCase(file)));
+      const kept = indexed.map((entry) => entry.path).filter((file) => !deleted.has(file));
+      const spelled = new Set(kept.map((file) => foldCase(file)));
       // A new folder whose name differs only in case would keep the cached spelling.
       const keptFolders = parentDirectories(kept);
-      for (const [index, file] of restated.paths.entries()) {
-        if (restated.stats[index]?.kind === "directory" && !deleted.has(file))
-          keptFolders.add(file);
+      for (const entry of indexed) {
+        if (entry.gitlink && !deleted.has(entry.path)) keptFolders.add(entry.path);
       }
       const spellings = new Map(
         [...keptFolders].map((directory) => [foldCase(directory), directory]),
       );
       for (const file of changes.added) {
-        if (names.has(foldCase(file))) return null;
-        names.add(foldCase(file));
+        if (spelled.has(foldCase(file))) return null;
+        spelled.add(foldCase(file));
         for (const directory of parentDirectories([file])) {
           const existing = spellings.get(foldCase(directory));
           if (existing !== undefined && existing !== directory) return null;
@@ -626,7 +713,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       ]);
       if (moved === null || (yield* fileSystem.exists(target.indexHook))) return null;
       return target;
-    });
+    }).pipe(Effect.scoped);
     const rollback = (
       input.lockReason
         ? git("unlockRollback", input.cwd, ["worktree", "unlock", "--", worktreePath])
@@ -710,41 +797,15 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     (effect) => Effect.ignore(effect),
   );
 
-  /** Caches the tree checked out in `worktreePath`, unless a cached checkout is already close to it. */
-  const build = Effect.fn("WorktreeCheckoutCache.build")(function* (
-    worktreePath: string,
-    // From before the worktree was checked out, so a `clear` during the checkout also counts.
-    generationAtStart: number,
-  ) {
-    if (!(yield* gitSupported)) return;
-    const target = yield* describe(worktreePath, "HEAD");
-    if (target === null) return;
-    const entryFingerprint = yield* fingerprint(worktreePath, target.commonDir);
-    if (entryFingerprint === null) return;
-    const entryName = `${target.tree}-${entryFingerprint}`;
-    yield* fileSystem.makeDirectory(target.bucket, { recursive: true });
-    const entries = yield* listEntries(target.bucket);
-    const compatible = entries.filter((entry) => entry.fingerprint === entryFingerprint);
-    if (compatible.some((entry) => entry.tree === target.tree)) return;
-    // Skip when a cached checkout is close enough to move forward cheaply.
-    let base: CacheEntry | undefined;
-    for (const entry of compatible) {
-      const changes = yield* changedPaths(worktreePath, entry.tree, target.tree);
-      if (changes === null || changes.attributes) continue;
-      if (changes.count < REBUILD_AFTER_CHANGED_FILES) return;
-      base ??= entry;
-    }
-    if (yield* usesFilter(worktreePath, target.bucket, target.tree)) return;
-
-    for (const name of yield* fileSystem.readDirectory(target.bucket)) {
-      if (!ENTRY_NAME.test(name)) {
-        const leftover = path.join(target.bucket, name);
-        yield* removeIfAbandoned(
-          leftover,
-          name.includes(".trash-") ? ABANDONED_TRASH_MS : ABANDONED_STAGING_MS,
-        );
-      }
-    }
+  /** Writes one cached checkout of `target.tree`, starting from `base` when there is one. */
+  const writeEntry = Effect.fn("WorktreeCheckoutCache.writeEntry")(function* (input: {
+    readonly worktreePath: string;
+    readonly target: { readonly tree: string; readonly bucket: string };
+    readonly entryName: string;
+    readonly base: CacheEntry | undefined;
+    readonly generationAtStart: number;
+  }) {
+    const { worktreePath, target, base } = input;
     const staging = path.join(target.bucket, `.staging-${NodeCrypto.randomUUID()}`);
     const stagingFiles = path.join(staging, "files");
     const stagingIndex = path.join(staging, "index");
@@ -754,22 +815,38 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
         GIT_INDEX_FILE: stagingIndex,
       });
 
-    yield* Effect.gen(function* () {
-      let built = false;
-      if (base !== undefined && (yield* directoriesUnchanged(base))) {
-        const from = base;
-        built = yield* Effect.gen(function* () {
-          yield* Effect.uninterruptible(clone(path.join(from.directory, "files"), stagingFiles));
+    /** Clones `from`, or takes its files over, and checks them out as `target.tree`. */
+    const fromEntry = Effect.fn("WorktreeCheckoutCache.fromEntry")(
+      function* (from: CacheEntry) {
+        const source = clone ? from.directory : yield* claim(from);
+        if (source === null || !(yield* directoriesUnchanged({ ...from, directory: source }))) {
+          return false;
+        }
+        if (clone) {
+          yield* Effect.uninterruptible(clone(path.join(source, "files"), stagingFiles));
           if (!(yield* directoriesUnchanged(from))) return false;
           const restated = yield* restate({
-            source: path.join(from.directory, "index"),
+            source: path.join(source, "index"),
             target: stagingIndex,
             root: stagingFiles,
             verify: true,
           });
           if (restated === null) return false;
-          return (yield* withIndex(["read-tree", "-m", "-u", from.tree, target.tree])) !== null;
-        }).pipe(Effect.orElseSucceed(() => false));
+        } else {
+          yield* fileSystem.rename(path.join(source, "files"), stagingFiles);
+          yield* fileSystem.copyFile(path.join(source, "index"), stagingIndex);
+          if ((yield* withIndex(VERIFY_ARGS)) === null) return false;
+        }
+        return (yield* withIndex(["read-tree", "-m", "-u", from.tree, target.tree])) !== null;
+      },
+      Effect.scoped,
+      (effect) => Effect.orElseSucceed(effect, () => false),
+    );
+
+    yield* Effect.gen(function* () {
+      let built = false;
+      if (base !== undefined) {
+        built = yield* fromEntry(base);
         if (!built) {
           yield* fileSystem.remove(stagingFiles, { recursive: true }).pipe(Effect.ignore);
           yield* fileSystem.remove(stagingIndex).pipe(Effect.ignore);
@@ -781,33 +858,112 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
           return yield* new WorktreeCheckoutCacheError({ detail: "git read-tree failed" });
         }
       }
-      // Record the files' own stat data; Git leaves racily written entries for a later re-read.
-      const recorded = yield* restate({
-        source: stagingIndex,
-        target: stagingIndex,
-        root: stagingFiles,
-        verify: false,
-      });
-      if (recorded === null) {
+      let entries: ParsedIndex["entries"] | null;
+      if (clone) {
+        // Record the files' own stat data; Git leaves racily written entries for a later re-read.
+        entries = yield* restate({
+          source: stagingIndex,
+          target: stagingIndex,
+          root: stagingFiles,
+          verify: false,
+        });
+      } else {
+        // Two tracked paths on one file, as on a case-insensitive volume, cannot both match.
+        entries =
+          (yield* withIndex(VERIFY_ARGS)) === null
+            ? null
+            : (parseIndex(yield* fileSystem.readFile(stagingIndex))?.entries ?? null);
+      }
+      if (entries === null) {
         return yield* new WorktreeCheckoutCacheError({
           detail: "the cache index has an unsupported format or colliding paths",
         });
       }
-      yield* recordDirectories(staging, recorded);
-      if (generation !== generationAtStart) {
+      yield* recordDirectories(staging, entries);
+      if (generation !== input.generationAtStart) {
         return yield* new WorktreeCheckoutCacheError({ detail: "the cache was cleared" });
       }
       yield* Effect.uninterruptible(
-        fileSystem.rename(staging, path.join(target.bucket, entryName)),
+        fileSystem.rename(staging, path.join(target.bucket, input.entryName)),
       );
-    }).pipe(Effect.onError(() => discard(staging)));
+    }).pipe(
+      Effect.onError((cause) =>
+        Cause.hasInterrupts(cause) ? setAside(staging) : discard(staging),
+      ),
+    );
+  });
+
+  /**
+   * Caches the tree checked out in `worktreePath`, unless enough cached checkouts are already close
+   * to it: one to clone, or `SPARES_PER_REPOSITORY` to move.
+   */
+  const build = Effect.fn("WorktreeCheckoutCache.build")(function* (
+    worktreePath: string,
+    // From before the worktree was checked out, so a `clear` during the checkout also counts.
+    generationAtStart: number,
+  ) {
+    if (!(yield* gitSupported)) return;
+    const target = yield* describe(worktreePath, "HEAD");
+    if (target === null) return;
+    const entryFingerprint = yield* fingerprint(worktreePath, target.commonDir);
+    if (entryFingerprint === null) return;
+    yield* fileSystem.makeDirectory(target.bucket, { recursive: true });
+    // A spare on another volume than the worktrees could never be moved there.
+    if (!clone && !(yield* sameVolume(target.bucket, path.dirname(worktreePath)))) return;
+    const wanted = clone ? 1 : SPARES_PER_REPOSITORY;
+    let filtered: boolean | undefined;
+    for (let written = 0; written < wanted; written++) {
+      const entries = yield* listEntries(target.bucket);
+      const compatible = entries.filter((entry) => entry.fingerprint === entryFingerprint);
+      // Count the cached checkouts that are close enough to move forward cheaply.
+      let close = 0;
+      let base: CacheEntry | undefined;
+      for (const entry of compatible) {
+        if (entry.tree === target.tree) {
+          close++;
+          continue;
+        }
+        const changes = yield* changedPaths(worktreePath, entry.tree, target.tree);
+        if (changes === null || changes.attributes) continue;
+        if (changes.count < REBUILD_AFTER_CHANGED_FILES) close++;
+        else base ??= entry;
+      }
+      if (close >= wanted) break;
+      filtered ??= yield* usesFilter(worktreePath, target.bucket, target.tree);
+      if (filtered) return;
+
+      for (const name of yield* fileSystem.readDirectory(target.bucket)) {
+        if (!ENTRY_NAME.test(name)) {
+          yield* removeIfAbandoned(
+            path.join(target.bucket, name),
+            // Nothing works in a folder that was set aside.
+            name.includes(".paused-")
+              ? -1
+              : name.includes(".trash-") || name.includes(".claimed-")
+                ? ABANDONED_TRASH_MS
+                : ABANDONED_STAGING_MS,
+          );
+        }
+      }
+      const entryName = `${target.tree}-${entryFingerprint}`;
+      yield* writeEntry({
+        worktreePath,
+        target,
+        entryName: clone ? entryName : `${entryName}-${NodeCrypto.randomUUID().slice(0, 8)}`,
+        base,
+        generationAtStart,
+      });
+      // Also after each spare, so that an outdated one never stays beside two new ones.
+      yield* Effect.forEach(
+        (yield* listEntries(target.bucket)).slice(
+          clone ? KEEP_PER_REPOSITORY : SPARES_PER_REPOSITORY,
+        ),
+        (entry) => discard(entry.directory),
+        { discard: true },
+      );
+    }
 
     yield* touch(target.bucket);
-    yield* Effect.forEach(
-      (yield* listEntries(target.bucket)).slice(KEEP_PER_REPOSITORY),
-      (entry) => discard(entry.directory),
-      { discard: true },
-    );
     const now = yield* Clock.currentTimeMillis;
     for (const name of yield* fileSystem.readDirectory(cacheDir)) {
       const bucket = path.join(cacheDir, name);
@@ -827,23 +983,67 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     }
   });
 
-  /** Caches the worktree's checkout in the background, so the next worktree can clone it. */
+  const startWaitingBuilds = Effect.suspend(() =>
+    Effect.forEach(
+      [...waitingBuilds],
+      ([worktreePath, generationAtStart]) => {
+        if (writing > 0 || runningBuilds.has(worktreePath)) return Effect.void;
+        waitingBuilds.delete(worktreePath);
+        const running: { generation: number; fiber?: Fiber.Fiber<void> } = {
+          generation: generationAtStart,
+        };
+        runningBuilds.set(worktreePath, running);
+        return build(worktreePath, generationAtStart).pipe(
+          builds.withPermits(1),
+          Effect.ignoreCause({ log: true }),
+          Effect.ensuring(Effect.sync(() => runningBuilds.delete(worktreePath))),
+          Effect.forkIn(scope),
+          Effect.map((fiber) => {
+            running.fiber = fiber;
+          }),
+        );
+      },
+      { discard: true },
+    ),
+  );
+
+  /** Caches the worktree's checkout in the background, so the next worktree can use it. */
   const schedule = (worktreePath: string, generationAtStart: number) =>
     Effect.suspend(() => {
-      if (pendingBuilds.has(worktreePath)) return Effect.void;
-      pendingBuilds.add(worktreePath);
-      return build(worktreePath, generationAtStart).pipe(
-        builds.withPermits(1),
-        Effect.ignoreCause({ log: true }),
-        Effect.ensuring(Effect.sync(() => pendingBuilds.delete(worktreePath))),
-        Effect.forkIn(scope),
-        Effect.asVoid,
-      );
+      waitingBuilds.set(worktreePath, generationAtStart);
+      return startWaitingBuilds;
     });
+
+  /**
+   * Runs a checkout that writes a whole worktree. Where each spare is written in full, builds stop
+   * for it and start again with the next `schedule` once no such checkout is left.
+   */
+  const yieldTo = <A, E, R>(checkout: Effect.Effect<A, E, R>) =>
+    clone
+      ? checkout
+      : Effect.acquireUseRelease(
+          Effect.sync(() => {
+            writing++;
+          }),
+          () =>
+            Effect.forEach(
+              [...runningBuilds],
+              ([worktreePath, running]) => {
+                waitingBuilds.set(worktreePath, running.generation);
+                return running.fiber ? Fiber.interrupt(running.fiber) : Effect.void;
+              },
+              { concurrency: "unbounded", discard: true },
+            ).pipe(Effect.andThen(checkout)),
+          () =>
+            Effect.sync(() => {
+              writing--;
+            }),
+        );
 
   /** Deletes every cached checkout in the background; builds already running are dropped. */
   const clear = Effect.suspend(() => {
     generation++;
+    waitingBuilds.clear();
     return fileSystem.exists(cacheDir);
   }).pipe(
     Effect.flatMap((exists) =>
@@ -857,5 +1057,5 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
   /** Pass to `schedule` from before a checkout starts. */
   const currentGeneration = Effect.sync(() => generation);
 
-  return { create, build, schedule, clear, currentGeneration };
+  return { create, build, schedule, yieldTo, clear, currentGeneration };
 });
