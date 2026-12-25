@@ -2539,10 +2539,7 @@ function WorkHistorySkeleton() {
 
 function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
   const ctx = use(TimelineRowCtx);
-  const { problems, counts } = describeTurnFold(
-    tallyTimelineEntries(row.contents),
-    useMessages(),
-  );
+  const { problems, counts } = describeTurnFold(tallyTimelineEntries(row.contents), useMessages());
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );

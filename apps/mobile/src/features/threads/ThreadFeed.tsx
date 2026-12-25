@@ -2052,9 +2052,7 @@ function RunFoldButton({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const contents = entry.contents
-    ? describeTurnFold(tallyThreadFeedFold(entry.contents), m)
-    : null;
+  const contents = entry.contents ? describeTurnFold(tallyThreadFeedFold(entry.contents), m) : null;
   const loadWork = useAtomCommand(threadEnvironment.loadEarlierHistory, { reportFailure: false });
   const anchorsKey = entry.deferredWorkItemIds?.join("\n") ?? "";
   const [failed, setFailed] = useState(false);
@@ -2938,6 +2936,11 @@ function renderFeedEntry(
             ? "mb-5 px-1"
             : "mb-1 px-1",
           hasWideBlock && "w-full",
+          // A note written on the way to the answer reads quieter than the answer.
+          message.runId != null &&
+            !assistantTurnStillInProgress &&
+            !props.terminalAssistantMessageIds.has(message.id) &&
+            "opacity-70",
         )}
         {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
       >

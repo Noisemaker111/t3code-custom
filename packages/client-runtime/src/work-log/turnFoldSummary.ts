@@ -189,7 +189,9 @@ export function describeTurnFold(
     ),
   );
   add("command", (values) =>
-    resolve(msg`${plural(values, { one: part`${values} command`, other: part`${values} commands` })}`),
+    resolve(
+      msg`${plural(values, { one: part`${values} command`, other: part`${values} commands` })}`,
+    ),
   );
   add("edit", (values) =>
     resolve(
