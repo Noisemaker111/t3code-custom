@@ -248,6 +248,9 @@ packageExtensions:
       expo-image: "*"
 
 patchedDependencies:
+  # `gt generate --check` saves the extraction cache too (a gitignored gt-lock.json), so
+  # scripts/i18n-check.ts rescans only changed files.
+  gt@12.0.0-samsara.21: patches/gt@12.0.0-samsara.21.patch
   # Mobile's GB18030 TextDecoder polyfill imports these typings; their unused Node reference would
   # give the React Native program Node's globals.
   "@exodus/bytes@1.15.1": patches/@exodus__bytes@1.15.1.patch
