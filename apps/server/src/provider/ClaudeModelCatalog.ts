@@ -239,7 +239,11 @@ export function claudeReportedModels(
                 type: "select",
                 // Default to `medium` when offered so discovered models never silently run at `high`.
                 options: [
-                  { id: "default", label: "Default", ...(defaultMedium ? {} : { isDefault: true }) },
+                  {
+                    id: "default",
+                    label: "Default",
+                    ...(defaultMedium ? {} : { isDefault: true }),
+                  },
                   ...efforts.map((id) => ({
                     id,
                     label: CLAUDE_EFFORT_LABELS[id] ?? id,

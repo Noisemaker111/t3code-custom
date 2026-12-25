@@ -37,7 +37,10 @@ NodeTest.test("Antigravity defaults thought_level to medium unless chosen", () =
     id: "thought_level",
     value: "medium",
   });
-  NodeAssert.equal(pick("high", lvls, { options: [{ id: "thought_level", value: "xhigh" }] }), undefined);
+  NodeAssert.equal(
+    pick("high", lvls, { options: [{ id: "thought_level", value: "xhigh" }] }),
+    undefined,
+  );
   NodeAssert.equal(pick("high", lvls, {}, true), undefined);
 });
 
@@ -57,7 +60,9 @@ NodeTest.test("catalog, cache hydration, Codex, and manifest cap at medium", () 
   NodeAssert.equal(desc.currentValue, "medium");
 
   const base = { instanceId: "antigravity", driver: "antigravity", enabled: true, installed: true };
-  const stale = [{ ...models[0], capabilities: { optionDescriptors: [{ ...desc, currentValue: "high" }] } }];
+  const stale = [
+    { ...models[0], capabilities: { optionDescriptors: [{ ...desc, currentValue: "high" }] } },
+  ];
   const hydrated = hydrateCachedProvider({
     fallbackProvider: { ...base, models: [] },
     cachedProvider: { ...base, models: stale },
