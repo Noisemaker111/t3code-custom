@@ -76,6 +76,7 @@ import {
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+import { throughGitReadCache } from "./gitReadCache.ts";
 
 const CHECKPOINT_REFS_PREFIX_SLASH = `${CHECKPOINT_REFS_PREFIX}/`;
 
@@ -1855,6 +1856,28 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       // Outside the process permit: resolving the repository may itself need one.
       (execution) =>
         input.writesSharedConfig ? withSharedConfigLock(input.cwd, execution) : execution,
+      // Outermost: a remembered answer takes no process permit and counts as no Git command.
+      (execution) =>
+        Effect.flatMap(GitVcsDriver.RepositoryHooks, (hooks) =>
+          throughGitReadCache(
+            {
+              platform: hostPlatform,
+              cwd: input.cwd,
+              args: input.args,
+              env: input.env,
+              variant: [
+                "driver",
+                input.allowNonZeroExit,
+                input.maxOutputBytes,
+                input.appendTruncationMarker,
+              ],
+              // Limited hooks reach Git as config overrides, which a config read would repeat.
+              repeatable:
+                hooks._tag === "all" && input.stdin === undefined && input.progress === undefined,
+            },
+            execution,
+          ),
+        ),
     );
 
   const checkoutCache = yield* makeWorktreeCheckoutCache({
