@@ -1,0 +1,12 @@
+diff --git a/dist/extraction/cache/extractionCache.js b/dist/extraction/cache/extractionCache.js
+--- a/dist/extraction/cache/extractionCache.js
++++ b/dist/extraction/cache/extractionCache.js
+@@ -29,7 +29,7 @@
+ function resolveExtractionCacheOptions(options, settings, needsContent, translationFile) {
+ 	if (!options.experimentalExtractionCache || needsContent && !translationFile && options.dryRun) return;
+ 	return {
+-		write: !options.dryRun && !options.check,
++		write: !options.dryRun,
+ 		requiresReview: settings.requiresReview,
+ 		...needsContent && (translationFile ? { translationFile } : { loadSourceContent: createSourceContentLoader(settings) })
+ 	};
