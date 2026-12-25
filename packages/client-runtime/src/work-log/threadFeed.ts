@@ -1845,6 +1845,7 @@ function deriveThreadFeedRunFolds(
       historyEndOrdinal: feedEntryHistoryEndOrdinal(entry),
       hiddenEntryIds,
       label: resolve(msg("Earlier work")),
+      contents: [entry],
       ...(deferredWorkItemIds.length > 0 && { deferredWorkItemIds }),
     });
   }

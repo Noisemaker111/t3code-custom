@@ -5,6 +5,7 @@ import {
   turnItemFoldReplyEntry,
   tallyTurnFold,
   type TurnFoldReplyEntry,
+  type TurnFoldStep,
   type TurnFoldTally,
 } from "@t3tools/client-runtime/turn-fold-replies";
 import {
@@ -1400,7 +1401,7 @@ function separateSubagentWakeRunIds(
 
 export function tallyTimelineEntries(entries: ReadonlyArray<TimelineEntry>): TurnFoldTally {
   return tallyTurnFold(
-    entries.flatMap((entry) => {
+    entries.flatMap((entry): TurnFoldStep[] => {
       if (entry.kind === "event") return [{ item: entry.projectedItem.item }];
       if (entry.kind !== "work") return [];
       const item = entry.entry.projectedItem?.item ?? entry.entry.structuredPayload;
