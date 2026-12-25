@@ -2624,10 +2624,10 @@ export const layer: Layer.Layer<
                   cause: compactSwitch
                     ? COMPACT_SWITCH_NOTICE
                     : uncertainDelivery
-                    ? "Uncertain native history injection"
-                    : nativeSessionLacksKeptTurns
-                      ? "Native session holds none of the kept conversation"
-                      : "Rejected native history",
+                      ? "Uncertain native history injection"
+                      : nativeSessionLacksKeptTurns
+                        ? "Native session holds none of the kept conversation"
+                        : "Rejected native history",
                 }),
               )
             : session.resumeThread({
@@ -2713,14 +2713,14 @@ export const layer: Layer.Layer<
           reason: compactSwitch
             ? "compact_model_switch"
             : uncertainDelivery
-            ? "uncertain_history_delivery"
-            : nativeSessionLacksKeptTurns
-              ? "native_session_lacks_kept_turns"
-              : rejectedHistory
-                ? "rejected_native_history"
-                : resumed._tag === "Success"
-                  ? "handoff_budget_exhausted"
-                  : "resume_failed",
+              ? "uncertain_history_delivery"
+              : nativeSessionLacksKeptTurns
+                ? "native_session_lacks_kept_turns"
+                : rejectedHistory
+                  ? "rejected_native_history"
+                  : resumed._tag === "Success"
+                    ? "handoff_budget_exhausted"
+                    : "resume_failed",
           errorTag: resumed._tag === "Failure" ? resumed.failure._tag : "ContextHandoffBudgetError",
         });
         // Until a replacement starts, a retry must not resume or prompt the abandoned native
