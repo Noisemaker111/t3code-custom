@@ -8,7 +8,6 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { WrenchIcon } from "lucide-react";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { isElectron } from "../../env";
@@ -45,7 +44,7 @@ const failureToast = (title: string, description: string) =>
   toastManager.add({ type: "error", title, description });
 
 export function PapercutsPage() {
-  const { environments, papercuts, errors, classifier } = usePapercuts();
+  const { environments, papercuts } = usePapercuts();
   const [category, setCategory] = useState<PapercutCategory | "all">("all");
   const primaryId = usePrimaryEnvironmentId();
   // The pickers list one environment's providers; a choice is saved to all of them.
@@ -65,7 +64,6 @@ export function PapercutsPage() {
     environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
       ?.settings;
   const fixModel = anchorId ? (settingsOf(anchorId)?.papercutFixModel ?? null) : null;
-  const chosenModel = anchorId ? settingsOf(anchorId)?.backgroundModel : undefined;
 
   const threads = useThreadShells();
   const threadTitle = (environmentId: EnvironmentId, threadId: ThreadId) =>
@@ -171,36 +169,22 @@ export function PapercutsPage() {
             ))}
           </ToggleGroup>
           {anchorId ? (
-            <>
-              <PapercutModelPicker
-                environmentId={anchorId}
-                label="Fix model"
-                placeholder="Choose a model"
-                selection={fixModel}
-                onChange={(papercutFixModel) => saveEverywhere({ papercutFixModel })}
-              />
-              <Link
-                to="/settings/threads"
-                className="text-xs text-muted-foreground underline-offset-2 hover:underline"
-              >
-                Review model: {classifier?.model ?? chosenModel ?? "local"}
-                {classifier ? ` · ${(classifier.millis / 1000).toFixed(1)}s` : ""}
-              </Link>
-            </>
+            <PapercutModelPicker
+              environmentId={anchorId}
+              label="Fix model"
+              placeholder="Choose a model"
+              selection={fixModel}
+              onChange={(papercutFixModel) => saveEverywhere({ papercutFixModel })}
+            />
           ) : null}
         </div>
-        {errors.map((error) => (
-          <div key={error} className="border-b border-border bg-warning-surface px-3 py-1 text-xs">
-            Thread review failed. {error}
-          </div>
-        ))}
         <div className="min-h-0 flex-1 overflow-y-auto p-3 scrollbar-gutter-both">
           {shown.length === 0 ? (
             <p className="p-6 text-center text-sm text-muted-foreground">
               {environments.length === 0
-                ? "No connected environment reviews threads yet."
+                ? "No connected environment has cards."
                 : status === "open"
-                  ? "No open cards. They appear when a settled or compacted thread had something to fix."
+                  ? "No open cards."
                   : "Nothing here."}
             </p>
           ) : (

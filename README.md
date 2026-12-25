@@ -33,7 +33,7 @@ It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, M
 - **Every agent in one place.** Change models in the middle of a thread; a long one moves over as a [compact handoff](./docs/user/portable-handoffs.md#changing-model-mid-thread), not a full resend. Let Claude hand a task to Codex.
 - **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
 - **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [T3 Connect](./docs/user/remote-access.md).
-- **Papercuts.** A small local model reviews settled threads and turns friction, stale docs and bugs into [cards you can fix or file with one click](./docs/user/papercuts.md), and saves what was learned to memory.
+- **Papercuts.** [Cards for friction, stale docs and bugs](./docs/user/papercuts.md) that you can fix or file with one click.
 - **Git built in.** Each thread can work in its own worktree. Review the diff, then commit, push, and open a pull request with one button.
 - **Fast.** Performance is a feature here. We measure it, and we treat a dropped frame as a bug.
 - **Open.** Source code is MIT licensed. If you don't like something, fork it under your own branding (see [Trademarks and forks](#trademarks-and-forks)).

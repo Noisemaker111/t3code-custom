@@ -16,6 +16,5 @@ The PC app runs a frozen copy: web UI and server both load from the newest folde
 - **`apps/server`, `apps/desktop`, server packages** (for example `packages/provider-acp`) need a release, then a relaunch. Agent turns live inside the server process, so there is no in-place or zero-downtime reload.
 - Desktop's **View → Reload Custom Backend** restarts only the server, once no run is active. It watches a Custom Backend folder; a pinned release folder never changes, so it does not pick up new commits.
 - After a restart, interrupted threads continue by themselves (setting **Continue threads after restarts**, on by default).
-- Memory recall needs the model server on each host: T3 runs and restarts it, and `bun run t3:release` gives the Linux hosts the PC's models. To start one by hand, never as a child of an agent session: it dies with the session.
 - dev-box runs its own copy. `bun run t3:release` restarts it, and refuses while any run there is active.
 - To answer "is my fix live?": compare `revision.txt` (server and desktop) and `frontend-revision.txt` (web, after that button) in the release the server runs from with `git log`.

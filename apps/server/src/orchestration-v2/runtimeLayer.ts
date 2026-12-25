@@ -12,7 +12,6 @@ import * as McpAppRequests from "../mcpApps/McpAppRequests.ts";
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
-import * as SemanticMemory from "../memory/SemanticMemory.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
@@ -420,9 +419,7 @@ const layerLeaves = Layer.mergeAll(
   layerRuntimePolicyProvided,
   ProjectionStore.layer,
   CommandOutputHub.layer.pipe(Layer.provide(Layer.merge(layerEventSink, ProjectionStore.layer))),
-  SemanticMemory.layer.pipe(
-    Layer.provideMerge(TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer))),
-  ),
+  TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer)),
   // Terminal launch restores through it, so turn start still runs setup.
   layerThreadWorktreeRestore,
 );

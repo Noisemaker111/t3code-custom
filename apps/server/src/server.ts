@@ -12,9 +12,7 @@ import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchRea
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as PapercutFixes from "./papercuts/PapercutFixes.ts";
 import * as PapercutIssues from "./papercuts/PapercutIssues.ts";
-import * as ThreadReviewer from "./threadReview/ThreadReviewer.ts";
-import * as BackgroundModel from "./backgroundModel/BackgroundModel.ts";
-import * as SemanticMemory from "./memory/SemanticMemory.ts";
+import * as PapercutCloser from "./papercuts/PapercutCloser.ts";
 import * as RunSupervisor from "./orchestration-v2/RunSupervisor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
@@ -830,17 +828,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
-  Layer.effectDiscard(
-    Effect.gen(function* () {
-      const service = yield* ThreadReviewer.ThreadReviewer;
-      yield* service.start();
-    }),
-  ).pipe(
-    Layer.provide(ThreadReviewer.layer),
-    Layer.provide(PapercutIssues.layer.pipe(Layer.provide(layerIssueService))),
-    Layer.provide(Layer.merge(SemanticMemory.layer, BackgroundModel.layer)),
-    Layer.provide(ProjectionStoreV2.layer),
-  ),
+  PapercutCloser.layer,
   Layer.effectDiscard(
     Effect.gen(function* () {
       const service = yield* RunSupervisor.RunSupervisor;

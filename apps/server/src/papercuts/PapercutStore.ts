@@ -12,12 +12,11 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
-/** A card as thread review found it in one thread. */
+/** A card as one thread hit it. */
 export interface PapercutSighting {
   readonly id: string;
   readonly category: PapercutCard["category"];
@@ -57,12 +56,6 @@ export class PapercutStore extends Context.Service<
     readonly releaseFix: (id: string) => Effect.Effect<void, PapercutError>;
     /** A settled fix thread closes its cards. */
     readonly markFixedByThread: (threadId: ThreadId) => Effect.Effect<void, PapercutError>;
-    /** The last model call of thread review that answered; clears the error. */
-    readonly setClassifier: (run: {
-      readonly model: string;
-      readonly millis: number;
-    }) => Effect.Effect<void>;
-    readonly setClassifierError: (error: string) => Effect.Effect<void>;
   }
 >()("t3/papercuts/PapercutStore") {}
 
@@ -78,10 +71,6 @@ const failed = (cause: unknown) =>
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const changed = yield* PubSub.sliding<void>(1);
-  const classifier = yield* Ref.make<Pick<PapercutSnapshot, "watcherError" | "classifier">>({
-    watcherError: null,
-    classifier: null,
-  });
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const publish = PubSub.publish(changed, undefined).pipe(Effect.asVoid);
 
@@ -100,8 +89,8 @@ const make = Effect.gen(function* () {
     Effect.flatMap(decodeRows),
     Effect.mapError(failed),
   );
-  const snapshot = Effect.all({ cards: list, state: Ref.get(classifier) }).pipe(
-    Effect.map(({ cards, state }) => ({ cards, ...state })),
+  const snapshot = list.pipe(
+    Effect.map((cards): PapercutSnapshot => ({ cards, watcherError: null, classifier: null })),
   );
 
   const write = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -208,21 +197,6 @@ const make = Effect.gen(function* () {
     yield* sql`UPDATE papercut_cards SET issue_url = ${url} WHERE id = ${id}`;
   }, write);
 
-  const setClassifier = Effect.fn("PapercutStore.setClassifier")(function* (run: {
-    readonly model: string;
-    readonly millis: number;
-  }) {
-    yield* Ref.set(classifier, { watcherError: null, classifier: run });
-    yield* publish;
-  });
-
-  const setClassifierError = Effect.fn("PapercutStore.setClassifierError")(function* (
-    error: string,
-  ) {
-    yield* Ref.update(classifier, (state) => ({ ...state, watcherError: error }));
-    yield* publish;
-  });
-
   return PapercutStore.of({
     list,
     changes: Stream.unwrap(
@@ -243,8 +217,6 @@ const make = Effect.gen(function* () {
     setFixThread,
     releaseFix,
     markFixedByThread,
-    setClassifier,
-    setClassifierError,
   });
 });
 

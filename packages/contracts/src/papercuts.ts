@@ -39,9 +39,8 @@ export type PapercutCard = typeof PapercutCard.Type;
 
 export const PapercutSnapshot = Schema.Struct({
   cards: Schema.Array(PapercutCard),
-  /** Why the last review failed, so a broken background model never reads as a quiet day. */
+  /** Always null: older clients still read these two from the retired thread review. */
   watcherError: Schema.NullOr(Schema.String),
-  /** The free model that answered the last review, and how fast. */
   classifier: Schema.NullOr(Schema.Struct({ model: Schema.String, millis: Schema.Number })).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),

@@ -111,10 +111,6 @@ export default mergeConfig(
           : ["src/bin.ts", "src/claude-history-worker.ts"],
       outDir: packBootstrap ? "dist-exe" : packExecutable ? cliAssetDir : "dist",
       sourcemap: !packExecutable,
-      // The local background model server is Python, run from beside the bundle.
-      ...(packExecutable
-        ? {}
-        : { copy: ["scripts/background-model-server.py", "scripts/recall_sources.py"] }),
       // V8 keeps every loaded module's source resident.
       minify: true,
       clean: true,

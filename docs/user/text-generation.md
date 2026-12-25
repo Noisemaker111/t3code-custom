@@ -14,16 +14,6 @@ Open **Settings → Providers → Text generators → Add generator** (stored pe
 
 Click **Test** beside a model picker to verify the key works, or **Show models** to refresh the catalog. Disabling or removing a generator falls back to the environment's default text generation model.
 
-## Memory
-
-The server reads and writes its `memo` notes (`~/.optmem/memory`, or `MEMORY_DIR`) with a local
-[background model](./papercuts.md#the-background-model), not a text generator:
-
-- **Before a turn**, it gets the project, the message and the live notes, and picks up to five the agent needs. Each note reaches a thread once. After 8 seconds the turn starts without them.
-- **In thread review**, it saves reusable findings with `memo note`. It writes a standing rule only when your own words state one.
-
-It is on by default. Turn it off in **Settings → Threads → Memory**. If the model or `memo` is unavailable, the server log says so.
-
 ## Limitations
 
 - **Review guides** always require a coding agent (Codex or Claude), not a text generator—choose one under **Settings → Source control & issues → Review guide model**.

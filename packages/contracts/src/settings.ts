@@ -1685,17 +1685,6 @@ export const ServerSettings = Schema.Struct({
   addProjectBaseDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** Clones default to `<addProjectBaseDirectory>/<host>/<owner>/<repo>`, like ghq. */
   ghqCloneLayout: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  // A small model picks the saved `memo` entries a turn needs and saves what runs find out.
-  semanticMemory: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  // Thread review: on settle, archive, compaction and handoff, the background model sorts new work
-  // into memories, papercuts, stale docs and issues, with the background model.
-  threadReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  // The tiny model for recall and review, and the local OpenAI-compatible server that serves it.
-  backgroundModel: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("local"))),
-  backgroundModelEndpoint: TrimmedString.pipe(
-    Schema.withDecodingDefault(Effect.succeed("http://127.0.0.1:8088/v1")),
-  ),
-  papercutAutoIssues: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   textGenerationModelSelection: ModelSelection.pipe(
     Schema.withDecodingDefault(
       Effect.succeed({
@@ -2383,11 +2372,6 @@ export const ServerSettingsPatch = Schema.Struct({
   worktreeSubmodules: Schema.optionalKey(Schema.NullOr(WorktreeSubmodules)),
   addProjectBaseDirectory: Schema.optionalKey(TrimmedString),
   ghqCloneLayout: Schema.optionalKey(Schema.Boolean),
-  semanticMemory: Schema.optionalKey(Schema.Boolean),
-  threadReview: Schema.optionalKey(Schema.Boolean),
-  backgroundModel: Schema.optionalKey(TrimmedString),
-  backgroundModelEndpoint: Schema.optionalKey(TrimmedString),
-  papercutAutoIssues: Schema.optionalKey(Schema.Boolean),
   textGenerationModelSelection: Schema.optionalKey(ModelSelectionPatch),
   threadTitleInstructions: Schema.optionalKey(TrimmedString),
   branchNamingMode: Schema.optionalKey(BranchNamingMode),
