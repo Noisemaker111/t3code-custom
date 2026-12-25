@@ -1861,6 +1861,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         Effect.flatMap(GitVcsDriver.RepositoryHooks, (hooks) =>
           throughGitReadCache(
             {
+              platform: hostPlatform,
               cwd: input.cwd,
               args: input.args,
               env: input.env,

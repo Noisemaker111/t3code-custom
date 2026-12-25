@@ -466,6 +466,7 @@ export const make = Effect.gen(function* () {
       ? runPermitted(input)
       : throughGitReadCache(
           {
+            platform: hostPlatform,
             cwd: input.cwd,
             args: input.args,
             env: input.env,

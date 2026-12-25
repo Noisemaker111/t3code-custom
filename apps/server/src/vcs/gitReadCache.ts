@@ -4,11 +4,11 @@
 // ran, says something moved.
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- One recursive watch and a few stats shared by both Git spawners, outside any Effect runtime.
 import * as NodeFS from "node:fs";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Home folder of the global Git config.
 import * as NodeOS from "node:os";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Paths of the files above.
 import * as NodePath from "node:path";
 
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -218,15 +218,18 @@ function closeWatch(repository: Repository) {
 }
 
 /** Null where it cannot be watched; the command then runs as before. */
-function watchRepository(commonDir: string): Repository | null {
-  const now = Date.now();
+function watchRepository(
+  commonDir: string,
+  platform: NodeJS.Platform,
+  now: number,
+): Repository | null {
   const existing = repositories.get(commonDir);
   if (existing) {
     existing.usedAtMs = now;
     return existing;
   }
   // Node's recursive watch on Linux walks and watches every object file, so only these two cache.
-  if (process.platform !== "win32" && process.platform !== "darwin") return null;
+  if (platform !== "win32" && platform !== "darwin") return null;
   for (const other of repositories.values()) {
     if (now - other.usedAtMs > IDLE_WATCH_CLOSE_MS) closeWatch(other);
   }
@@ -272,8 +275,7 @@ function watchRepository(commonDir: string): Repository | null {
 
 let globalConfig = { token: "", checkedAtMs: 0, includesByCondition: false };
 
-function readGlobalConfig() {
-  const now = Date.now();
+function readGlobalConfig(now: number) {
   if (now - globalConfig.checkedAtMs < GLOBAL_CONFIG_RECHECK_MS) return globalConfig;
   const home = NodeOS.homedir();
   const files = [
@@ -292,8 +294,8 @@ function readGlobalConfig() {
   return globalConfig;
 }
 
-function worktreesShareConfig(repository: Repository, gitDir: string): boolean {
-  if (readGlobalConfig().includesByCondition) return false;
+function worktreesShareConfig(repository: Repository, gitDir: string, now: number): boolean {
+  if (readGlobalConfig(now).includesByCondition) return false;
   if (NodeFS.existsSync(NodePath.join(gitDir, "config.worktree"))) return false;
   if (repository.sharedConfig?.generation !== repository.configGeneration) {
     const config = readText(NodePath.join(repository.commonDir, "config")) ?? "";
@@ -307,6 +309,7 @@ function worktreesShareConfig(repository: Repository, gitDir: string): boolean {
 }
 
 export interface GitCommandRequest {
+  readonly platform: NodeJS.Platform;
   readonly cwd: string;
   readonly args: ReadonlyArray<string>;
   readonly env?: NodeJS.ProcessEnv | undefined;
@@ -364,7 +367,7 @@ export function throughGitReadCache<A extends { readonly exitCode: number | null
   request: GitCommandRequest,
   run: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> {
-  return Effect.suspend(() => {
+  return Effect.flatMap(Clock.currentTimeMillis, (now) => {
     const command = classifyGitCommand(request.args);
     if (command.kind === "passive") return run;
     if (command.kind === "fetch") {
@@ -391,15 +394,18 @@ export function throughGitReadCache<A extends { readonly exitCode: number | null
     const found = locate(request);
     const head = found && readHeadFile(request.args, found.gitDir, found.commonDir);
     if (head) return Effect.succeed(head as unknown as A);
-    const repository = found && watchRepository(found.commonDir);
+    const repository = found && watchRepository(found.commonDir, request.platform, now);
     if (!found || !repository) return run;
-    const shared = command.perRepository && worktreesShareConfig(repository, found.gitDir);
-    const key = JSON.stringify([
+    const shared = command.perRepository && worktreesShareConfig(repository, found.gitDir, now);
+    // NUL cannot appear in an argument, a path or an environment value.
+    const key = [
       shared ? "" : found.cwd,
-      request.args.filter((arg, index) => arg !== "-C" && request.args[index - 1] !== "-C"),
-      request.env ?? null,
-      request.variant,
-    ]);
+      ...request.args.filter((arg, index) => arg !== "-C" && request.args[index - 1] !== "-C"),
+      "",
+      ...Object.entries(request.env ?? {}).map(([name, value]) => `${name}=${value}`),
+      "",
+      ...request.variant.map(String),
+    ].join("\0");
     let lock = repository.locks.get(key);
     if (lock === undefined) {
       lock = Semaphore.makeUnsafe(1);
@@ -411,9 +417,9 @@ export function throughGitReadCache<A extends { readonly exitCode: number | null
         const generation = command.refsIndependent
           ? repository.configGeneration
           : repository.generation;
-        const configToken = readGlobalConfig().token;
+        const configToken = readGlobalConfig(now).token;
         const stored = repository.answers.get(`${configToken}\0${key}`);
-        if (stored?.generation === generation && Date.now() - stored.storedAtMs < MAX_ANSWER_AGE_MS)
+        if (stored?.generation === generation && now - stored.storedAtMs < MAX_ANSWER_AGE_MS)
           return Effect.succeed(stored.value as A);
         return run.pipe(
           Effect.tap((value) =>
@@ -426,7 +432,7 @@ export function throughGitReadCache<A extends { readonly exitCode: number | null
               }
               repository.answers.set(`${configToken}\0${key}`, {
                 generation,
-                storedAtMs: Date.now(),
+                storedAtMs: now,
                 value,
               });
             }),
