@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- hashes inputs with node:crypto and sizes the budget with node:os.
 // The per-change gate. Cheapest first, stopping at the first failure: format of
-// the changed files, lint and type check of the changed files (older findings
-// elsewhere never block a change), then side by side generated GraphQL
+// the changed files, lint and type check of the changed files and the files that
+// import them (older findings never block a change), then side by side generated GraphQL
 // operations, i18n catalogs (a warning only) and the `node --test` files beside
 // the changed files. A dependency change also gets the unused-patch install
 // check. The whole gate has one time budget; past it the running steps are
@@ -250,6 +250,43 @@ export const changedInputCategories = (
   (Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>)
     .filter((category) => before[category] !== after[category])
     .map((category) => INPUT_CATEGORY_LABELS[category]);
+
+/**
+ * The code files that import a changed one directly: a changed signature breaks its callers, not itself. A relative
+ * import is resolved; any other specifier (`~/x`, `@t3tools/shared/x`) counts when its last part is the file's name.
+ */
+export const directImporters = Effect.fn("checkChanged.directImporters")(function* (
+  root: string,
+  changed: ReadonlyArray<string>,
+) {
+  const path = yield* Path.Path;
+  const bare = (file: string) => file.replace(CODE, "").replace(/\/index$/, "");
+  const targets = new Set(changed.filter((file) => CODE.test(file) && !TEST.test(file)).map(bare));
+  if (targets.size === 0) return [];
+  const names = new Set([...targets].map((target) => path.basename(target)));
+  const escaped = [...names].map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  // git grep exits 1 when nothing matches.
+  const lines = yield* gitLines(root, [
+    "grep",
+    "-oE",
+    `(from|import\\() ?"([^"]*/)?(${escaped.join("|")})(/index)?(\\.[cm]?[jt]sx?)?"`,
+    "--",
+    "*.ts",
+    "*.tsx",
+    "*.mts",
+    "*.cts",
+  ]).pipe(Effect.orElseSucceed((): Array<string> => []));
+  const importers = new Set<string>();
+  for (const line of lines) {
+    const file = line.slice(0, line.indexOf(":"));
+    const specifier = bare(line.slice(line.indexOf('"') + 1, -1));
+    const hit = specifier.startsWith(".")
+      ? targets.has(path.join(path.dirname(file), specifier).replaceAll("\\", "/"))
+      : specifier.includes("/");
+    if (hit && !changed.includes(file)) importers.add(file);
+  }
+  return [...importers].toSorted();
+});
 
 // Pathspecs don't stop git from walking an ignored directory, and on Windows it follows pnpm's
 // junctions in node_modules until MAX_PATH. `--directory` lists one without entering it.
@@ -611,8 +648,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       ? [
           {
             // Lint rules, type errors and the Effect rules, which only this build of Oxlint has.
-            // Only the changed files, and only errors beyond the checked-in baseline.
-            ...command("check", ["exec", "node", "scripts/check-ratchet.ts", ...code]),
+            // The changed files and the files importing them, and only errors beyond the checked-in baseline.
+            ...command("check", [
+              "exec",
+              "node",
+              "scripts/check-ratchet.ts",
+              ...code,
+              ...(yield* directImporters(root, code)),
+            ]),
             weight: concurrency,
           },
         ]

@@ -49,8 +49,6 @@
         "scenarios/*.ts",
         "setup-worktree.ts",
         "sign-macos.ts",
-        // door.json's after-land entry runs it directly.
-        "after-land.ts",
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
         "verify-windows-desktop-artifact.ts",
@@ -114,8 +112,8 @@
       "ignoreDependencies": ["playwright-core", "electron-builder"],
     },
     "apps/web": {
-      // Worktree setup (scripts/setup-worktree.ts) runs this directly, door.json's after-land
-      // build runs the chunk budget check, and evidence fixtures run under node.
+      // Worktree setup (scripts/setup-worktree.ts) runs this directly, the chunk budget
+      // check runs by hand after a build, and evidence fixtures run under node.
       "entry": [
         "src/epubPreviewMain.tsx!",
         "scripts/warm-dep-cache.ts",

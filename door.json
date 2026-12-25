@@ -36,11 +36,5 @@
   ],
   "leak": {
     "public": false
-  },
-  "after": [
-    {
-      "run": "export PATH=\"$HOME/.local/share/vite-plus/bin:$PATH\" && node scripts/after-land.ts",
-      "maxMinutes": 10
-    }
-  ]
+  }
 }

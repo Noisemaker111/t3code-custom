@@ -1,6 +1,6 @@
 # Performance regression checks
 
-One benchmark per surface, an after-land gate on wire size, and a startup profiler:
+One benchmark per surface, budgets on wire size, and a startup profiler:
 
 | Checks                 | Run                              | Source                                                                                     |
 | :--------------------- | :------------------------------- | :----------------------------------------------------------------------------------------- |
@@ -8,8 +8,8 @@ One benchmark per surface, an after-land gate on wire size, and a startup profil
 | Web client             | `vp run report:client`           | [`scripts/metrics/web`](../../scripts/metrics/web)                                         |
 | Mobile client          | `vp run mobile:metrics`          | [`scripts/metrics/mobile`](../../scripts/metrics/mobile)                                   |
 | Wire transfer (RX+TX)  | `vp run report:wire`             | [`scripts/metrics/wire`](../../scripts/metrics/wire)                                       |
-| Thread payload budgets | after-land (`door.json` `after`) | [`apps/server/benchmarks`](../../apps/server/benchmarks) `TransferBudget*`                 |
-| Web startup chunks     | after-land (`door.json` `after`) | [`apps/web/scripts/verify-eager-chunks.ts`](../../apps/web/scripts/verify-eager-chunks.ts) |
+| Thread payload budgets | by hand                          | [`apps/server/benchmarks`](../../apps/server/benchmarks) `TransferBudget*`                 |
+| Web startup chunks     | by hand, after `vp run build`    | [`apps/web/scripts/verify-eager-chunks.ts`](../../apps/web/scripts/verify-eager-chunks.ts) |
 | Cold start             | `vp run profile:startup`         | [`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)                         |
 
 Each benchmark takes `run`, `ab <checkoutA> <checkoutB>` and `compare`, and `--help` says what
@@ -34,7 +34,7 @@ and client-side subscription, prefetch, Ack, and refetch efficiency is enforced 
 [`wireEfficiency.test.ts`](../../packages/client-runtime/src/state/wireEfficiency.test.ts). Run
 `vp run report:wire run --out <path>` and `vp run report:wire compare <before> <after>` locally
 whenever changing wire schemas, RPC streaming, compression, config/settings/shell sync, or client
-query/subscription wiring; the after-land full suite fails when a transfer budget is exceeded.
+query/subscription wiring.
 
 Core wire invariants:
 

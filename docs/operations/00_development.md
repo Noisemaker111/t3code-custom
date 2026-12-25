@@ -74,7 +74,7 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 
 ## Checks
 
-- `door` lands a change: it rebases onto trunk, runs `door.json`'s checks of the diff (`node scripts/check-changed.ts`: format, lint and types of changed files, then nearby `node --test` files) on the runner, then fast-forwards trunk. After landing it runs `node scripts/after-land.ts`: format, lint and types, knip, i18n catalogs and the build, side by side, over the packages changed since its last passing run and their dependents (everything when a root file changed); a failure opens an issue. There is no other gate: no hooks and no CI on push or PRs.
+- `door` lands a change: it rebases onto trunk, runs `door.json`'s checks of the diff (`node scripts/check-changed.ts`: format, lint and types of changed files and the files importing them, then nearby `node --test` files) on the runner, then fast-forwards trunk. Nothing runs after it: unused code, translations and the full build are checked by hand (`vp run knip:check`, `vp run i18n:check`, `vp run build`). There is no other gate: no hooks and no CI on push or PRs.
 - `vp run check:changed` runs the same checks locally.
 - Focused iteration: `vp run check <paths>`, `vp run knip:check`, `vp run lint:mobile`.
 - No Vitest, Playwright or smoke suites: every `vite.config.ts` imports `scripts/lib/no-tests.ts`, which stops Vitest from starting; a new package needs one. The older `*.test.*` files are type-checked but never run.
