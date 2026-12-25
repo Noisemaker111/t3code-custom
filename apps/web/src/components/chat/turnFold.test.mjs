@@ -66,7 +66,10 @@ NodeTest.test("notes stay visible in order above the answer, quieter than it", (
 
 NodeTest.test("the fold names what it hides, trouble first", () => {
   const fold = rowsFor().find((row) => row.kind === "turn-fold");
-  const { problems, counts } = summary.describeTurnFold(logic.tallyTimelineEntries(fold.contents), mSource);
+  const { problems, counts } = summary.describeTurnFold(
+    logic.tallyTimelineEntries(fold.contents),
+    mSource,
+  );
   NodeAssert.deepEqual(problems, ["1 command failed", "1 command refused"]);
   NodeAssert.deepEqual(counts, ["3 messages sent", "1 worker started", "22 commands"]);
 });
