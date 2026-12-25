@@ -13,9 +13,7 @@ import {
   probeGitDelta,
   resolvePromptCacheTtlMinutes,
   verifyColdCompactMustKeep,
-  writeMemoryPass,
   type ColdCompactHandoffInput,
-  type MemoryPassRecord,
 } from "./coldCompactHandoff.ts";
 
 const tempDirs: Array<string> = [];

@@ -8,12 +8,8 @@ import type {
 import type * as Effect from "effect/Effect";
 
 /**
- * Sent by MCP clients that cannot defer tools themselves. `"deferred"` lists a core set plus
- * `tool_search` (for clients that reload on `notifications/tools/list_changed`); `"deferred-proxy"`
- * keeps a fixed core set plus `tool_search` (with schemas) and `tool_call` (for clients that
- * freeze their toolbox per turn). `"trimmed"` is for clients that defer by themselves but still
- * print every tool's name (Claude Code): it lists everything except the rarely used tools, which
- * stay reachable through `tool_search` and `tool_call`.
+ * `"deferred"`: a core set plus `tool_search`, for clients that reload on list changes. `"deferred-proxy"`:
+ * a fixed core set plus `tool_call`. `"trimmed"`: all but the rarely used tools (Claude Code).
  */
 export const MCP_TOOL_EXPOSURE_HEADER = "t3-tool-exposure";
 /** Sent on Codex's direct-only MCP registration so `tools/list` returns only its direct pair. */
