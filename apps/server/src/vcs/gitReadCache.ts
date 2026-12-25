@@ -153,6 +153,8 @@ interface Answer {
 
 interface Repository {
   readonly commonDir: string;
+  /** A repository deleted and made again at this path leaves the old watch hearing nothing. */
+  readonly inode: number;
   generation: number;
   /** Moves only with config or the set of worktrees, which most ref traffic leaves alone. */
   configGeneration: number;
@@ -223,11 +225,16 @@ function watchRepository(
   platform: NodeJS.Platform,
   now: number,
 ): Repository | null {
+  const inode = NodeFS.statSync(commonDir, { throwIfNoEntry: false })?.ino;
   const existing = repositories.get(commonDir);
   if (existing) {
-    existing.usedAtMs = now;
-    return existing;
+    if (existing.inode !== inode) closeWatch(existing);
+    else {
+      existing.usedAtMs = now;
+      return existing;
+    }
   }
+  if (inode === undefined) return null;
   // Node's recursive watch on Linux walks and watches every object file, so only these two cache.
   if (platform !== "win32" && platform !== "darwin") return null;
   for (const other of repositories.values()) {
@@ -235,6 +242,7 @@ function watchRepository(
   }
   const repository: Repository = {
     commonDir,
+    inode,
     generation: 0,
     configGeneration: 0,
     watcher: null,
