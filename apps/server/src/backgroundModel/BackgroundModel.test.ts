@@ -61,6 +61,7 @@ it.effect("calls /v1/memory/recall and /v1/thread/review with redacted payloads"
     const recallH = harness(200, { ids: [41], model: "bekko+ettin-fp32", millis: 24 });
     const recalled = yield* recallH.provide((model) =>
       model.recall({
+        threadId: "thread-1",
         project: "OpenARK",
         task: "sea creature looks washed out token=abcdef0123456789",
         entries: [{ id: 41, text: "OpenARK visual parity" }],
