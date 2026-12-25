@@ -1,6 +1,8 @@
 # Run after a completed custom build. Never overwrite a running release.
 param(
     [ValidatePattern('^\d{8}-\d{6}$')][string]$ReuseServerRelease,
+    # The commit the build came from, when trunk may have moved since. Default: the checkout's.
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$Revision,
     [switch]$Rollback,
     [string]$Reason = '',
     [switch]$NoFetch
@@ -23,7 +25,7 @@ if (Test-Path -LiteralPath $liveTargetExe) {
 $candidateRev = if ($ReuseServerRelease) {
     $rf = Join-Path $env:LOCALAPPDATA "CustomT3\releases\$ReuseServerRelease\revision.txt"
     if (Test-Path -LiteralPath $rf) { (Get-Content -LiteralPath $rf -Raw).Trim() } else { (& git -C $repo rev-parse HEAD).Trim() }
-} else {
+} elseif ($Revision) { $Revision } else {
     (& git -C $repo rev-parse HEAD).Trim()
 }
 $guardArgs = @($liveGuard, 'check', '--repo', $repo, '--target', 't3code-custom/desktop-install', '--commit', $candidateRev, '--require-clean', '--json')
@@ -66,9 +68,8 @@ if ($ReuseServerRelease) {
     Copy-T3Build apps\server\dist apps\server\dist -sourceRoot $base
 } else {
     Copy-T3Build apps\server\dist apps\server\dist
-    $revision = git -C $repo rev-parse HEAD
-    if ($LASTEXITCODE) { throw 'Cannot identify source revision' }
-    [IO.File]::WriteAllText("$release\revision.txt",$revision)
+    if (!$candidateRev) { throw 'Cannot identify source revision' }
+    [IO.File]::WriteAllText("$release\revision.txt",$candidateRev)
 }
 foreach ($dir in @('.','apps\desktop','apps\server')) {
     $packageRoot = if ($ReuseServerRelease -and $dir -eq 'apps\server') { $base } else { $repo }
