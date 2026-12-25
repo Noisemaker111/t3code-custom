@@ -441,7 +441,13 @@ export function resolveAppModelSelectionState(
   if (entry) {
     const selectedModel = selectedEntry ? selection.model : null;
     // Use the cheap generation default; the catalog default is the expensive chat flagship.
-    const options = getTextGenerationModelOptionsForInstance(settings, entry);
+    // A chosen model that left the list stays chosen, so Settings shows it as unavailable.
+    // Only a ready list can say so: a loading or failed one names just the custom models.
+    const options = getTextGenerationModelOptionsForInstance(
+      settings,
+      entry,
+      entry.status === "ready" ? selectedModel : null,
+    );
     const model =
       resolveSelectableModel(entry.driverKind, selectedModel, options) ??
       resolveSelectableModel(

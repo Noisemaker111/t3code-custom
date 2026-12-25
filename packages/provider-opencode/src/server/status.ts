@@ -593,10 +593,13 @@ const OPENCODE_2_CATALOG_SETTLE_TIMEOUT_MS = 5_000;
 export const makeOpenCode2ModelLoader = <E>(
   list: Effect.Effect<ReadonlyArray<OpenCode2Model>, E>,
   environment?: NodeJS.ProcessEnv,
+  /** False while a load is running, and after one whose list never settled. */
+  onSettled: (settled: boolean) => void = () => {},
 ) =>
   Effect.sync(() => {
     let lastLoaded: ReadonlyArray<OpenCode2Model> = [];
     return Effect.suspend(() => {
+      onSettled(false);
       let latest: ReadonlyArray<OpenCode2Model> = [];
       const tracked = list.pipe(
         Effect.tap((models) =>
@@ -621,6 +624,7 @@ export const makeOpenCode2ModelLoader = <E>(
                     environment,
                   ),
                 ),
+                Effect.tap((settled) => Effect.sync(() => onSettled(Option.isSome(settled)))),
               ),
         ),
         Effect.catch((error) =>

@@ -25,6 +25,11 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as OpenCode2TextGeneration from "./v2/textGeneration.ts";
+import {
+  isModelMissingFromList,
+  projectMayAddModels,
+  rejectMissingModels,
+} from "./missingModel.ts";
 import { makeOpenCodeTextGeneration } from "./textGeneration.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -492,6 +497,8 @@ export const OpenCodeDriver: ProviderDriver<
     yield* Stream.runForEach(openCode2Server.connections, (connection) =>
       followScans(connection).pipe(Effect.andThen(followMachineCatalog(connection))),
     ).pipe(Effect.forkScoped);
+    // Only a settled list can prove that a model is gone.
+    let modelListSettled = false;
     const loadOpenCode2Models = yield* makeOpenCode2ModelLoader(
       openCode2Server.withConnection((connection) =>
         followMachineCatalog(connection).pipe(
@@ -499,6 +506,9 @@ export const OpenCodeDriver: ProviderDriver<
         ),
       ),
       processEnv,
+      (settled) => {
+        modelListSettled = settled;
+      },
     );
     const listOpenCode2Workspace = (cwd: string) =>
       openCode2Server.withConnection((connection) =>
@@ -841,6 +851,25 @@ export const OpenCodeDriver: ProviderDriver<
       ),
     );
 
+    // A miss rereads the list once, so a model that returns works again without a restart.
+    const listReread = yield* Semaphore.make(1);
+    const isModelMissing = Effect.fn("OpenCodeDriver.isModelMissing")(
+      function* (model: string, cwd: string | undefined) {
+        // A configured server can change its models without T3 hearing of it.
+        if (effectiveConfig.serverUrl.trim().length > 0 || !modelListSettled) return false;
+        if (!isModelMissingFromList(yield* snapshot.getSnapshot, model)) return false;
+        if (cwd !== undefined && (yield* projectMayAddModels(cwd))) return false;
+        yield* listReread
+          .withPermitsIfAvailable(1)(snapshot.refresh)
+          .pipe(Effect.ignore({ log: true }), Effect.forkIn(driverScope));
+        return true;
+      },
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, pathService),
+      // An unreadable project config proves nothing.
+      Effect.orElseSucceed(() => false),
+    );
+
     return {
       instanceId,
       driverKind: DRIVER_KIND,
@@ -961,7 +990,7 @@ export const OpenCodeDriver: ProviderDriver<
       }),
       afterUpdate,
       orchestrationAdapter,
-      textGeneration,
+      textGeneration: rejectMissingModels(textGeneration, isModelMissing),
     } satisfies ProviderInstance;
   }),
 };
