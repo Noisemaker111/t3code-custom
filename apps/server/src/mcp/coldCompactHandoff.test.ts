@@ -254,7 +254,6 @@ describe("coldCompactHandoff", () => {
     ]);
   });
 
-
   it("probes git delta on a temp repository and fails open outside git", () => {
     const repoDir = makeTempDir("t3-git-delta-");
     const nonRepoDir = makeTempDir("t3-not-git-");
