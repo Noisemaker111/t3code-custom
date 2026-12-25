@@ -2,7 +2,7 @@ import type { ModelSelection } from "@t3tools/contracts";
 
 // Context includes the system prompt and tools (about 29k in a fresh Claude thread), and a handoff
 // carries up to 16k of history, so below this a switch saves nothing.
-export const COMPACT_SWITCH_MIN_TOKENS = 50_000;
+const COMPACT_SWITCH_MIN_TOKENS = 50_000;
 
 export const COMPACT_SWITCH_NOTICE =
   "Switched model with compact handoff to avoid uncached full-history billing";
