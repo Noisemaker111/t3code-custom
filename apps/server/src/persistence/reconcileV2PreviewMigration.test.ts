@@ -128,6 +128,7 @@ describe("V2 preview upgrade", () => {
         [147, "WorkflowStepThreadIndex"],
         [148, "Papercuts"],
         [149, "ThreadReview"],
+        [150, "DelegatedStartupRecoveryIndexes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

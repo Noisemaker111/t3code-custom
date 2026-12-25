@@ -165,6 +165,7 @@ import Migration0146 from "./Migrations/146_EffectOutboxPruneIndex.ts";
 import Migration0147 from "./Migrations/147_WorkflowStepThreadIndex.ts";
 import Migration0148 from "./Migrations/148_Papercuts.ts";
 import Migration0149 from "./Migrations/149_ThreadReview.ts";
+import Migration0150 from "./Migrations/150_DelegatedStartupRecoveryIndexes.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -317,6 +318,7 @@ const migrationEntries = [
   [147, "WorkflowStepThreadIndex", Migration0147],
   [148, "Papercuts", Migration0148],
   [149, "ThreadReview", Migration0149],
+  [150, "DelegatedStartupRecoveryIndexes", Migration0150],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
