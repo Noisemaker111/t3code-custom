@@ -100,35 +100,6 @@ export function findTerminalTurnFoldAssistantIndex(
   return entries.findLastIndex((entry) => entry.kind === "assistant" && entry.delivery !== "async");
 }
 
-/**
- * Replies that immediately answered a mid-turn steer and were followed by another reply,
- * matching zen-mode steer-answer retention across server and clients.
- */
-export function selectTurnFoldSteerAnswerIds(
-  entries: ReadonlyArray<TurnFoldReplyEntry>,
-  options?: { readonly includeConfirmingReply?: boolean },
-): ReadonlySet<string> {
-  const ids = new Set<string>();
-  let awaitingReply = false;
-  let candidate: string | null = null;
-  for (const entry of entries) {
-    if (entry.kind === "reasoning" || isAsyncAssistantReply(entry)) continue;
-    const reply = entry.kind === "assistant" ? entry : null;
-    if (candidate !== null && reply !== null) {
-      ids.add(candidate);
-      if (options?.includeConfirmingReply === true) ids.add(reply.id);
-    }
-    candidate = null;
-    if (entry.kind === "steer") {
-      awaitingReply = true;
-    } else if (reply !== null && awaitingReply) {
-      candidate = reply.id;
-      awaitingReply = false;
-    }
-  }
-  return ids;
-}
-
 function toolMatches(entry: TurnFoldReplyEntry, pattern: RegExp): boolean {
   return entry.kind === "work" && entry.toolName !== undefined && pattern.test(entry.toolName);
 }
@@ -148,7 +119,8 @@ function replyBefore(
 }
 
 /**
- * Replies a collapsed turn keeps visible besides its last one: mid-turn async
+ * Every reply with text stays outside a collapsed turn. These are the ones that
+ * read as answers rather than notes, besides the last one (zen mode shows only them): mid-turn async
  * notifications, the reply before an answered question, the reply a steer
  * responded to, and the answer a short sign-off followed.
  */

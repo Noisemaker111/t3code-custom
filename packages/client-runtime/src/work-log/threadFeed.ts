@@ -43,6 +43,7 @@ import {
   type WorkLogToolLifecycleStatus,
   workEntryHiddenByToolCallVisibility,
 } from "./presentation.ts";
+import { tallyTurnFold, type TurnFoldTally } from "./turnFoldSummary.ts";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import {
   resolveT3McpToolDefinition,
@@ -283,6 +284,8 @@ type ThreadFeedEntryContent =
       readonly createdAt: string;
       readonly runId: RunId;
       readonly label: string;
+      /** What a settled fold holds; `tallyThreadFeedFold` counts it for a drawn button. */
+      readonly contents?: ReadonlyArray<ThreadFeedEntry>;
       readonly expanded: boolean;
     }
   | {
@@ -1367,6 +1370,20 @@ interface ThreadFeedRunFold {
   readonly hiddenEntryIds: ReadonlySet<string>;
   readonly historyEndOrdinal: number | undefined;
   readonly label: string;
+  readonly contents: ReadonlyArray<ThreadFeedEntry>;
+}
+
+export function tallyThreadFeedFold(contents: ReadonlyArray<ThreadFeedEntry>): TurnFoldTally {
+  return tallyTurnFold(
+    contents.flatMap((entry) =>
+      entry.type === "activity-group"
+        ? entry.activities.map((activity) => ({
+            item: activity.projectedItem.item,
+            entry: activity.workEntry,
+          }))
+        : [],
+    ),
+  );
 }
 
 export function failedFeedRunIds(
@@ -1656,7 +1673,6 @@ function deriveThreadFeedRunFolds(
   latestRun: ThreadFeedLatestRun | null,
   runlessWorkActive: boolean,
   resolve: M,
-  retainedAnswerIds: ReadonlySet<string>,
   foldAgents: boolean,
 ): ReadonlyMap<string, ThreadFeedRunFold> {
   const { groupsByRunId, runlessKey, wakeEntryIds } = groupFeedEntriesByRun(
@@ -1709,7 +1725,12 @@ function deriveThreadFeedRunFolds(
             return false;
           }
           return (
-            !(entry.type === "message" && retainedAnswerIds.has(entry.message.id)) &&
+            // Whatever the agent wrote to the user stays on screen.
+            !(
+              entry.type === "message" &&
+              entry.message.role === "assistant" &&
+              (/\S/.test(entry.message.text) || (entry.message.attachments?.length ?? 0) > 0)
+            ) &&
             entry.id !== visibleCompactionId &&
             (!staysOutOfFold(entry) || wakeEntryIds.has(entry.id))
           );
@@ -1796,6 +1817,7 @@ function deriveThreadFeedRunFolds(
           segment.entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])),
         ),
         label: segment.label,
+        contents: segment.entries,
       });
     }
   }
@@ -1823,6 +1845,7 @@ function deriveThreadFeedRunFolds(
       historyEndOrdinal: feedEntryHistoryEndOrdinal(entry),
       hiddenEntryIds,
       label: resolve(msg("Earlier work")),
+      contents: [entry],
       ...(deferredWorkItemIds.length > 0 && { deferredWorkItemIds }),
     });
   }
@@ -2381,7 +2404,6 @@ export function deriveThreadFeedPresentation(
         latestRun,
         isWorking && runlessWorkActive,
         resolve,
-        new Set([...finalAnswerIds(sourceFeed), ...foldRetainedAssistantIds]),
         display.hasSubagents === true,
       );
   const collapsedEntryIds = new Set<string>();
@@ -2493,6 +2515,8 @@ export function deriveThreadFeedPresentation(
         row.createdAt !== fold.createdAt ||
         row.historyEndOrdinal !== historyEndOrdinal ||
         row.label !== fold.label ||
+        row.contents?.length !== fold.contents.length ||
+        row.contents.some((part, index) => part !== fold.contents[index]) ||
         row.agents?.active !== agents?.counts.active ||
         row.agents?.total !== agents?.counts.total ||
         row.expanded !== expanded ||
@@ -2506,6 +2530,7 @@ export function deriveThreadFeedPresentation(
           historyEndOrdinal,
           runId: fold.runId,
           label: fold.label,
+          contents: fold.contents,
           ...(agents && { agents: agents.counts }),
           expanded,
         };

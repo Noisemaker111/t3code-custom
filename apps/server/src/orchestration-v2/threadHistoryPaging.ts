@@ -9,8 +9,6 @@ import {
 } from "@t3tools/contracts";
 import {
   findTerminalTurnFoldAssistantIndex,
-  selectRetainedTurnFoldAssistantIds,
-  selectTurnFoldSteerAnswerIds,
   turnItemFoldReplyEntry,
   type TurnFoldReplyEntry,
 } from "@t3tools/shared/turnFoldReplies";
@@ -291,13 +289,16 @@ export function isFoldableWorkItem(item: HistoryRow["item"]): boolean {
   );
 }
 
-/** A turn row beyond work items that v2 deferral can fold inside a completed run. */
+/**
+ * A turn row beyond work items that v2 deferral can fold inside a completed run.
+ * Replies are never held back: every one stays on screen beside the fold.
+ */
 export function isFoldableTurnItemCandidate(item: HistoryRow["item"]): boolean {
   return (
     item.runId != null &&
     item.runStatus === "completed" &&
     item.attemptStatus !== "superseded" &&
-    (item.type === "assistant_message" || item.type === "subagent" || item.type === "checkpoint")
+    (item.type === "subagent" || item.type === "checkpoint")
   );
 }
 
@@ -388,7 +389,6 @@ type CompletedRunTurnFoldInfo<Row extends HistoryRow> = {
   readonly hasLiveSubagent: boolean;
   readonly hasTerminalAssistant: boolean;
   readonly terminalAssistantIndex: number;
-  readonly retainedAssistantIds: ReadonlySet<string>;
 };
 
 function computeCompletedRunTurnFoldInfo<Row extends HistoryRow>(
@@ -415,14 +415,12 @@ function computeCompletedRunTurnFoldInfo<Row extends HistoryRow>(
     let terminalBlankFallbackIndex = -1;
     const replyEntries: TurnFoldReplyEntry[] = [];
     const replyEntryRowIndex: number[] = [];
-    const finalAnswerIds: string[] = [];
     for (let index = 0; index < runRows.length; index += 1) {
       const row = runRows[index]!;
       const { item } = row;
       indexByRow.set(row, index);
       if (item.type === "assistant_message") {
         if (item.streaming === true) hasStreamingAssistant = true;
-        if (item.phase === "final_answer") finalAnswerIds.push(String(row.sourceItemId));
         if (!isWithdrawnAssistantItem(item)) {
           if (item.delivery === "async") {
             if (!isBlankSettledAssistantItem(item)) hasNonBlankAsyncAssistant = true;
@@ -450,21 +448,12 @@ function computeCompletedRunTurnFoldInfo<Row extends HistoryRow>(
         : !hasNonBlankAsyncAssistant && terminalBlankFallbackIndex >= 0
           ? terminalBlankFallbackIndex
           : runRows.length;
-    const retainedAssistantIds = new Set(selectRetainedTurnFoldAssistantIds(replyEntries));
-    if (hasTerminalAssistant) {
-      retainedAssistantIds.add(String(runRows[terminalAssistantIndex]!.sourceItemId));
-    }
-    for (const id of finalAnswerIds) retainedAssistantIds.add(id);
-    for (const id of selectTurnFoldSteerAnswerIds(replyEntries, { includeConfirmingReply: true })) {
-      retainedAssistantIds.add(id);
-    }
     infoByRunKey.set(key, {
       indexByRow,
       hasStreamingAssistant,
       hasLiveSubagent,
       hasTerminalAssistant,
       terminalAssistantIndex,
-      retainedAssistantIds,
     });
   }
   return infoByRunKey;
@@ -650,14 +639,7 @@ export function planDeferredWorkGroups<Row extends HistoryRow>(
         rowIndex !== undefined &&
         rowIndex < runInfo.terminalAssistantIndex
       ) {
-        if (item.type === "assistant_message") {
-          eligible =
-            item.status === "completed" &&
-            item.streaming !== true &&
-            item.delivery !== "async" &&
-            !itemHasAttachments(item) &&
-            !runInfo.retainedAssistantIds.has(String(row.sourceItemId));
-        } else if (item.type === "subagent") {
+        if (item.type === "subagent") {
           eligible =
             subagentMode === "exclude"
               ? false
@@ -690,9 +672,7 @@ export function planDeferredWorkGroups<Row extends HistoryRow>(
       rows,
       deferredTurn: mode === "turn" && rows.some((row) => !isDeferrableWorkItem(row.item)),
       deferredSubagents: mode === "turn" && rows.some((row) => row.item.type === "subagent"),
-      hasDeferredTurnContent:
-        mode === "turn" &&
-        rows.some((row) => row.item.type === "assistant_message" || row.item.type === "subagent"),
+      hasDeferredTurnContent: mode === "turn" && rows.some((row) => row.item.type === "subagent"),
     });
   }
   return planned;
@@ -733,13 +713,7 @@ export function deferWorkHistoryRows<Row extends HistoryRow>(
     }
     const deferredTurnMarker =
       hasDeferredTurnContent &&
-      rows
-        .slice(1)
-        .some(
-          (row) =>
-            omitted.has(row) &&
-            (row.item.type === "assistant_message" || row.item.type === "subagent"),
-        );
+      rows.slice(1).some((row) => omitted.has(row) && row.item.type === "subagent");
     anchors.set(first, {
       ...first,
       item: {
