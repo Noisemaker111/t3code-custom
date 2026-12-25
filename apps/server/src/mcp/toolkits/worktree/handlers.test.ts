@@ -305,7 +305,6 @@ const handoffFrom = <A, E>(
     });
   }).pipe(Effect.provide(layerWorktree), Effect.scoped);
 };
-
 it.live.each(belowFullAccess)(
   "t3_worktree_handoff from a $runtimeMode/$interactionMode thread leaves an approved layout command unrun",
   (modes) =>
