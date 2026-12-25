@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, part, plural, T, useGT, useLocale, useMessages } from "gt-react-native";
+import { describeTurnFold } from "@t3tools/client-runtime/work-log/turn-fold-summary";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { readAloudController } from "../read-aloud/playback";
@@ -294,6 +295,7 @@ import {
   type WorkRowCopyCoordinator,
   type WorkRowCopyRequest,
   messageFoldRunId,
+  tallyThreadFeedFold,
   threadFeedEntryMatchesSource,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
@@ -2049,6 +2051,10 @@ function RunFoldButton({
   iconColor: ColorValue;
 }) {
   const gt = useGT();
+  const m = useMessages();
+  const contents = entry.contents
+    ? describeTurnFold(tallyThreadFeedFold(entry.contents), m)
+    : null;
   const loadWork = useAtomCommand(threadEnvironment.loadEarlierHistory, { reportFailure: false });
   const anchorsKey = entry.deferredWorkItemIds?.join("\n") ?? "";
   const [failed, setFailed] = useState(false);
@@ -2105,6 +2111,12 @@ function RunFoldButton({
             className="shrink font-t3-medium text-sm tabular-nums text-foreground-muted"
           >
             {entry.label}
+            {contents?.problems.map((problem) => (
+              <Text key={problem} className="text-danger-foreground">
+                {` · ${problem}`}
+              </Text>
+            ))}
+            {contents?.counts.map((count) => ` · ${count}`).join("")}
             {error ? ` · ${error}` : ""}
           </Text>
         )}

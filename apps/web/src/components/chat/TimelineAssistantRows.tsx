@@ -72,6 +72,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           >
             <ChatMarkdown
               text={messageText}
+              {...(row.note ? { className: "leading-normal text-muted-foreground" } : {})}
               renderInsights
               previewMarkdownFences
               cwd={ctx.markdownCwd}

@@ -148,7 +148,8 @@ function replyBefore(
 }
 
 /**
- * Replies a collapsed turn keeps visible besides its last one: mid-turn async
+ * Every reply with text stays outside a collapsed turn. These are the ones that
+ * read as answers rather than notes, besides the last one (zen mode shows only them): mid-turn async
  * notifications, the reply before an answered question, the reply a steer
  * responded to, and the answer a short sign-off followed.
  */

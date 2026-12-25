@@ -39,6 +39,7 @@ import {
 } from "@t3tools/contracts";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
+import { describeTurnFold } from "@t3tools/client-runtime/work-log/turn-fold-summary";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import { flushSync } from "react-dom";
 import { observeResize } from "~/lib/observeResize";
@@ -58,6 +59,7 @@ const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 import { resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import {
+  Fragment,
   memo,
   use,
   useContext,
@@ -113,6 +115,7 @@ import {
   resolveTimelineMinimapVisibleRange,
   resolveTimelineMinimapHitStrip,
   TIMELINE_MINIMAP_TARGET_OFFSET,
+  tallyTimelineEntries,
   timelineTurnFoldRunIdsByEntryId,
   timelineRowHistoryEndOrdinal,
   liveAnswerPreview,
@@ -2536,6 +2539,10 @@ function WorkHistorySkeleton() {
 
 function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
   const ctx = use(TimelineRowCtx);
+  const { problems, counts } = describeTurnFold(
+    tallyTimelineEntries(row.contents),
+    useMessages(),
+  );
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );
@@ -2548,7 +2555,18 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
           loading={loading}
           onToggle={toggle}
           agents={row.agents}
-          label={error ? `${row.label} · ${error}` : row.label}
+          label={
+            <>
+              {row.label}
+              {problems.map((problem) => (
+                <Fragment key={problem}>
+                  {" · "}
+                  <span className="text-destructive">{problem}</span>
+                </Fragment>
+              ))}
+              {[...counts, ...(error ? [error] : [])].map((count) => ` · ${count}`).join("")}
+            </>
+          }
         />
         <TimelineRowTimestamp
           createdAt={row.createdAt}

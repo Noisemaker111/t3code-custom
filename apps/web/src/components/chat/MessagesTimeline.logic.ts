@@ -46,6 +46,10 @@ import {
   workEntryIsFoldableTrailingActivity,
 } from "@t3tools/client-runtime/work-log/presentation";
 import {
+  tallyTurnFold,
+  type TurnFoldTally,
+} from "@t3tools/client-runtime/work-log/turn-fold-summary";
+import {
   deriveRevertTurnCountByUserMessageId,
   isStreamingMessageTextUpdate,
   isStreamingTurnItemTextUpdate,
@@ -672,6 +676,8 @@ type MessagesTimelineRowContent =
       createdAt: string;
       runId: RunId;
       label: string;
+      /** What the fold holds. Only a drawn button counts it, so long chats stay cheap. */
+      contents: ReadonlyArray<TimelineEntry>;
       expanded: boolean;
     }
   | {
@@ -706,6 +712,8 @@ type MessagesTimelineRowContent =
       message: ChatMessage;
       projectedItem?: OrchestrationV2ProjectedTurnItem;
       showAssistantMeta: boolean;
+      /** A reply the agent wrote on the way to its answer; drawn quieter than the answer. */
+      note?: boolean;
       /** The footer moved to an assistant-meta row below this run's trailing rows. */
       assistantMetaBelow?: boolean;
       suppressEmptyResponse?: boolean;
@@ -853,6 +861,8 @@ interface TurnFold {
   hiddenEntryIds: ReadonlySet<string>;
   /** Every entry in the segment, including the cards a fold never hides. */
   entryIds: ReadonlySet<string>;
+  /** The same entries in order; tallied only for the rows that show a count. */
+  entries: ReadonlyArray<TimelineEntry>;
   label: string;
 }
 
@@ -1390,6 +1400,17 @@ function separateSubagentWakeRunIds(
   return new Set(unfoldedRunIds).add(latestRun.runId);
 }
 
+export function tallyTimelineEntries(entries: ReadonlyArray<TimelineEntry>): TurnFoldTally {
+  return tallyTurnFold(
+    entries.flatMap((entry) => {
+      if (entry.kind === "event") return [{ item: entry.projectedItem.item }];
+      if (entry.kind !== "work") return [];
+      const item = entry.entry.projectedItem?.item ?? entry.entry.structuredPayload;
+      return [{ item, entry: entry.entry }];
+    }),
+  );
+}
+
 function deriveTurnFolds(input: {
   timelineEntries: ReadonlyArray<TimelineEntry>;
   turnGroups?: ReturnType<typeof groupTimelineEntriesByTurn>;
@@ -1398,7 +1419,6 @@ function deriveTurnFolds(input: {
   unfoldedRunIds: ReadonlySet<RunId>;
   runlessWorkActive: boolean;
   liveSubagentEntryIds: ReadonlySet<string>;
-  retainedAssistantReplyEntryIds: ReadonlySet<string>;
   resolve: MessageResolver;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
@@ -1468,7 +1488,10 @@ function deriveTurnFolds(input: {
         timelineEntryIsPersistentResourceCard(entry) ||
         timelineEntryIsAgentHandoff(entry) ||
         input.liveSubagentEntryIds.has(entry.id) ||
-        input.retainedAssistantReplyEntryIds.has(entry.id)
+        // Whatever the agent wrote to the user stays on screen.
+        (entry.kind === "message" &&
+          entry.message.role === "assistant" &&
+          !isBlankSettledReply(entry.message))
       ) {
         continue;
       }
@@ -1547,6 +1570,7 @@ function deriveTurnFolds(input: {
       createdAt: group.startBoundary ?? firstEntry.createdAt,
       hiddenEntryIds: segmentHiddenIds(firstSegment),
       entryIds: new Set(firstSegment.map((entry) => entry.id)),
+      entries: firstSegment,
       label,
     });
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
@@ -1573,6 +1597,7 @@ function deriveTurnFolds(input: {
           segmentMs !== null
             ? resolve(msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }}`)
             : resolve(msg("Continued")),
+        entries,
       });
     }
   }
@@ -1892,13 +1917,6 @@ function deriveTimelineTurnFolds(
     unfoldedRunIds: activeVisualResponseRunIds,
     runlessWorkActive: input.isWorking && input.runlessWorkActive === true,
     liveSubagentEntryIds: liveSubagentCardEntryIds(timelineEntries),
-    retainedAssistantReplyEntryIds: new Set([
-      ...retainedAssistantReplyEntryIds(timelineEntries),
-      ...deriveFoldRetainedAssistantEntryIds(
-        input.timelineEntries,
-        separateSubagentWakeRunIds(input.latestRun ?? null, activeVisualResponseRunIds),
-      ),
-    ]),
     resolve: m,
   });
 }
@@ -1993,12 +2011,16 @@ export function deriveMessagesTimelineRows(
           unfoldedRunIds: activeVisualResponseRunIds,
           runlessWorkActive,
           liveSubagentEntryIds,
-          retainedAssistantReplyEntryIds: new Set([
-            ...retainedAssistantReplyIds,
-            ...deriveFoldRetainedAssistantEntryIds(input.timelineEntries, separateWakeRunIds),
-          ]),
           resolve,
         });
+  // Replies the shared rules call answers keep full strength; the rest are notes.
+  const answerEntryIds =
+    turnGroups === null
+      ? null
+      : new Set([
+          ...retainedAssistantReplyIds,
+          ...deriveFoldRetainedAssistantEntryIds(input.timelineEntries, separateWakeRunIds),
+        ]);
   const standaloneTrailingWorkEntryIds =
     turnGroups === null
       ? new Set<string>()
@@ -2359,6 +2381,7 @@ export function deriveMessagesTimelineRows(
             ),
         runId: turnFold.runId,
         label: turnFold.label,
+        contents: turnFold.entries,
         agents: agentsByRun.get(turnFold.runId),
         expanded,
       });
@@ -2753,6 +2776,13 @@ export function deriveMessagesTimelineRows(
         ? {}
         : { projectedItem: timelineEntry.projectedItem }),
       showAssistantMeta,
+      ...(timelineEntry.message.role === "assistant" &&
+      !assistantResponseStillInProgress &&
+      answerEntryIds !== null &&
+      !answerEntryIds.has(timelineEntry.id) &&
+      !terminalAssistantMessageIds.has(timelineEntry.message.id)
+        ? { note: true }
+        : {}),
       suppressEmptyResponse:
         timelineEntry.message.role === "assistant" &&
         timelineEntry.message.runId != null &&
@@ -3276,7 +3306,10 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.createdAt === bf.createdAt &&
         a.label === bf.label &&
         a.expanded === bf.expanded &&
-        (a.kind !== "turn-fold" || (bf.kind === "turn-fold" && shallow(a.agents, bf.agents))) &&
+        (a.kind !== "turn-fold" ||
+          (bf.kind === "turn-fold" &&
+            shallow(a.agents, bf.agents) &&
+            shallow(a.contents, bf.contents))) &&
         anchors.length === nextAnchors.length &&
         anchors.every((id, index) => id === nextAnchors[index])
       );
@@ -3380,6 +3413,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.message === bm.message &&
         a.projectedItem === bm.projectedItem &&
         a.showAssistantMeta === bm.showAssistantMeta &&
+        a.note === bm.note &&
         a.assistantMetaBelow === bm.assistantMetaBelow &&
         a.suppressEmptyResponse === bm.suppressEmptyResponse &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
