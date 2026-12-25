@@ -3,7 +3,9 @@ import { type M, mSource, msg, plural, part } from "gt-react";
 import {
   selectRetainedTurnFoldAssistantIds,
   turnItemFoldReplyEntry,
+  tallyTurnFold,
   type TurnFoldReplyEntry,
+  type TurnFoldTally,
 } from "@t3tools/client-runtime/turn-fold-replies";
 import {
   worktreeSetupAgentStarted,
@@ -45,10 +47,6 @@ import {
   workEntryHiddenByToolCallVisibility,
   workEntryIsFoldableTrailingActivity,
 } from "@t3tools/client-runtime/work-log/presentation";
-import {
-  tallyTurnFold,
-  type TurnFoldTally,
-} from "@t3tools/client-runtime/work-log/turn-fold-summary";
 import {
   deriveRevertTurnCountByUserMessageId,
   isStreamingMessageTextUpdate,

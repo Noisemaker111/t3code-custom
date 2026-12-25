@@ -29,7 +29,7 @@ NodeTest.before(async () => {
   await server.ssrLoadModule("/test/i18n.ts");
   ({ mSource } = await server.ssrLoadModule("gt-react"));
   logic = await server.ssrLoadModule("/src/components/chat/MessagesTimeline.logic.ts");
-  summary = await server.ssrLoadModule("@t3tools/client-runtime/work-log/turn-fold-summary");
+  summary = await server.ssrLoadModule("@t3tools/client-runtime/turn-fold-replies");
   const session = await server.ssrLoadModule("/src/session-logic.ts");
   entries = session.deriveTimelineEntriesFromVisibleTurnItems({
     visibleTurnItems: turnItems(),

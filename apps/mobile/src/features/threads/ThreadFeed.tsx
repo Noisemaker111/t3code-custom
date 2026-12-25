@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, part, plural, T, useGT, useLocale, useMessages } from "gt-react-native";
-import { describeTurnFold } from "@t3tools/client-runtime/work-log/turn-fold-summary";
+import { describeTurnFold } from "@t3tools/client-runtime/turn-fold-replies";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { readAloudController } from "../read-aloud/playback";

@@ -39,7 +39,7 @@ import {
 } from "@t3tools/contracts";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
-import { describeTurnFold } from "@t3tools/client-runtime/work-log/turn-fold-summary";
+import { describeTurnFold } from "@t3tools/client-runtime/turn-fold-replies";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import { flushSync } from "react-dom";
 import { observeResize } from "~/lib/observeResize";
