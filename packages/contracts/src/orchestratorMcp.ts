@@ -759,6 +759,12 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+  notifyOnCompletion: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Whether to wake you when the run ends. Set false to suppress completion wakes; threads watched by an external alert owner (such as HQ) are suppressed automatically.",
+    }),
+  ),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 

@@ -1,9 +1,9 @@
 /**
- * Wakes a thread when a run it started elsewhere ends: a `t3_thread_launch` with
- * `notifyOnCompletion`, and every `t3_thread_send` to an agent's thread, here or
- * in a linked environment. Each watch is saved until its notice is posted, so a
- * restart follows it again and a lost link is retried.
+ * Wakes a thread when a launched or messaged agent run ends, unless suppressed by
+ * `notifyOnCompletion: false` or an external alert owner (e.g. `hq alert`).
+ * Keeps at most one watch per `(callerId, threadId)` and drops stale notices.
  */
+import * as NodeOS from "node:os";
 import {
   CommandId,
   EnvironmentId,
@@ -13,6 +13,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -30,6 +31,15 @@ import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
+import {
+  decideWatchSend,
+  EMPTY_EXTERNAL_WATCHERS,
+  isExternallyWatched,
+  parseExternalWatchers,
+  replaceWatchesForPair,
+  shouldNotifyLaunchWatch,
+  unwatchPair,
+} from "./launchWatchPolicy.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 
 const Watch = Schema.Struct({
@@ -52,15 +62,27 @@ const RETRY_MAX = Duration.minutes(5);
 
 const keyOf = (watch: Watch) => `${watch.environmentId ?? "here"}:${watch.threadId}:${watch.runId}`;
 
+const ExternalWatchersConfig = Config.all({
+  externalWatchersFile: Config.String("T3CODE_EXTERNAL_WATCHERS_FILE").pipe(Config.withDefault("")),
+  hqOwnersFile: Config.String("HQ_OWNERS_FILE").pipe(Config.withDefault("")),
+  hqAlertOff: Config.String("HQ_ALERT_OFF").pipe(Config.withDefault("")),
+});
+
 export class LaunchWatches extends Context.Service<
   LaunchWatches,
   {
-    /** Wakes `callerId` once when the run ends. Watching the same run again is a no-op. */
-    readonly watch: (watch: Watch) => Effect.Effect<void>;
     /**
-     * After a `t3_thread_send` that started or queued a run: watches it, unless the
-     * target is a person's thread (a worker reporting back must not be woken by it)
-     * or already watches the sender.
+     * Wakes `callerId` once when the run ends. Replaces any older watch for
+     * `(callerId, threadId)`, and skips when an external alert owner already
+     * covers `(callerId, threadId)`.
+     */
+    readonly watch: (watch: Watch) => Effect.Effect<void>;
+    /** Removes any open watches from `callerId` to `threadId`. */
+    readonly unwatch: (callerId: ThreadId, threadId: ThreadId) => Effect.Effect<void>;
+    /**
+     * After a `t3_thread_send` that started or queued a run: watches it, unless
+     * `notifyOnCompletion === false`, an external alert owner already watches it,
+     * the target is a person's thread, or the target already watches the sender.
      */
     readonly watchSend: (
       scope: McpInvocationContext.McpInvocationScope,
@@ -72,8 +94,9 @@ export class LaunchWatches extends Context.Service<
         readonly taskId?: string | undefined;
         readonly link?: string | undefined;
       },
+      notifyOnCompletion?: boolean | undefined,
     ) => Effect.Effect<void>;
-    /** Follows every saved watch. */
+    /** Follows every saved watch (pruning externally watched and duplicate entries first). */
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   }
 >()("t3/peer/LaunchWatches") {}
@@ -115,6 +138,32 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  const readExternalWatchers = Effect.fn("LaunchWatches.readExternalWatchers")(
+    function* () {
+      const env = yield* ExternalWatchersConfig;
+      if (env.hqAlertOff === "1") {
+        return { watchers: EMPTY_EXTERNAL_WATCHERS, alertOff: true };
+      }
+      const explicit = env.externalWatchersFile.trim() || env.hqOwnersFile.trim();
+      const watchersFile =
+        explicit.length > 0 ? explicit : path.join(NodeOS.homedir(), ".cache", "hq", "owners.json");
+      const watchers = yield* fileSystem.readFileString(watchersFile).pipe(
+        Effect.map(parseExternalWatchers),
+        Effect.orElseSucceed(() => EMPTY_EXTERNAL_WATCHERS),
+      );
+      return { watchers, alertOff: false };
+    },
+    Effect.orElseSucceed(() => ({ watchers: EMPTY_EXTERNAL_WATCHERS, alertOff: false })),
+  );
+
+  const checkExternallyWatched = Effect.fn("LaunchWatches.checkExternallyWatched")(function* (
+    callerId: ThreadId,
+    threadId: ThreadId,
+  ) {
+    const { watchers, alertOff } = yield* readExternalWatchers();
+    return isExternallyWatched(watchers, callerId, threadId, { alertOff });
+  });
+
   /** How this server reaches a linked thread for `callerId`, also after a restart. */
   const callerScope = Effect.fn("LaunchWatches.callerScope")(function* (callerId: ThreadId) {
     const { thread } = yield* threads.getThreadRecords(callerId, []);
@@ -132,7 +181,7 @@ const make = Effect.gen(function* () {
     } satisfies McpInvocationContext.McpThreadInvocationScope;
   });
 
-  /** The run's outcome, or "gone" when its thread or run no longer exists. */
+  /** The run's outcome and settled run id, or "gone" when its thread or run no longer exists. */
   const ended = Effect.fn("LaunchWatches.ended")(
     function* (watch: Watch) {
       const wait = {
@@ -141,27 +190,36 @@ const make = Effect.gen(function* () {
         untilDelegatedWorkSettled: true,
       };
       if (watch.environmentId === undefined) {
-        if (watch.projectId === undefined) return "gone";
+        if (watch.projectId === undefined) {
+          return { status: "gone", settledRunId: watch.runId as string };
+        }
         const result = yield* threads.waitForThread({
           ...wait,
           projectId: watch.projectId,
           timeoutMs: LOCAL_WAIT_MS,
         });
         const run = result.timedOut ? undefined : (result.resultRun ?? result.run);
-        return run == null ? undefined : runOutcome(run);
+        return run == null
+          ? undefined
+          : { status: runOutcome(run), settledRunId: run.id as string };
       }
       const scope = yield* callerScope(watch.callerId);
       const result = yield* forwarding.waitForThread(scope, watch.environmentId, {
         ...wait,
         timeoutMs: 45_000,
       });
-      return result.timedOut ? undefined : (result.resultRun?.status ?? result.status);
+      return result.timedOut
+        ? undefined
+        : {
+            status: result.resultRun?.status ?? result.status,
+            settledRunId: (result.resultRun?.runId ?? watch.runId) as string,
+          };
     },
     (effect, watch) =>
       effect.pipe(
         Effect.catch((error) =>
           "code" in error && (error.code === "thread_not_found" || error.code === "run_not_found")
-            ? Effect.succeed("gone")
+            ? Effect.succeed({ status: "gone", settledRunId: watch.runId as string })
             : Effect.logWarning("launch-watches.wait-failed", { watch, error }).pipe(
                 Effect.andThen(Effect.fail(error)),
               ),
@@ -176,16 +234,61 @@ const make = Effect.gen(function* () {
           ),
         }),
         Effect.repeat({
-          while: (status) => status === undefined,
+          while: (outcome) => outcome === undefined,
           schedule: Schedule.spaced("1 second"),
         }),
       ),
   );
 
-  const notify = Effect.fn("LaunchWatches.notify")(function* (watch: Watch, status: string) {
-    const { thread: caller } = yield* threads.getThreadRecords(watch.callerId, []);
-    if (status === "gone" || caller.deletedAt !== null || caller.archivedAt !== null) return;
+  const readLocalTargetState = (threadId: ThreadId) =>
+    threads.getThreadRecords(threadId, ["runs"]).pipe(
+      Effect.map(({ thread, runs }) => {
+        let latestRunId: string | undefined = undefined;
+        let maxOrdinal = -1;
+        for (const run of runs) {
+          if (run.ordinal >= maxOrdinal) {
+            maxOrdinal = run.ordinal;
+            latestRunId = run.id;
+          }
+        }
+        const targetSettledOrGone =
+          thread.deletedAt !== null ||
+          thread.archivedAt !== null ||
+          thread.settledOverride === "settled" ||
+          (thread.settledOverride !== "active" && thread.settledAt !== null);
+        return { latestRunId, targetSettledOrGone };
+      }),
+      Effect.orElseSucceed(() => ({
+        latestRunId: undefined as string | undefined,
+        targetSettledOrGone: false,
+      })),
+    );
+
+  const notify = Effect.fn("LaunchWatches.notify")(function* (
+    watch: Watch,
+    outcome: { readonly status: string; readonly settledRunId: string },
+  ) {
+    const { status, settledRunId } = outcome;
     const key = keyOf(watch);
+    const { thread: caller } = yield* threads.getThreadRecords(watch.callerId, []);
+    const externallyWatched = yield* checkExternallyWatched(watch.callerId, watch.threadId);
+    const targetState =
+      watch.environmentId === undefined
+        ? yield* readLocalTargetState(watch.threadId)
+        : { latestRunId: undefined, targetSettledOrGone: false };
+    if (
+      !shouldNotifyLaunchWatch({
+        status,
+        callerDeletedOrArchived: caller.deletedAt !== null || caller.archivedAt !== null,
+        stillOpen: open.has(key),
+        externallyWatched,
+        latestRunId: targetState.latestRunId,
+        watchRunId: settledRunId,
+        targetSettledOrGone: targetState.targetSettledOrGone,
+      })
+    ) {
+      return;
+    }
     const where = watch.environmentId === undefined ? "" : ` environmentId ${watch.environmentId}`;
     yield* threads.dispatch({
       type: "message.dispatch",
@@ -217,10 +320,12 @@ const make = Effect.gen(function* () {
       if (following.has(key)) return Effect.void;
       following.add(key);
       return ended(watch).pipe(
-        Effect.flatMap((status) => notify(watch, status ?? "gone")),
+        Effect.flatMap((outcome) =>
+          notify(watch, outcome ?? { status: "gone", settledRunId: watch.runId }),
+        ),
         Effect.andThen(
           Effect.suspend(() => {
-            open.delete(key);
+            if (!open.delete(key)) return Effect.void;
             return save;
           }),
         ),
@@ -232,25 +337,52 @@ const make = Effect.gen(function* () {
       );
     });
 
-  const watch: LaunchWatches["Service"]["watch"] = (entry) =>
+  const unwatch: LaunchWatches["Service"]["unwatch"] = (callerId, threadId) =>
     Effect.suspend(() => {
-      open.set(keyOf(entry), entry);
-      return save.pipe(Effect.andThen(follow(entry)));
+      const removed = unwatchPair(open, callerId, threadId);
+      return removed > 0 ? save : Effect.void;
     });
 
-  const watchSend: LaunchWatches["Service"]["watchSend"] = Effect.fn("LaunchWatches.watchSend")(
-    function* (scope, environmentId, sent) {
-      const callerId = scope.thread?.threadId;
-      if (
-        callerId === undefined ||
-        callerId === sent.threadId ||
-        sent.taskId !== undefined ||
-        (sent.delivery !== "started" && sent.delivery !== "queued")
-      )
+  const watch: LaunchWatches["Service"]["watch"] = Effect.fn("LaunchWatches.watch")(
+    function* (entry) {
+      const externallyWatched = yield* checkExternallyWatched(entry.callerId, entry.threadId);
+      if (externallyWatched) {
+        yield* unwatch(entry.callerId, entry.threadId);
         return;
-      for (const other of open.values()) {
-        if (other.callerId === sent.threadId && other.threadId === callerId) return;
       }
+      replaceWatchesForPair(open, keyOf(entry), entry);
+      yield* save;
+      yield* follow(entry);
+    },
+  );
+
+  const watchSend: LaunchWatches["Service"]["watchSend"] = Effect.fn("LaunchWatches.watchSend")(
+    function* (scope, environmentId, sent, notifyOnCompletion) {
+      const callerId = scope.thread?.threadId;
+      if (callerId === undefined) return;
+      let hasReverseWatch = false;
+      for (const other of open.values()) {
+        if (other.callerId === sent.threadId && other.threadId === callerId) {
+          hasReverseWatch = true;
+          break;
+        }
+      }
+      const externallyWatched = yield* checkExternallyWatched(callerId, sent.threadId);
+      const earlyDecision = decideWatchSend({
+        callerId,
+        threadId: sent.threadId,
+        taskId: sent.taskId,
+        delivery: sent.delivery,
+        notifyOnCompletion,
+        targetCreatedBy: "agent",
+        hasReverseWatch,
+        externallyWatched,
+      });
+      if (earlyDecision === "unwatch") {
+        yield* unwatch(callerId, sent.threadId);
+        return;
+      }
+      if (earlyDecision === "skip") return;
       const target =
         environmentId === undefined
           ? yield* threads.getThreadRecords(sent.threadId, []).pipe(Effect.map((r) => r.thread))
@@ -258,7 +390,17 @@ const make = Effect.gen(function* () {
               threadId: sent.threadId,
               limit: 1,
             })).thread;
-      if (target.createdBy !== "agent") return;
+      const finalDecision = decideWatchSend({
+        callerId,
+        threadId: sent.threadId,
+        taskId: sent.taskId,
+        delivery: sent.delivery,
+        notifyOnCompletion,
+        targetCreatedBy: target.createdBy,
+        hasReverseWatch,
+        externallyWatched,
+      });
+      if (finalDecision !== "watch") return;
       yield* watch({
         callerId,
         threadId: sent.threadId,
@@ -273,9 +415,31 @@ const make = Effect.gen(function* () {
   );
 
   const start: LaunchWatches["Service"]["start"] = () =>
-    forkParked(Effect.suspend(() => Effect.forEach([...open.values()], follow, { discard: true })));
+    forkParked(
+      Effect.gen(function* () {
+        const { watchers, alertOff } = yield* readExternalWatchers();
+        let pruned = false;
+        const latestByPair = new Map<string, string>();
+        for (const [key, entry] of open) {
+          if (isExternallyWatched(watchers, entry.callerId, entry.threadId, { alertOff })) {
+            open.delete(key);
+            pruned = true;
+            continue;
+          }
+          const pair = `${entry.callerId}:${entry.threadId}`;
+          const prevKey = latestByPair.get(pair);
+          if (prevKey !== undefined) {
+            open.delete(prevKey);
+            pruned = true;
+          }
+          latestByPair.set(pair, key);
+        }
+        if (pruned) yield* save;
+        yield* Effect.forEach([...open.values()], follow, { discard: true });
+      }),
+    );
 
-  return LaunchWatches.of({ watch, watchSend, start });
+  return LaunchWatches.of({ watch, unwatch, watchSend, start });
 });
 
 export const layer = Layer.effect(LaunchWatches, make);
