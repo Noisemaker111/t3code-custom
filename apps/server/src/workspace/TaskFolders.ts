@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- readdir withFileTypes returns Dirents, which Effect's readDirectory does not.
+import * as NodeFSP from "node:fs/promises";
+
 import {
   GitCommandError,
   isRuntimeModeAbove,
@@ -275,6 +278,31 @@ export class TaskFolders extends Context.Service<
 >()("t3/workspace/TaskFolders") {}
 
 const isTaskFolderError = Schema.is(TaskFolderError);
+
+class ListFolderError extends Schema.TaggedError<ListFolderError>()("ListFolderError", {
+  path: Schema.String,
+  cause: Schema.Defect(),
+}) {
+  override get message(): string {
+    return `Could not list the directory ${this.path}.`;
+  }
+}
+
+/** A file or repository that keeps a task folder root from being emptied. */
+interface Blocker {
+  readonly kind: "file" | "repository";
+  readonly path: string;
+}
+
+/**
+ * One pass over a folder. `unlink` removes links and the folders that leaves empty; without it
+ * nothing changes and the pass stops at the first thing that would stay. Links are never followed.
+ */
+interface LinkWalk {
+  readonly unlink: boolean;
+  /** The first file or repository met that stays. */
+  blocker?: Blocker;
+}
 
 /** A checkout that is not the thread's worktree sits where one of its worktrees belongs. */
 export class TaskFolderCheckoutBlockedError extends Schema.TaggedError<TaskFolderCheckoutBlockedError>()(
@@ -614,7 +642,10 @@ const make = Effect.gen(function* () {
             },
             timeoutMs: LAYOUT_COMMAND_TIMEOUT_MS,
           })
-          .pipe(Effect.mapError(fail(operation, "The project's worktree layout command failed")));
+          .pipe(
+            Effect.mapError(fail(operation, "The project's worktree layout command failed")),
+            writingRoot(taskFolder.root),
+          );
       }),
     );
 
@@ -921,37 +952,119 @@ const make = Effect.gen(function* () {
     return true;
   });
 
-  /** Unlinks links and removes the folders that leaves empty; files and checkouts stay. */
-  const removeLinks: (
-    target: string,
-  ) => Effect.Effect<boolean, PlatformError.PlatformError | RemoveEmptyDirectoryError> =
-    Effect.fnUntraced(function* (target) {
-      if (Option.isSome(yield* fileSystem.readLink(target).pipe(Effect.option))) {
-        yield* fileSystem.remove(target);
-        return true;
-      }
+  /** Whether `target` is a link, which an unlinking walk then removes. */
+  const passLink = Effect.fnUntraced(function* (target: string, walk: LinkWalk) {
+    if (Option.isNone(yield* fileSystem.readLink(target).pipe(Effect.option))) return false;
+    if (walk.unlink) yield* fileSystem.remove(target);
+    return true;
+  });
+
+  type WalkResult = Effect.Effect<
+    boolean,
+    PlatformError.PlatformError | RemoveEmptyDirectoryError | ListFolderError
+  >;
+
+  /** Whether nothing is left at `target`, a path of any kind, once its links are gone. */
+  const walkPath: (target: string, walk: LinkWalk) => WalkResult = Effect.fnUntraced(
+    function* (target, walk) {
+      if (yield* passLink(target, walk)) return true;
       if (!(yield* exists(target))) return true;
       if ((yield* fileSystem.stat(target)).type !== "Directory") return false;
-      if (yield* isRepository(target)) return false;
+      return yield* walkFolder(target, walk);
+    },
+  );
+
+  // One listing says what each entry is, so a regular file costs no call of its own.
+  const walkFolder: (folder: string, walk: LinkWalk) => WalkResult = Effect.fnUntraced(
+    function* (folder, walk) {
+      const stays = () => {
+        walk.blocker ??= { kind: "repository", path: folder };
+        return false;
+      };
+      const entries = yield* Effect.tryPromise({
+        try: () => NodeFSP.readdir(folder, { withFileTypes: true }),
+        catch: (cause) => new ListFolderError({ path: folder, cause }),
+      }).pipe(
+        // It may have gone or changed since it was seen, and a repository need not be listable.
+        Effect.catch((error) =>
+          Effect.gen(function* () {
+            if (!(yield* exists(folder))) return true;
+            if ((yield* fileSystem.stat(folder)).type !== "Directory") return false;
+            if (yield* isRepository(folder)) return stays();
+            return yield* error;
+          }),
+        ),
+      );
+      if (typeof entries === "boolean") return entries;
+      // Any casing: `isRepository` asks the filesystem, which may not tell them apart.
+      if (
+        entries.some((entry) => entry.name.toLowerCase() === ".git") &&
+        (yield* isRepository(folder))
+      )
+        return stays();
       let empty = true;
-      for (const name of yield* fileSystem.readDirectory(target)) {
-        if (!(yield* removeLinks(path.join(target, name)))) empty = false;
+      for (const entry of entries) {
+        const child = path.join(folder, entry.name);
+        let gone = false;
+        if (entry.isFile()) {
+          walk.blocker ??= { kind: "file", path: child };
+        } else if (entry.isDirectory()) {
+          // Asked again right before listing: a folder since replaced by a link is not followed.
+          gone = (yield* passLink(child, walk)) || (yield* walkFolder(child, walk));
+        } else {
+          // Windows lists other reparse points as links too, so `readLink` decides.
+          gone = yield* walkPath(child, walk);
+        }
+        if (gone) continue;
+        if (!walk.unlink) return false;
+        empty = false;
       }
-      return empty && (yield* removeEmptyDirectory(target));
-    });
+      if (!walk.unlink) return true;
+      return empty && (yield* removeEmptyDirectory(folder));
+    },
+  );
+
+  /** Unlinks links and removes the folders that leaves empty; files and checkouts stay. */
+  const removeLinks = (target: string) => walkPath(target, { unlink: true });
 
   /** Whether `removeLinks` would leave nothing: only links and folders of links are inside. */
-  const holdsOnlyLinks: (target: string) => Effect.Effect<boolean, PlatformError.PlatformError> =
-    Effect.fnUntraced(function* (target) {
-      if (Option.isSome(yield* fileSystem.readLink(target).pipe(Effect.option))) return true;
-      if (!(yield* exists(target))) return true;
-      if ((yield* fileSystem.stat(target)).type !== "Directory") return false;
-      if (yield* isRepository(target)) return false;
-      for (const name of yield* fileSystem.readDirectory(target)) {
-        if (!(yield* holdsOnlyLinks(path.join(target, name)))) return false;
-      }
-      return true;
+  const holdsOnlyLinks = (target: string) => walkPath(target, { unlink: false });
+
+  // What blocked the last complete walk of a root it could not empty. While that is still there the
+  // root cannot go and its links are already unlinked, so it is not walked again. Anything here
+  // that writes into a root forgets it.
+  const rootBlockers = new Map<string, Blocker>();
+  // The walk that may record each root's blocker: forgetting one also disowns the walk under way.
+  const rootWalks = new Map<string, LinkWalk>();
+  const forgetBlocker = (root: string) =>
+    Effect.sync(() => {
+      rootBlockers.delete(root);
+      rootWalks.delete(root);
     });
+  const writingRoot =
+    (root: string) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      forgetBlocker(root).pipe(Effect.andThen(effect), Effect.ensuring(forgetBlocker(root)));
+  const stillBlocks = Effect.fnUntraced(function* (blocker: Blocker) {
+    const info = yield* fileSystem.lstat(blocker.path).pipe(Effect.option);
+    if (Option.isNone(info)) return false;
+    return blocker.kind === "file"
+      ? info.value.type === "File"
+      : info.value.type === "Directory" && (yield* isRepository(blocker.path));
+  });
+  /** `removeLinks` on a task folder root. A forced removal always walks. */
+  const removeRootLinks = Effect.fnUntraced(function* (root: string, forced: boolean) {
+    const known = forced ? undefined : rootBlockers.get(root);
+    if (known !== undefined && (yield* stillBlocks(known))) return false;
+    yield* forgetBlocker(root);
+    const walk: LinkWalk = { unlink: true };
+    rootWalks.set(root, walk);
+    // A walk that fails leaves here, and records nothing.
+    const gone = yield* walkPath(root, walk);
+    if (!gone && walk.blocker !== undefined && rootWalks.get(root) === walk)
+      rootBlockers.set(root, walk.blocker);
+    return gone;
+  });
 
   const allocateRoot = Effect.fn("TaskFolders.allocateRoot")(function* (
     taskPlan: TaskFolderPlan,
@@ -1091,6 +1204,8 @@ const make = Effect.gen(function* () {
         }
         return true;
       }
+      // There is a checkout here again, so the folder has changed since it was last walked.
+      yield* forgetBlocker(taskFolder.root);
       const { keep, force, allowUntracked } = yield* inspect(checkout, "remove");
       if (keep !== null) {
         kept.push({ path: checkout.worktreePath, reason: keep });
@@ -1175,8 +1290,11 @@ const make = Effect.gen(function* () {
       else kept.push({ path: projectPath, reason: "has files that exist only in this folder" });
     }
     if (kept.length === 0) {
-      let rootGone = yield* removeLinks(taskFolder.root).pipe(Effect.orElseSucceed(() => false));
-      if (!rootGone && input.force && input.inspect === undefined) {
+      const forced = input.force && input.inspect === undefined;
+      let rootGone = yield* removeRootLinks(taskFolder.root, forced).pipe(
+        Effect.orElseSucceed(() => false),
+      );
+      if (!rootGone && forced) {
         rootGone = yield* fileSystem.remove(taskFolder.root, { recursive: true, force: true }).pipe(
           Effect.as(true),
           Effect.orElseSucceed(() => false),
@@ -1184,9 +1302,12 @@ const make = Effect.gen(function* () {
       }
       if (!rootGone) {
         kept.push({ path: taskFolder.root, reason: "has files that exist only in this folder" });
-      } else if (input.forget) {
-        yield* store.remove(taskFolder.root);
-        neverLaidOut.delete(taskFolder.root);
+      } else {
+        yield* forgetBlocker(taskFolder.root);
+        if (input.forget) {
+          yield* store.remove(taskFolder.root);
+          neverLaidOut.delete(taskFolder.root);
+        }
       }
     }
     return { removed, kept } satisfies TaskFolderRemoval;
@@ -1619,6 +1740,7 @@ const make = Effect.gen(function* () {
             ? cause
             : fail("create", "Could not create the worktrees")(cause),
         ),
+        writingRoot(root),
       );
     },
   );
@@ -1793,13 +1915,16 @@ const make = Effect.gen(function* () {
             ),
           );
         return updated;
-      }),
+      }).pipe(writingRoot(found.root)),
     );
   });
 
   const remove: TaskFolders["Service"]["remove"] = Effect.fnUntraced(function* (input) {
     const taskFolder = yield* store.findContaining(input.root);
-    if (taskFolder === null || taskFolder.root !== input.root) return { removed: [], kept: [] };
+    if (taskFolder === null || taskFolder.root !== input.root) {
+      yield* forgetBlocker(input.root);
+      return { removed: [], kept: [] };
+    }
     return yield* removeLocked(taskFolder, input);
   });
 
@@ -1914,112 +2039,113 @@ const make = Effect.gen(function* () {
     return { branch };
   });
 
-  const restore: TaskFolders["Service"]["restore"] = Effect.fn("TaskFolders.restore")(function* ({
-    taskFolder,
-    branch,
-    projectCommands,
-    recreate,
-  }) {
-    const restoreFailed = fail("create", "Could not restore the worktrees");
-    // A project that lays its own folder out rebuilds it; whatever is still missing after that
-    // comes back as a plain checkout below.
-    const config = yield* projectFile(taskFolder.projectRoot);
-    // A package manager may replace an excluded dependency's worktree with its own clone. The
-    // thread resumes without it instead of refusing the clone, unless the project tracks it by hand.
-    const ignored = (config?.ignoreRepositories ?? []).map((entry) =>
-      path.resolve(taskFolder.projectRoot, entry),
-    );
-    const cloned = yield* Effect.filter(taskFolder.repositories, (repository) =>
-      ignored.some((root) => isWithinRoot(path, repository.repositoryPath, root)) &&
-      isWithinRoot(path, repository.repositoryPath, taskFolder.projectRoot) &&
-      isWithinRoot(path, repository.worktreePath, taskFolder.projectPath)
-        ? fileSystem.lstat(path.join(repository.worktreePath, ".git")).pipe(
-            Effect.map((stat) => stat.type === "Directory"),
-            Effect.orElseSucceed(() => false),
-          )
-        : Effect.succeed(false),
-    );
-    let repositories = taskFolder.repositories;
-    if (cloned.length > 0) {
-      const project = yield* readProject("create", taskFolder.projectId);
-      const explicit = new Set(
-        project.trackedFolders
-          .filter((folder) => !folder.discovered)
-          .map((folder) => path.resolve(folder.path)),
+  const restore: TaskFolders["Service"]["restore"] = Effect.fn("TaskFolders.restore")(
+    function* ({ taskFolder, branch, projectCommands, recreate }) {
+      const restoreFailed = fail("create", "Could not restore the worktrees");
+      // A project that lays its own folder out rebuilds it; whatever is still missing after that
+      // comes back as a plain checkout below.
+      const config = yield* projectFile(taskFolder.projectRoot);
+      // A package manager may replace an excluded dependency's worktree with its own clone. The
+      // thread resumes without it instead of refusing the clone, unless the project tracks it by hand.
+      const ignored = (config?.ignoreRepositories ?? []).map((entry) =>
+        path.resolve(taskFolder.projectRoot, entry),
       );
-      const stale = cloned.filter(
-        (repository) => !explicit.has(path.resolve(repository.repositoryPath)),
+      const cloned = yield* Effect.filter(taskFolder.repositories, (repository) =>
+        ignored.some((root) => isWithinRoot(path, repository.repositoryPath, root)) &&
+        isWithinRoot(path, repository.repositoryPath, taskFolder.projectRoot) &&
+        isWithinRoot(path, repository.worktreePath, taskFolder.projectPath)
+          ? fileSystem.lstat(path.join(repository.worktreePath, ".git")).pipe(
+              Effect.map((stat) => stat.type === "Directory"),
+              Effect.orElseSucceed(() => false),
+            )
+          : Effect.succeed(false),
       );
-      if (stale.length > 0) {
-        repositories = repositories.filter((repository) => !stale.includes(repository));
-        yield* store.put({ ...taskFolder, repositories });
+      let repositories = taskFolder.repositories;
+      if (cloned.length > 0) {
+        const project = yield* readProject("create", taskFolder.projectId);
+        const explicit = new Set(
+          project.trackedFolders
+            .filter((folder) => !folder.discovered)
+            .map((folder) => path.resolve(folder.path)),
+        );
+        const stale = cloned.filter(
+          (repository) => !explicit.has(path.resolve(repository.repositoryPath)),
+        );
+        if (stale.length > 0) {
+          repositories = repositories.filter((repository) => !stale.includes(repository));
+          yield* store.put({ ...taskFolder, repositories });
+        }
       }
-    }
-    const present = yield* Effect.forEach(
-      [taskFolder.projectPath, ...repositories.map((entry) => entry.worktreePath)],
-      exists,
-    );
-    const layout = present.includes(false)
-      ? yield* layoutCommand(taskFolder, "create", projectCommands)
-      : null;
-    if (layout !== null && "refusal" in layout) {
-      yield* Effect.logInfo("Restoring plain checkouts in place of the project's worktree layout", {
-        root: taskFolder.root,
-        reason: layout.refusal,
+      const present = yield* Effect.forEach(
+        [taskFolder.projectPath, ...repositories.map((entry) => entry.worktreePath)],
+        exists,
+      );
+      const layout = present.includes(false)
+        ? yield* layoutCommand(taskFolder, "create", projectCommands)
+        : null;
+      if (layout !== null && "refusal" in layout) {
+        yield* Effect.logInfo(
+          "Restoring plain checkouts in place of the project's worktree layout",
+          {
+            root: taskFolder.root,
+            reason: layout.refusal,
+          },
+        );
+      } else if (layout !== null) {
+        yield* fileSystem
+          .makeDirectory(taskFolder.root, { recursive: true })
+          .pipe(Effect.mapError(restoreFailed));
+        yield* runLayoutCommand(
+          "create",
+          layout.command,
+          taskFolder,
+          branch,
+          undefined,
+          repositories.map((repository) => repository.repositoryPath),
+        ).pipe(Effect.ignoreCause({ log: true }));
+      }
+      const recreateMissing = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
+        if (yield* isRepository(checkout.worktreePath)) {
+          // Another checkout in its place is not the thread's: resuming there would work on it.
+          if ((yield* linkedGitDir(checkout)) !== null) return;
+          return yield* new TaskFolderCheckoutBlockedError({
+            worktreePath: checkout.worktreePath,
+            folder: isWithinRoot(path, checkout.worktreePath, taskFolder.projectPath)
+              ? path.relative(taskFolder.projectPath, checkout.worktreePath)
+              : checkout.worktreePath,
+          });
+        }
+        // A parent it cannot make fails `recreate` too, which reports the checkout it was for.
+        yield* fileSystem
+          .makeDirectory(path.dirname(checkout.worktreePath), { recursive: true })
+          .pipe(Effect.ignore);
+        yield* recreate(checkout);
       });
-    } else if (layout !== null) {
-      yield* fileSystem
-        .makeDirectory(taskFolder.root, { recursive: true })
-        .pipe(Effect.mapError(restoreFailed));
-      yield* runLayoutCommand(
-        "create",
-        layout.command,
-        taskFolder,
-        branch,
-        undefined,
-        repositories.map((repository) => repository.repositoryPath),
-      ).pipe(Effect.ignoreCause({ log: true }));
-    }
-    const recreateMissing = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
-      if (yield* isRepository(checkout.worktreePath)) {
-        // Another checkout in its place is not the thread's: resuming there would work on it.
-        if ((yield* linkedGitDir(checkout)) !== null) return;
-        return yield* new TaskFolderCheckoutBlockedError({
-          worktreePath: checkout.worktreePath,
-          folder: isWithinRoot(path, checkout.worktreePath, taskFolder.projectPath)
-            ? path.relative(taskFolder.projectPath, checkout.worktreePath)
-            : checkout.worktreePath,
+      if (taskFolder.projectIsWorktree) {
+        yield* recreateMissing({
+          worktreePath: taskFolder.projectPath,
+          repositoryPath: taskFolder.projectRoot,
         });
+      } else if (!(yield* exists(taskFolder.projectPath))) {
+        const project = yield* readProject("create", taskFolder.projectId);
+        const tracked = yield* Effect.filter(
+          (yield* trackedFolders(project)).map((folder) => path.resolve(folder.path)),
+          isRepository,
+        );
+        // A recorded repository the project no longer tracks still gets its worktree, never a link.
+        yield* linkFolder(taskFolder.projectRoot, taskFolder.projectPath, [
+          ...tracked,
+          ...repositories.map((repository) => repository.repositoryPath),
+        ]).pipe(Effect.mapError(restoreFailed));
       }
-      // A parent it cannot make fails `recreate` too, which reports the checkout it was for.
-      yield* fileSystem
-        .makeDirectory(path.dirname(checkout.worktreePath), { recursive: true })
-        .pipe(Effect.ignore);
-      yield* recreate(checkout);
-    });
-    if (taskFolder.projectIsWorktree) {
-      yield* recreateMissing({
-        worktreePath: taskFolder.projectPath,
-        repositoryPath: taskFolder.projectRoot,
-      });
-    } else if (!(yield* exists(taskFolder.projectPath))) {
-      const project = yield* readProject("create", taskFolder.projectId);
-      const tracked = yield* Effect.filter(
-        (yield* trackedFolders(project)).map((folder) => path.resolve(folder.path)),
-        isRepository,
-      );
-      // A recorded repository the project no longer tracks still gets its worktree, never a link.
-      yield* linkFolder(taskFolder.projectRoot, taskFolder.projectPath, [
-        ...tracked,
-        ...repositories.map((repository) => repository.repositoryPath),
-      ]).pipe(Effect.mapError(restoreFailed));
-    }
-    for (const repository of repositories.toSorted(
-      (left, right) => depth(left.worktreePath) - depth(right.worktreePath),
-    )) {
-      yield* recreateMissing(repository);
-    }
-  });
+      for (const repository of repositories.toSorted(
+        (left, right) => depth(left.worktreePath) - depth(right.worktreePath),
+      )) {
+        yield* recreateMissing(repository);
+      }
+    },
+    (effect, input) => writingRoot(input.taskFolder.root)(effect),
+  );
 
   const layoutCommands: TaskFolders["Service"]["layoutCommands"] = Effect.fn(
     "TaskFolders.layoutCommands",
