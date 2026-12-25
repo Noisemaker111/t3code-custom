@@ -2,6 +2,10 @@
 
 When you switch providers mid-thread, continue after a portable restart, or fork a thread the provider cannot resume natively, T3 Code transfers a budgeted selection of conversation history to the new provider session.
 
+## Changing model mid-thread
+
+Providers cache a conversation per model and account, so moving a long thread to another one would send all of it again at full price. When the next turn changes model (or account) and the thread's context is 50,000 tokens or more, T3 Code starts a fresh session with this handoff instead and says so in the timeline: "Switched model with compact handoff to avoid uncached full-history billing". This applies to messages from the app and from agents. Changing only effort or other options keeps the session, as do shorter threads. A thread with background work still running also keeps it.
+
 ## What transfers
 
 - Short conversations transfer intact.

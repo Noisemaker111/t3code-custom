@@ -30,7 +30,7 @@ It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, M
 ## What you get
 
 - **Your subscriptions.** T3 Code does not resell tokens. It drives the agents you are already signed in to.
-- **Every agent in one place.** Change models in the middle of a thread. Let Claude hand a task to Codex.
+- **Every agent in one place.** Change models in the middle of a thread; a long one moves over as a [compact handoff](./docs/user/portable-handoffs.md#changing-model-mid-thread), not a full resend. Let Claude hand a task to Codex.
 - **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
 - **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [T3 Connect](./docs/user/remote-access.md).
 - **Papercuts.** A small local model reviews settled threads and turns friction, stale docs and bugs into [cards you can fix or file with one click](./docs/user/papercuts.md), and saves what was learned to memory.

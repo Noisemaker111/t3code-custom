@@ -85,6 +85,7 @@ import {
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
+import { COMPACT_SWITCH_NOTICE, needsCompactSwitch } from "./promptCacheSwitch.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { restartSteerPrompt } from "./restartSteerPrompt.ts";
@@ -2146,6 +2147,47 @@ export const layer: Layer.Layer<
       let resumedHandoffContext: ReturnType<typeof handoffContextForThread> | undefined;
       let portableForkFallback: OrchestrationV2ContextHandoff | undefined;
       let recoveryTurnItem: OrchestrationV2TurnItem | undefined;
+      let compactSwitch = false;
+      // Resuming a long native thread on another model reads all of it uncached, so such a turn
+      // starts a fresh session with the budgeted history handoff instead.
+      const switchesModelMidContext = Effect.gen(function* () {
+        const nativeId = providerThread.nativeThreadRef?.nativeId;
+        // A steering restart continues a turn whose work the handoff would not carry.
+        if (
+          rewoundHandoff !== undefined ||
+          attempt.reason === "steering_restart" ||
+          slashCommand ||
+          isProviderCommand(providerMessage)
+        )
+          return false;
+        const previous = projection.runs.findLast(
+          (source) =>
+            source.providerThreadId === providerThread.id &&
+            source.ordinal < run.ordinal &&
+            projection.attempts.some(
+              (candidate) =>
+                candidate.runId === source.id &&
+                deliveredAttemptIds.has(candidate.id) &&
+                (candidate.nativeThreadId ?? nativeId) === nativeId,
+            ),
+        );
+        if (previous === undefined) return false;
+        const contextTokens =
+          latestNativeContextUsage(projection, providerThread)?.usage.usedTokens ??
+          providerThread.contextUsage?.usedTokens ??
+          (yield* projectionStore.getTurnStartHistory(input.threadId)).reduce((sum, item) => {
+            const historical =
+              item.providerThreadId === providerThread.id && item.runId !== run.id
+                ? historicalMessage(item)
+                : null;
+            return sum + (historical === null ? 0 : estimateTextTokens(historical.text));
+          }, 0);
+        return needsCompactSwitch({
+          previous: previous.modelSelection,
+          next: run.modelSelection,
+          contextTokens,
+        });
+      });
       // The summary handoff, its transfer and the item showing it, for a turn moved to a fresh session.
       const recoveryRecords = Effect.fn("ProviderTurnStartService.recoveryRecords")(function* () {
         if (rewoundHandoff !== undefined)
@@ -2180,7 +2222,7 @@ export const layer: Layer.Layer<
             placement: "run_start",
           }),
           status: "completed",
-          title: "Recovered context",
+          title: compactSwitch ? "Compact handoff" : "Recovered context",
           startedAt: createdAt,
           completedAt: createdAt,
           updatedAt: createdAt,
@@ -2566,8 +2608,11 @@ export const layer: Layer.Layer<
             retryRunId: run.id,
           });
         }
+        compactSwitch =
+          (yield* switchesModelMidContext) && !(yield* hasPendingWork(providerThread));
         const resumed = yield* Effect.result(
-          uncertainDelivery ||
+          compactSwitch ||
+            uncertainDelivery ||
             (nativeSessionLacksKeptTurns && !nativeSessionUnprompted) ||
             rejectedHistory
             ? Effect.fail(
@@ -2576,7 +2621,9 @@ export const layer: Layer.Layer<
                   threadId: projection.thread.id,
                   providerThreadId: providerThread.id,
                   runId,
-                  cause: uncertainDelivery
+                  cause: compactSwitch
+                    ? COMPACT_SWITCH_NOTICE
+                    : uncertainDelivery
                     ? "Uncertain native history injection"
                     : nativeSessionLacksKeptTurns
                       ? "Native session holds none of the kept conversation"
@@ -2663,7 +2710,9 @@ export const layer: Layer.Layer<
           driver: session.driver,
           providerThreadId: providerThread.id,
           runId,
-          reason: uncertainDelivery
+          reason: compactSwitch
+            ? "compact_model_switch"
+            : uncertainDelivery
             ? "uncertain_history_delivery"
             : nativeSessionLacksKeptTurns
               ? "native_session_lacks_kept_turns"
@@ -2958,6 +3007,57 @@ export const layer: Layer.Layer<
           payload: runningRootNode,
         },
       ];
+      if (compactSwitch && recoveryTurnItem !== undefined) {
+        const noticeId = idAllocator.derive.runSignalTurnItem({ runId, signal: "compact-switch" });
+        events.push({
+          id: yield* idAllocator.allocate.event({ threadId }),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          occurredAt: now,
+          providerInstanceId: run.providerInstanceId,
+          payload: {
+            id: noticeId,
+            threadId,
+            runId,
+            nodeId: rootNode.id,
+            providerThreadId: providerThread.id,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: yield* turnItemPositions.allocate({
+              threadId,
+              turnItemId: noticeId,
+              runId,
+              runOrdinal: run.ordinal,
+              placement: "run_start",
+            }),
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "system_notice",
+            message: COMPACT_SWITCH_NOTICE,
+          },
+        });
+        // The handoff row already shows the swap.
+        const prompt = projection.turnItems.find(
+          (item) => item.type === "user_message" && item.messageId === message.id,
+        );
+        if (prompt?.type === "user_message" && prompt.modelSwitch !== undefined) {
+          const { modelSwitch: _shownByHandoff, ...userItem } = prompt;
+          events.push({
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            occurredAt: now,
+            providerInstanceId: run.providerInstanceId,
+            payload: userItem,
+          });
+        }
+      }
       if (rewoundHandoff !== undefined) {
         const prior = yield* projectionStore.getTurnItem({
           threadId,
