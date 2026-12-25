@@ -25,6 +25,7 @@ import type { SourceControlProcessInput } from "@t3tools/source-control-core/ser
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import { annotateProcessExitCode } from "../observability/ProcessTraceSampling.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { throughGitReadCache } from "./gitReadCache.ts";
 
 export interface VcsProcessInput {
   readonly operation: string;
@@ -421,7 +422,7 @@ export const make = Effect.gen(function* () {
     } satisfies VcsProcessOutput;
   });
 
-  const run = Effect.fn("VcsProcess.run")(
+  const runPermitted = Effect.fn("VcsProcess.run")(
     function* (input: VcsProcessInput) {
       const bounded = vcsProcesses.withPermits(1)(runUnbounded(input));
       if (
@@ -459,6 +460,29 @@ export const make = Effect.gen(function* () {
     },
     Effect.tap((result) => annotateProcessExitCode(result.exitCode)),
   );
+
+  const run = (input: VcsProcessInput) =>
+    input.command !== "git"
+      ? runPermitted(input)
+      : throughGitReadCache(
+          {
+            cwd: input.cwd,
+            args: input.args,
+            env: input.env,
+            variant: [
+              "process",
+              input.allowNonZeroExit,
+              input.maxOutputBytes,
+              input.appendTruncationMarker,
+              input.outputMode,
+            ],
+            repeatable:
+              input.stdin === undefined &&
+              input.onStdoutChunk === undefined &&
+              input.onSpawn === undefined,
+          },
+          runPermitted(input),
+        );
 
   return VcsProcess.of({ run });
 });

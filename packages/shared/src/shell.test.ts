@@ -324,7 +324,7 @@ describe("runsGitWithoutConsole", () => {
   it.each([
     [["rev-parse", "--git-path", "index"], true],
     [["--git-dir", "C:\\repo\\.git", "symbolic-ref", "refs/remotes/origin/HEAD"], true],
-    [["rev-parse", "HEAD"], false],
+    [["status", "--porcelain=2"], false],
     [["config", "--get", "--edit"], false],
   ])("Git for Windows %j without a console: %s", (args, expected) => {
     expect(runsGitWithoutConsole("win32", git, args)).toBe(expected);

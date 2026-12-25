@@ -1287,23 +1287,38 @@ export interface SpawnCommandOptions extends CommandAvailabilityOptions {
   readonly bypassNpmShim?: boolean;
 }
 
-// `*` is one argument that is not an option. These forms read refs or config
-// only, so git starts no hook, helper, pager, editor or lazy fetch for them.
-const CONSOLE_FREE_GIT_READS = [
-  "rev-parse --git-path index",
-  "rev-parse --git-common-dir",
-  "rev-parse --show-toplevel",
-  "rev-parse --git-common-dir --show-toplevel",
-  "rev-parse --path-format=absolute --git-path index --git-common-dir --show-toplevel",
-  "rev-parse --symbolic-full-name HEAD",
-  "rev-parse --abbrev-ref --symbolic-full-name @{upstream}",
-  "symbolic-ref --quiet HEAD",
-  "symbolic-ref *",
-  "remote",
-  "remote get-url *",
-  "remote get-url -- *",
-  "config --get *",
-].map((form) => form.split(" "));
+// These read refs or config only, so git starts no hook, helper, pager, editor or lazy fetch for
+// them, and needs no console of its own for a child process to share.
+const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--list"]);
+
+function isConsoleFreeGitRead([command, ...rest]: ReadonlyArray<string>): boolean {
+  switch (command) {
+    case "rev-parse":
+      // Peeling (`^{tree}`) can fetch a missing object in a partial clone.
+      return !rest.some((arg) => arg.includes("^{"));
+    case "for-each-ref":
+      return !rest.some((arg) => arg.includes("signature"));
+    case "show-ref":
+    case "merge-base":
+      return true;
+    case "symbolic-ref":
+      return rest.every((arg) => arg === "--quiet" || !arg.startsWith("-"));
+    case "config":
+      return (
+        rest.some((arg) => CONFIG_READS.has(arg)) &&
+        rest.every(
+          (arg) =>
+            !arg.startsWith("-") ||
+            CONFIG_READS.has(arg) ||
+            ["-z", "--null", "--includes"].includes(arg),
+        )
+      );
+    case "remote":
+      return rest.length === 0 || rest[0] === "get-url" || (rest.length === 1 && rest[0] === "-v");
+    default:
+      return false;
+  }
+}
 
 export function runsGitWithoutConsole(
   platform: NodeJS.Platform,
@@ -1318,15 +1333,11 @@ export function runsGitWithoutConsole(
     return false;
   }
   if (!GIT_FOR_WINDOWS_BUILDS.some((candidate) => candidate === build)) return false;
-  const rest =
-    args[0] === "--git-dir" && args[1] !== undefined && !args[1].startsWith("-")
-      ? args.slice(2)
-      : args;
-  return CONSOLE_FREE_GIT_READS.some(
-    (form) =>
-      form.length === rest.length &&
-      form.every((part, i) => part === rest[i] || (part === "*" && !rest[i]!.startsWith("-"))),
-  );
+  const selectsRepository =
+    (args[0] === "--git-dir" || args[0] === "-C") &&
+    args[1] !== undefined &&
+    !args[1].startsWith("-");
+  return isConsoleFreeGitRead(selectsRepository ? args.slice(2) : args);
 }
 
 export const resolveSpawnCommand = Effect.fnUntraced(function* (

@@ -11,7 +11,8 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveSpawnCommand, runsGitWithoutConsole } from "@t3tools/shared/shell";
 import {
   collectUint8StreamText,
   decodeUtf8,
@@ -328,12 +329,15 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
       : {}),
     forceKillAfter: FORCE_KILL_AFTER,
   } satisfies ChildProcess.CommandOptions;
+  const hostPlatform = yield* HostProcess.Platform;
+  const consoleFree = runsGitWithoutConsole(hostPlatform, spawnCommand.command, spawnCommand.args);
   const spawn = spawner
     .spawn(
       input.shell
         ? ChildProcess.make(input.args.join(" "), [], { ...options, shell: spawnCommand.command })
         : ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             ...options,
+            ...(consoleFree ? { detached: true, windowsHide: true } : {}),
             shell: spawnCommand.shell,
           }),
     )
