@@ -1891,8 +1891,8 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
 });
 
 /**
- * A provider session sending `MCP_TOOL_EXPOSURE_HEADER` (`deferred` or `deferred-proxy`)
- * lists only its core set (plus any tools dynamically loaded in `deferred` mode).
+ * A provider session sending `MCP_TOOL_EXPOSURE_HEADER` lists only its core set (plus any tools
+ * dynamically loaded in `deferred` mode), or in `trimmed` mode all but the rarely used tools.
  * Calls are never gated, and every other client lists everything except `tool_search`/`tool_call`.
  */
 const layerDeferredListing = McpServer.visibility(

@@ -15,6 +15,51 @@ const DIRECT_TOOLS: ReadonlySet<string> = new Set([
 
 const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...DIRECT_TOOLS, TOOL_CALL]);
 
+/** Tools no agent called in a week of use. A `"trimmed"` client does not list them. */
+export const RARELY_USED_TOOLS: ReadonlySet<string> = new Set([
+  "ci_logs",
+  "ci_rerun",
+  "comment_on_issue",
+  "create_issue",
+  "create_threads",
+  "device_close",
+  "device_list",
+  "device_open",
+  "device_screenshot",
+  "list_issues",
+  "list_thread_issues",
+  "list_thread_pull_requests",
+  "preview_dialog",
+  "preview_recording_start",
+  "preview_recording_stop",
+  "pull_request_list",
+  "pull_request_respond",
+  "pull_request_review",
+  "read_issue",
+  "read_pull_request_guide",
+  "run_scheduled_task_now",
+  "set_issue_state",
+  "t3_attachment_discard",
+  "t3_attachment_prepare_upload",
+  "t3_environment_link",
+  "t3_environment_preferences_update",
+  "t3_environment_unlink",
+  "t3_preview_list",
+  "t3_project_delete",
+  "t3_theme_read",
+  "t3_theme_set",
+  "t3_thread_handoff",
+  "t3_thread_send_attachments",
+  "t3_thread_transfer",
+  "t3_thread_update",
+  "t3_workflow_stop",
+  "t3_worktree_handoff",
+  "unlink_issue",
+  "unlink_pull_request",
+  "unlink_pull_requests",
+  "write_pull_request_guides",
+]);
+
 const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
 const MAX_PROXY_SCHEMA_BYTES = 8_000;
@@ -95,8 +140,10 @@ export const make = (
         .toLowerCase()
         .split(/[^a-z0-9_]+/u)
         .filter(Boolean);
+      // Both modes keep a fixed list, so results carry schemas for `tool_call`.
+      const proxied = options?.mode === "deferred-proxy" || options?.mode === "trimmed";
       if (
-        options?.mode === "deferred-proxy" &&
+        proxied &&
         terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
       ) {
         terms.push("schedule_task");
@@ -113,7 +160,7 @@ export const make = (
         .sort((a, b) => b.score - a.score)
         .slice(0, MAX_RESULTS)
         .map((match) => match.tool);
-      if (options?.mode === "deferred-proxy") {
+      if (proxied) {
         const results: Array<ListedTool> = [];
         for (const tool of found) {
           const withSchema: ListedTool = {
@@ -150,8 +197,10 @@ export const make = (
       return found.map(({ name, description }) => ({ name, description }));
     }),
     isListed: (providerSessionId, tool, mode = "deferred") =>
-      mode === "deferred-proxy"
-        ? PROXY_DIRECT_TOOLS.has(tool)
-        : DIRECT_TOOLS.has(tool) || loaded.get(providerSessionId)?.has(tool) === true,
+      mode === "trimmed"
+        ? !RARELY_USED_TOOLS.has(tool)
+        : mode === "deferred-proxy"
+          ? PROXY_DIRECT_TOOLS.has(tool)
+          : DIRECT_TOOLS.has(tool) || loaded.get(providerSessionId)?.has(tool) === true,
   });
 };

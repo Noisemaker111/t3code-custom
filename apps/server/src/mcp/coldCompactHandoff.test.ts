@@ -10,8 +10,6 @@ import {
   buildColdCompactHandoff,
   extractHumanMessages,
   extractThreadHandoffArtifacts,
-  findRelatedMemoryPasses,
-  formatPriorThreadFindings,
   probeGitDelta,
   resolvePromptCacheTtlMinutes,
   verifyColdCompactMustKeep,
@@ -258,76 +256,6 @@ describe("coldCompactHandoff", () => {
     ]);
   });
 
-  it("writes and retrieves related memory passes while ignoring unrelated, stale, other-project, and self matches", () => {
-    const tmp = makeTempDir("t3-memory-pass-");
-    const nowMs = Date.parse("2026-12-21T20:00:00.000Z");
-
-    const matching: MemoryPassRecord = {
-      threadId: "thread-cache-old",
-      threadTitle: "Fix prompt cache expiration handoff in Claude adapter",
-      projectTitle: "t3code-custom",
-      writtenAt: "2026-12-20T18:00:00.000Z",
-      reason: "cold-cache",
-      humanAsks: ["Keep prompt cache TTL aligned with measured retention"],
-      failedCommands: [{ cmd: "vp test run cache", errorLine: "expired too early" }],
-      modifiedFiles: ["apps/server/src/mcp/coldCompactHandoff.ts"],
-      verifiedReceipts: [{ cmd: "vp test run projectAsk.test.ts", summary: "4 passed" }],
-      openWork: ["Wire memory pass persistence on settlement"],
-      archivePath: "/tmp/archive-1.md",
-    };
-    const stale: MemoryPassRecord = {
-      ...matching,
-      threadId: "thread-cache-stale",
-      writtenAt: "2026-12-01T18:00:00.000Z",
-    };
-    const otherProject: MemoryPassRecord = {
-      ...matching,
-      threadId: "thread-cache-other-proj",
-      projectTitle: "compute",
-    };
-
-    expect(writeMemoryPass(matching, { memoryPassDir: tmp })).not.toBeNull();
-    expect(writeMemoryPass(stale, { memoryPassDir: tmp })).not.toBeNull();
-    expect(writeMemoryPass(otherProject, { memoryPassDir: tmp })).not.toBeNull();
-
-    const matches = findRelatedMemoryPasses(
-      "t3code-custom",
-      "Claude adapter prompt cache expiration handoff follow-up",
-      { memoryPassDir: tmp, nowMs },
-    );
-    expect(matches.map((m) => m.threadId)).toEqual(["thread-cache-old"]);
-
-    const formatted = formatPriorThreadFindings(matches);
-    expect(formatted).toContain("<PRIOR_THREAD_FINDINGS>");
-    expect(formatted).toContain("thread-cache-old");
-    expect(formatted).toContain("expired too early");
-    expect(formatted).toContain("Wire memory pass persistence on settlement");
-
-    // Unrelated prompt returns empty
-    expect(
-      findRelatedMemoryPasses(
-        "t3code-custom",
-        "Redesign mobile sidebar theme icons and typography spacing",
-        { memoryPassDir: tmp, nowMs },
-      ),
-    ).toEqual([]);
-
-    // Mentioned threadId or excluded self returns empty
-    expect(
-      findRelatedMemoryPasses(
-        "t3code-custom",
-        "Continue Claude adapter prompt cache expiration from thread-cache-old",
-        { memoryPassDir: tmp, nowMs },
-      ),
-    ).toEqual([]);
-    expect(
-      findRelatedMemoryPasses(
-        "t3code-custom",
-        "Claude adapter prompt cache expiration handoff follow-up",
-        { memoryPassDir: tmp, nowMs, excludeThreadId: "thread-cache-old" },
-      ),
-    ).toEqual([]);
-  });
 
   it("probes git delta on a temp repository and fails open outside git", () => {
     const repoDir = makeTempDir("t3-git-delta-");

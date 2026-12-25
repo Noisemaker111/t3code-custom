@@ -58,7 +58,6 @@ import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { fableReplacement, fableRefusal, isFableModel, noFableEnabled } from "../../noFable.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import { defaultLaunchTarget } from "./launchRouting.ts";
-import { findRelatedMemoryPasses, formatPriorThreadFindings } from "../../coldCompactHandoff.ts";
 import { runProjectAsk, type ProjectAskThreadContext } from "../../projectAsk.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
@@ -585,16 +584,6 @@ const launchesThread = McpToolAccess.startsThreads(
         });
       }
       const rawMessage = input.message ?? "";
-      const priorFindings =
-        !replaying &&
-        project !== undefined &&
-        rawMessage.trim().length > 0 &&
-        !rawMessage.includes("<PRIOR_THREAD_FINDINGS>")
-          ? formatPriorThreadFindings(
-              findRelatedMemoryPasses(project.title, `${input.title}\n${rawMessage}`),
-            )
-          : "";
-      const initialMessageText = priorFindings ? `${priorFindings}\n\n${rawMessage}` : rawMessage;
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -615,7 +604,7 @@ const launchesThread = McpToolAccess.startsThreads(
               initialMessage: {
                 messageId,
                 ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-                text: initialMessageText,
+                text: rawMessage,
                 attachments,
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               },

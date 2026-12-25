@@ -26,7 +26,7 @@ const PAGE_RULES =
   "Self-contained: inline <style> and <script>. Local images as absolute paths are inlined. Remote URLs load as-is.";
 
 export const HtmlPreviewTool = Tool.make("html_preview", {
-  description: `Check HTML before html_render. Returns dimensions, console output, and the saved PNG's path; the PNG itself is attached inline only with screenshot:true. ${PAGE_RULES} Theme and layout rules are in html_render.`,
+  description: `Show the user any chart or visual with this and then html_render; a screenshot file or text reply does not show it, and trend or comparison data deserves a chart. Never start a server for it. Page tools write files only when asked and never serve to show results through them; an image to post or use elsewhere is a .png file path. Check HTML before html_render. Returns dimensions, console output, and the saved PNG's path; the PNG itself is attached inline only with screenshot:true. ${PAGE_RULES} Theme and layout rules are in html_render.`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),

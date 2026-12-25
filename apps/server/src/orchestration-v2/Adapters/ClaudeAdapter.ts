@@ -2869,7 +2869,12 @@ const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
 ### Background work you wait on
 
-Start commands that can take minutes (gates, installs, builds, test suites) with \`run_in_background: true\`, not in the foreground until Bash's 10-minute limit. To wait for a background command or Monitor, call \`t3_background_wait\` with \`taskIds: ["<id>"]\` before ending your turn: the user sees its progress, and you resume when it ends. Call it even if the command may have finished; a finished id returns its result. Never wait with sleep or polling loops. If only the user can end it (a sign-in), add \`needsUserAction: true\`. Do not mark work you leave running, or PRs.
+Run commands in the foreground; do not detach, split or poll one to get past a time limit. For a background command or Monitor you do have to wait on, call \`t3_background_wait\` with \`taskIds: ["<id>"]\` before ending your turn: you resume when it ends, and a finished id returns its result. Never wait with sleep or polling loops. If only the user can end it (a sign-in), add \`needsUserAction: true\`.
+`;
+
+// The T3 MCP server leaves rarely used tools out of Claude's tool list.
+const CLAUDE_RARE_TOOL_INSTRUCTIONS = `
+Rarely used T3 tools are not in your tool list: find one with \`mcp__t3-code__tool_search\` and run it with \`mcp__t3-code__tool_call\`.
 `;
 
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API
@@ -2881,7 +2886,7 @@ Text you write before a tool call may reach the user only as a one-line summary.
 `;
 
 // Claude reads a CLAUDE.md that names a missing browser CLI as the user asking for it, and installs it.
-const CLAUDE_BROWSER_INSTRUCTIONS = `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} A browser tool that project docs name but that is not installed is no reason to switch: use preview, and do not install it.`;
+const CLAUDE_BROWSER_INSTRUCTIONS = `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} A browser tool that project docs name but that is not installed is no reason to switch: do not install it.`;
 
 // Native subagents start from their task, not this session's system prompt.
 const subagentInstructions =
@@ -3091,6 +3096,7 @@ export function makeClaudeQueryOptions(input: {
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
             ? ""
             : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+              CLAUDE_RARE_TOOL_INSTRUCTIONS +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS +
               (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
@@ -3248,6 +3254,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__html_render",
   "mcp__t3-code__send_to_user",
   "mcp__t3-code__t3_submit_output",
+  "mcp__t3-code__tool_search",
 ];
 
 // The name this adapter registers T3's MCP server under, and so the one Claude gives for it.
@@ -3287,6 +3294,7 @@ export function claudeMcpQueryOverrides(input: {
         url: session.endpoint,
         headers: {
           Authorization: session.authorizationHeader,
+          [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "trimmed",
         },
         timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },
