@@ -66,6 +66,7 @@ const layerUnusedVcsStatusBroadcaster = Layer.succeed(
     streamBranchChanges: Stream.empty,
     getStatus: () => Effect.die("unused"),
     refreshLocalStatus: () => Effect.die("unused"),
+    refreshAfterRun: () => Effect.die("unused"),
     refreshAfterCheckout: () => Effect.void,
     refreshStatus: () => Effect.die("unused"),
     refreshPullRequestStatus: () => Effect.die("unused"),
@@ -304,7 +305,6 @@ const handoffFrom = <A, E>(
     });
   }).pipe(Effect.provide(layerWorktree), Effect.scoped);
 };
-
 it.live.each(belowFullAccess)(
   "t3_worktree_handoff from a $runtimeMode/$interactionMode thread leaves an approved layout command unrun",
   (modes) =>

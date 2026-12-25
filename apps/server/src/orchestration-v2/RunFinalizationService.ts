@@ -168,7 +168,7 @@ export const layerObserver = Layer.effect(
         yield* Effect.forEach(
           cwds,
           (cwd) =>
-            vcsStatus.refreshLocalStatus(cwd).pipe(
+            vcsStatus.refreshAfterRun(cwd).pipe(
               Effect.catch((error) =>
                 Effect.logWarning("failed to refresh repository status after run completion", {
                   threadId,
@@ -183,7 +183,7 @@ export const layerObserver = Layer.effect(
       refresh: Effect.fn("RunFinalizationService.refresh")(
         function* ({ cwd, threadId, runId }) {
           const [, local] = yield* Effect.all(
-            [workspaceEntries.refresh(cwd, "passive"), vcsStatus.refreshLocalStatus(cwd)],
+            [workspaceEntries.refresh(cwd, "passive"), vcsStatus.refreshAfterRun(cwd)],
             { concurrency: "unbounded" },
           );
           const thread = yield* projections.getThreadShell(threadId);
@@ -192,7 +192,9 @@ export const layerObserver = Layer.effect(
           yield* refreshMissingRepositoryIdentity(thread.projectId).pipe(
             FiberMap.run(identityRefreshes, thread.projectId),
           );
+          // Nobody has this folder open; the thread's pull request sync still sees the run end.
           if (
+            local === null ||
             !shouldRefreshPullRequestStatus({
               refName: local.refName,
               isDefaultRef: local.isDefaultRef,
