@@ -1291,8 +1291,15 @@ export interface SpawnCommandOptions extends CommandAvailabilityOptions {
 // them, and needs no console of its own for a child process to share.
 const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--list"]);
 
-function isConsoleFreeGitRead([command, ...rest]: ReadonlyArray<string>): boolean {
+function isConsoleFreeGitRead(args: ReadonlyArray<string>): boolean {
+  const quietLog = args[0] === "-c" && args[1] === "log.showSignature=false" && args[2] === "log";
+  const [command, ...rest] = quietLog ? args.slice(2) : args;
   switch (command) {
+    case "log":
+      // A patch can run a text conversion, and a signature check runs gpg.
+      return quietLog && !rest.some((arg) => arg === "-p" || arg === "--textconv");
+    case "diff-tree":
+      return !rest.some((arg) => ["-p", "--patch", "--textconv", "--ext-diff"].includes(arg));
     case "rev-parse":
       // Peeling (`^{tree}`) can fetch a missing object in a partial clone.
       return !rest.some((arg) => arg.includes("^{"));

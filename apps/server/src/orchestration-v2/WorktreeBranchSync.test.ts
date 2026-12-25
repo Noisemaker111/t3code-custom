@@ -79,6 +79,7 @@ function makeVcsBroadcasterLayer(
       streamBranchChanges: branchChanges,
       getStatus: unused,
       refreshLocalStatus: unused,
+      refreshAfterRun: unused,
       refreshAfterCheckout: () => Effect.void,
       refreshStatus: unused,
       refreshPullRequestStatus: unused,

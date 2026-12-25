@@ -32,7 +32,7 @@ export type GitCommandKind =
   | { readonly kind: "passive" }
   | { readonly kind: "fetch" }
   /** May change them, so remembered answers are dropped around it. */
-  | { readonly kind: "write" };
+  | { readonly kind: "write"; readonly keepsConfig?: true };
 
 const PASSIVE_COMMANDS = new Set(
   (
@@ -70,6 +70,13 @@ export function classifyGitCommand(args: ReadonlyArray<string>): GitCommandKind 
   const write: GitCommandKind = { kind: "write" };
   const seesCheckpoints = rest.some((arg) => CHECKPOINT_REFS.test(arg) || arg === "--all");
   const mentionsHead = rest.some((arg) => arg === "HEAD" || arg.startsWith("HEAD"));
+
+  // These move refs or drop worktree entries, never config.
+  if (
+    (command === "worktree" && rest[0] === "prune") ||
+    (command === "remote" && rest[0] === "set-head")
+  )
+    return { kind: "write", keepsConfig: true };
 
   switch (command) {
     case "fetch":
@@ -139,11 +146,9 @@ export function isRepositoryMetadataPath(relativePath: string): boolean {
   return !(name === "FETCH_HEAD" || name === "COMMIT_EDITMSG" || name.startsWith("index"));
 }
 
-/** Config files, and the folders whose arrival changes what a path or layout question answers. */
+// Another worktree coming or going changes no answer to a config or layout question.
 const isConfigPath = (relativePath: string) =>
-  /^(?:config(?:\.worktree)?|worktrees(?:[\\/][^\\/]+(?:[\\/](?:config\.worktree|gitdir|commondir))?)?)$/.test(
-    relativePath,
-  );
+  /^(?:worktrees[\\/][^\\/]+[\\/])?config(?:\.worktree)?$/.test(relativePath);
 
 interface Answer {
   readonly generation: number;
@@ -393,7 +398,7 @@ export function throughGitReadCache<A extends { readonly exitCode: number | null
             ? [repository]
             : []) {
           each.generation += 1;
-          each.configGeneration += 1;
+          if (!command.keepsConfig) each.configGeneration += 1;
         }
       });
       return drop.pipe(Effect.andThen(run), Effect.ensuring(drop));

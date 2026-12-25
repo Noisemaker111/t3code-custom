@@ -66,6 +66,7 @@ const layerUnusedVcsStatusBroadcaster = Layer.succeed(
     streamBranchChanges: Stream.empty,
     getStatus: () => Effect.die("unused"),
     refreshLocalStatus: () => Effect.die("unused"),
+    refreshAfterRun: () => Effect.die("unused"),
     refreshAfterCheckout: () => Effect.void,
     refreshStatus: () => Effect.die("unused"),
     refreshPullRequestStatus: () => Effect.die("unused"),

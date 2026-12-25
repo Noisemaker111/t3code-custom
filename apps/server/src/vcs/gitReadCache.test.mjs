@@ -6,7 +6,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-
 import * as Effect from "effect/Effect";
 
 import { classifyGitCommand, throughGitReadCache } from "./gitReadCache.ts";
@@ -59,8 +58,7 @@ test("remembers answers until the repository moves", async () => {
     await branches(linked);
   }
   assert.equal(spawned, settled, "worktrees of one repository share the branch listing");
-  // Neither a status nor a new object nor a checkpoint ref changes a remembered answer.
-  git(repo, "status");
+  git(repo, "status"); // Neither this nor a checkpoint ref changes a remembered answer.
   git(repo, "update-ref", "refs/t3/checkpoint", "HEAD");
   await sleep(200);
   await head(repo);

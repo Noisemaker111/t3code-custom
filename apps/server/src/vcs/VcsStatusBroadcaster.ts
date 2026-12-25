@@ -292,6 +292,13 @@ export class VcsStatusBroadcaster extends Context.Service<
       cwd: string,
     ) => Effect.Effect<VcsStatusLocalResult, GitManagerServiceError>;
     /**
+     * For the end of a run. A folder somebody has open is refreshed in full. Any other only has
+     * its branch kept right and its cached status dropped, and returns null.
+     */
+    readonly refreshAfterRun: (
+      cwd: string,
+    ) => Effect.Effect<VcsStatusLocalResult | null, GitManagerServiceError>;
+    /**
      * For a checkout someone is waiting on. Returns once the new branch is published, so the
      * caller's reply does not outrun it, and finishes the slower remote read in the background.
      */
@@ -1247,6 +1254,30 @@ export const make = Effect.gen(function* () {
     return { observation, refName, isRepo };
   });
 
+  const refreshAfterRun: VcsStatusBroadcaster["Service"]["refreshAfterRun"] = Effect.fn(
+    "VcsStatusBroadcaster.refreshAfterRun",
+  )(function* (rawCwd) {
+    const cwd = yield* withFileSystem(normalizeCwd(rawCwd));
+    if (detailedSubscribers.has(cwd)) return yield* refreshLocalStatus(cwd);
+    upstreamReads.delete(cwd);
+    yield* localRefreshLocks.withLock(
+      cwd,
+      Effect.gen(function* () {
+        localRefreshResults.delete(cwd);
+        yield* workflow.invalidateStatus(cwd);
+        yield* Ref.update(cacheRef, (cache) => {
+          const next = new Map(cache);
+          next.delete(cwd);
+          return next;
+        });
+        const { observation, refName, isRepo } = yield* readHeadBranch(cwd);
+        yield* publishBranch(cwd, { refName, isRepo }, observation);
+      }),
+    );
+    // Someone may have opened it while the old status was being dropped.
+    return detailedSubscribers.has(cwd) ? yield* refreshLocalStatus(cwd) : null;
+  });
+
   // Keep cache invalidation serialized with detailed reads and refreshes.
   const refreshBranchStatusCore = Effect.fn("VcsStatusBroadcaster.refreshBranchStatusCore")(
     (cwd: string) =>
@@ -1672,6 +1703,7 @@ export const make = Effect.gen(function* () {
     ),
     getStatus,
     refreshLocalStatus,
+    refreshAfterRun,
     refreshAfterCheckout,
     refreshStatus: shareQueuedRefreshStatus,
     refreshPullRequestStatus,
