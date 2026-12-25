@@ -26,6 +26,7 @@ export const JonLabFeatureId = Schema.Literals([
   "helper-cap",
   "stop-handoff",
   "isolated-agent-preview",
+  "handoff-text",
 ]);
 export type JonLabFeatureId = typeof JonLabFeatureId.Type;
 
@@ -222,6 +223,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "Agent preview tools (preview_open, preview_navigate, preview_act) default to an empty incognito profile, refuse persistent login profiles, and block Google sign-in pages and popup windows on agent-controlled tabs. Your own browser tabs and logins stay untouched.",
     offDescription:
       "Agent preview tools can use reported desktop browser profiles again and follow Google sign-in links in headless tabs. Agent-led desktop popups and Google sign-in redirects stay blocked.",
+    defaultEnabled: true,
+  },
+  {
+    id: "handoff-text",
+    title: "Handoffs carry the report",
+    description:
+      "A helper's result is its report: a short message it writes after a tool note or background notice wakes it is added below the report instead of replacing it. The notice that a launched thread ended says whether it finished, asked a question, failed or was stopped, and includes its final message. Thread links inside text you paste reach the agent as plain links.",
+    offDescription:
+      "A helper's result is whatever it said last, the notice only names the thread, and every pasted thread link tells the agent you attached that thread, as in stock T3.",
     defaultEnabled: true,
   },
 ];

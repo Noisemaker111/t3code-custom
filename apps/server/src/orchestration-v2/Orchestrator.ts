@@ -25,6 +25,7 @@ import {
   legacyThreadPullRequestKey,
 } from "../sourceControl/threadPullRequests.ts";
 import {
+  isJonLabEnabled,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type ChatAttachment,
   CommandId,
@@ -18178,11 +18179,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       // A run queued behind the report can end the task without saying anything.
       const reportFrom = { ...childRun, status: outcome };
-      let reportRuns = delegatedTaskReportRuns(childControls, reportFrom);
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      const keepReport = isJonLabEnabled(settings.jonLabsEnabled, "handoff-text");
+      let reportRuns = delegatedTaskReportRuns(childControls, reportFrom, { keepReport });
       if (!reportRunsRead(childControls, reportFrom, reportRuns)) {
         reportRuns = delegatedTaskReportRuns(
           yield* readAllDelegatedChildControls(childThreadId),
           reportFrom,
+          { keepReport },
         );
       }
       const resultRunIds = [childRun.id, ...reportRuns.map((run) => run.id)];
@@ -18190,7 +18194,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         childThreadId,
         ["messages", "turnItems", "providerTurns", "attempts"],
         {
-          messageRoles: ["assistant"],
+          messageRoles: keepReport ? ["assistant", "user"] : ["assistant"],
           messageRunIds: resultRunIds,
           turnItemRunIds: resultRunIds,
           turnItemTypes: [...SUBAGENT_RESULT_TURN_ITEM_TYPES, "run_interrupt_request"],
@@ -18211,6 +18215,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             })).providerTurns;
       const childProjection = {
         ...childControls,
+        keepReport,
         runs: reportRuns,
         messages: childResult.messages,
         turnItems: childResult.turnItems,

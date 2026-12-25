@@ -4,6 +4,7 @@ import * as NodeTest from "node:test";
 import {
   decideWatchSend,
   isExternallyWatched,
+  launchNoticeText,
   parseExternalWatchers,
   replaceWatchesForPair,
   shouldNotifyLaunchWatch,
@@ -14,9 +15,7 @@ NodeTest.test("parseExternalWatchers handles owners.json shape and invalid JSON 
   const parsed = parseExternalWatchers(
     JSON.stringify({
       owners: ["hq-1"],
-      watch: {
-        "hq-1": ["worker-a", "worker-b"],
-      },
+      watch: { "hq-1": ["worker-a", "worker-b"] },
       history: [{ worker: "worker-a", to: "hq-1" }],
     }),
   );
@@ -33,11 +32,7 @@ NodeTest.test(
   "isExternallyWatched covers HQ-owned and newly launched workers unless HQ_ALERT_OFF",
   () => {
     const fromOwnersJson = parseExternalWatchers(
-      JSON.stringify({
-        watch: {
-          "hq-main": ["worker-1", "worker-2"],
-        },
-      }),
+      JSON.stringify({ watch: { "hq-main": ["worker-1", "worker-2"] } }),
     );
     // Existing watched worker
     NodeAssert.equal(isExternallyWatched(fromOwnersJson, "hq-main", "worker-1"), true);
@@ -97,11 +92,8 @@ NodeTest.test(
     open.set("here:w1:run:14", { callerId: "c1", threadId: "w1", runId: "run:14" });
     open.set("here:w2:run:1", { callerId: "c1", threadId: "w2", runId: "run:1" });
 
-    const replaced = replaceWatchesForPair(open, "here:w1:run:15", {
-      callerId: "c1",
-      threadId: "w1",
-      runId: "run:15",
-    });
+    const next = { callerId: "c1", threadId: "w1", runId: "run:15" };
+    const replaced = replaceWatchesForPair(open, "here:w1:run:15", next);
     NodeAssert.equal(replaced, 2);
     NodeAssert.equal(open.size, 2);
     NodeAssert.equal(open.has("here:w1:run:15"), true);
@@ -115,7 +107,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "shouldNotifyLaunchWatch drops stale, superseded, settled, and externally watched notices",
+  "a launch notice carries the final message, and stale or superseded ones are dropped",
   () => {
     const base = {
       status: "completed",
@@ -132,12 +124,18 @@ NodeTest.test(
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, latestRunId: "run:11" }), false);
     // Watch was removed/replaced while waiting
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, stillOpen: false }), false);
-    // Covered by external watcher (e.g. saved watch from before restart)
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, externallyWatched: true }), false);
     // Target settled or gone
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, targetSettledOrGone: true }), false);
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, status: "gone" }), false);
-    // Caller archived/deleted
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, callerDeletedOrArchived: true }), false);
+    const notice = (status, reply) =>
+      launchNoticeText({ target: "[A](t)", status, reply, read: "threadId t" });
+    const lead = "The thread you launched, [A](t),";
+    NodeAssert.equal(notice("completed", "Done."), `${lead} finished. Its final message:\n\nDone.`);
+    NodeAssert.match(notice("completed", "Ship **it?**"), /asked a question\./);
+    NodeAssert.match(notice("interrupted", "x"), /was stopped\./);
+    NodeAssert.match(notice("failed"), /failed without a final message\. Read it with/);
+    NodeAssert.match(notice("completed", "One two. ".repeat(400)), /two\.\n\n\[Cut here\. Read/);
   },
 );

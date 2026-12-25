@@ -112,7 +112,9 @@ import {
   subagentResultForRun,
   subagentStopNotice,
   delegatedTaskProgress,
+  delegatedRunOpener,
   delegatedTaskReportRuns,
+  laterMessageAddition,
   monitorUpdateRunIds,
 } from "@t3tools/provider-core/server/subagentProjection";
 import {
@@ -1961,6 +1963,11 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => true),
   );
 
+  const keepReportOn = serverSettings.getSettings.pipe(
+    Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "handoff-text")),
+    Effect.orElseSucceed(() => true),
+  );
+
   // The orchestrator enforces the cap on each child it creates; these checks only
   // refuse earlier, where waiting for it would launch work it then has to drop.
   const liveHelpers = (threadId: ThreadId) =>
@@ -2550,12 +2557,13 @@ const make = Effect.gen(function* () {
     const runsNeedingText = [summaryRun, latestSummaryRun].filter(
       (run): run is OrchestrationV2Run => run !== undefined,
     );
+    const keepReport = yield* keepReportOn;
     // Only the task's own result looks back for its report, and only among its own runs.
     const reportRuns =
       task.result === null &&
       taskResultRun !== undefined &&
       runsNeedingText.some((run) => run.id === taskResultRun.id)
-        ? delegatedTaskReportRuns(childControls, taskResultRun)
+        ? delegatedTaskReportRuns(childControls, taskResultRun, { keepReport })
         : [];
     const resultRunIds = [...new Set([...runsNeedingText, ...reportRuns].map((run) => run.id))];
     const resultRecords =
@@ -2576,12 +2584,20 @@ const make = Effect.gen(function* () {
           messages: [...childControls.messages, ...resultRecords.messages],
           turnItems: resultRecords.turnItems,
           runs: run.id === taskResultRun?.id ? reportRuns : [],
+          keepReport: keepReport && run.id === taskResultRun?.id,
         },
         run,
       ).text;
     const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+    const latestText = latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
     const latestTerminalSummary =
-      latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
+      keepReport &&
+      derivedResult !== null &&
+      latestText !== null &&
+      latestSummaryRun?.status === "completed" &&
+      delegatedRunOpener(childControls.messages, latestSummaryRun) !== "asked"
+        ? laterMessageAddition(derivedResult, latestText) || null
+        : latestText;
     const resultTransfers = childControls.contextTransfers.filter(
       (transfer) =>
         transfer.type === "subagent_result" &&

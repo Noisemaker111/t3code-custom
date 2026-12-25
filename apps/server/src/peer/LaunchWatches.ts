@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import {
   CommandId,
   EnvironmentId,
+  isJonLabEnabled,
   MessageId,
   ProjectId,
   RunId,
@@ -31,10 +32,12 @@ import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   decideWatchSend,
   EMPTY_EXTERNAL_WATCHERS,
   isExternallyWatched,
+  launchNoticeText,
   parseExternalWatchers,
   replaceWatchesForPair,
   shouldNotifyLaunchWatch,
@@ -141,6 +144,7 @@ export class LaunchWatches extends Context.Service<
 const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const forwarding = yield* PeerForwarding.PeerForwarding;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { stateDir } = yield* ServerConfig.ServerConfig;
@@ -334,6 +338,7 @@ const make = Effect.gen(function* () {
         title: records.thread.title.trim() || undefined,
         prompt: promptMessage?.text.trim() || undefined,
         reply: latestReply?.text.trim() || undefined,
+        finalMessage: replyForRun?.text,
       };
     }
     const scope = yield* callerScope(watch.callerId);
@@ -357,6 +362,7 @@ const make = Effect.gen(function* () {
       title: read.thread.title.trim() || undefined,
       prompt,
       reply: reply ?? (read.latestActivity?.trim() || undefined),
+      finalMessage: reply,
     };
   });
 
@@ -401,12 +407,24 @@ const make = Effect.gen(function* () {
       prompt: watch.prompt ?? snapshot?.prompt,
       reply: snapshot?.reply,
     });
+    const carriesMessage = yield* serverSettings.getSettings.pipe(
+      Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "handoff-text")),
+      Effect.orElseSucceed(() => true),
+    );
+    const read = `threadId ${watch.threadId}${where}`;
     yield* threads.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:launch-notice:${key}`),
       threadId: watch.callerId,
       messageId: MessageId.make(`message:launch-notice:${key}`),
-      text: `The thread you launched, ${watch.link ?? watch.threadId}, ended: ${status}. Read it with t3_thread_read threadId ${watch.threadId}${where}.`,
+      text: carriesMessage
+        ? launchNoticeText({
+            target: watch.link ?? watch.threadId,
+            status,
+            reply: snapshot?.finalMessage,
+            read,
+          })
+        : `The thread you launched, ${watch.link ?? watch.threadId}, ended: ${status}. Read it with t3_thread_read ${read}.`,
       notification: {
         source: { kind: "system" },
         outcome:

@@ -283,9 +283,14 @@ export function delegatedTaskReportRuns(
     readonly messages: ReadonlyArray<MonitorNotice>;
   },
   run: OrchestrationV2Run,
+  options?: { readonly keepReport?: boolean },
 ): ReadonlyArray<OrchestrationV2Run> {
   if (run.status !== "completed") return [];
-  const monitorRuns = monitorUpdateRunIds(projection.messages, projection.runs);
+  // A report can come from a monitor-woken run, so keeping it means reading those too.
+  const monitorRuns =
+    options?.keepReport === true
+      ? new Set<OrchestrationV2Run["id"]>()
+      : monitorUpdateRunIds(projection.messages, projection.runs);
   const earlier = projection.runs
     .filter(
       (candidate) =>
@@ -303,6 +308,9 @@ export function delegatedTaskReportRuns(
   return end === -1 ? earlier : earlier.slice(0, end);
 }
 
+const CORRECTION =
+  /\b(?:correction|retract|supersedes|disregard|incorrect|(?:was|were|is) wrong|actually|instead|revised|invalidates?|false positive)\b/i;
+
 // Stop hooks can produce a second final answer containing only checkout housekeeping.
 // Keep that update verbatim after the report. A new technical answer still supersedes it.
 function isCheckoutUpdate(text: string) {
@@ -311,25 +319,105 @@ function isCheckoutUpdate(text: string) {
     /\b(?:commits?|committed|uncommitted|push(?:ed|es|ing)?|unpushed|working tree|worktree|clean tree|git status|(?:nothing to|cannot|can['’]t|unable to) land|landing (?:is |was )?(?:deferred|blocked|left to|reserved|pending)|ahead of origin|in sync with origin)\b/i.test(
       text,
     ) &&
-    !/\b(?:correction|retract|supersedes|disregard|incorrect|(?:was|were|is) wrong|actually|instead|revised|invalidates?|false positive)\b/i.test(
-      text,
-    )
+    !CORRECTION.test(text)
   );
+}
+
+/**
+ * What started a run: `asked` is the delegation, a thread, a person or a schedule; `wake` is the
+ * child's own background work or subagents reporting; `note` is a tool's message with no sender.
+ */
+export function delegatedRunOpener(
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  run: OrchestrationV2Run,
+): "asked" | "wake" | "note" {
+  if (run.ordinal === 1 || run.restartContinuationOfRunId !== undefined) return "asked";
+  const message = messages.find((candidate) => candidate.id === run.userMessageId);
+  if (message === undefined) return "asked";
+  if (message.notification !== undefined || message.delegatedCompletion !== undefined)
+    return "wake";
+  return run.delegatedTaskId === undefined &&
+    message.createdBy === "agent" &&
+    message.senderThreadId === undefined &&
+    message.linkedSender === undefined &&
+    message.scheduledTaskId === undefined
+    ? "note"
+    : "asked";
+}
+
+const isFullReport = (report: string, later: string) => later.length * 2 >= report.length;
+
+const NO_NEWS =
+  /\bnothing (?:in \S+(?: \S+){0,2} |here |has )?(?:changes|changed|needs|to do)\b|\bchanges nothing\b|\bno change\b|\b(?:report|results?)\b[^.\n]{0,40}\b(?:stands?|unchanged|final)\b|\b(?:already|what I(?:['’]ve)?) reported\b/i;
+
+/** What a later message adds to a report: all but the paragraphs saying that nothing changed. */
+export function laterMessageAddition(report: string, later: string): string {
+  if (isFullReport(report, later) && !report.includes(later)) return later;
+  return later
+    .split(/\n\s*\n/)
+    .filter(
+      (paragraph) =>
+        !report.includes(paragraph) && (CORRECTION.test(paragraph) || !NO_NEWS.test(paragraph)),
+    )
+    .join("\n\n");
+}
+
+/** The report of a run nobody asked for, with what it added; undefined when `run` was asked for. */
+function keptReport(
+  projection: Parameters<typeof subagentResultForRun>[0],
+  run: OrchestrationV2Run,
+) {
+  if (delegatedRunOpener(projection.messages, run) === "asked") return undefined;
+  const earlier = delegatedTaskReportRuns(
+    { runs: projection.runs ?? [], messages: projection.messages },
+    run,
+    { keepReport: true },
+  );
+  const asked = earlier.findIndex(
+    (candidate) => delegatedRunOpener(projection.messages, candidate) === "asked",
+  );
+  const runs = [run, ...(asked === -1 ? earlier : earlier.slice(0, asked + 1))];
+  let kept: ReturnType<typeof resultOfRun> | undefined;
+  for (const candidate of runs.toReversed()) {
+    const said = resultOfRun(projection, candidate);
+    if (said.messageId === null && said.turnItemId === null) continue;
+    // The child's own background work ends in its report, so a full one takes the place of
+    // "still waiting". A tool's note never does.
+    if (
+      kept === undefined ||
+      (delegatedRunOpener(projection.messages, candidate) === "wake" &&
+        isFullReport(kept.text, said.text))
+    ) {
+      kept = said;
+      continue;
+    }
+    const addition = laterMessageAddition(kept.text, said.text);
+    kept = { ...said, text: addition === "" ? kept.text : `${kept.text}\n\n${addition}` };
+  }
+  return kept;
 }
 
 /**
  * `runs` scopes where a run that completed without saying anything finds its report, see
  * `delegatedTaskReportRuns`. The projection must hold the assistant records of every run given.
+ * `keepReport` also needs their user messages, and keeps a report from being replaced by a short
+ * message the child wrote after something other than a request woke it.
  */
 export function subagentResultForRun(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems" | "providerTurns"> & {
     readonly runs?: ReadonlyArray<OrchestrationV2Run>;
+    readonly keepReport?: boolean;
   },
   run: OrchestrationV2Run,
-) {
+): ReturnType<typeof resultOfRun> {
   const handoff = stopHandoffNotice(projection, run);
   if (handoff !== undefined)
     return { text: handoff.message, messageId: null, turnItemId: handoff.id };
+  const kept =
+    projection.keepReport === true && run.status === "completed"
+      ? keptReport(projection, run)
+      : undefined;
+  if (kept !== undefined) return kept;
   const result = resultOfRun(projection, run);
   const checkoutOnly = run.delegatedTaskId != null && isCheckoutUpdate(result.text);
   if (

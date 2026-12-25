@@ -231,6 +231,8 @@ export const ThreadContextRecord = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
   title: ContextLabel,
+  /** Came as a link inside longer pasted text, so the person did not attach the thread itself. */
+  quoted: Schema.optional(Schema.Boolean),
 });
 export type ThreadContextRecord = typeof ThreadContextRecord.Type;
 

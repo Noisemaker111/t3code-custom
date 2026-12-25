@@ -107,6 +107,48 @@ export const shouldNotifyLaunchWatch = (input: NotifyDecisionInput): boolean => 
   return true;
 };
 
+const NOTICE_MESSAGE_CHARS = 2_000;
+
+/** The longest run of whole sentences or lines that fits; a single longer one is cut at a word. */
+const wholeSentences = (text: string, max: number): string => {
+  if (text.length <= max) return text;
+  const head = text.slice(0, max);
+  let end = 0;
+  for (const match of head.matchAll(/[.!?][*_`"')\]]*(?=\s)|\n/g)) {
+    end = match.index + match[0].length;
+  }
+  return (end > 0 ? head.slice(0, end) : head.replace(/\s+\S*$/, "")).trimEnd();
+};
+
+/** What the launching agent reads: how the thread ended and its final message. */
+export const launchNoticeText = (input: {
+  readonly target: string;
+  readonly status: string;
+  readonly reply: string | undefined;
+  /** How to read the thread, as `t3_thread_read` arguments. */
+  readonly read: string;
+}): string => {
+  const reply = input.reply?.trim() ?? "";
+  const ending =
+    input.status === "failed"
+      ? "failed"
+      : input.status === "cancelled" || input.status === "interrupted"
+        ? "was stopped"
+        : input.status !== "completed"
+          ? `ended: ${input.status}`
+          : /\?[*_`"')\]]*$/.test(reply)
+            ? "asked a question"
+            : "finished";
+  const lead = `The thread you launched, ${input.target}, ${ending}`;
+  if (reply === "") {
+    return `${lead} without a final message. Read it with t3_thread_read ${input.read}.`;
+  }
+  const shown = wholeSentences(reply, NOTICE_MESSAGE_CHARS);
+  const cut =
+    shown === reply ? "" : `\n\n[Cut here. Read the rest with t3_thread_read ${input.read}.]`;
+  return `${lead}. Its final message:\n\n${shown}${cut}`;
+};
+
 export const replaceWatchesForPair = <
   T extends { readonly callerId: string; readonly threadId: string },
 >(

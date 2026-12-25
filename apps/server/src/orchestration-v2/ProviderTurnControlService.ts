@@ -1,6 +1,7 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
+  isJonLabEnabled,
   MessageId,
   type ModelSelection,
   type NodeId,
@@ -21,6 +22,7 @@ import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -110,6 +112,7 @@ export const layer: Layer.Layer<
   | McpAppModelContext.McpAppModelContext
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
+  | ServerSettings.ServerSettingsService
 > = Layer.effect(
   ProviderTurnControlServiceV2,
   Effect.gen(function* () {
@@ -117,6 +120,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -434,6 +438,10 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          const quotedThreadsAsLinks = yield* serverSettings.getSettings.pipe(
+            Effect.map((settings) => isJonLabEnabled(settings.jonLabsEnabled, "handoff-text")),
+            Effect.orElseSucceed(() => true),
+          );
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -451,6 +459,7 @@ export const layer: Layer.Layer<
                   projectComposerContextForProvider({
                     text: message.text,
                     records: message.context?.records ?? [],
+                    quotedThreadsAsLinks,
                   }),
                 ),
                 attachments: message.attachments,

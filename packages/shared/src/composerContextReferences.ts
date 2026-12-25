@@ -16,7 +16,12 @@ import { unified } from "unified";
 
 import { expandAssistantCitationsForProvider } from "./assistantCitations.ts";
 import { graphemeCutIndex, trimCutPrefix } from "./String.ts";
-import { replaceThreadLinks, threadLinkCandidates, threadLinkLabelText } from "./threadLinks.ts";
+import {
+  formatThreadLink,
+  replaceThreadLinks,
+  threadLinkCandidates,
+  threadLinkLabelText,
+} from "./threadLinks.ts";
 
 const CONTEXT_PROTOCOL = "t3-context:";
 const COMPOSER_CONTEXT_HREF_PREFIX = `${CONTEXT_PROTOCOL}//v1/`;
@@ -109,6 +114,7 @@ export function threadContextRecord(ref: ScopedThreadRef, title: string): Thread
  * Turns pasted thread links into thread chip references. A record the copy carried names its
  * chip, else the thread's title here, read by key, or the link's own label. `accept` gives the
  * chip's id, or none to keep the link as written. A v1 link names no machine, so it stays a link.
+ * Links pasted alone attach their threads; links inside other text are only quoted.
  */
 export function threadLinkContextReferences(
   text: string,
@@ -118,6 +124,7 @@ export function threadLinkContextReferences(
     record.contextId,
 ): { readonly text: string; readonly records: ReadonlyArray<ThreadContextRecord> } {
   const records = new Map<ComposerContextId, ThreadContextRecord>();
+  const quoted = replaceThreadLinks(text, () => "").trim() !== "";
   const rewritten = replaceThreadLinks(text, (link, label) => {
     if (link.environmentId === null) return undefined;
     const candidates = threadLinkCandidates(link, link.environmentId);
@@ -147,7 +154,7 @@ export function threadLinkContextReferences(
     const record = chipId === found.contextId ? found : { ...found, contextId: chipId };
     const contextId = accept(record);
     if (contextId === undefined) return undefined;
-    records.set(record.contextId, record);
+    records.set(record.contextId, quoted ? { ...record, quoted } : record);
     return formatComposerContextReference({ ...record, contextId });
   });
   return { text: rewritten, records: [...records.values()] };
@@ -480,6 +487,8 @@ function formatEnvelopeEntry(
 export function projectComposerContextForProvider(input: {
   text: string;
   records: ReadonlyArray<ComposerContextRecord>;
+  /** Sends a quoted thread as its link, which names it and its id, with no context entry. */
+  quotedThreadsAsLinks?: boolean;
 }): string {
   const occurrences = collectComposerContextReferences(input.text);
   if (occurrences.length === 0) return expandAssistantCitationsForProvider(input.text);
@@ -491,22 +500,34 @@ export function projectComposerContextForProvider(input: {
   const inline = codeRanges(input.text, true);
   const isExample = ({ contextId, start, end }: ComposerContextReferenceOccurrence) =>
     !recordsById.has(contextId) && inline.some((code) => code.start <= start && end <= code.end);
+  const quotedThread = (contextId: ComposerContextId) => {
+    const record = recordsById.get(contextId);
+    return input.quotedThreadsAsLinks === true &&
+      record?.kind === "thread" &&
+      "threadId" in record &&
+      record.quoted === true
+      ? record
+      : undefined;
+  };
   const body = expandAssistantCitationsForProvider(
-    replaceComposerContextReferences(input.text, (occurrence) =>
-      isExample(occurrence)
-        ? occurrence.source
-        : formatComposerContextProviderMarker(
+    replaceComposerContextReferences(input.text, (occurrence) => {
+      if (isExample(occurrence)) return occurrence.source;
+      const thread = quotedThread(occurrence.contextId);
+      return thread === undefined
+        ? formatComposerContextProviderMarker(
             recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind,
             occurrence.label,
             occurrence.contextId,
-          ),
-    ),
+          )
+        : formatThreadLink(thread, thread.title);
+    }),
   );
   const seen = new Set<ComposerContextId>();
   const entries: string[] = [];
   for (const occurrence of occurrences) {
     if (seen.has(occurrence.contextId) || isExample(occurrence)) continue;
     seen.add(occurrence.contextId);
+    if (quotedThread(occurrence.contextId) !== undefined) continue;
     const record = recordsById.get(occurrence.contextId);
     const entry = formatEnvelopeEntry(
       record?.kind ?? occurrence.kind,
