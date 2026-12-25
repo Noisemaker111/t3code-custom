@@ -17,7 +17,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 /** A card as one thread hit it. */
-export interface PapercutSighting {
+interface PapercutSighting {
   readonly id: string;
   readonly category: PapercutCard["category"];
   /** The stale doc or CLI, or where the problem sits; may be empty. */
