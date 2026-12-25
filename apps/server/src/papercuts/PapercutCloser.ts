@@ -23,9 +23,7 @@ export const layer = Layer.effectDiscard(
               )
           : Effect.void,
       ).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("papercut event stream failed", { cause }),
-        ),
+        Effect.catchCause((cause) => Effect.logWarning("papercut event stream failed", { cause })),
       ),
     );
   }),

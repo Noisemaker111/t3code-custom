@@ -16,8 +16,7 @@ const SECRETS =
 const EMAILS = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
 /** Credentials and addresses stay out of filed issues. */
-const redact = (text: string) =>
-  text.replace(SECRETS, "[secret]").replace(EMAILS, "[email]");
+const redact = (text: string) => text.replace(SECRETS, "[secret]").replace(EMAILS, "[email]");
 
 export class PapercutIssues extends Context.Service<
   PapercutIssues,
