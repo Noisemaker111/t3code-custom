@@ -79,7 +79,7 @@ export interface T3AcpInstructionState {
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
   readonly hasBrowserTools: boolean;
-  readonly toolExposure?: McpToolExposureMode | undefined;
+  readonly toolExposure?: Exclude<McpToolExposureMode, "trimmed"> | undefined;
 }
 
 /** Static T3 orchestration block safe to carry in a session-level system prompt append. */
