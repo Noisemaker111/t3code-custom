@@ -54,10 +54,10 @@ function Copy-T3Build($from,$to,$options=@(),$sourceRoot=$repo) {
     if ($LASTEXITCODE -ge 8) { throw "Copy failed for $from" }
 }
 . "$PSScriptRoot\custom-t3-runtime.ps1"
-$approved = @(Get-NetFirewallApplicationFilter | Where-Object Program -Like "$env:LOCALAPPDATA\CustomT3\releases\*\runtime\electron.exe" | ForEach-Object {
-    $filter = $_
-    if ($filter | Get-NetFirewallRule | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' -and $_.Direction -eq 'Inbound' }) { $filter.Program }
-})
+$fw = New-Object -ComObject HNetCfg.FwPolicy2
+$approved = @($fw.Rules | Where-Object {
+    $_.Enabled -and $_.Action -eq 1 -and $_.Direction -eq 1 -and $_.ApplicationName -like "$env:LOCALAPPDATA\CustomT3\releases\*\runtime\electron.exe"
+} | ForEach-Object ApplicationName | Select-Object -Unique)
 $runtime = Resolve-T3Runtime "$repo\apps\desktop\node_modules\electron\dist" "$env:LOCALAPPDATA\CustomT3" $approved
 # Retain every referenced runtime directory when pruning old app snapshots.
 [IO.File]::WriteAllText("$release\runtime.txt",$runtime)
