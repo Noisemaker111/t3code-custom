@@ -1,16 +1,17 @@
 // node --test apps/server/src/vcs/gitReadCache.test.mjs — real repository, real Git, real watch.
-import * as assert from "node:assert/strict";
+/* oxlint-disable t3code/no-manual-effect-runtime-in-tests, t3code/no-wall-clock-in-tests, t3code/no-real-time-wait-in-tests -- real Git and a real file watch */
+import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { test } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
+import * as NodeTest from "node:test";
+import * as NodeTimersPromises from "node:timers/promises";
 import * as Effect from "effect/Effect";
 
 import { classifyGitCommand, throughGitReadCache } from "./gitReadCache.ts";
 
-test("remembers answers until the repository moves", async () => {
+NodeTest.test("remembers answers until the repository moves", async () => {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-git-read-"));
   const repo = NodePath.join(root, "repo");
   const linked = NodePath.join(root, "linked");
@@ -39,31 +40,32 @@ test("remembers answers until the repository moves", async () => {
   // A change made outside the cache reaches it through the watch.
   const soon = async (read, expected) => {
     const deadline = Date.now() + 3_000;
-    while ((await read()) !== expected && Date.now() < deadline) await sleep(20);
-    assert.equal(await read(), expected);
+    while ((await read()) !== expected && Date.now() < deadline)
+      await NodeTimersPromises.setTimeout(20);
+    NodeAssert.equal(await read(), expected);
   };
-  assert.equal(await head(repo), "refs/heads/main");
-  assert.equal(await head(linked), "refs/heads/side");
+  NodeAssert.equal(await head(repo), "refs/heads/main");
+  NodeAssert.equal(await head(linked), "refs/heads/side");
   await branches(repo);
-  await sleep(200);
+  await NodeTimersPromises.setTimeout(200);
   await head(repo);
   await head(linked);
   await branches(repo);
   const settled = spawned;
-  assert.equal(await head(linked), "refs/heads/side", "read from the HEAD file");
+  NodeAssert.equal(await head(linked), "refs/heads/side", "read from the HEAD file");
   for (let round = 0; round < 20; round += 1) {
     await head(repo);
     await head(linked);
     await branches(repo);
     await branches(linked);
   }
-  assert.equal(spawned, settled, "worktrees of one repository share the branch listing");
+  NodeAssert.equal(spawned, settled, "worktrees of one repository share the branch listing");
   git(repo, "status"); // Neither this nor a checkpoint ref changes a remembered answer.
   git(repo, "update-ref", "refs/t3/checkpoint", "HEAD");
-  await sleep(200);
+  await NodeTimersPromises.setTimeout(200);
   await head(repo);
   await branches(repo);
-  assert.equal(spawned, settled);
+  NodeAssert.equal(spawned, settled);
   git(repo, "switch", "-q", "-c", "feature");
   await soon(() => head(repo), "refs/heads/feature");
   git(linked, "branch", "other");
@@ -72,10 +74,10 @@ test("remembers answers until the repository moves", async () => {
     "refs/heads/feature\nrefs/heads/main\nrefs/heads/other\nrefs/heads/side",
   );
   const url = () => ask(linked, "config", "--get", "remote.origin.url");
-  assert.equal(await url(), "");
+  NodeAssert.equal(await url(), "");
   // A change this server makes is seen at once, without waiting for the watch.
   await ask(repo, "remote", "add", "origin", "https://example.com/a.git");
-  assert.equal(await url(), "https://example.com/a.git");
+  NodeAssert.equal(await url(), "https://example.com/a.git");
   git(repo, "config", "remote.origin.url", "https://example.com/b.git");
   await soon(url, "https://example.com/b.git");
   // A packed ref deleted outside this process.
@@ -89,28 +91,27 @@ test("remembers answers until the repository moves", async () => {
   NodeFS.rmSync(repo, { recursive: true, force: true });
   NodeFS.mkdirSync(repo);
   git(repo, "init", "-q", "-b", "fresh");
-  assert.equal(await head(repo), "refs/heads/fresh");
-  assert.equal(await ask(repo, "config", "--get", "remote.origin.url"), "");
+  NodeAssert.equal(await head(repo), "refs/heads/fresh");
+  NodeAssert.equal(await ask(repo, "config", "--get", "remote.origin.url"), "");
   git(repo, "config", "remote.origin.url", "https://example.com/c.git");
   await soon(() => ask(repo, "config", "--get", "remote.origin.url"), "https://example.com/c.git");
 });
-
-test("only reads are remembered", () => {
+NodeTest.test("only reads are remembered", () => {
   const kind = (line) => classifyGitCommand(line.split(" ")).kind;
   for (const line of ["remote -v", "config --get a.b", "-C x rev-parse --show-toplevel"])
-    assert.equal(kind(line), "read", line);
+    NodeAssert.equal(kind(line), "read", line);
   for (const line of [
     "status",
     "rev-parse --verify 0123abcdef",
     "for-each-ref",
     "config --get core.hooksPath",
   ])
-    assert.equal(kind(line), "passive", line);
+    NodeAssert.equal(kind(line), "passive", line);
   for (const line of [
     "config a.b c",
     "symbolic-ref HEAD refs/heads/x",
     "remote add o u",
     "switch x",
   ])
-    assert.equal(kind(line), "write", line);
+    NodeAssert.equal(kind(line), "write", line);
 });
