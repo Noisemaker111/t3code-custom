@@ -10398,6 +10398,7 @@
   "bd43ef78050fc7b2": [["hours"], "h ", ["minutes"], "m"],
   "d982aa7a55f924d6": [["minutes"], "m"],
   "288031dec53431e0": [["hours"], "h"],
+  "5fd3e9d8430ef53c": "Queued",
   "f1a84eb2e1519fa6": [
     [
       "count",
@@ -11589,6 +11590,7 @@
   "01c4c228140e4c4d": ["Przenieś: ", ["name"]],
   "3ed9c97f8d57c3ee": "Szczegóły wątku",
   "43c5fbd02c6f330a": "Pokaż mniej",
+  "a1a8bff9951dfaa6": "Show full",
   "28d123ab4d64cf98": [
     "Pokaż ",
     {
@@ -12046,6 +12048,7 @@
       "v": "v"
     }
   ],
+  "7a67e61edaf6c666": "From",
   "31c5a7eb89641aba": "Edytuj od tego miejsca",
   "918cd5477d0c0e9b": "Pokaż pełną wiadomość",
   "b11d48e47593e6a3": ["Wejście narzędzia\n", ["input"]],
@@ -12068,6 +12071,7 @@
   "f6d3932712b66fe8": [["label"], ", wywołanie narzędzia nie powiodło się"],
   "e294915783acc627": "Wywołanie narzędzia nie powiodło się",
   "8ecb601325fea12b": ["Otwórz ", ["title"]],
+  "293b64d19e015f9b": "Loading full text…",
   "bbe34284050132a0": "Otwórz utworzony wątek",
   "8fb2556815ae2a75": "Otwórz wątek subagenta",
   "d75cf9ecf4f0be12": [
@@ -19084,7 +19088,7 @@
   "4674823505f89562": "Agenci łączą się z serwerami HTTP MCP przez T3 Code, który się na nich loguje i trzyma logowanie poza konfiguracją agenta. Serwery zalogowane gdzie indziej logują się tu ponownie. Otwarte wątki przełączają się po ponownym uruchomieniu agenta.",
   "889c35cc22f62748": "Brama MCP",
   "a9a30551ce8c448f": "Hosty urządzeń Simlock",
-  "852caba091be79ab": "Na Macu nowe worktree są klonowane z checkoutu przechowywanego w folderze katalogu domowego T3, zamiast zapisywać każdy plik po kolei. Gdy nie jest to możliwe, używany jest zwykły checkout gita. Wyłączenie usuwa ten cache.",
+  "738b9b7183c42649": "Twórz nowe worktree z checkoutu zapisanego w pamięci podręcznej w folderze domowym T3 zamiast zapisywać każdy plik. Komputery Mac go klonują; inne przenoszą go na miejsce i w tle zapisują następny. Gdy to niemożliwe, używany jest zwykły checkout Gita. Wyłączenie usuwa pamięć podręczną.",
   "eaa192350a5a77de": "Szybki checkout worktree",
   "c883c4e2a030429c": "Wybrane komputery używają różnych trybów informacji zwrotnej agentów.",
   "81db114dcfa23e26": "Informacje zwrotne agentów",
@@ -20351,6 +20355,9 @@
   "fcc3128b08de70fe": "Wybierz projekt",
   "855b8ea5de8616f2": "Ścieżka checkoutu",
   "86d681e02962bb29": "Prompt",
+  "9a726dafca1759f6": "Reply",
+  "9a8993669356aabd": "Launched thread",
+  "af72647a40943a95": "Agent thread",
   "e5e19dc51cb59522": "Co agent ma robić przy każdym uruchomieniu?",
   "01782108a7ae1111": [
     ["webhookDenial"],
@@ -22077,6 +22084,7 @@
   "5351d8c32e601f49": "Zaznaczenie paska bocznego",
   "4206a8260db40259": "Tło terminala",
   "921e608e5fef7ef6": "Błąd",
+  "2a5a8df8e48a6371": "Progress",
   "f9dacebb4b0c056b": [
     "„",
     ["label"],

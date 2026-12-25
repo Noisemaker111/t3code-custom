@@ -9370,6 +9370,7 @@
   "bd43ef78050fc7b2": [["hours"], " h ", ["minutes"], " min"],
   "d982aa7a55f924d6": [["minutes"], " min"],
   "288031dec53431e0": [["hours"], " h"],
+  "5fd3e9d8430ef53c": "Queued",
   "f1a84eb2e1519fa6": [
     [
       "count",
@@ -10534,6 +10535,7 @@
   "01c4c228140e4c4d": ["Flytta ", ["name"]],
   "3ed9c97f8d57c3ee": "Tråddetaljer",
   "43c5fbd02c6f330a": "Visa mindre",
+  "a1a8bff9951dfaa6": "Show full",
   "28d123ab4d64cf98": [
     "Visa ",
     {
@@ -10983,6 +10985,7 @@
       "v": "v"
     }
   ],
+  "7a67e61edaf6c666": "From",
   "31c5a7eb89641aba": "Redigera härifrån",
   "918cd5477d0c0e9b": "Visa hela meddelandet",
   "b11d48e47593e6a3": ["Verktygsindata\n", ["input"]],
@@ -11005,6 +11008,7 @@
   "f6d3932712b66fe8": [["label"], ", verktygsanropet misslyckades"],
   "e294915783acc627": "Verktygsanropet misslyckades",
   "8ecb601325fea12b": ["Öppna ", ["title"]],
+  "293b64d19e015f9b": "Loading full text…",
   "bbe34284050132a0": "Öppna skapad tråd",
   "8fb2556815ae2a75": "Öppna subagenttråd",
   "d75cf9ecf4f0be12": [
@@ -17542,7 +17546,7 @@
   "4674823505f89562": "Agenter når HTTP MCP-servrar via T3 Code, som loggar in på dem och håller inloggningen borta från agentens konfiguration. Servrar som är inloggade någon annanstans loggar in här igen. Öppna trådar byter när deras agent startar om.",
   "889c35cc22f62748": "MCP-gateway",
   "a9a30551ce8c448f": "Simlock-enhetsvärdar",
-  "852caba091be79ab": "På en Mac klonas nya worktrees från en utcheckning som cachas i T3-hemmappen i stället för att varje fil skrivs. Använder Gits vanliga utcheckning när det inte går. Om du stänger av det tas cachen bort.",
+  "738b9b7183c42649": "Skapa nya worktrees från en checkout som cachelagrats i T3:s hemmapp i stället för att skriva varje fil. Mac klonar den; andra datorer flyttar den på plats och skriver en ersättare i bakgrunden. Använder Gits vanliga checkout när det inte går. Cacheminnet raderas när du stänger av funktionen.",
   "eaa192350a5a77de": "Snabb utcheckning av worktree",
   "c883c4e2a030429c": "De valda datorerna använder olika lägen för återkoppling från agenter.",
   "81db114dcfa23e26": "Återkoppling från agenter",
@@ -18778,6 +18782,9 @@
   "fcc3128b08de70fe": "Välj ett projekt",
   "855b8ea5de8616f2": "Sökväg till utcheckning",
   "86d681e02962bb29": "Prompt",
+  "9a726dafca1759f6": "Reply",
+  "9a8993669356aabd": "Launched thread",
+  "af72647a40943a95": "Agent thread",
   "e5e19dc51cb59522": "Vad ska agenten göra varje gång den här körs?",
   "01782108a7ae1111": [
     ["webhookDenial"],
@@ -20444,6 +20451,7 @@
   "5351d8c32e601f49": "Sidofältets markering",
   "4206a8260db40259": "Terminalens bakgrund",
   "921e608e5fef7ef6": "Fel",
+  "2a5a8df8e48a6371": "Progress",
   "f9dacebb4b0c056b": [
     "”",
     ["label"],

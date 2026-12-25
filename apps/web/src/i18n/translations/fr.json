@@ -9476,6 +9476,7 @@
   "bd43ef78050fc7b2": [["hours"], " h ", ["minutes"], " min"],
   "d982aa7a55f924d6": [["minutes"], " min"],
   "288031dec53431e0": [["hours"], " h"],
+  "5fd3e9d8430ef53c": "Queued",
   "f1a84eb2e1519fa6": [
     [
       "count",
@@ -10646,6 +10647,7 @@
   "01c4c228140e4c4d": ["Déplacer ", ["name"]],
   "3ed9c97f8d57c3ee": "Détails du fil",
   "43c5fbd02c6f330a": "Afficher moins",
+  "a1a8bff9951dfaa6": "Show full",
   "28d123ab4d64cf98": [
     "Afficher ",
     {
@@ -11095,6 +11097,7 @@
       "v": "v"
     }
   ],
+  "7a67e61edaf6c666": "From",
   "31c5a7eb89641aba": "Modifier à partir d’ici",
   "918cd5477d0c0e9b": "Afficher le message complet",
   "b11d48e47593e6a3": ["Entrée de l’outil\n", ["input"]],
@@ -11117,6 +11120,7 @@
   "f6d3932712b66fe8": [["label"], ", échec de l’appel d’outil"],
   "e294915783acc627": "Échec de l’appel d’outil",
   "8ecb601325fea12b": ["Ouvrir ", ["title"]],
+  "293b64d19e015f9b": "Loading full text…",
   "bbe34284050132a0": "Ouvrir le fil créé",
   "8fb2556815ae2a75": "Ouvrir le fil du sous-agent",
   "d75cf9ecf4f0be12": [
@@ -17719,7 +17723,7 @@
   "4674823505f89562": "Les agents accèdent aux serveurs MCP HTTP via T3 Code, qui s'y connecte et garde la connexion hors de la configuration de l'agent. Les serveurs connectés ailleurs se reconnectent ici. Les fils ouverts basculent au redémarrage de leur agent.",
   "889c35cc22f62748": "Passerelle MCP",
   "a9a30551ce8c448f": "Hôtes d’appareils Simlock",
-  "852caba091be79ab": "Sur Mac, clone les nouveaux worktrees depuis une copie en cache dans le dossier T3 home au lieu d’écrire chaque fichier. Utilise le checkout Git normal quand ce n’est pas possible. La désactivation supprime le cache.",
+  "738b9b7183c42649": "Créer les nouveaux worktrees à partir d’un checkout mis en cache dans le dossier personnel de T3, au lieu d’écrire chaque fichier. Les Mac le clonent ; les autres machines le déplacent à son emplacement et en écrivent un nouveau en arrière-plan. Utilise le checkout normal de Git quand c’est impossible. La désactivation supprime le cache.",
   "eaa192350a5a77de": "Checkout rapide des worktrees",
   "c883c4e2a030429c": "Les machines sélectionnées utilisent des modes de retour des agents différents.",
   "81db114dcfa23e26": "Retours des agents",
@@ -18984,6 +18988,9 @@
   "fcc3128b08de70fe": "Sélectionnez un projet",
   "855b8ea5de8616f2": "Chemin du checkout",
   "86d681e02962bb29": "Prompt",
+  "9a726dafca1759f6": "Reply",
+  "9a8993669356aabd": "Launched thread",
+  "af72647a40943a95": "Agent thread",
   "e5e19dc51cb59522": "Que doit faire l’agent à chaque exécution ?",
   "01782108a7ae1111": [
     ["webhookDenial"],
@@ -20653,6 +20660,7 @@
   "5351d8c32e601f49": "Sélection de la barre latérale",
   "4206a8260db40259": "Arrière-plan du terminal",
   "921e608e5fef7ef6": "Erreur",
+  "2a5a8df8e48a6371": "Progress",
   "f9dacebb4b0c056b": [
     "« ",
     ["label"],
