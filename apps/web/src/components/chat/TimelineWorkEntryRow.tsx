@@ -68,6 +68,8 @@ import type { MessageResolver } from "~/i18n/messages";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, TurnItemDetailStatus, V2ItemInspector } from "./V2ItemInspector";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
+import { AgentHandoffWorkRow } from "./AgentHandoffRow";
+import { itemIsAgentHandoff } from "./agentHandoff.logic";
 import {
   TimelineRowCtx,
   TimelineRowActivityCtx,
@@ -347,22 +349,25 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEn
   const item = props.workEntry.projectedItem?.item;
   const childThreadId =
     item?.type === "notification" ? notificationChildThreadId(item.source) : undefined;
-  if (item?.type !== "notification" || childThreadId === undefined) {
-    return <WorkEntryLogRow {...props} />;
+  if (item?.type === "notification" && childThreadId !== undefined) {
+    const ctx = use(TimelineRowCtx);
+    return (
+      <SubagentNotificationLink
+        parentRef={scopeThreadRef(ctx.activeThreadEnvironmentId, item.threadId)}
+        childThreadId={childThreadId}
+        taskIds={item.source.kind === "delegated_task" ? item.source.taskIds : undefined}
+        outcome={item.outcome}
+        createdAt={props.workEntry.createdAt}
+        timestampFormat={ctx.timestampFormat}
+        onOpenThread={ctx.onOpenThread}
+        fallback={<AgentHandoffWorkRow workEntry={props.workEntry} />}
+      />
+    );
   }
-  const ctx = use(TimelineRowCtx);
-  return (
-    <SubagentNotificationLink
-      parentRef={scopeThreadRef(ctx.activeThreadEnvironmentId, item.threadId)}
-      childThreadId={childThreadId}
-      taskIds={item.source.kind === "delegated_task" ? item.source.taskIds : undefined}
-      outcome={item.outcome}
-      createdAt={props.workEntry.createdAt}
-      timestampFormat={ctx.timestampFormat}
-      onOpenThread={ctx.onOpenThread}
-      fallback={<WorkEntryLogRow {...props} />}
-    />
-  );
+  if (itemIsAgentHandoff(item ?? props.workEntry.structuredPayload)) {
+    return <AgentHandoffWorkRow workEntry={props.workEntry} />;
+  }
+  return <WorkEntryLogRow {...props} />;
 });
 
 export function ViewedImagesTimelineRow({

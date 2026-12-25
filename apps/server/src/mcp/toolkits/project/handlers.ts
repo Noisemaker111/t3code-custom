@@ -668,6 +668,9 @@ const launchesThread = McpToolAccess.startsThreads(
           threadId: thread.id,
           projectId: thread.projectId,
           runId: run.id,
+          kind: "launch",
+          ...(thread.title.trim() ? { title: thread.title.trim() } : {}),
+          ...(input.message?.trim() ? { prompt: input.message.trim().slice(0, 4_000) } : {}),
           ...(link === undefined ? {} : { link }),
         });
       return {
@@ -704,6 +707,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             projectId: launched.projectId,
             runId: launched.runId,
             environmentId,
+            kind: "launch",
+            ...(input.title.trim() ? { title: input.title.trim() } : {}),
+            ...(input.message?.trim() ? { prompt: input.message.trim().slice(0, 4_000) } : {}),
             ...(launched.link === undefined ? {} : { link: launched.link }),
           });
         // A task or a workflow step there belongs to its run here, not to a group.

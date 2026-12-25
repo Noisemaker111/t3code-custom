@@ -50,6 +50,9 @@ const Watch = Schema.Struct({
   /** Absent for a thread on this server. */
   environmentId: Schema.optional(EnvironmentId),
   link: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  prompt: Schema.optional(Schema.String),
+  kind: Schema.optional(Schema.Literals(["launch", "send"])),
 });
 export type Watch = typeof Watch.Type;
 const WatchList = Schema.fromJsonString(Schema.Array(Watch));
@@ -59,6 +62,39 @@ const encodeWatches = Schema.encodeEffect(WatchList);
 /** One wait on the thread; a run longer than this is simply waited on again. */
 const LOCAL_WAIT_MS = 10 * 60 * 1_000;
 const RETRY_MAX = Duration.minutes(5);
+const MAX_WATCH_PROMPT_CHARS = 4_000;
+const MAX_DETAIL_SECTION_CHARS = 7_500;
+
+const trimBounded = (value: string | undefined, maxChars: number): string | undefined => {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length <= maxChars ? trimmed : `${trimmed.slice(0, maxChars - 1).trimEnd()}…`;
+};
+
+const linkTitle = (link: string | undefined): string | undefined => {
+  const match = /^\[([^\]]+)\]\([^)]+\)$/.exec(link?.trim() ?? "");
+  return match?.[1]?.trim() || undefined;
+};
+
+const outcomeVerb = (status: string): string => {
+  if (status === "completed") return "finished";
+  if (status === "failed") return "failed";
+  if (status === "cancelled" || status === "interrupted") return "stopped";
+  return status;
+};
+
+const formatWatchNotificationDetail = (input: {
+  readonly target: string;
+  readonly prompt?: string | undefined;
+  readonly reply?: string | undefined;
+}): string => {
+  const sections: Array<string> = [`Target: ${input.target}`];
+  const prompt = trimBounded(input.prompt, MAX_DETAIL_SECTION_CHARS);
+  if (prompt !== undefined) sections.push(`Sent:\n${prompt}`);
+  const reply = trimBounded(input.reply, MAX_DETAIL_SECTION_CHARS);
+  if (reply !== undefined) sections.push(`Reply:\n${reply}`);
+  return sections.join("\n\n");
+};
 
 const keyOf = (watch: Watch) => `${watch.environmentId ?? "here"}:${watch.threadId}:${watch.runId}`;
 
@@ -95,6 +131,7 @@ export class LaunchWatches extends Context.Service<
         readonly link?: string | undefined;
       },
       notifyOnCompletion?: boolean | undefined,
+      prompt?: string | undefined,
     ) => Effect.Effect<void>;
     /** Follows every saved watch (pruning externally watched and duplicate entries first). */
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
@@ -264,6 +301,65 @@ const make = Effect.gen(function* () {
       })),
     );
 
+  const readTargetSnapshot = Effect.fn("LaunchWatches.readTargetSnapshot")(function* (
+    watch: Watch,
+    settledRunId: string,
+  ) {
+    if (watch.environmentId === undefined) {
+      const records = yield* threads.getThreadRecords(watch.threadId, ["messages", "runs"]);
+      const run =
+        records.runs?.find((candidate) => candidate.id === settledRunId) ??
+        records.runs?.find((candidate) => candidate.id === watch.runId);
+      const messages = records.messages ?? [];
+      const promptMessage =
+        run?.userMessageId === undefined
+          ? messages.findLast(
+              (message) =>
+                message.role === "user" &&
+                (message.runId === settledRunId || message.runId === watch.runId),
+            )
+          : messages.find((message) => message.id === run.userMessageId);
+      const replyForRun = messages.findLast(
+        (message) =>
+          message.role === "assistant" &&
+          (message.runId === settledRunId || message.runId === watch.runId) &&
+          message.text.trim().length > 0,
+      );
+      const latestReply =
+        replyForRun ??
+        messages.findLast(
+          (message) => message.role === "assistant" && message.text.trim().length > 0,
+        );
+      return {
+        title: records.thread.title.trim() || undefined,
+        prompt: promptMessage?.text.trim() || undefined,
+        reply: latestReply?.text.trim() || undefined,
+      };
+    }
+    const scope = yield* callerScope(watch.callerId);
+    const read = yield* forwarding.readThread(scope, watch.environmentId, {
+      threadId: watch.threadId,
+      limit: 8,
+    });
+    let reply: string | undefined;
+    let prompt: string | undefined;
+    for (let index = read.items.length - 1; index >= 0; index -= 1) {
+      const item = read.items[index];
+      if (!item || typeof item !== "object") continue;
+      const text = "text" in item && typeof item.text === "string" ? item.text.trim() : "";
+      if (!text) continue;
+      const type = "type" in item && typeof item.type === "string" ? item.type : "";
+      if (reply === undefined && type === "assistant_message") reply = text;
+      else if (prompt === undefined && type === "user_message") prompt = text;
+      if (reply !== undefined && prompt !== undefined) break;
+    }
+    return {
+      title: read.thread.title.trim() || undefined,
+      prompt,
+      reply: reply ?? (read.latestActivity?.trim() || undefined),
+    };
+  });
+
   const notify = Effect.fn("LaunchWatches.notify")(function* (
     watch: Watch,
     outcome: { readonly status: string; readonly settledRunId: string },
@@ -290,6 +386,21 @@ const make = Effect.gen(function* () {
       return;
     }
     const where = watch.environmentId === undefined ? "" : ` environmentId ${watch.environmentId}`;
+    const snapshot = yield* readTargetSnapshot(watch, settledRunId).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    const title = snapshot?.title ?? watch.title?.trim() ?? linkTitle(watch.link);
+    const target =
+      watch.link ?? (title ? `[${title}](thread://${watch.threadId})` : watch.threadId);
+    const verb = outcomeVerb(status);
+    const summary = title
+      ? `${title} ${verb}`
+      : `${watch.kind === "send" ? "Thread" : "Launched thread"} ${verb}`;
+    const detail = formatWatchNotificationDetail({
+      target,
+      prompt: watch.prompt ?? snapshot?.prompt,
+      reply: snapshot?.reply,
+    });
     yield* threads.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:launch-notice:${key}`),
@@ -304,7 +415,8 @@ const make = Effect.gen(function* () {
             : status === "cancelled" || status === "interrupted"
               ? "cancelled"
               : "unknown",
-        summary: `Launched thread ${status}`,
+        summary,
+        detail,
       },
       attachments: [],
       dispatchMode: { type: "queue_after_active" },
@@ -357,7 +469,7 @@ const make = Effect.gen(function* () {
   );
 
   const watchSend: LaunchWatches["Service"]["watchSend"] = Effect.fn("LaunchWatches.watchSend")(
-    function* (scope, environmentId, sent, notifyOnCompletion) {
+    function* (scope, environmentId, sent, notifyOnCompletion, prompt) {
       const callerId = scope.thread?.threadId;
       if (callerId === undefined) return;
       let hasReverseWatch = false;
@@ -401,13 +513,18 @@ const make = Effect.gen(function* () {
         externallyWatched,
       });
       if (finalDecision !== "watch") return;
+      const boundedPrompt = trimBounded(prompt, MAX_WATCH_PROMPT_CHARS);
+      const title = target.title.trim() || undefined;
       yield* watch({
         callerId,
         threadId: sent.threadId,
         runId: sent.runId,
+        kind: "send",
         ...("projectId" in target ? { projectId: target.projectId } : {}),
         ...(environmentId === undefined ? {} : { environmentId }),
         ...(sent.link === undefined ? {} : { link: sent.link }),
+        ...(title === undefined ? {} : { title }),
+        ...(boundedPrompt === undefined ? {} : { prompt: boundedPrompt }),
       });
     },
     // The message was sent; a failed watch must not turn that into an error.

@@ -49,11 +49,16 @@ interface CompactToolOutput {
   threadId?: string;
   messageId?: string;
   taskId?: string;
+  childThreadId?: string;
   scheduledTaskId?: string;
+  environmentId?: string;
+  link?: string;
+  delivery?: "started" | "queued" | "steered" | "restarted";
+  runStatus?: string;
   status?: "rolled_back";
   htmlRender?: HtmlRenderReference;
   [MCP_APP_OUTPUT_KEY]?: McpAppReference;
-  thread?: { threadId: string; title?: string; link?: string };
+  thread?: { threadId: string; title?: string; link?: string; status?: string };
   threads?: Array<{ threadId?: string; status?: "rolled_back" }>;
   linkedCount?: number;
   unlinkedCount?: number;
@@ -62,6 +67,95 @@ interface CompactToolOutput {
   guides?: Array<{ outcome: "started" | "running" | "failed" }>;
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
+  promptPreview?: string;
+  replyPreview?: string;
+}
+
+const MAX_HANDOFF_PROMPT_PREVIEW_CHARS = 600;
+const MAX_HANDOFF_REPLY_PREVIEW_CHARS = 1_200;
+
+const NATIVE_HANDOFF_TOOL_NAMES = new Set([
+  "invoke_subagent",
+  "send_message",
+  "spawn_agent",
+  "send_input",
+  "agent",
+  "task",
+  "sendmessage",
+]);
+
+function normalizeRawToolSuffix(toolName: string | null | undefined): string {
+  if (!toolName) return "";
+  const trimmed = toolName.trim().toLowerCase();
+  const tail = trimmed.split(/(?:__|[.:/])/u).at(-1) ?? trimmed;
+  return tail
+    .replace(/^run\s+/u, "")
+    .replace(/\?$/u, "")
+    .trim();
+}
+
+function isNativeHandoffToolName(toolName: string | null | undefined): boolean {
+  return NATIVE_HANDOFF_TOOL_NAMES.has(normalizeRawToolSuffix(toolName));
+}
+
+function boundedPreviewText(value: unknown, maxChars: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function plainTextFromToolOutput(value: unknown, depth = 0): string | undefined {
+  if (depth > 3 || value == null) return undefined;
+  if (typeof value === "string") return value.trim() || undefined;
+  if (Array.isArray(value)) {
+    const parts = value
+      .map((entry) => plainTextFromToolOutput(entry, depth + 1))
+      .filter((entry): entry is string => entry !== undefined);
+    return parts.length > 0 ? parts.join("\n") : undefined;
+  }
+  if (!Predicate.isObject(value)) return undefined;
+  if (value.type === "text" && typeof value.text === "string")
+    return value.text.trim() || undefined;
+  if (value.type === "content" && Predicate.isObject(value.content)) {
+    return plainTextFromToolOutput(value.content, depth + 1);
+  }
+  if (typeof value.summary === "string" && value.summary.trim()) return value.summary.trim();
+  if (typeof value.result === "string" && value.result.trim()) return value.result.trim();
+  if (typeof value.output === "string" && value.output.trim()) return value.output.trim();
+  if (value.content !== undefined) return plainTextFromToolOutput(value.content, depth + 1);
+  return undefined;
+}
+
+function extractThreadReadPreviews(data: Record<PropertyKey, unknown>): {
+  readonly promptPreview?: string;
+  readonly replyPreview?: string;
+} {
+  let replyPreview: string | undefined;
+  let promptPreview: string | undefined;
+  if (Array.isArray(data.items)) {
+    for (let index = data.items.length - 1; index >= 0; index -= 1) {
+      const entry = data.items[index];
+      if (!Predicate.isObject(entry)) continue;
+      const type = typeof entry.type === "string" ? entry.type : "";
+      const role = typeof entry.role === "string" ? entry.role : "";
+      const text = typeof entry.text === "string" ? entry.text : undefined;
+      if (replyPreview === undefined && (type === "assistant_message" || role === "assistant")) {
+        replyPreview = boundedPreviewText(text, MAX_HANDOFF_REPLY_PREVIEW_CHARS);
+      } else if (promptPreview === undefined && (type === "user_message" || role === "user")) {
+        promptPreview = boundedPreviewText(text, MAX_HANDOFF_PROMPT_PREVIEW_CHARS);
+      }
+      if (replyPreview !== undefined && promptPreview !== undefined) break;
+    }
+  }
+  if (replyPreview === undefined) {
+    replyPreview = boundedPreviewText(data.latestActivity, MAX_HANDOFF_REPLY_PREVIEW_CHARS);
+  }
+  return {
+    ...(promptPreview === undefined ? {} : { promptPreview }),
+    ...(replyPreview === undefined ? {} : { replyPreview }),
+  };
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -151,7 +245,16 @@ export function compactDynamicToolOutput(
   value: unknown,
   toolName?: string | null,
 ): CompactToolOutput | undefined {
-  const readsThread = resolveT3McpToolId(toolName) === "t3_thread_read";
+  const resolvedToolId = resolveT3McpToolId(toolName);
+  const readsThread = resolvedToolId === "t3_thread_read";
+  const isT3Handoff =
+    resolvedToolId === "t3_thread_launch" ||
+    resolvedToolId === "t3_thread_start" ||
+    resolvedToolId === "t3_thread_send" ||
+    resolvedToolId === "delegate_task" ||
+    resolvedToolId === "delegate_batch" ||
+    resolvedToolId === "task_status";
+  const isNativeHandoff = resolvedToolId === null && isNativeHandoffToolName(toolName);
   const budget: ResultReadBudget = {
     // Thread-read pages can exceed the generic envelope budget before JSON escaping.
     remainingBytes: readsThread ? 128 * 1024 : MAX_PARSED_BYTES,
@@ -165,6 +268,32 @@ export function compactDynamicToolOutput(
     for (const key of ["threadId", "messageId", "taskId", "scheduledTaskId"] as const) {
       const id = boundedId(data[key]);
       if (id !== undefined) output[key] = id;
+    }
+    if (isT3Handoff) {
+      const childThreadId = boundedId(data.childThreadId);
+      if (childThreadId !== undefined) output.childThreadId = childThreadId;
+      const environmentId = boundedId(data.environmentId);
+      if (environmentId !== undefined) output.environmentId = environmentId;
+      if (typeof data.link === "string" && data.link.length > 0 && data.link.length <= 2048) {
+        output.link = data.link;
+      }
+      if (
+        data.delivery === "started" ||
+        data.delivery === "queued" ||
+        data.delivery === "steered" ||
+        data.delivery === "restarted"
+      ) {
+        output.delivery = data.delivery;
+      }
+      if (
+        typeof data.status === "string" &&
+        data.status !== "rolled_back" &&
+        data.status.length <= 64
+      ) {
+        output.runStatus = data.status;
+      }
+      const summaryPreview = boundedPreviewText(data.summary, MAX_HANDOFF_REPLY_PREVIEW_CHARS);
+      if (summaryPreview !== undefined) output.replyPreview = summaryPreview;
     }
     if (data.status === "rolled_back") output.status = "rolled_back";
     for (const key of ["linkedCount", "unlinkedCount"] as const) {
@@ -206,7 +335,25 @@ export function compactDynamicToolOutput(
         if (typeof thread.link === "string" && thread.link.length <= 2048) {
           output.thread.link = thread.link;
         }
+        if (typeof thread.status === "string" && thread.status.length <= 64) {
+          output.thread.status = thread.status;
+        }
       }
+    }
+    if (readsThread && !result.failed) {
+      const previews = extractThreadReadPreviews(data);
+      const promptPreview =
+        previews.promptPreview ??
+        boundedPreviewText(data.promptPreview, MAX_HANDOFF_PROMPT_PREVIEW_CHARS);
+      const replyPreview =
+        previews.replyPreview ??
+        boundedPreviewText(data.replyPreview, MAX_HANDOFF_REPLY_PREVIEW_CHARS);
+      if (promptPreview !== undefined) output.promptPreview = promptPreview;
+      if (replyPreview !== undefined) output.replyPreview = replyPreview;
+    }
+    if (isNativeHandoff && output.replyPreview === undefined) {
+      const existingReply = boundedPreviewText(data.replyPreview, MAX_HANDOFF_REPLY_PREVIEW_CHARS);
+      if (existingReply !== undefined) output.replyPreview = existingReply;
     }
 
     if (Array.isArray(data.threads)) {
@@ -238,7 +385,19 @@ export function compactDynamicToolOutput(
       }
     }
   }
+  if (isNativeHandoff && output.replyPreview === undefined) {
+    const plainReply = boundedPreviewText(
+      plainTextFromToolOutput(value),
+      MAX_HANDOFF_REPLY_PREVIEW_CHARS,
+    );
+    if (plainReply !== undefined) output.replyPreview = plainReply;
+  }
   const oversized = () => encoder.encode(JSON.stringify(output)).byteLength > MAX_METADATA_BYTES;
+  if (oversized()) {
+    delete output.promptPreview;
+    delete output.replyPreview;
+    delete output.link;
+  }
   if (oversized()) {
     delete output.threads;
     delete output.threadId;

@@ -288,7 +288,7 @@ const handlers = {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           const sent = yield* service.sendToThread(scope, input);
-          yield* watchSend(scope, undefined, sent, input.notifyOnCompletion);
+          yield* watchSend(scope, undefined, sent, input.notifyOnCompletion, input.message);
           return sent;
         }),
     ),
@@ -298,7 +298,7 @@ const handlers = {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
         const followed = yield* remote.followUp(scope, environmentId, input, sent);
-        yield* watchSend(scope, environmentId, followed, input.notifyOnCompletion);
+        yield* watchSend(scope, environmentId, followed, input.notifyOnCompletion, input.message);
         return followed;
       }),
   ),

@@ -36,8 +36,8 @@ const MAX_DYNAMIC_VALUE_BYTES = 16_384;
 const MAX_ON_DEMAND_BYTES = 256 * 1024;
 const COMPACT_REASONING_THRESHOLD_CHARS = 240;
 const COMPACT_REASONING_PREVIEW_CHARS = 200;
-const COMPACT_SUBAGENT_PROMPT_PREVIEW_CHARS = 280;
-const COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS = 320;
+const COMPACT_SUBAGENT_PROMPT_PREVIEW_CHARS = 500;
+const COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS = 700;
 // Same link shape clients strip from subagent card text.
 const MARKDOWN_LINK = /!?\[([^\]]+)\]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)/g;
 const TRUNCATION_MARKER = "\n… output truncated for transport";
@@ -113,19 +113,19 @@ type CompactableSubagent = {
   readonly resultOmitted?: true;
 };
 
+function compactMultilinePreview(value: string, maxChars: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${graphemePrefix(trimmed, maxChars - 1).trimEnd()}…`;
+}
+
 function compactSettledSubagentBodies<T extends CompactableSubagent>(value: T): T {
   if (!isSettledTurnItemStatus(value.status)) return value;
-  const hasTitle = Boolean(value.title?.trim());
-  const hasFallbackText = Boolean(value.result?.trim() || value.progress?.trim());
   let nextPrompt = value.prompt;
   let nextPromptOmitted = value.promptOmitted;
-  if (hasTitle && hasFallbackText) {
-    if (value.prompt.length > 0) {
-      nextPrompt = "";
-      nextPromptOmitted = true;
-    }
-  } else if (value.prompt.length > COMPACT_SUBAGENT_PROMPT_PREVIEW_CHARS) {
-    nextPrompt = compactSingleLinePreview(value.prompt, COMPACT_SUBAGENT_PROMPT_PREVIEW_CHARS);
+  // Keep a readable handoff prompt preview on the wire; full text loads on demand when expanded.
+  if (value.prompt.length > COMPACT_SUBAGENT_PROMPT_PREVIEW_CHARS) {
+    nextPrompt = compactMultilinePreview(value.prompt, COMPACT_SUBAGENT_PROMPT_PREVIEW_CHARS);
     nextPromptOmitted = true;
   }
 
@@ -138,7 +138,7 @@ function compactSettledSubagentBodies<T extends CompactableSubagent>(value: T): 
     value.result.length > COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS
   ) {
     // A long link destination would otherwise fill the preview and cut the text after it.
-    nextResult = compactSingleLinePreview(
+    nextResult = compactMultilinePreview(
       value.result.replace(MARKDOWN_LINK, "$1"),
       COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS,
     );

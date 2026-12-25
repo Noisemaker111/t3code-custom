@@ -88,7 +88,22 @@ import {
   formatReadToolLabel,
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivityCopy";
+import { itemIsAgentHandoff } from "./agentHandoff.logic";
 import { isHostPath } from "@t3tools/shared/path";
+
+function workEntryIsAgentHandoff(entry: WorkLogEntry): boolean {
+  return itemIsAgentHandoff(entry.projectedItem?.item ?? entry.structuredPayload);
+}
+
+function timelineEntryIsAgentHandoff(entry: TimelineEntry): boolean {
+  if (entry.kind === "event") {
+    return entry.projectedItem.item.type === "subagent";
+  }
+  if (entry.kind === "work") {
+    return workEntryIsAgentHandoff(entry.entry);
+  }
+  return false;
+}
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -216,6 +231,9 @@ export function workEntryDisplayLabel(
   }
   if (action === "read" && !entry.viewedImagePath) {
     return resolve(msg("Read file"));
+  }
+  if (entry.itemType === "notification") {
+    return entry.label;
   }
   const heading = normalizeCompactToolLabel(entry.toolTitle || entry.label);
   return `${heading.charAt(0).toUpperCase()}${heading.slice(1)}`;
@@ -1448,6 +1466,7 @@ function deriveTurnFolds(input: {
       if (
         entry.id === visibleCompactionId ||
         timelineEntryIsPersistentResourceCard(entry) ||
+        timelineEntryIsAgentHandoff(entry) ||
         input.liveSubagentEntryIds.has(entry.id) ||
         input.retainedAssistantReplyEntryIds.has(entry.id)
       ) {
@@ -2118,6 +2137,7 @@ export function deriveMessagesTimelineRows(
         entry.entry.itemType === "notification" ||
         entry.entry.itemType === "todo_list" ||
         entry.entry.questionAnswer !== undefined ||
+        workEntryIsAgentHandoff(entry.entry) ||
         isPendingApproval(entry.entry) ||
         !runIdIsActiveResponse(entry.entry.runId) ||
         entry.entry.sourceActivityKind === "context-compaction" ||
@@ -2456,7 +2476,8 @@ export function deriveMessagesTimelineRows(
         timelineEntry.entry.itemType === "system_notice" ||
         timelineEntry.entry.itemType === "notification" ||
         timelineEntry.entry.itemType === "todo_list" ||
-        timelineEntry.entry.questionAnswer !== undefined
+        timelineEntry.entry.questionAnswer !== undefined ||
+        workEntryIsAgentHandoff(timelineEntry.entry)
       ) {
         nextRows.push({
           kind: "work",
@@ -2486,6 +2507,7 @@ export function deriveMessagesTimelineRows(
             nextEntry.entry.itemType === "notification" ||
             nextEntry.entry.itemType === "todo_list" ||
             nextEntry.entry.questionAnswer !== undefined ||
+            workEntryIsAgentHandoff(nextEntry.entry) ||
             isPendingApproval(nextEntry.entry) ||
             activeWorkEntryIds.has(nextEntry.id) ||
             collapsedEntryIds.has(nextEntry.id) ||
