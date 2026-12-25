@@ -1,4 +1,8 @@
-import { ProviderSetupError, TextGenerationError } from "@t3tools/contracts";
+import {
+  ANTIGRAVITY_DEFAULT_MODEL,
+  ProviderSetupError,
+  TextGenerationError,
+} from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -14,6 +18,7 @@ import { type AcpError, AcpRequestError } from "effect-acp/errors";
 import {
   antigravityThinkingConfig,
   applyAntigravityAcpModelSelection,
+  chooseAntigravityThinkingDefault,
 } from "../provider/acp/AntigravityAcpSupport.ts";
 import { removeAntigravitySessionFiles } from "../provider/acp/AntigravitySessionFiles.ts";
 import {
@@ -253,7 +258,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
               });
             }
             yield* runtime.setMode("default");
-            yield* applyAntigravityAcpModelSelection({
+            const appliedModel = yield* applyAntigravityAcpModelSelection({
               runtime,
               model: input.modelSelection.model,
               defaultModel: yield* options.defaultModel ?? Effect.undefined,
@@ -286,6 +291,26 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
                   }),
                 );
               }
+            }
+            const defaultThinking = chooseAntigravityThinkingDefault({
+              configOptions: yield* runtime.getConfigOptions,
+              modelSelection: input.modelSelection,
+              legacyModelApplied:
+                input.modelSelection.model !== ANTIGRAVITY_DEFAULT_MODEL &&
+                appliedModel !== undefined &&
+                appliedModel !== input.modelSelection.model,
+            });
+            if (defaultThinking !== undefined) {
+              yield* runtime.setConfigOption(defaultThinking.id, defaultThinking.value).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new TextGenerationError({
+                      operation,
+                      detail: "Could not apply default thinking level for text generation.",
+                      cause,
+                    }),
+                ),
+              );
             }
 
             const result = yield* runtime.prompt({

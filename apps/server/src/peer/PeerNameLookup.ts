@@ -45,8 +45,6 @@ const DEFAULT_WORKER_IDLE_TIMEOUT_MS = 60_000;
 const workerThreadsForPlatform = (platform: NodeJS.Platform): number =>
   platform === "win32" ? WINDOWS_WORKER_THREADS : DEFAULT_WORKER_THREADS;
 
-export const WORKER_CONCURRENT = DEFAULT_WORKER_THREADS / 2;
-
 interface RunningWorker {
   readonly process: NodeChildProcess.ChildProcess;
   readonly asked: Map<

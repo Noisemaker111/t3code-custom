@@ -32,7 +32,10 @@ import {
   unknownRecord,
   type AcpRuntimePolicy,
 } from "@t3tools/provider-acp/server/clientPolicy";
-import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
+import {
+  collectSessionConfigOptionValues,
+  type AcpSessionModeState,
+} from "@t3tools/provider-acp/server/runtimeModel";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
@@ -318,6 +321,98 @@ export function antigravityModelOptions(
   if (model?.type !== "select") return [];
   return model.options.flatMap((entry) => ("value" in entry ? [entry] : entry.options));
 }
+
+const ANTIGRAVITY_DEFAULT_THOUGHT_LEVEL = "medium";
+
+const HIGH_EFFORT_LEVELS = new Set([
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+  "tiered-high",
+  "tiered_high",
+]);
+
+/** True for effort values above `medium` (including `high`, `xhigh`, `max`, and `tiered-high`). */
+export function isAboveMediumEffort(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return (
+    HIGH_EFFORT_LEVELS.has(normalized) ||
+    normalized.endsWith("-high") ||
+    normalized.endsWith("_high") ||
+    normalized.endsWith("-xhigh") ||
+    normalized.endsWith("_xhigh") ||
+    normalized.endsWith("-max") ||
+    normalized.endsWith("_max")
+  );
+}
+
+/** Prefer `medium` over any upstream default above `medium` (e.g. `high`, `xhigh`, `tiered-high`). */
+export function resolveAntigravityDefaultThoughtLevel(
+  values: ReadonlyArray<string>,
+  reportedDefault?: string | undefined,
+): string | undefined {
+  if (
+    values.includes(ANTIGRAVITY_DEFAULT_THOUGHT_LEVEL) &&
+    (reportedDefault === undefined || isAboveMediumEffort(reportedDefault))
+  ) {
+    return ANTIGRAVITY_DEFAULT_THOUGHT_LEVEL;
+  }
+  return reportedDefault;
+}
+
+/** Returns the `{ id, value }` write needed to default `thought_level` to `medium`, if any. */
+export function chooseAntigravityThinkingDefault(input: {
+  readonly configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined;
+  readonly modelSelection: {
+    readonly options?: ReadonlyArray<{ readonly id: string; readonly value: unknown }> | undefined;
+  };
+  readonly legacyModelApplied?: boolean | undefined;
+}): { readonly id: string; readonly value: string } | undefined {
+  if (input.legacyModelApplied === true) return undefined;
+  const thinking = antigravityThinkingConfig(input.configOptions);
+  if (thinking === undefined) return undefined;
+  const explicit = input.modelSelection.options?.find(
+    (option) => option.id === thinking.id && typeof option.value === "string",
+  );
+  if (explicit !== undefined) return undefined;
+  const values = collectSessionConfigOptionValues(thinking);
+  const target = resolveAntigravityDefaultThoughtLevel(values, thinking.currentValue);
+  if (target !== undefined && target !== thinking.currentValue && values.includes(target)) {
+    return { id: thinking.id, value: target };
+  }
+  return undefined;
+}
+
+/** Sets `thought_level` to `medium` when no explicit level was passed and the agent defaulted higher. */
+export const applyAntigravityThinkingDefault = Effect.fn("applyAntigravityThinkingDefault")(
+  function* <E>(input: {
+    readonly runtime: Pick<
+      AcpSessionRuntime.AcpSessionRuntime["Service"],
+      "getConfigOptions" | "setConfigOption"
+    >;
+    readonly modelSelection: {
+      readonly options?:
+        | ReadonlyArray<{ readonly id: string; readonly value: unknown }>
+        | undefined;
+    };
+    readonly legacyModelApplied?: boolean | undefined;
+    readonly mapError: (cause: EffectAcpErrors.AcpError) => E;
+  }): Effect.fn.Return<void, E> {
+    const next = chooseAntigravityThinkingDefault({
+      configOptions: yield* input.runtime.getConfigOptions,
+      modelSelection: input.modelSelection,
+      legacyModelApplied: input.legacyModelApplied,
+    });
+    if (next !== undefined) {
+      yield* input.runtime
+        .setConfigOption(next.id, next.value)
+        .pipe(Effect.mapError(input.mapError));
+    }
+  },
+);
 
 /** Runtime 1.4 reports thinking as its own option; 1.3 encoded it in the model ID. */
 export function antigravityThinkingConfig(

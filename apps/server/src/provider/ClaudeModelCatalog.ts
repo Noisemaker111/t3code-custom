@@ -225,6 +225,7 @@ export function claudeReportedModels(
     if (rowIds.some((id) => known.has(id))) continue;
     for (const id of rowIds) known.add(id);
     const efforts = info.supportsEffort ? (info.supportedEffortLevels ?? []) : [];
+    const defaultMedium = efforts.includes("medium");
     models.push({
       slug: routedModel ?? slug,
       name: routedModel ?? (info.displayName.trim() || slug),
@@ -236,10 +237,14 @@ export function claudeReportedModels(
                 id: "effort",
                 label: "Reasoning",
                 type: "select",
-                // `default` is not an effort, so choosing it sends none and Claude Code picks.
+                // Default to `medium` when offered so discovered models never silently run at `high`.
                 options: [
-                  { id: "default", label: "Default", isDefault: true },
-                  ...efforts.map((id) => ({ id, label: CLAUDE_EFFORT_LABELS[id] ?? id })),
+                  { id: "default", label: "Default", ...(defaultMedium ? {} : { isDefault: true }) },
+                  ...efforts.map((id) => ({
+                    id,
+                    label: CLAUDE_EFFORT_LABELS[id] ?? id,
+                    ...(defaultMedium && id === "medium" ? { isDefault: true } : {}),
+                  })),
                 ],
               },
             ]

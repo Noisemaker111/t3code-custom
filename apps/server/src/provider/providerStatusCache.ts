@@ -10,6 +10,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { resolveAntigravityDefaultThoughtLevel } from "./acp/AntigravityAcpSupport.ts";
 
 const decodeProviderStatusCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ServerProviderSchema),
@@ -60,6 +61,36 @@ export const isCachedProviderCorrelated = (input: {
   input.cachedProvider.instanceId === input.fallbackProvider.instanceId &&
   input.cachedProvider.driver === input.fallbackProvider.driver;
 
+const normalizeCachedModels = (
+  driver: ServerProvider["driver"],
+  models: ReadonlyArray<ServerProvider["models"][number]>,
+): ReadonlyArray<ServerProvider["models"][number]> => {
+  if (driver !== "antigravity") return models;
+  return models.map((model) => {
+    const descriptors = model.capabilities?.optionDescriptors;
+    if (!descriptors?.length) return model;
+    let changed = false;
+    const nextDescriptors = descriptors.map((descriptor) => {
+      if (
+        descriptor.type !== "select" ||
+        (descriptor.role !== "reasoning" && descriptor.id !== "thought_level")
+      ) {
+        return descriptor;
+      }
+      const nextDefault = resolveAntigravityDefaultThoughtLevel(
+        descriptor.options.map((option) => option.id),
+        descriptor.currentValue,
+      );
+      if (nextDefault === undefined || nextDefault === descriptor.currentValue) return descriptor;
+      changed = true;
+      return { ...descriptor, currentValue: nextDefault };
+    });
+    return changed
+      ? { ...model, capabilities: { ...model.capabilities, optionDescriptors: nextDescriptors } }
+      : model;
+  });
+};
+
 export const hydrateCachedProvider = (input: {
   readonly cachedProvider: ServerProvider;
   readonly fallbackProvider: ServerProvider;
@@ -78,7 +109,10 @@ export const hydrateCachedProvider = (input: {
   const { message: _fallbackMessage, ...fallbackWithoutMessage } = input.fallbackProvider;
   const hydratedProvider: ServerProvider = {
     ...fallbackWithoutMessage,
-    models: mergeProviderModels(input.fallbackProvider.models, input.cachedProvider.models),
+    models: normalizeCachedModels(
+      input.fallbackProvider.driver,
+      mergeProviderModels(input.fallbackProvider.models, input.cachedProvider.models),
+    ),
     installed: input.cachedProvider.installed,
     version: input.cachedProvider.version,
     status: input.cachedProvider.status,

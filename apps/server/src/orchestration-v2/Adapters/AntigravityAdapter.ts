@@ -28,6 +28,7 @@ import {
   antigravityRuntimeModeForSessionMode,
   antigravitySteersWithPrompt,
   applyAntigravityAcpModelSelection,
+  applyAntigravityThinkingDefault,
   buildAntigravityPrompt,
   type AntigravityAcpRuntimeInput,
   waitForAntigravityProfileMcpServers,
@@ -354,13 +355,22 @@ export function makeAntigravityAcpAdapterFlavor(
       modelSelection,
     }) {
       const defaultModel = yield* options.defaultModel;
-      return yield* applyAntigravityAcpModelSelection({
+      const requestedModel =
+        modelSelection.model === ANTIGRAVITY_DEFAULT_MODEL ? undefined : modelSelection.model;
+      const applied = yield* applyAntigravityAcpModelSelection({
         runtime,
-        model:
-          modelSelection.model === ANTIGRAVITY_DEFAULT_MODEL ? undefined : modelSelection.model,
+        model: requestedModel,
         defaultModel,
         mapError: (cause) => cause,
       });
+      yield* applyAntigravityThinkingDefault({
+        runtime,
+        modelSelection,
+        legacyModelApplied:
+          requestedModel !== undefined && applied !== undefined && applied !== requestedModel,
+        mapError: (cause) => cause,
+      });
+      return applied;
     }),
     sessionModeForPolicy: (policy) => antigravityPermissionMode(policy.runtimeMode),
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,

@@ -35,6 +35,7 @@ import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/co
 
 import { codexModelFamily, createModelCapabilities } from "@t3tools/shared/model";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { isAboveMediumEffort } from "./acp/AntigravityAcpSupport.ts";
 import {
   codexAppServerArgs,
   codexUsesStrictConfig,
@@ -251,16 +252,36 @@ function codexAccountEmail(account: CodexSchema.V2GetAccountResponse["account"])
   return account.email;
 }
 
-export function codexDefaultReasoningEffortOverride(model: string): "medium" | undefined {
-  return codexModelFamily(model) === "gpt-6-astra" ? "medium" : undefined;
+export function codexDefaultReasoningEffortOverride(
+  model: string,
+  reportedDefault?: string | undefined,
+  supportedEfforts?: ReadonlyArray<string> | undefined,
+): "medium" | undefined {
+  if (codexModelFamily(model) === "gpt-6-astra") return "medium";
+  if (
+    reportedDefault !== undefined &&
+    isAboveMediumEffort(reportedDefault) &&
+    (supportedEfforts === undefined || supportedEfforts.includes("medium"))
+  ) {
+    return "medium";
+  }
+  return undefined;
 }
 
 export function mapCodexModelCapabilities(
   model: CodexSchema.V2ModelListResponse__Model,
 ): ModelCapabilities {
+  const supportedEfforts = model.supportedReasoningEfforts.map(
+    ({ reasoningEffort }) => reasoningEffort,
+  );
+  const resolvedDefault =
+    codexDefaultReasoningEffortOverride(
+      model.model,
+      model.defaultReasoningEffort,
+      supportedEfforts,
+    ) ?? model.defaultReasoningEffort;
   const reasoningOptions = model.supportedReasoningEfforts.map(({ reasoningEffort }) =>
-    reasoningEffort ===
-    (codexDefaultReasoningEffortOverride(model.model) ?? model.defaultReasoningEffort)
+    reasoningEffort === resolvedDefault
       ? {
           id: reasoningEffort,
           label: reasoningEffortLabel(reasoningEffort),

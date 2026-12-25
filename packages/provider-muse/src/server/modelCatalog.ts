@@ -32,7 +32,8 @@ const isMuseReasoningEffort = (tier: string): tier is MuseReasoningEffort =>
   Object.hasOwn(REASONING_EFFORT_LABELS, tier);
 
 const FALLBACK_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-const FALLBACK_DEFAULT_EFFORT = "high";
+const FALLBACK_DEFAULT_EFFORT = "medium";
+const HIGH_MUSE_EFFORTS = new Set(["high", "xhigh", "max"]);
 
 const ModelCatalogEntry = Schema.Struct({
   modelId: Schema.NonEmptyString,
@@ -59,7 +60,11 @@ export function museModelCapabilities(
 ): ModelCapabilities {
   const reported = model?.variants !== undefined && model.variants !== "unknown";
   const efforts = (reported ? model.variants : FALLBACK_EFFORTS).filter(isMuseReasoningEffort);
-  const preferredDefault = reported ? model?.defaultReasoningEffort : FALLBACK_DEFAULT_EFFORT;
+  const reportedDefault = reported ? model?.defaultReasoningEffort : FALLBACK_DEFAULT_EFFORT;
+  const preferredDefault =
+    reportedDefault && HIGH_MUSE_EFFORTS.has(reportedDefault) && efforts.includes("medium")
+      ? "medium"
+      : reportedDefault;
   const defaultValue = efforts.find((tier) => tier === preferredDefault) ?? efforts[0];
   if (!defaultValue) return createModelCapabilities({ optionDescriptors: [] });
   return createModelCapabilities({

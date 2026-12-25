@@ -49,7 +49,10 @@ import {
   withUsageAccess,
 } from "@t3tools/provider-core/server/usageLimits";
 
-import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
+import {
+  antigravityThinkingConfig,
+  resolveAntigravityDefaultThoughtLevel,
+} from "./acp/AntigravityAcpSupport.ts";
 import { ANTIGRAVITY_BUILTIN_SKILL_SCOPE } from "./Drivers/AntigravitySkills.ts";
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
@@ -83,9 +86,16 @@ type ThinkingConfig = Omit<RawThinkingConfig, "currentValue"> & {
 /** Thinking options each model reported when selected; `null` means it has none. */
 export type AntigravityThinkingLevels = ReadonlyMap<string, ThinkingConfig | null>;
 
+function normalizeThinkingDefault(config: ThinkingConfig): ThinkingConfig {
+  const values = selectOptionValues(config);
+  const currentValue = resolveAntigravityDefaultThoughtLevel(values, config.currentValue);
+  return currentValue === config.currentValue ? config : { ...config, currentValue };
+}
+
 function thinkingCapabilities(config: ThinkingConfig | null | undefined) {
-  const descriptor = config
-    ? acpProviderOptionDescriptors({ configOptions: [config], modeState: undefined })[0]
+  const normalized = config ? normalizeThinkingDefault(config) : undefined;
+  const descriptor = normalized
+    ? acpProviderOptionDescriptors({ configOptions: [normalized], modeState: undefined })[0]
     : undefined;
   if (descriptor?.type !== "select") return EMPTY_MODEL_CAPABILITIES;
   return createModelCapabilities({ optionDescriptors: [descriptor] });
