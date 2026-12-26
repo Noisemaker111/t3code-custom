@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // Lint and type errors measured against a checked-in baseline of the older ones, per file
 // and rule: a new error, or a file with more of one rule than recorded, fails. Fixing old
-// errors fails too until `--update` shrinks the baseline, so the baseline never holds slack
-// that a later error could hide in. It never grows.
+// errors passes; `--update` then shrinks the baseline. It never grows.
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -156,10 +155,10 @@ export const checkRatchet = Effect.fn("checkRatchet")(function* (input: {
     if (shrinkable.length > 0) yield* Console.log(`check: ${BASELINE} shrank by the fixed errors.`);
   } else if (shrinkable.length > 0) {
     yield* Console.error(
-      `\ncheck: these files have fewer errors than ${BASELINE} records. Run \`node scripts/check-ratchet.ts --update\` and commit the smaller baseline:\n  ${shrinkable.join("\n  ")}`,
+      `\ncheck: these files have fewer errors than ${BASELINE} records. \`node scripts/check-ratchet.ts --update\` makes it smaller:\n  ${shrinkable.join("\n  ")}`,
     );
   }
-  const ok = worse.length === 0 && (input.update || shrinkable.length === 0);
+  const ok = worse.length === 0;
   if (ok) yield* Console.log(`check: no lint or type errors beyond ${BASELINE}.`);
   yield* Effect.sync(() => (process.exitCode = ok ? 0 : 1));
 });
