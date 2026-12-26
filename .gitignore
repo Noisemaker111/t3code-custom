@@ -26,6 +26,8 @@ __screenshots__/
 apps/*/gt-lock.json
 .tanstack
 squashfs-root/
+__pycache__/
+.preview/
 .vercel
 .gstack/
 .plans/

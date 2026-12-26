@@ -1,6 +1,6 @@
 ## This fork (`feat/workspace-tabs`)
 
-Jon's custom fork of T3 Code (Node server, web, desktop, mobile). Releases run from `~/Projects/customize` (`bun run t3:release`). Agent rules live in [AGENTS.md](./AGENTS.md).
+Jon's custom fork of T3 Code (Node server, web, desktop, mobile). Releases, themes and mod tools are all in this repo (`pnpm t3:release`, `themes/`, `pnpm mod`). Agent rules live in [AGENTS.md](./AGENTS.md).
 
 ### What this fork adds (Jon's Labs)
 
