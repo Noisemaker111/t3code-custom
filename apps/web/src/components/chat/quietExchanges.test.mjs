@@ -122,10 +122,7 @@ NodeTest.test("a message typed into a worker's run keeps the whole run on screen
 });
 
 NodeTest.test("a question to the person stays open until they type again", () => {
-  const rows = [
-    worker("run-1", "Ready."),
-    reply("run-1", "Should I reset main?"),
-  ];
+  const rows = [worker("run-1", "Ready."), reply("run-1", "Should I reset main?")];
   NodeAssert.deepEqual(shown(rows), ["Ready.", "Should I reset main?"]);
   NodeAssert.deepEqual(shown([...rows, typed("run-2", "Yes"), reply("run-2", "Done.")]), [
     "line: Should I reset main?",
@@ -143,7 +140,9 @@ NodeTest.test("a pending request and a failed run are never made one line", () =
   ];
   NodeAssert.deepEqual(shown([...rows, pending]), ["Sign in.", "I need the code."]);
   NodeAssert.deepEqual(
-    shown(rows, { latestRun: { runId: "run-1", status: "failed", startedAt: null, completedAt: null } }),
+    shown(rows, {
+      latestRun: { runId: "run-1", status: "failed", startedAt: null, completedAt: null },
+    }),
     ["Sign in.", "I need the code."],
   );
 });
