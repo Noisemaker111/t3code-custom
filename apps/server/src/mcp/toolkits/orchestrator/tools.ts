@@ -322,7 +322,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Message a thread whose modes are within yours; if `readOnly`, message its parent. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: read between tool calls. `restart`: interrupt, restart. A send to a finished child thread starts a new task; returns its `taskId`. A send that starts or queues a run on an agent's thread wakes you when it ends unless `notifyOnCompletion: false` or an external alert owner already watches it. In your reply, name it as its `link` verbatim.",
+    "Message a thread whose modes are within yours; if `readOnly`, message its parent. `mode:'auto'` (default; an agent's `queue` means the same) starts an idle thread; a running turn reads it at its next tool call. If it cannot, `delivery:'queued'` and `note` says so. `steer`: only join a running turn. `restart`: interrupt, restart. A send to a finished child thread starts a new task; returns its `taskId`. A send that starts or queues a run on an agent's thread wakes you when it ends unless `notifyOnCompletion: false` or an external alert owner already watches it. In your reply, name it as its `link` verbatim.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,

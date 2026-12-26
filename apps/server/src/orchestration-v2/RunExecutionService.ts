@@ -961,11 +961,15 @@ export const layer: Layer.Layer<
             : [];
         // The run settles now; turn-end checkpoint capture follows on this thread's effect lane.
         const persistedStatus = input.terminal.status;
-        // Omit delegatedCompletion; the startup snapshot must not overwrite newer acknowledgements, successors, or Stop barriers.
-        const { delegatedCompletion: _delegatedCompletion, ...runWithoutDelegatedCompletion } =
-          input.run;
+        // Omit delegatedCompletion and delegatedPipeline; the startup snapshot must not overwrite
+        // newer acknowledgements, successors, Stop barriers, or batch admissions.
+        const {
+          delegatedCompletion: _delegatedCompletion,
+          delegatedPipeline: _delegatedPipeline,
+          ...runWithoutRecordedWork
+        } = input.run;
         const finalizedRun: OrchestrationV2Run = {
-          ...runWithoutDelegatedCompletion,
+          ...runWithoutRecordedWork,
           status: persistedStatus,
           completedAt,
         };

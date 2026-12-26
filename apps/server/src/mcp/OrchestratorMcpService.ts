@@ -5002,14 +5002,10 @@ const make = Effect.gen(function* () {
           : null;
       const isIdle =
         targetState !== null && ThreadManagementService.latestActiveRun(targetState) === undefined;
-      const isCrossProject =
-        parent !== undefined && parent.thread.projectId !== target.thread.projectId;
-      // Cross-project default sends must never hijack or steer another project's active turn;
-      // queue politely behind active work unless the caller explicitly passed steer/restart.
-      const effectiveMode =
-        isCrossProject && (input.mode === undefined || input.mode === "auto") && !isIdle
-          ? "queue"
-          : mode;
+      // An agent's message is read by the running turn: "queue" from an agent would sit unread for
+      // as long as that turn lasts. Scripts keep it (the CLI's next-turn send).
+      const fromAgent = parent !== undefined || scope.client?.senderThread !== undefined;
+      const effectiveMode = fromAgent && mode === "queue" ? "auto" : mode;
       const latestRun =
         targetState !== null
           ? targetState.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0]
@@ -5333,7 +5329,22 @@ const make = Effect.gen(function* () {
                   ),
           ),
         );
+      // A queued message is unread: say so, and for how long it may stay that way.
+      const busyRun =
+        result.delivery !== "queued" || targetState === null
+          ? undefined
+          : ThreadManagementService.latestActiveRun(targetState);
+      const busyMinutes = busyRun?.startedAt
+        ? Math.floor((nowMs - DateTime.toEpochMillis(busyRun.startedAt)) / 60_000)
+        : 0;
+      const note =
+        result.delivery !== "queued"
+          ? undefined
+          : result.run.steerWhenReadyRunId !== undefined
+            ? "Not read yet: the thread's turn cannot take it this moment (starting or compacting). It is read as soon as it can."
+            : `Not read yet: it waits for the thread's current turn to end${busyMinutes > 0 ? `, which has run ${busyMinutes} min` : ""}. Wait for that, or send with mode "restart" to interrupt it and deliver now.`;
       return {
+        ...(note === undefined ? {} : { note }),
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
         messageId,

@@ -1275,6 +1275,17 @@ function attributePendingBackgroundTasks(
   };
 }
 
+/**
+ * Run fields recorded while the turn runs. A lifecycle write built from an earlier snapshot lacks
+ * them and must not erase them: a lost `delegatedPipeline` strands every queued batch task.
+ */
+const RECORDED_RUN_FIELDS = [
+  "delegatedCompletion",
+  "delegatedPipeline",
+  "restartCancelledBackgroundWork",
+  "explicitQueue",
+] as const satisfies ReadonlyArray<keyof OrchestrationV2Run>;
+
 function preserveRunRecordedFields(
   current: OrchestrationV2Run | undefined,
   next: OrchestrationV2Run,
@@ -1282,16 +1293,11 @@ function preserveRunRecordedFields(
   if (current === undefined) return next;
   return {
     ...next,
-    ...(next.delegatedCompletion === undefined && current.delegatedCompletion !== undefined
-      ? { delegatedCompletion: current.delegatedCompletion }
-      : {}),
-    ...(next.restartCancelledBackgroundWork === undefined &&
-    current.restartCancelledBackgroundWork !== undefined
-      ? { restartCancelledBackgroundWork: current.restartCancelledBackgroundWork }
-      : {}),
-    ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
-      ? { explicitQueue: current.explicitQueue }
-      : {}),
+    ...Object.fromEntries(
+      RECORDED_RUN_FIELDS.flatMap((field) =>
+        next[field] === undefined && current[field] !== undefined ? [[field, current[field]]] : [],
+      ),
+    ),
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     ...(current.output !== undefined ? { output: current.output } : {}),
   };
@@ -3160,12 +3166,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
                 payload_json = ${keepRecordedRunOutput(
-                  keepRecordedRunField(
-                    keepRecordedRunField(
-                      keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                      "$.restartCancelledBackgroundWork",
-                    ),
-                    "$.explicitQueue",
+                  RECORDED_RUN_FIELDS.reduce(
+                    (payload, field) => keepRecordedRunField(payload, `$.${field}`),
+                    sql`excluded.payload_json`,
                   ),
                 )}
             `);
