@@ -34,27 +34,15 @@
         {
           "input": {
             "festive": true,
-            "published": [
-              "a",
-              "b"
-            ]
+            "published": ["a", "b"]
           },
-          "off": [
-            "a",
-            "b"
-          ],
-          "on": [
-            "b",
-            "a"
-          ]
+          "off": ["a", "b"],
+          "on": ["b", "a"]
         },
         {
           "input": {
             "festive": false,
-            "published": [
-              "a",
-              "b"
-            ]
+            "published": ["a", "b"]
           },
           "off": [],
           "on": []

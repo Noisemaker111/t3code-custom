@@ -5,7 +5,15 @@
 // and zero writes to `~/.t3/userdata`.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
@@ -64,7 +72,9 @@ const exited = (proc: ChildProcess) =>
     proc.once("error", () => done(null));
   });
 
-export function resolveT3CustomPaths(t3CustomDir = process.env.T3_CUSTOM_DIR || DEFAULT_T3_CUSTOM_DIR) {
+export function resolveT3CustomPaths(
+  t3CustomDir = process.env.T3_CUSTOM_DIR || DEFAULT_T3_CUSTOM_DIR,
+) {
   const root = resolve(t3CustomDir);
   const serverBin = join(root, "apps", "server", "dist", "bin.mjs");
   const webDist = join(root, "apps", "web", "dist", "index.html");
@@ -78,9 +88,14 @@ export function loadGitThemeSnapshot(
   themeId: string,
 ): { theme: PreviewTheme; backgroundPath: string | null } {
   const relJson = `themes/${themeId}.json`;
-  const show = spawnSync("git", ["show", `${gitRef}:${relJson}`], { cwd: repoRoot, encoding: "utf8" });
+  const show = spawnSync("git", ["show", `${gitRef}:${relJson}`], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
   if (show.status !== 0 || !show.stdout.trim()) {
-    throw new Error(`Could not load ${relJson} from git ref "${gitRef}": ${(show.stderr || "").trim()}`);
+    throw new Error(
+      `Could not load ${relJson} from git ref "${gitRef}": ${(show.stderr || "").trim()}`,
+    );
   }
   const theme = JSON.parse(show.stdout) as PreviewTheme;
   let backgroundPath: string | null = null;
@@ -104,14 +119,22 @@ export function findHeadlessBrowser(): string {
           "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
           "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
         ]
-      : [process.env.CHROME_PATH, "google-chrome", "chromium", "chromium-browser", "microsoft-edge"];
+      : [
+          process.env.CHROME_PATH,
+          "google-chrome",
+          "chromium",
+          "chromium-browser",
+          "microsoft-edge",
+        ];
 
   for (const c of candidates) {
     if (!c) continue;
     if (c.includes("\\") || c.includes("/")) {
       if (existsSync(c)) return c;
     } else {
-      const which = spawnSync(process.platform === "win32" ? "where" : "which", [c], { encoding: "utf8" });
+      const which = spawnSync(process.platform === "win32" ? "where" : "which", [c], {
+        encoding: "utf8",
+      });
       if (which.status === 0 && which.stdout.trim()) return which.stdout.trim().split(/\r?\n/)[0]!;
     }
   }
@@ -166,7 +189,10 @@ class CdpPage {
   waitEvent(method: string, timeoutMs = 15_000): Promise<void> {
     return new Promise((resolve, reject) => {
       const list = this.eventWaiters.get(method) ?? [];
-      const timer = setTimeout(() => reject(new Error(`Timed out waiting for CDP ${method}`)), timeoutMs);
+      const timer = setTimeout(
+        () => reject(new Error(`Timed out waiting for CDP ${method}`)),
+        timeoutMs,
+      );
       list.push(() => {
         clearTimeout(timer);
         resolve();
@@ -193,7 +219,11 @@ class CdpPage {
   }
 
   async eval<T = any>(expression: string): Promise<T> {
-    const res = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    const res = await this.send("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
     if (res?.exceptionDetails) {
       throw new Error(res.exceptionDetails.text || "CDP Runtime.evaluate failed");
     }
@@ -239,7 +269,11 @@ class CdpPage {
   }
 }
 
-export function buildIsolatedSettings(nodeExe: string, replayAgent: string, mode: "dark" | "light" = "dark") {
+export function buildIsolatedSettings(
+  nodeExe: string,
+  replayAgent: string,
+  mode: "dark" | "light" = "dark",
+) {
   const now = new Date().toISOString();
   return {
     defaultTheme: "t3-code",
@@ -258,7 +292,10 @@ export function buildIsolatedSettings(nodeExe: string, replayAgent: string, mode
   };
 }
 
-function stageTargetTheme(userDataDir: string, target: PreviewTarget): { themeArg: string; isStock: boolean } {
+function stageTargetTheme(
+  userDataDir: string,
+  target: PreviewTarget,
+): { themeArg: string; isStock: boolean } {
   if (target.themeId === "t3-code") {
     return { themeArg: "t3-code", isStock: true };
   }
@@ -285,18 +322,16 @@ function seedShowcaseSubagentWave(userDataDir: string, parentThreadId: string): 
         `SELECT thread_id, project_id, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json
          FROM orchestration_v2_projection_threads WHERE thread_id = ?`,
       )
-      .get(parentThreadId) as
-      | {
-          thread_id: string;
-          project_id: string;
-          default_provider: string;
-          runtime_mode: string;
-          interaction_mode: string;
-          created_at: string;
-          updated_at: string;
-          payload_json: string;
-        }
-      | null;
+      .get(parentThreadId) as {
+      thread_id: string;
+      project_id: string;
+      default_provider: string;
+      runtime_mode: string;
+      interaction_mode: string;
+      created_at: string;
+      updated_at: string;
+      payload_json: string;
+    } | null;
     if (!parentRow) {
       throw new Error(`Parent thread ${parentThreadId} not found in statev2.sqlite`);
     }
@@ -577,7 +612,10 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
   if (opts.picker && (opts.asks || opts.subagents || opts.terminal || opts.targets.length !== 1)) {
     throw new Error("--picker needs one appearance without other replay scenarios");
   }
-  if (opts.usageSource && (opts.picker || opts.asks || opts.subagents || opts.terminal || opts.targets.length !== 1)) {
+  if (
+    opts.usageSource &&
+    (opts.picker || opts.asks || opts.subagents || opts.terminal || opts.targets.length !== 1)
+  ) {
     throw new Error("--usage needs one appearance without other replay scenarios");
   }
   const width = opts.width ?? 1440;
@@ -587,7 +625,9 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
     throw new Error(`Built T3 server not found: ${serverBin}. Build t3code-custom first.`);
   }
   if (!existsSync(webDist)) {
-    throw new Error(`Built T3 custom frontend not found: ${webDist}. Build t3code-custom web first.`);
+    throw new Error(
+      `Built T3 custom frontend not found: ${webDist}. Build t3code-custom web first.`,
+    );
   }
   if (!existsSync(replayAgent)) {
     throw new Error(`Replay (dev) agent script not found: ${replayAgent}`);
@@ -602,10 +642,18 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
   mkdirSync(projDir, { recursive: true });
   mkdirSync(join(userDataDir, "themes"), { recursive: true });
   mkdirSync(chromeProfile, { recursive: true });
-  writeFileSync(join(projDir, "README.md"), "# T3 Theme Showcase\n\nIsolated real-app preview workspace.\n", "utf8");
+  writeFileSync(
+    join(projDir, "README.md"),
+    "# T3 Theme Showcase\n\nIsolated real-app preview workspace.\n",
+    "utf8",
+  );
   writeFileSync(
     join(userDataDir, "settings.json"),
-    JSON.stringify(buildIsolatedSettings(nodeExe, replayAgent, opts.targets[0]?.mode ?? "dark"), null, 2),
+    JSON.stringify(
+      buildIsolatedSettings(nodeExe, replayAgent, opts.targets[0]?.mode ?? "dark"),
+      null,
+      2,
+    ),
     "utf8",
   );
 
@@ -653,7 +701,12 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
           ready,
           new Promise<never>((_, rej) =>
             setTimeout(
-              () => rej(new Error(`Isolated T3 server did not listen on 127.0.0.1:${serverPort}.\n${logs.slice(-800)}`)),
+              () =>
+                rej(
+                  new Error(
+                    `Isolated T3 server did not listen on 127.0.0.1:${serverPort}.\n${logs.slice(-800)}`,
+                  ),
+                ),
               20_000,
             ),
           ),
@@ -692,7 +745,9 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
       { encoding: "utf8", timeout: 30_000 },
     );
     if (th.status !== 0) {
-      throw new Error(`Failed to start devReplay showcase thread: ${(th.stderr || th.stdout || "").trim()}`);
+      throw new Error(
+        `Failed to start devReplay showcase thread: ${(th.stderr || th.stdout || "").trim()}`,
+      );
     }
     let threadId: string | null = null;
     try {
@@ -712,16 +767,29 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
       if (opts.picker) {
         const db = new DatabaseSync(join(userDataDir, "statev2.sqlite"));
         try {
-          const row = db.prepare("SELECT * FROM projection_projects LIMIT 1").get() as Record<string, string | number | null>;
+          const row = db.prepare("SELECT * FROM projection_projects LIMIT 1").get() as Record<
+            string,
+            string | number | null
+          >;
           const keys = Object.keys(row);
-          const insert = db.prepare("INSERT INTO projection_projects ("+keys.join(",")+") VALUES ("+keys.map(()=>"?").join(",")+")");
-          for (let n=1;n<=35;n++) {
-            const title = "Studio " + String(n).padStart(2,"0");
-            const workspace_root = join(baseDir,title);
-            mkdirSync(workspace_root,{recursive:true});
-            insert.run(...Object.values({...row, project_id: crypto.randomUUID(), title, workspace_root}));
+          const insert = db.prepare(
+            "INSERT INTO projection_projects (" +
+              keys.join(",") +
+              ") VALUES (" +
+              keys.map(() => "?").join(",") +
+              ")",
+          );
+          for (let n = 1; n <= 35; n++) {
+            const title = "Studio " + String(n).padStart(2, "0");
+            const workspace_root = join(baseDir, title);
+            mkdirSync(workspace_root, { recursive: true });
+            insert.run(
+              ...Object.values({ ...row, project_id: crypto.randomUUID(), title, workspace_root }),
+            );
           }
-        } finally {db.close();}
+        } finally {
+          db.close();
+        }
       }
       if (opts.subagents) seedShowcaseSubagentWave(userDataDir, threadId);
       if (opts.asks) seedShowcaseOpenAsks(userDataDir, threadId);
@@ -730,11 +798,17 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
     }
 
     // Mint a fresh pairing URL for headless Chrome.
-    const pair = spawnSync(nodeExe, [serverBin, "pair", "--base-dir", baseDir, "--label", "real-preview"], {
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    const pairMatch = (pair.stdout + "\n" + pair.stderr).match(/http:\/\/127\.0\.0\.1:\d+\/pair[?#][^\s]+/);
+    const pair = spawnSync(
+      nodeExe,
+      [serverBin, "pair", "--base-dir", baseDir, "--label", "real-preview"],
+      {
+        encoding: "utf8",
+        timeout: 10_000,
+      },
+    );
+    const pairMatch = (pair.stdout + "\n" + pair.stderr).match(
+      /http:\/\/127\.0\.0\.1:\d+\/pair[?#][^\s]+/,
+    );
     const pairUrl = pairMatch ? pairMatch[0] : `http://127.0.0.1:${serverPort}/`;
 
     // Launch hidden headless Chrome over CDP (never shows a window on Jon's desktop).
@@ -763,19 +837,29 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
         if (/DevTools listening on ws:\/\//.test(chromeErr)) res();
       });
       browser.once("error", rej);
-      setTimeout(() => rej(new Error(`Headless Chrome did not emit DevTools URL:\n${chromeErr.slice(-400)}`)), 12_000);
+      setTimeout(
+        () =>
+          rej(new Error(`Headless Chrome did not emit DevTools URL:\n${chromeErr.slice(-400)}`)),
+        12_000,
+      );
     });
     await chromeReady;
     const list = (await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json()) as Array<{
       type?: string;
       webSocketDebuggerUrl?: string;
     }>;
-    const wsUrl = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl)?.webSocketDebuggerUrl ?? "";
+    const wsUrl =
+      list.find((t) => t.type === "page" && t.webSocketDebuggerUrl)?.webSocketDebuggerUrl ?? "";
     if (!wsUrl) throw new Error("Headless Chrome CDP did not expose a page target.");
 
     cdp = await CdpPage.connect(wsUrl);
     await cdp.send("Page.enable");
-    await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
     await cdp.send("Page.navigate", { url: pairUrl });
 
     // Wait for pairing to settle and the real T3 app shell (sidebar + composer or thread) to mount.
@@ -789,7 +873,9 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
       const diag = await cdp
         .eval(`({ href: location.href, text: (document.body?.innerText || '').slice(0, 400) })`)
         .catch(() => null);
-      throw new Error(`${err instanceof Error ? err.message : String(err)}\nPage: ${JSON.stringify(diag)}\nPairUrl: ${pairUrl}`);
+      throw new Error(
+        `${err instanceof Error ? err.message : String(err)}\nPage: ${JSON.stringify(diag)}\nPairUrl: ${pairUrl}`,
+      );
     }
 
     // Navigate directly to the showcase thread if not already open.
@@ -813,13 +899,24 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
       const { isStock } = stageTargetTheme(userDataDir, target);
       const themeCmd = isStock
         ? [serverBin, "theme", "clear", "--base-dir", baseDir]
-        : [serverBin, "theme", "set", "--base-dir", baseDir, "--id", target.themeId, join(userDataDir, "themes", `${target.themeId}.json`)];
+        : [
+            serverBin,
+            "theme",
+            "set",
+            "--base-dir",
+            baseDir,
+            "--id",
+            target.themeId,
+            join(userDataDir, "themes", `${target.themeId}.json`),
+          ];
       const setRes = spawnSync(nodeExe, themeCmd, {
         encoding: "utf8",
         timeout: 10_000,
       });
       if (setRes.status !== 0) {
-        throw new Error(`t3 theme ${isStock ? "clear" : `set ${target.themeId}`} failed: ${(setRes.stderr || setRes.stdout || "").trim()}`);
+        throw new Error(
+          `t3 theme ${isStock ? "clear" : `set ${target.themeId}`} failed: ${(setRes.stderr || setRes.stdout || "").trim()}`,
+        );
       }
 
       // Mark the old document before reload so waitFor never matches pre-reload DOM, then reload cleanly.
@@ -859,42 +956,85 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
         const limitsLoaded = cdp.waitEvent("Page.loadEventFired", 15_000);
         await cdp.send("Page.navigate", { url: `http://127.0.0.1:${serverPort}/usage` });
         await limitsLoaded;
-        await cdp.waitFor(`document.querySelector('[aria-label="Usage metric"]')`, 15_000, "Usage page");
-        await cdp.eval(`[...document.querySelectorAll('[aria-label="Usage metric"] button, [aria-label="Usage metric"] [role="radio"]')].find((el) => (el.textContent || '').trim() === 'Limits')?.click()`);
+        await cdp.waitFor(
+          `document.querySelector('[aria-label="Usage metric"]')`,
+          15_000,
+          "Usage page",
+        );
+        await cdp.eval(
+          `[...document.querySelectorAll('[aria-label="Usage metric"] button, [aria-label="Usage metric"] [role="radio"]')].find((el) => (el.textContent || '').trim() === 'Limits')?.click()`,
+        );
         // The disposable instance must not read the real agents' sign-ins, so decline the usage-access prompt.
         const declineButton = `[...document.querySelectorAll('button')].find((b) => /^Don.t allow$/.test((b.textContent || '').trim()))`;
-        await cdp.waitFor(`Boolean(${declineButton}) || (document.body.innerText.includes('reports subscription limits') && !document.querySelector('[role="dialog"]'))`, 15_000, "Usage limits view or access prompt");
+        await cdp.waitFor(
+          `Boolean(${declineButton}) || (document.body.innerText.includes('reports subscription limits') && !document.querySelector('[role="dialog"]'))`,
+          15_000,
+          "Usage limits view or access prompt",
+        );
         await cdp.eval(`${declineButton}?.click()`);
         await cdp.waitFor(`!${declineButton}`, 10_000, "usage access prompt dismissed");
         const settle = `new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 300))`;
         await cdp.eval(settle);
         const beforePath = target.pngPath.replace(/\.png$/i, "-usage-before.png");
-        writeFileSync(beforePath, Buffer.from((await cdp.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+        writeFileSync(
+          beforePath,
+          Buffer.from((await cdp.send("Page.captureScreenshot", { format: "png" })).data, "base64"),
+        );
         saved.push(beforePath);
         // The isolated server watches its own settings file, as the Settings dialog's save would update it.
         const settingsPath = join(userDataDir, "settings.json");
         const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
         settings.usageLimitSources = {
-          "preview-usage-source": { kind: "http", label: opts.usageSource.label, url: opts.usageSource.url, managementKey: "", enabled: true },
+          "preview-usage-source": {
+            kind: "http",
+            label: opts.usageSource.label,
+            url: opts.usageSource.url,
+            managementKey: "",
+            enabled: true,
+          },
         };
         writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf8");
-        await cdp.waitFor(`document.body.innerText.includes(${JSON.stringify(opts.usageSource.label)})`, 30_000, "registered usage source section");
+        await cdp.waitFor(
+          `document.body.innerText.includes(${JSON.stringify(opts.usageSource.label)})`,
+          30_000,
+          "registered usage source section",
+        );
         await cdp.eval(settle);
         const afterPath = target.pngPath.replace(/\.png$/i, "-usage.png");
-        writeFileSync(afterPath, Buffer.from((await cdp.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+        writeFileSync(
+          afterPath,
+          Buffer.from((await cdp.send("Page.captureScreenshot", { format: "png" })).data, "base64"),
+        );
         saved.push(afterPath);
         continue;
       }
 
       if (opts.picker) {
         await cdp.eval(`document.querySelector('[aria-label="New thread"]')?.click()`);
-        await cdp.send("Emulation.setDeviceMetricsOverride", {width:390,height:780,deviceScaleFactor:1,mobile:true});
-        await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true});
-        await cdp.waitFor('document.querySelector("[data-draft-project-trigger], [role=listbox]")', 6000, "New Chat");
-        await cdp.eval('if (!document.querySelector("[role=listbox]")) document.querySelector("[data-draft-project-trigger]")?.click()');
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: 390,
+          height: 780,
+          deviceScaleFactor: 1,
+          mobile: true,
+        });
+        await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+        await cdp.waitFor(
+          'document.querySelector("[data-draft-project-trigger], [role=listbox]")',
+          6000,
+          "New Chat",
+        );
+        await cdp.eval(
+          'if (!document.querySelector("[role=listbox]")) document.querySelector("[data-draft-project-trigger]")?.click()',
+        );
 
-        await cdp.waitFor('document.querySelector("[role=listbox] [role=option]")',6000,"project list");
-        await cdp.eval("Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations===1).map(a=>a.finished.catch(()=>{})))");
+        await cdp.waitFor(
+          'document.querySelector("[role=listbox] [role=option]")',
+          6000,
+          "project list",
+        );
+        await cdp.eval(
+          "Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations===1).map(a=>a.finished.catch(()=>{})))",
+        );
       }
       mkdirSync(resolve(target.pngPath, ".."), { recursive: true });
       const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
@@ -902,19 +1042,29 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
       saved.push(target.pngPath);
 
       if (opts.picker) {
-        const rect = await cdp.eval("document.querySelector('[role=listbox]').getBoundingClientRect().toJSON()");
-        for(let i=0;i<=12;i++){
-          await cdp.send("Input.dispatchTouchEvent",{type:i===0?"touchStart":"touchMove",touchPoints:[{x:rect.x+rect.width/2,y:rect.y+rect.height*(0.85-i*0.055)}]});
+        const rect = await cdp.eval(
+          "document.querySelector('[role=listbox]').getBoundingClientRect().toJSON()",
+        );
+        for (let i = 0; i <= 12; i++) {
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: i === 0 ? "touchStart" : "touchMove",
+            touchPoints: [
+              { x: rect.x + rect.width / 2, y: rect.y + rect.height * (0.85 - i * 0.055) },
+            ],
+          });
           await cdp.eval("new Promise(requestAnimationFrame)");
         }
-        await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 
-        await cdp.waitFor("Array.from(document.querySelectorAll('[role=listbox], [role=listbox] *')).some(el=>el.scrollTop>30)", 5000, "New Chat touch scroll");
+        await cdp.waitFor(
+          "Array.from(document.querySelectorAll('[role=listbox], [role=listbox] *')).some(el=>el.scrollTop>30)",
+          5000,
+          "New Chat touch scroll",
+        );
         const scrolled = target.pngPath.replace(/\.png$/, "-scrolled.png");
-        const result = await cdp.send("Page.captureScreenshot",{format:"png"});
-        writeFileSync(scrolled, Buffer.from(result.data,"base64"));
+        const result = await cdp.send("Page.captureScreenshot", { format: "png" });
+        writeFileSync(scrolled, Buffer.from(result.data, "base64"));
         saved.push(scrolled);
-
       }
 
       if (opts.asks && saved.length === 1) {
@@ -942,7 +1092,9 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
             5_000,
             "hovered open-ask strip expands",
           );
-          await cdp.eval(`new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 350))`);
+          await cdp.eval(
+            `new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 350))`,
+          );
           const askHoverPath = target.pngPath.replace(/\.png$/i, "-asks-hover.png");
           const askHoverShot = await cdp.send("Page.captureScreenshot", { format: "png" });
           writeFileSync(askHoverPath, Buffer.from(askHoverShot.data, "base64"));
@@ -997,7 +1149,9 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
             5_000,
             "robot hover popover card",
           );
-          await cdp.eval(`new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 120))`);
+          await cdp.eval(
+            `new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 120))`,
+          );
           const hoverPath = target.pngPath.replace(/\.png$/i, "-hover.png");
           const hoverShot = await cdp.send("Page.captureScreenshot", { format: "png" });
           writeFileSync(hoverPath, Buffer.from(hoverShot.data, "base64"));
@@ -1036,7 +1190,9 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
               `Left-clicking a robot changed the main panel route from ${dockCheck.pathBefore} to ${pathAfter}!`,
             );
           }
-          await cdp.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+          await cdp.eval(
+            `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`,
+          );
           const clickedPath = target.pngPath.replace(/\.png$/i, "-right-panel.png");
           const clickedShot = await cdp.send("Page.captureScreenshot", { format: "png" });
           writeFileSync(clickedPath, Buffer.from(clickedShot.data, "base64"));

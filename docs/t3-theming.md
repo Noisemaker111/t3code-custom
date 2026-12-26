@@ -5,12 +5,14 @@ Verified directly against T3 Code Nightly (`C:\Users\Jk101\AppData\Local\Program
 ## 1. MCP Tools
 
 ### `t3_theme_read`
+
 - Params: `{ themeId?: string }`
 - Returns: `{ current, builtIn, published, theme?, themesDir, guide }`
 - Built-in theme IDs: `t3-code` (stock), `t3-chat`, `grove`, `ocean`, `ember`, `iris`.
 - Live themes directory: `C:\Users\Jk101\.t3\userdata\themes`.
 
 ### `t3_theme_set`
+
 - Params:
   ```json
   {
@@ -38,6 +40,7 @@ Verified directly against T3 Code Nightly (`C:\Users\Jk101\AppData\Local\Program
   - `canvas` and `accent` (hex) auto-derive a full palette; `colors` overrides single roles (hex or `oklch(...)` both work); `variants.light` / `variants.dark` override roles for the opposite appearance so one theme supports both modes seamlessly.
 
 ### `t3_project_update`
+
 - Customize sidebar organization for any project by `projectId`:
   - `projectIcon`: `{ kind: "lucide", name: "<icon>", color: "gray|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose" }` or `{ kind: "emoji", emoji: "..." }` or `{ kind: "monogram", text: "..." }`
   - `faviconPath`: absolute path to custom favicon image
@@ -47,50 +50,50 @@ Verified directly against T3 Code Nightly (`C:\Users\Jk101\AppData\Local\Program
 
 ## 2. All 61 Color Roles
 
-| Group | Roles |
-|---|---|
-| Base & Chrome | `canvas`, `chrome`, `surface`, `surfaceRaised`, `surfaceOverlay`, `border`, `input`, `focus` |
-| Toolbar | `toolbar`, `toolbarForeground`, `toolbarBorder`, `toolbarControl`, `toolbarControlForeground`, `toolbarControlHover` |
-| Text & Neutrals | `text`, `textMuted`, `secondary`, `secondaryForeground`, `muted`, `mutedForeground`, `placeholder`, `secondaryLabel`, `iconMuted` |
-| Accent & Status | `accent`, `accentForeground`, `accentSurface`, `accentSurfaceForeground`, `error`, `errorForeground`, `errorSurface`, `warning`, `warningForeground`, `warningSurface`, `update`, `updateForeground`, `updateSurface` |
-| Messages & Code | `messageSurface`, `messageForeground`, `messageAction`, `messageActionForeground`, `messageActionHover`, `codeBackground`, `codeForeground` |
-| Search Highlights | `searchMatchBackground`, `searchMatchForeground`, `searchMatchActiveBackground`, `searchMatchActiveForeground` |
-| Sidebar | `sidebar`, `sidebarForeground`, `sidebarMutedForeground`, `sidebarControlSurface`, `sidebarRowHover`, `sidebarRowActive`, `sidebarRowSelected`, `sidebarBorder` |
-| Terminal | `terminalBackground`, `terminalForeground`, `terminalCursor`, `terminalSelection`, `terminalScrollbar`, `terminalScrollbarHover` |
+| Group             | Roles                                                                                                                                                                                                                 |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base & Chrome     | `canvas`, `chrome`, `surface`, `surfaceRaised`, `surfaceOverlay`, `border`, `input`, `focus`                                                                                                                          |
+| Toolbar           | `toolbar`, `toolbarForeground`, `toolbarBorder`, `toolbarControl`, `toolbarControlForeground`, `toolbarControlHover`                                                                                                  |
+| Text & Neutrals   | `text`, `textMuted`, `secondary`, `secondaryForeground`, `muted`, `mutedForeground`, `placeholder`, `secondaryLabel`, `iconMuted`                                                                                     |
+| Accent & Status   | `accent`, `accentForeground`, `accentSurface`, `accentSurfaceForeground`, `error`, `errorForeground`, `errorSurface`, `warning`, `warningForeground`, `warningSurface`, `update`, `updateForeground`, `updateSurface` |
+| Messages & Code   | `messageSurface`, `messageForeground`, `messageAction`, `messageActionForeground`, `messageActionHover`, `codeBackground`, `codeForeground`                                                                           |
+| Search Highlights | `searchMatchBackground`, `searchMatchForeground`, `searchMatchActiveBackground`, `searchMatchActiveForeground`                                                                                                        |
+| Sidebar           | `sidebar`, `sidebarForeground`, `sidebarMutedForeground`, `sidebarControlSurface`, `sidebarRowHover`, `sidebarRowActive`, `sidebarRowSelected`, `sidebarBorder`                                                       |
+| Terminal          | `terminalBackground`, `terminalForeground`, `terminalCursor`, `terminalSelection`, `terminalScrollbar`, `terminalScrollbarHover`                                                                                      |
 
 ## 3. All 29 Stable CSS Selectors
 
-| Area | Selector | Targets |
-|---|---|---|
-| Sidebar | `[data-slot="sidebar"]` | App sidebar container |
-| Sidebar | `[data-slot="sidebar-inner"]` | Sidebar surface |
-| Sidebar | `[data-thread-item]` | Sidebar thread row |
-| Sidebar | `[data-slot="project-monogram"]` | Letter monogram icon (`svg` holds the tile) |
-| Chat | `[data-chat-header]` | Chat header bar |
-| Chat | `[data-workspace-area="conversation"]` | Chat area behind messages |
-| Chat | `.messages-timeline-scroll` | Chat message scroller |
-| Chat | `[data-timeline-row-kind]` | Timeline row (`="message"` or `="work"`) |
-| Chat | `[data-message-role="user"]` | User message row |
-| Chat | `[data-user-message-bubble]` | User message bubble |
-| Chat | `[data-message-role="assistant"]` | Assistant message row |
-| Chat | `.chat-markdown` | Assistant markdown body |
-| Chat | `.chat-markdown-codeblock` | Code blocks in chat |
-| Composer | `[data-chat-composer-form]` | Composer form |
-| Composer | `[data-slot="composer-host"]` | Composer card |
-| Composer | `.composer-tiptap` | Composer text input |
-| Panels | `[data-thread-details-card]` | Thread details card |
-| Panels | `[data-thread-terminal-drawer]` | Terminal drawer |
-| Panels | `[data-settings-page-scroll]` | Settings page |
-| Controls | `[data-slot="button"]` | Buttons |
-| Controls | `[data-slot="input"]` | Text inputs |
-| Controls | `[data-slot="switch"]` | Toggle switches |
-| Controls | `[data-slot="select-trigger"]` | Select triggers |
-| Overlays | `[data-slot="dialog-popup"]` | Dialog modals |
-| Overlays | `[data-slot="popover-popup"]` | Popovers |
-| Overlays | `[data-slot="menu-popup"]` | Context / dropdown menus |
-| Overlays | `[data-slot="tooltip-popup"]` | Tooltips |
-| Scrollbars | `[data-slot="scroll-area-scrollbar"]`, `[data-slot="scroll-area-thumb"]` | Overlay scrollbars |
-| Native & Icons | `::-webkit-scrollbar`, `::-webkit-scrollbar-thumb`, `svg.lucide` | Native scrollbars; Lucide icons (`stroke-width`, `stroke-linecap`, `stroke-linejoin`) |
+| Area           | Selector                                                                 | Targets                                                                               |
+| -------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| Sidebar        | `[data-slot="sidebar"]`                                                  | App sidebar container                                                                 |
+| Sidebar        | `[data-slot="sidebar-inner"]`                                            | Sidebar surface                                                                       |
+| Sidebar        | `[data-thread-item]`                                                     | Sidebar thread row                                                                    |
+| Sidebar        | `[data-slot="project-monogram"]`                                         | Letter monogram icon (`svg` holds the tile)                                           |
+| Chat           | `[data-chat-header]`                                                     | Chat header bar                                                                       |
+| Chat           | `[data-workspace-area="conversation"]`                                   | Chat area behind messages                                                             |
+| Chat           | `.messages-timeline-scroll`                                              | Chat message scroller                                                                 |
+| Chat           | `[data-timeline-row-kind]`                                               | Timeline row (`="message"` or `="work"`)                                              |
+| Chat           | `[data-message-role="user"]`                                             | User message row                                                                      |
+| Chat           | `[data-user-message-bubble]`                                             | User message bubble                                                                   |
+| Chat           | `[data-message-role="assistant"]`                                        | Assistant message row                                                                 |
+| Chat           | `.chat-markdown`                                                         | Assistant markdown body                                                               |
+| Chat           | `.chat-markdown-codeblock`                                               | Code blocks in chat                                                                   |
+| Composer       | `[data-chat-composer-form]`                                              | Composer form                                                                         |
+| Composer       | `[data-slot="composer-host"]`                                            | Composer card                                                                         |
+| Composer       | `.composer-tiptap`                                                       | Composer text input                                                                   |
+| Panels         | `[data-thread-details-card]`                                             | Thread details card                                                                   |
+| Panels         | `[data-thread-terminal-drawer]`                                          | Terminal drawer                                                                       |
+| Panels         | `[data-settings-page-scroll]`                                            | Settings page                                                                         |
+| Controls       | `[data-slot="button"]`                                                   | Buttons                                                                               |
+| Controls       | `[data-slot="input"]`                                                    | Text inputs                                                                           |
+| Controls       | `[data-slot="switch"]`                                                   | Toggle switches                                                                       |
+| Controls       | `[data-slot="select-trigger"]`                                           | Select triggers                                                                       |
+| Overlays       | `[data-slot="dialog-popup"]`                                             | Dialog modals                                                                         |
+| Overlays       | `[data-slot="popover-popup"]`                                            | Popovers                                                                              |
+| Overlays       | `[data-slot="menu-popup"]`                                               | Context / dropdown menus                                                              |
+| Overlays       | `[data-slot="tooltip-popup"]`                                            | Tooltips                                                                              |
+| Scrollbars     | `[data-slot="scroll-area-scrollbar"]`, `[data-slot="scroll-area-thumb"]` | Overlay scrollbars                                                                    |
+| Native & Icons | `::-webkit-scrollbar`, `::-webkit-scrollbar-thumb`, `svg.lucide`         | Native scrollbars; Lucide icons (`stroke-width`, `stroke-linecap`, `stroke-linejoin`) |
 
 ## 4. CSS Sanitizer & Background Images
 

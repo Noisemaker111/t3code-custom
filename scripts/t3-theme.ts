@@ -2,7 +2,15 @@
 // Command: `node scripts/t3-theme.ts <list|validate|sync|preview|export|check|--help>` — list, validate, preview, export, sync and check T3 Code theme presets
 
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 import {
@@ -146,10 +154,16 @@ export function validateThemeFile(filePath: string): string[] {
   if (parsed.appearance !== "light" && parsed.appearance !== "dark") {
     errors.push('`appearance` must be "light" or "dark"');
   }
-  if (parsed.canvas !== undefined && (typeof parsed.canvas !== "string" || !/^#[0-9a-f]{3,8}$/i.test(parsed.canvas))) {
+  if (
+    parsed.canvas !== undefined &&
+    (typeof parsed.canvas !== "string" || !/^#[0-9a-f]{3,8}$/i.test(parsed.canvas))
+  ) {
     errors.push("`canvas` must be a hex color when set");
   }
-  if (parsed.accent !== undefined && (typeof parsed.accent !== "string" || !/^#[0-9a-f]{3,8}$/i.test(parsed.accent))) {
+  if (
+    parsed.accent !== undefined &&
+    (typeof parsed.accent !== "string" || !/^#[0-9a-f]{3,8}$/i.test(parsed.accent))
+  ) {
     errors.push("`accent` must be a hex color when set");
   }
 
@@ -252,7 +266,9 @@ export function resolveThemeSpec(
     }
   }
 
-  throw new Error(`Theme not found: "${spec}" (tried path, themes/${spec}.json, and live themes dir)`);
+  throw new Error(
+    `Theme not found: "${spec}" (tried path, themes/${spec}.json, and live themes dir)`,
+  );
 }
 
 export function syncThemeCss(
@@ -391,7 +407,11 @@ function parseFlagValue(args: string[], flag: string): string | undefined {
 
 function openInBrowser(htmlPath: string): void {
   if (process.platform === "win32") {
-    spawn("cmd", ["/c", "start", "", htmlPath], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+    spawn("cmd", ["/c", "start", "", htmlPath], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    }).unref();
   } else if (process.platform === "darwin") {
     spawn("open", [htmlPath], { detached: true, stdio: "ignore", windowsHide: true }).unref();
   } else {
@@ -400,7 +420,15 @@ function openInBrowser(htmlPath: string): void {
 }
 
 async function cmdPreview(args: string[]): Promise<number> {
-  const flagsWithValue = new Set(["--before", "--out", "--width", "--height", "--t3-dir", "--usage", "--usage-label"]);
+  const flagsWithValue = new Set([
+    "--before",
+    "--out",
+    "--width",
+    "--height",
+    "--t3-dir",
+    "--usage",
+    "--usage-label",
+  ]);
   let spec: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const tok = args[i]!;
@@ -414,7 +442,9 @@ async function cmdPreview(args: string[]): Promise<number> {
     }
   }
   if (!spec) {
-    console.error("Usage: node scripts/t3-theme.ts preview <themeId|stock|path> [--dark|--light|--both] [--before <stock|id|git:HEAD~1>] [--out <path>] [--width N] [--height N] [--t3-dir <path>] [--open]");
+    console.error(
+      "Usage: node scripts/t3-theme.ts preview <themeId|stock|path> [--dark|--light|--both] [--before <stock|id|git:HEAD~1>] [--out <path>] [--width N] [--height N] [--t3-dir <path>] [--open]",
+    );
     return 1;
   }
 
@@ -438,7 +468,11 @@ async function cmdPreview(args: string[]): Promise<number> {
         : [resolved.theme.appearance === "light" ? "light" : "dark"];
 
   const outIsFile = Boolean(outArg && outArg.toLowerCase().endsWith(".png"));
-  const outDir = outArg ? (outIsFile ? resolve(outArg, "..") : resolve(outArg)) : DEFAULT_PREVIEW_DIR;
+  const outDir = outArg
+    ? outIsFile
+      ? resolve(outArg, "..")
+      : resolve(outArg)
+    : DEFAULT_PREVIEW_DIR;
   mkdirSync(outDir, { recursive: true });
 
   const suffix = terminal ? "-term" : "";
@@ -460,13 +494,30 @@ async function cmdPreview(args: string[]): Promise<number> {
       theme: resolved.theme,
       backgroundPath: resolved.backgroundPath,
       mode,
-      pngPath: explicit ?? join(outDir, `${beforeSpec ? `${resolved.themeId}-after` : resolved.themeId}-${mode}${suffix}.png`),
+      pngPath:
+        explicit ??
+        join(
+          outDir,
+          `${beforeSpec ? `${resolved.themeId}-after` : resolved.themeId}-${mode}${suffix}.png`,
+        ),
     });
   }
 
   const usageUrl = parseFlagValue(args, "--usage");
-  const usageSource = usageUrl ? { url: usageUrl, label: parseFlagValue(args, "--usage-label") ?? "Usage source" } : undefined;
-  const saved = await captureRealT3Previews({ t3CustomDir, width, height, terminal, subagents, asks, picker: args.includes("--picker"), usageSource, targets });
+  const usageSource = usageUrl
+    ? { url: usageUrl, label: parseFlagValue(args, "--usage-label") ?? "Usage source" }
+    : undefined;
+  const saved = await captureRealT3Previews({
+    t3CustomDir,
+    width,
+    height,
+    terminal,
+    subagents,
+    asks,
+    picker: args.includes("--picker"),
+    usageSource,
+    targets,
+  });
   for (let i = 0; i < saved.length; i++) {
     const label = beforeSpec && i % 2 === 0 ? "BEFORE " : "PREVIEW";
     console.log(`${label} ${saved[i]}`);
@@ -519,7 +570,9 @@ function cmdCheck(): number {
       return 1;
     }
   }
-  console.log(`check: OK (${listDirThemes(REPO_THEMES_DIR).length} repo presets, ${liveFiles.length} live themes)`);
+  console.log(
+    `check: OK (${listDirThemes(REPO_THEMES_DIR).length} repo presets, ${liveFiles.length} live themes)`,
+  );
   return 0;
 }
 
