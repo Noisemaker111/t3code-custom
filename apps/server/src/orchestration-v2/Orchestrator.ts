@@ -9119,41 +9119,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
-    // An agent's automatic send must not overtake its own earlier message still queued
-    // (e.g. behind /compact), or the agent receives them out of send order. A message it
-    // explicitly queued as a later turn is no such barrier.
+    // An agent's automatic send must not overtake its own earlier message still waiting to
+    // join the turn; it waits the same way, and both join in send order.
+    let behindOwnWaitingSteer = false;
     if (
       command.deliveryIntent === "auto" &&
       command.createdBy === "agent" &&
-      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
+      dispatchMode.type === "steer_active"
     ) {
-      const queuedRuns = projection.runs.filter(
-        (run) => run.status === "queued" && run.queueHeld !== true && run.explicitQueue !== true,
+      const waitingRuns = projection.runs.filter(
+        (run) =>
+          run.status === "queued" &&
+          run.queueHeld !== true &&
+          run.steerWhenReadyRunId !== undefined,
       );
-      if (queuedRuns.length > 0) {
-        const queuedMessages = yield* projectionStore
+      if (waitingRuns.length > 0) {
+        const waitingMessages = yield* projectionStore
           .getMessagesById(
             command.threadId,
-            queuedRuns.map((run) => run.userMessageId),
+            waitingRuns.map((run) => run.userMessageId),
           )
           .pipe(mapDispatchError(command));
-        if (
-          [...queuedMessages.values()].some((message) => {
-            if (message.createdBy !== "agent") return false;
-            if (command.linkedSender !== undefined) {
-              return (
-                message.linkedSender?.environmentId === command.linkedSender.environmentId &&
-                message.linkedSender.threadId === command.linkedSender.threadId
-              );
-            }
+        behindOwnWaitingSteer = [...waitingMessages.values()].some((message) => {
+          if (message.createdBy !== "agent") return false;
+          if (command.linkedSender !== undefined) {
             return (
-              message.linkedSender === undefined &&
-              message.senderThreadId === command.senderThreadId
+              message.linkedSender?.environmentId === command.linkedSender.environmentId &&
+              message.linkedSender.threadId === command.linkedSender.threadId
             );
-          })
-        ) {
-          dispatchMode = { type: "queue_after_active" };
-        }
+          }
+          return (
+            message.linkedSender === undefined && message.senderThreadId === command.senderThreadId
+          );
+        });
       }
     }
     // An explicit restart that Stop reached has only its start left, so it
@@ -9485,9 +9483,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (target?.status === "preparing" ||
           target?.status === "starting" ||
           (target?.status === "running" &&
-            !projection.providerTurns.some(
-              (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
-            ))) &&
+            (behindOwnWaitingSteer ||
+              !projection.providerTurns.some(
+                (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
+              )))) &&
         !(yield* stopReachedRun(command, command.threadId, target.id))
       ) {
         // Such a caller's message waits for its own turn instead.
@@ -9498,18 +9497,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             .get(target.providerInstanceId)
             .pipe(mapDispatchError(command));
           const capabilities = yield* adapter.getCapabilities().pipe(mapDispatchError(command));
-          yield* commandPolicy
-            .decideSteeringExecution({
-              commandId: command.commandId,
-              threadId: command.threadId,
-              providerInstanceId: target.providerInstanceId,
-              capabilities,
-            })
-            .pipe(mapDispatchError(command));
-          yield* ensureSteeringMessage(command, command);
-          steerWhenReadyRunId = target.id;
+          // An automatic send to a provider that cannot steer is an ordinary next turn.
+          if (command.deliveryIntent !== "auto" || capabilities.turns.supportsActiveSteering) {
+            yield* commandPolicy
+              .decideSteeringExecution({
+                commandId: command.commandId,
+                threadId: command.threadId,
+                providerInstanceId: target.providerInstanceId,
+                capabilities,
+              })
+              .pipe(mapDispatchError(command));
+            yield* ensureSteeringMessage(command, command);
+            steerWhenReadyRunId = target.id;
+          }
           dispatchMode = { type: "queue_after_active" };
         }
+      }
+    }
+    // A compaction takes no steer, so an automatic send behind one joins the first turn after it.
+    if (
+      command.deliveryIntent === "auto" &&
+      dispatchMode.type === "queue_after_active" &&
+      !freshContext &&
+      command.outputSchema === undefined &&
+      !isSlashCommand(command)
+    ) {
+      const compacting = projection.runs.findLast(isActiveRun);
+      const compactingMessage = projection.messages.find(
+        (message) => message.id === compacting?.userMessageId,
+      );
+      if (compactingMessage !== undefined && isNativeMaintenanceCommand(compactingMessage)) {
+        steerWhenReadyRunId = compacting?.id;
       }
     }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
@@ -18410,8 +18428,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       ];
       yield* writeSystemEvents(completionEvents, [], { updateDelegatedCompletionOnly: true });
-      yield* releaseFinishedDelegateSessions(childThreadId, childRun.id, task.id);
-
       // Pipelined queue: park routine successes silently, backfill freed slots at once,
       // and let the merged wake happen only when the whole pipeline settles.
       if (task.pipeline !== undefined) {
@@ -18437,6 +18453,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
+      // After the backfill: closing the finished child's session takes seconds.
+      yield* releaseFinishedDelegateSessions(childThreadId, childRun.id, task.id);
       if (completionPlan.offer && completionPlan.parentRun !== undefined) {
         yield* offerDelegatedCompletionDelivery(parentThreadId, completionPlan.parentRun.id);
       }
@@ -20606,14 +20624,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 candidate.activeAttemptId === turn.runAttemptId && candidate.status === "running",
             );
             if (run === undefined) return;
-            const pending = projection.runs
-              .filter(
-                (queued) => queued.status === "queued" && queued.steerWhenReadyRunId === run.id,
-              )
-              .toSorted(
-                (left, right) =>
-                  (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal),
-              );
+            // Every message still waiting to join a turn joins this one, including one whose
+            // own target ended first (a compaction, or a turn that never started).
+            const waiting = projection.runs.filter(
+              (queued) =>
+                queued.status === "queued" &&
+                queued.queueHeld !== true &&
+                queued.steerWhenReadyRunId !== undefined,
+            );
+            // A compaction takes no steer; they stay for the turn after it.
+            const runMessage =
+              waiting.length === 0
+                ? undefined
+                : (yield* projectionStore.getMessagesById(threadId, [run.userMessageId])).get(
+                    run.userMessageId,
+                  );
+            if (runMessage !== undefined && isNativeMaintenanceCommand(runMessage)) return;
+            const pending = waiting.toSorted(
+              (left, right) =>
+                (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal),
+            );
             if (pending.length === 0 && turn.runAttemptId !== null)
               checkedSteers.set(threadId, turn.runAttemptId);
             for (const queued of pending) {
