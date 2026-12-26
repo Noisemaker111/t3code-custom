@@ -1,0 +1,36 @@
+name: checks
+# Every pull request's checks. Trunk's copy of this file is the one that runs, and it runs on our own server only: this repo
+# is private. The tests are all the `node --test` files; the Vitest files kept from upstream cannot start here.
+on:
+  pull_request_target:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    if: ${{ !github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, ours]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          clean: false
+      - name: Keep only installed packages from the last run
+        run: git clean -ffdxq -e node_modules
+      - name: Install
+        run: |
+          echo "$HOME/.local/share/vite-plus/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/share/vite-plus/bin/vp" install --frozen-lockfile
+      - name: No secret
+        run: node /opt/checks/tokens-and-context/tools/protect.mjs origin/feat/workspace-tabs HEAD
+      - name: Tests
+        run: node --test $(git grep -lE "^(import|const) .*['\"]node:test['\"]" -- ':!.repos' '*.test.*js' '*.test.ts')
+      - name: Lint and types of what changed
+        run: node scripts/check-changed.ts origin/feat/workspace-tabs --compact --budget 240 --only 'check,unused patches,graphql,astro check'
