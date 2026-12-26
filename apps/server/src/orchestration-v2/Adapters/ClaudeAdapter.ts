@@ -2866,23 +2866,12 @@ function finishedBackgroundOutput(read: ClaudeTaskOutput) {
 // Claude Code defers most MCP tools behind ToolSearch, and the system prompt tells it when
 // to reach for t3_background_wait.
 const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
-
-### Background work you wait on
-
-Run commands in the foreground; do not detach, split or poll one to get past a time limit. For a background command or Monitor you do have to wait on, call \`t3_background_wait\` with \`taskIds: ["<id>"]\` before ending your turn: you resume when it ends, and a finished id returns its result. Never wait with sleep or polling loops. If only the user can end it (a sign-in), add \`needsUserAction: true\`.
+Do not detach, split or poll a command to get past a time limit. Wait on background work you do have with \`t3_background_wait\`.
 `;
 
 // The T3 MCP server leaves rarely used tools out of Claude's tool list.
 const CLAUDE_RARE_TOOL_INSTRUCTIONS = `
 Rarely used T3 tools are not in your tool list: find one with \`mcp__t3-code__tool_search\` and run it with \`mcp__t3-code__tool_call\`.
-`;
-
-// Claude 5.1+ returns text written before a tool call as a progress update, which the API
-// returns only as a summary.
-const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
-### Text the user must read mid-turn
-
-Text you write before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what a question you're about to ask refers to, send it with \`send_to_user\`. Put everything else in your final reply.
 `;
 
 // Claude reads a CLAUDE.md that names a missing browser CLI as the user asking for it, and installs it.
@@ -3098,7 +3087,6 @@ export function makeClaudeQueryOptions(input: {
             : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
               CLAUDE_RARE_TOOL_INSTRUCTIONS +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
-              CLAUDE_SEND_TO_USER_INSTRUCTIONS +
               (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
               (deviceInstructions
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`

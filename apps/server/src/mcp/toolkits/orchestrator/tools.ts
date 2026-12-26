@@ -169,7 +169,7 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
 
 const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
-    "The one way to wait on a background shell/Monitor (not subagents, dev servers): keeps the thread Working and shows its progress; you resume when it ends. Call even if it may have ended: a finished id returns its result in `finished`. `waiting=false` clears.",
+    "The one way to wait on a background shell/Monitor (not subagents, dev servers): keeps the thread Working and shows its progress; you resume when it ends. Call it before ending your turn, even if it may have ended: a finished id returns its result in `finished`. Never sleep or poll instead. `needsUserAction` when only the user can end it (a sign-in). `waiting=false` clears.",
   parameters: Schema.Struct({
     taskIds: Schema.Array(TrimmedNonEmptyString).check(
       Schema.isMinLength(1),
