@@ -1289,11 +1289,21 @@ export interface SpawnCommandOptions extends CommandAvailabilityOptions {
 
 // These read refs or config only, so git starts no hook, helper, pager, editor or lazy fetch for
 // them, and needs no console of its own for a child process to share.
-const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--list"]);
+const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--list", "--default"]);
+// Settings that start no program.
+const QUIET_SETTING =
+  /^(?:core\.(?:quotePath|longpaths|untrackedCache|hooksPath|splitIndex)=|core\.fsmonitor=false$|splitIndex\.|sparse\.|log\.showSignature=false$)/;
 
 function isConsoleFreeGitRead(args: ReadonlyArray<string>): boolean {
-  const quietLog = args[0] === "-c" && args[1] === "log.showSignature=false" && args[2] === "log";
-  const [command, ...rest] = quietLog ? args.slice(2) : args;
+  let start = 0;
+  let quietLog = false;
+  while (args[start] === "-c" || args[start] === "--git-dir") {
+    const value = args[start + 1] ?? "";
+    if (args[start] === "-c" && !QUIET_SETTING.test(value)) return false;
+    quietLog ||= value === "log.showSignature=false";
+    start += 2;
+  }
+  const [command, ...rest] = args.slice(start);
   switch (command) {
     case "log":
       // A patch can run a text conversion, and a signature check runs gpg.
@@ -1305,6 +1315,9 @@ function isConsoleFreeGitRead(args: ReadonlyArray<string>): boolean {
       return !rest.some((arg) => arg.includes("^{"));
     case "for-each-ref":
       return !rest.some((arg) => arg.includes("signature"));
+    case "ls-files":
+    case "count-objects":
+    case "rev-list":
     case "show-ref":
     case "merge-base":
       return true;
@@ -1317,7 +1330,8 @@ function isConsoleFreeGitRead(args: ReadonlyArray<string>): boolean {
           (arg) =>
             !arg.startsWith("-") ||
             CONFIG_READS.has(arg) ||
-            ["-z", "--null", "--includes"].includes(arg),
+            ["-z", "--null", "--includes", "--show-scope", "--type=bool"].includes(arg) ||
+            arg.startsWith("--default="),
         )
       );
     case "remote":
@@ -1340,11 +1354,8 @@ export function runsGitWithoutConsole(
     return false;
   }
   if (!GIT_FOR_WINDOWS_BUILDS.some((candidate) => candidate === build)) return false;
-  const selectsRepository =
-    (args[0] === "--git-dir" || args[0] === "-C") &&
-    args[1] !== undefined &&
-    !args[1].startsWith("-");
-  return isConsoleFreeGitRead(selectsRepository ? args.slice(2) : args);
+  const repositoryFlag = args[0] === "-C" && args[1] !== undefined && !args[1].startsWith("-");
+  return isConsoleFreeGitRead(repositoryFlag ? args.slice(2) : args);
 }
 
 export const resolveSpawnCommand = Effect.fnUntraced(function* (

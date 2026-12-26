@@ -19,6 +19,7 @@ import {
   type CollectedUint8StreamText,
 } from "@t3tools/provider-core/server/collectStreamText";
 import { annotateProcessExitCode } from "./observability/ProcessTraceSampling.ts";
+import { throughGitReadCache } from "./vcs/gitReadCache.ts";
 
 export interface ProcessRunInput {
   readonly command: string;
@@ -434,8 +435,34 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
 export const make = Effect.fn("ProcessRunner.make")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-  const run: ProcessRunner["Service"]["run"] = (input) =>
-    finalizeRunProcess(runProcessCore(spawner, input), input);
+  const hostPlatform = yield* HostProcess.Platform;
+
+  // Every Git command run through here shares one memory of what Git already answered.
+  const run: ProcessRunner["Service"]["run"] = (input) => {
+    const process = finalizeRunProcess(runProcessCore(spawner, input), input);
+    return input.command !== "git" || input.shell
+      ? process
+      : throughGitReadCache(
+          {
+            platform: hostPlatform,
+            cwd: input.cwd ?? input.spawnCwd ?? ".",
+            args: input.args,
+            env: input.env,
+            variant: [
+              "process",
+              input.maxOutputBytes,
+              input.outputMode,
+              input.truncatedMarker,
+              input.timeoutBehavior,
+            ],
+            repeatable:
+              input.stdin === undefined &&
+              input.onStdoutChunk === undefined &&
+              input.onSpawn === undefined,
+          },
+          process,
+        );
+  };
 
   return ProcessRunner.of({
     run,
