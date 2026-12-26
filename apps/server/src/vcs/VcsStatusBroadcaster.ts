@@ -57,6 +57,7 @@ const CHECKOUT_REFRESH_RETRY = Schedule.exponential(Duration.seconds(1)).pipe(
 );
 const MAX_FAILURE_DIAGNOSTIC_VALUE_LENGTH = 128;
 const GIT_INIT_PROBE_INTERVAL = Duration.millis(100);
+const CHECKOUT_DETAIL_SPACING = Duration.seconds(5);
 const GIT_INIT_PROBE_RETRY = 50;
 
 function boundedDiagnosticValue(value: string): string {
@@ -606,6 +607,8 @@ export const make = Effect.gen(function* () {
   // A branch read while a HEAD watch was ready stays current for that watch's lifetime: any
   // checkout after it reaches the cache through the watch. A reconnect burst then forks git once.
   const branchConfirmedUnder = new Map<string, Fiber.Fiber<void, never>>();
+  // Folders whose HEAD moved, so the next detailed read must also read the remote side.
+  const headMoved = new Set<string>();
   // Bumped on every HEAD event, so a read that a checkout overtook cannot confirm its branch.
   const headGenerations = new Map<string, number>();
   const readyHeadWatch = (cwd: string) =>
@@ -1323,7 +1326,8 @@ export const make = Effect.gen(function* () {
   const reconcileCheckedOutRef = Effect.fn("VcsStatusBroadcaster.reconcileCheckedOutRef")(
     function* (cwd: string) {
       if (!detailedSubscribers.has(cwd)) return;
-      if ((yield* getCachedStatus(cwd))?.remote) {
+      // An index write moves no ref, so it cannot change the remote side.
+      if (headMoved.delete(cwd) && (yield* getCachedStatus(cwd))?.remote) {
         yield* refreshRemoteStatus(cwd, { refreshUpstream: false });
       } else {
         yield* refreshLocalStatusCore(cwd);
@@ -1483,8 +1487,11 @@ export const make = Effect.gen(function* () {
             ? Stream.merge(headEvents, Stream.fromEffect(Deferred.await(watching)))
             : headEvents,
         // On arrival: the cache keeps the old branch until reads below land, and they can retry.
-        Stream.tap(() =>
+        Stream.tap((event) =>
           Effect.sync(() => {
+            if (typeof event !== "object" || path.basename(event.path) !== "index") {
+              headMoved.add(cwd);
+            }
             branchConfirmedUnder.delete(cwd);
             headGenerations.set(cwd, (headGenerations.get(cwd) ?? 0) + 1);
           }),
@@ -1501,7 +1508,12 @@ export const make = Effect.gen(function* () {
         Stream.mapEffect(() => retryCheckedOutRef(cwd, publishCheckedOutRef(cwd))),
         // Detailed status waits behind its own reads; the branch keeps up on the stage above.
         Stream.buffer({ capacity: 1, strategy: "sliding" }),
-        Stream.runForEach(() => retryCheckedOutRef(cwd, reconcileCheckedOutRef(cwd))),
+        // A working agent rewrites the index without end; one detailed read covers a burst.
+        Stream.runForEach(() =>
+          retryCheckedOutRef(cwd, reconcileCheckedOutRef(cwd)).pipe(
+            Effect.andThen(Effect.sleep(CHECKOUT_DETAIL_SPACING)),
+          ),
+        ),
       );
   });
 

@@ -1875,7 +1875,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               repeatable:
                 hooks._tag === "all" && input.stdin === undefined && input.progress === undefined,
             },
-            execution,
+            execution.pipe(Effect.map((result) => ({ ...result, code: result.exitCode }))),
           ),
         ),
     );

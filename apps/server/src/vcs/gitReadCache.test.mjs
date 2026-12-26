@@ -31,7 +31,7 @@ NodeTest.test("remembers answers until the repository moves", async () => {
         Effect.sync(() => {
           spawned += 1;
           const result = git(cwd, ...args);
-          return { exitCode: result.status, stdout: result.stdout };
+          return { code: result.status, stdout: result.stdout };
         }),
       ),
     ).then((result) => result.stdout.trim());
@@ -98,7 +98,12 @@ NodeTest.test("remembers answers until the repository moves", async () => {
 });
 NodeTest.test("only reads are remembered", () => {
   const kind = (line) => classifyGitCommand(line.split(" ")).kind;
-  for (const line of ["remote -v", "config --get a.b", "-C x rev-parse --show-toplevel"])
+  for (const line of [
+    "remote -v",
+    "config --get a.b",
+    "config --type=bool --default=false a.b",
+    "-C x rev-parse --show-toplevel",
+  ])
     NodeAssert.equal(kind(line), "read", line);
   for (const line of [
     "status",

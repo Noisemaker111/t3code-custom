@@ -42,7 +42,15 @@ const PASSIVE_COMMANDS = new Set(
     "show-ref status update-index var version write-tree"
   ).split(" "),
 );
-const CONFIG_READ_FLAGS = new Set(["--get", "--get-all", "--get-regexp", "--list", "-l"]);
+// `--default` belongs only to a read.
+const CONFIG_READ_FLAGS = new Set([
+  "--get",
+  "--get-all",
+  "--get-regexp",
+  "--list",
+  "-l",
+  "--default",
+]);
 const REV_PARSE_FLAGS =
   /^(?:--show-toplevel|--show-prefix|--git-common-dir|--git-dir|--absolute-git-dir|--is-inside-work-tree|--is-bare-repository|--path-format=absolute|--git-path|--symbolic-full-name|--symbolic|--verify|--quiet|-q|--abbrev-ref|--end-of-options|--)$/;
 const OBJECT_ID = /^[0-9a-f]{7,64}(?:$|[\^~:])/;
@@ -94,7 +102,9 @@ export function classifyGitCommand(args: ReadonlyArray<string>): GitCommandKind 
     case "config":
       // The push approval compares hooks as they are now, never as remembered.
       if (rest.some((arg) => /hook/i.test(arg))) return passive;
-      return rest.some((arg) => CONFIG_READ_FLAGS.has(arg)) ? read(true, true) : write;
+      return rest.some((arg) => CONFIG_READ_FLAGS.has(arg.split("=")[0]!))
+        ? read(true, true)
+        : write;
     case "remote":
       return rest.length === 0 || rest[0] === "-v" || rest[0] === "get-url"
         ? read(true, true)
@@ -365,7 +375,8 @@ function readHeadFile(args: ReadonlyArray<string>, gitDir: string, commonDir: st
   const ref = /^ref: (refs\/\S+)\s*$/.exec(readText(NodePath.join(gitDir, "HEAD")) ?? "")?.[1];
   if (ref === undefined) return null;
   return {
-    exitCode: 0,
+    code: 0,
+    timedOut: false,
     stdout: `${ref}\n`,
     stderr: "",
     stdoutTruncated: false,
@@ -376,7 +387,7 @@ function readHeadFile(args: ReadonlyArray<string>, gitDir: string, commonDir: st
 }
 
 /** Runs a Git command, or returns the answer the same question already had. */
-export function throughGitReadCache<A extends { readonly exitCode: number | null }, E, R>(
+export function throughGitReadCache<A extends { readonly code: number | null }, E, R>(
   request: GitCommandRequest,
   run: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> {
@@ -438,7 +449,7 @@ export function throughGitReadCache<A extends { readonly exitCode: number | null
           Effect.tap((value) =>
             Effect.sync(() => {
               // 1 is Git's "no such key or ref"; anything higher is a failure worth retrying.
-              if (value.exitCode !== 0 && value.exitCode !== 1) return;
+              if (value.code !== 0 && value.code !== 1) return;
               if (repository.answers.size >= MAX_ANSWERS_PER_REPOSITORY) {
                 repository.answers.clear();
                 repository.locks.clear();
