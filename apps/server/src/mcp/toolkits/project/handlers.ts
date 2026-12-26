@@ -55,7 +55,6 @@ import { compactProjectList, wantsCompact } from "../../compactResults.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
-import { fableReplacement, fableRefusal, isFableModel, noFableEnabled } from "../../noFable.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import { defaultLaunchTarget } from "./launchRouting.ts";
 import { runProjectAsk, type ProjectAskThreadContext } from "../../projectAsk.ts";
@@ -399,22 +398,6 @@ const launchesThread = McpToolAccess.startsThreads(
       } else {
         workspaceStrategy = input.workspaceStrategy;
       }
-      const banFable =
-        !replaying &&
-        (yield* ServerSettings.ServerSettingsService.pipe(
-          Effect.flatMap((settings) => settings.getSettings),
-          Effect.map((settings) => noFableEnabled(settings.jonLabsEnabled)),
-          Effect.orElseSucceed(() => true),
-        ));
-      if (
-        banFable &&
-        input.modelSelection !== undefined &&
-        isFableModel(input.modelSelection.model)
-      )
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: fableRefusal(input.modelSelection.model),
-        });
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
         const requestedSelection = input.modelSelection;
@@ -550,24 +533,7 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
-      // A caller or project default on Fable starts the new thread on Opus instead.
-      const swapsFable = banFable && isFableModel(startingSelection.model);
-      const replacement = swapsFable
-        ? fableReplacement(
-            (yield* ProviderRegistry.ProviderRegistry.pipe(
-              Effect.flatMap((registry) => registry.getProviders),
-            )).find((provider) => provider.instanceId === startingSelection.instanceId),
-          )
-        : undefined;
-      if (swapsFable && replacement === undefined)
-        return yield* new OrchestratorMcpFailure({
-          code: "model_unavailable",
-          message: fableRefusal(startingSelection.model),
-        });
-      const modelSelection =
-        replacement === undefined
-          ? startingSelection
-          : { instanceId: startingSelection.instanceId, model: replacement };
+      const modelSelection = startingSelection;
       let startedRuntimeMode =
         projectDefaults !== undefined && input.runtimeMode === undefined
           ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(

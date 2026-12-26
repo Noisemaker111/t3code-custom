@@ -5151,7 +5151,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     }),
   );
 
-  it.effect("no agent path starts Claude Fable, whatever the caller runs on", () =>
+  it.effect("agent paths can inherit, pick, and list Claude Fable", () =>
     Effect.gen(function* () {
       const claudeId = ProviderInstanceId.make("claudeAgent");
       const fable = { instanceId: claudeId, model: "claude-fable-5-2" };
@@ -5187,7 +5187,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           threadId: parentThreadId,
           childThreadId,
           providerInstanceId: claudeId,
-          model: "claude-opus-5-5",
+          model: "claude-fable-5-2",
           status: "running",
         });
         return Effect.gen(function* () {
@@ -5211,7 +5211,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 ProjectService.ProjectService.of({
                   ...real,
                   getById: (id) =>
-                    Effect.succeedSome(makeProject({ id, workspaceRoot: "/repo/no-fable" })),
+                    Effect.succeedSome(makeProject({ id, workspaceRoot: "/repo/fable-allowed" })),
                 }),
               wrapScheduledTasks: (real) =>
                 ScheduledTaskService.ScheduledTaskService.of({
@@ -5254,7 +5254,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 task: "Review the change.",
                 ...(target === undefined ? {} : { target: yield* decodeTarget(target) }),
                 mode: "async",
-                clientRequestId: `no-fable-${JSON.stringify(target ?? null)}`,
+                clientRequestId: `fable-${JSON.stringify(target ?? null)}`,
               });
             }),
           settings,
@@ -5280,20 +5280,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             });
           }),
         );
-      const refusedAsFable = (outcome: {
-        exit: Exit.Exit<unknown, OrchestratorMcpFailure | Schema.SchemaError>;
-        model: unknown;
-      }) => {
-        assert.isTrue(Exit.isFailure(outcome.exit), JSON.stringify(outcome));
-        assert.include(JSON.stringify(outcome.exit), "is Claude Fable");
-        assert.isUndefined(outcome.model);
-      };
 
-      // A chat running Fable hands its helpers Opus on every path.
-      assert.equal((yield* delegate()).model, "claude-opus-5-5");
-      assert.equal((yield* delegate({ providerInstanceId: claudeId })).model, "claude-opus-5-5");
-      assert.equal((yield* batch()).model, "claude-opus-5-5");
-      assert.equal((yield* createThread()).model, "claude-opus-5-5");
+      // A chat running Fable inherits Fable across agent paths.
+      assert.equal((yield* delegate()).model, "claude-fable-5-2");
+      assert.equal((yield* delegate({ providerInstanceId: claudeId })).model, "claude-fable-5-2");
+      assert.equal((yield* batch()).model, "claude-fable-5-2");
+      assert.equal((yield* createThread()).model, "claude-fable-5-2");
       assert.equal(
         (yield* launched((service) =>
           service.scheduleTask(scope, {
@@ -5301,18 +5293,24 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             schedule: { type: "webhook" },
           }),
         )).model,
-        "claude-opus-5-5",
+        "claude-fable-5-2",
       );
 
-      // Naming Fable is refused, from a Codex caller as from any other.
-      refusedAsFable(yield* delegate({ model: "claude-fable-5-2", providerInstanceId: claudeId }));
-      refusedAsFable(yield* delegate({ model: "fable", driverKind: "claudeAgent" }));
-      refusedAsFable(yield* batch({ model: "claude-fable-5-2", providerInstanceId: claudeId }));
-      refusedAsFable(
-        yield* createThread({ providerInstanceId: claudeId, model: "claude-fable-5-2" }),
+      // Explicit Fable picks succeed across agent paths.
+      assert.equal(
+        (yield* delegate({ model: "claude-fable-5-2", providerInstanceId: claudeId })).model,
+        "claude-fable-5-2",
+      );
+      assert.equal(
+        (yield* batch({ model: "claude-fable-5-2", providerInstanceId: claudeId })).model,
+        "claude-fable-5-2",
+      );
+      assert.equal(
+        (yield* createThread({ providerInstanceId: claudeId, model: "claude-fable-5-2" })).model,
+        "claude-fable-5-2",
       );
 
-      // The catalog agents pick from never lists it.
+      // The catalog agents pick from lists Fable alongside other models.
       const capabilities = yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         return yield* service.capabilities(scope, {});
@@ -5333,16 +5331,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         provider.models.map((model) => model.id),
       );
       assert.include(listed, "claude-opus-5-5");
-      assert.notInclude(JSON.stringify(capabilities.providers), "fable");
-
-      // The lab switch is real: off, an explicit pick runs as in stock T3.
-      assert.equal(
-        (yield* delegate(
-          { model: "claude-fable-5-2", providerInstanceId: claudeId },
-          { jonLabsEnabled: { "no-fable-agents": false } },
-        )).model,
-        "claude-fable-5-2",
-      );
+      assert.include(listed, "claude-fable-5-2");
+      assert.equal(capabilities.inheritedModel, "claude-fable-5-2");
     }),
   );
 

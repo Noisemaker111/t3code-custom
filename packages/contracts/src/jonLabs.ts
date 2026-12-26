@@ -21,7 +21,6 @@ export const JonLabFeatureId = Schema.Literals([
   "run-supervisor",
   "mobile-build-updates",
   "cross-project-delegation",
-  "no-fable-agents",
   "worker-secret-cards",
   "helper-cap",
   "stop-handoff",
@@ -153,14 +152,6 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     description:
       "On a touch screen in a chat, swiping right from the left portion of the chat (past the browser back-edge zone) pulls open the sidebar, and swiping left on the open drawer pushes it shut. On mobile the drawer follows your finger 1:1 while swiping. Vertical scrolling, horizontal code/diff/table scrollers, text fields, composer, dialogs, popovers, previews, and terminals are never intercepted.",
     offDescription: "Touch swipes in the chat do nothing. Use the sidebar toggle button as before.",
-    defaultEnabled: true,
-  },
-  {
-    id: "no-fable-agents",
-    title: "No Claude Fable for agents",
-    description:
-      "Agents never start Claude Fable: delegate_task, delegate_batch, create_threads, t3_thread_launch and schedule_task refuse a Fable model, orchestrator_capabilities never lists one, and work from a chat running Fable starts on Opus instead. Your own model picker is unaffected.",
-    offDescription: "Agents can list, pick and inherit Fable again, as in stock T3.",
     defaultEnabled: true,
   },
   {

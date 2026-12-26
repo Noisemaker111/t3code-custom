@@ -135,13 +135,6 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import {
-  fableReplacement,
-  fableRefusal,
-  isFableModel,
-  noFableEnabled,
-  withoutFable,
-} from "./noFable.ts";
-import {
   COLD_CACHE_MIN_TOKENS,
   buildColdCompactHandoff,
   extractHumanMessages,
@@ -1673,11 +1666,6 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const noFable = serverSettings.getSettings.pipe(
-    Effect.map((settings) => noFableEnabled(settings.jonLabsEnabled)),
-    Effect.orElseSucceed(() => true),
-  );
-
   const projectDefaultModelSelection = Effect.fn(
     "OrchestratorMcpService.projectDefaultModelSelection",
   )(function* (project: Effect.Success<ReturnType<typeof requireProject>>) {
@@ -2168,20 +2156,6 @@ const make = Effect.gen(function* () {
     );
   };
 
-  /** A selection an agent inherited, with Fable swapped for Opus on the same instance while banned. */
-  const withoutFableSelection = Effect.fn("OrchestratorMcpService.withoutFableSelection")(
-    function* (selection: ModelSelection) {
-      if (!isFableModel(selection.model) || !(yield* noFable)) return selection;
-      const model = fableReplacement(
-        (yield* loadProviders).find((provider) => provider.instanceId === selection.instanceId),
-      );
-      if (model === undefined) {
-        return yield* failure("model_unavailable", fableRefusal(selection.model));
-      }
-      return { instanceId: selection.instanceId, model };
-    },
-  );
-
   /**
    * The user's top starred model on this instance, else their top visible model. With every model
    * hidden it falls back to the provider's first model, as before, rather than refusing the call.
@@ -2264,20 +2238,7 @@ const make = Effect.gen(function* () {
     }
     instanceId ??= input.parent.thread.modelSelection.instanceId;
 
-    const banFable = yield* noFable;
-    const listed = input.providers.find((candidate) => candidate.instanceId === instanceId);
-    if (
-      banFable &&
-      input.target?.model !== undefined &&
-      (isFableModel(input.target.model) ||
-        isFableModel(
-          (listed === undefined ? undefined : advertisedModel(listed, input.target.model))?.slug ??
-            "",
-        ))
-    ) {
-      return yield* failure("invalid_request", fableRefusal(input.target.model));
-    }
-    const provider = banFable && listed !== undefined ? withoutFable([listed])[0] : listed;
+    const provider = input.providers.find((candidate) => candidate.instanceId === instanceId);
     if (provider === undefined) {
       return yield* failure(
         "provider_unavailable",
@@ -2309,9 +2270,7 @@ const make = Effect.gen(function* () {
       antigravityTarget?.model ??
       requestedModel ??
       (instanceId === inheritedSelection.instanceId
-        ? banFable && isFableModel(inheritedSelection.model)
-          ? fableReplacement(provider)
-          : inheritedSelection.model
+        ? inheritedSelection.model
         : input.skipProjectEnablementFilter === true
           ? // A retry only replays its accepted command, so it resolves as before preferences.
             provider.models[0]?.slug
@@ -3067,9 +3026,8 @@ const make = Effect.gen(function* () {
             : "bindToCurrentThread binds to this thread, which belongs to a different project.",
         );
       }
-      const modelSelection = yield* withoutFableSelection(
-        parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project)),
-      );
+      const modelSelection =
+        parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
       const derivedTitle = promptTitle(input.prompt);
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
@@ -3615,24 +3573,11 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      const catalog = withWorkspaceModels(
+      const providers = withWorkspaceModels(
         scannedSynchronously ? yield* loadProviders : machineProviders,
         cwd,
       );
-      const banFable = yield* noFable;
-      const providers = banFable ? withoutFable(catalog) : catalog;
-      const parentSelection = parent?.thread.modelSelection;
-      // What a child inherits, which is never Fable while the ban is on.
-      const inherited: ModelSelection | undefined =
-        parentSelection !== undefined && banFable && isFableModel(parentSelection.model)
-          ? {
-              instanceId: parentSelection.instanceId,
-              model:
-                fableReplacement(
-                  providers.find((provider) => provider.instanceId === parentSelection.instanceId),
-                ) ?? parentSelection.model,
-            }
-          : parentSelection;
+      const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       return {
