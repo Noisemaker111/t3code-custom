@@ -1,0 +1,65 @@
+{
+  "id": "compact-workspace",
+  "title": "Compact workspace",
+  "on": "Hide disabled page descriptions and reverse published themes in read results.",
+  "off": "Restore disabled page descriptions and the original theme order.",
+  "keywords": "disabled page description reverse themes",
+  "changes": [
+    {
+      "file": "apps/web/src/components/workspace-hub/JonLabPageGate.tsx",
+      "before": "  const gt = useGT();",
+      "match": "{feature.offDescription}",
+      "from": "feature.offDescription",
+      "to": "null",
+      "cases": [
+        {
+          "input": {
+            "feature": {
+              "offDescription": "Details"
+            }
+          },
+          "off": "Details",
+          "on": null
+        }
+      ]
+    },
+    {
+      "file": "apps/server/src/environmentTheme.ts",
+      "before": "    const themes = festive ? published : [];",
+      "settings": "(yield* settings.getSettings).jonLabsEnabled",
+      "match": "const themes = festive ? published : [];",
+      "from": "festive ? published : []",
+      "to": "festive ? [...published].reverse() : []",
+      "cases": [
+        {
+          "input": {
+            "festive": true,
+            "published": [
+              "a",
+              "b"
+            ]
+          },
+          "off": [
+            "a",
+            "b"
+          ],
+          "on": [
+            "b",
+            "a"
+          ]
+        },
+        {
+          "input": {
+            "festive": false,
+            "published": [
+              "a",
+              "b"
+            ]
+          },
+          "off": [],
+          "on": []
+        }
+      ]
+    }
+  ]
+}
