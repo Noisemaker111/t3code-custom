@@ -685,7 +685,8 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
     });
     const pump = (chunk: Buffer) => {
       logs += dec.decode(chunk);
-      if (logs.includes(`http://127.0.0.1:${serverPort}`)) resolveReady();
+      // Printed once commands work; "Listening on" comes before the CLI can find the server.
+      if (/pairingUrl:|Pairing URL:/.test(logs)) resolveReady();
     };
     proc.stdout.on("data", pump);
     proc.stderr.on("data", pump);
@@ -705,7 +706,7 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
                     `Isolated T3 server did not listen on 127.0.0.1:${serverPort}.\n${logs.slice(-800)}`,
                   ),
                 ),
-              20_000,
+              60_000,
             ),
           ),
         ]),
@@ -864,7 +865,7 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
     try {
       await cdp.waitFor(
         `document.querySelector('[data-slot="sidebar-inner"]') && !location.pathname.startsWith('/pair')`,
-        20_000,
+        60_000,
         "real T3 app pairing and shell mount",
       );
     } catch (err) {
