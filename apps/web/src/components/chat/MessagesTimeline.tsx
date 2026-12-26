@@ -585,7 +585,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
 
   // Turn and attempt folds reveal later rows rather than growing their own row.
   const onToggleTurnFold = (runId: RunId) => {
-    preserveDisclosurePosition(`turn-fold:${runId}`);
+    preserveDisclosurePosition(
+      runId.startsWith("exchange:")
+        ? `quiet-exchange:${runId.slice("exchange:".length)}`
+        : `turn-fold:${runId}`,
+    );
     setExpandedRunIds((existing) => {
       const next = new Set(existing);
       if (next.has(runId)) {
@@ -2306,23 +2310,27 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       className={cn(
         isWorkLogRow || isWorkLogEvent
           ? undefined
-          : row.kind === "turn-fold" || row.kind === "working"
-            ? "pb-1.5"
-            : row.kind === "message" && row.groupedWithNext
-              ? "pb-1"
-              : (row.kind === "message" &&
-                    row.message.role === "assistant" &&
-                    !row.showAssistantMeta) ||
-                  row.kind === "worktree-setup" ||
-                  row.kind === "context-compaction" ||
-                  row.kind === "event" ||
-                  row.kind === "attempt-fold" ||
-                  row.kind === "html-render" ||
-                  row.kind === "sent-message" ||
-                  row.kind === "mcp-app" ||
-                  row.kind === "viewed-images"
-                ? "pb-2"
-                : "pb-4",
+          : row.kind === "quiet-exchange"
+            ? row.groupedWithNext && !row.expanded
+              ? undefined
+              : "pb-3"
+            : row.kind === "turn-fold" || row.kind === "working"
+              ? "pb-1.5"
+              : row.kind === "message" && row.groupedWithNext
+                ? "pb-1"
+                : (row.kind === "message" &&
+                      row.message.role === "assistant" &&
+                      !row.showAssistantMeta) ||
+                    row.kind === "worktree-setup" ||
+                    row.kind === "context-compaction" ||
+                    row.kind === "event" ||
+                    row.kind === "attempt-fold" ||
+                    row.kind === "html-render" ||
+                    row.kind === "sent-message" ||
+                    row.kind === "mcp-app" ||
+                    row.kind === "viewed-images"
+                  ? "pb-2"
+                  : "pb-4",
         (row.kind === "message" && row.message.role === "assistant") ||
           row.kind === "assistant-meta"
           ? "group/assistant"
@@ -2361,6 +2369,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       ) : null}
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
+      {row.kind === "quiet-exchange" ? <QuietExchangeTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "assistant" ? (
@@ -2572,6 +2581,44 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
         />
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
+    </div>
+  );
+}
+
+function QuietExchangeTimelineRow({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: "quiet-exchange" }>;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const Chevron = row.expanded ? ChevronDownIcon : ChevronRightIcon;
+
+  return (
+    <div
+      className={cn(
+        "border-x border-b border-border/60",
+        !row.groupedWithPrevious && "rounded-t-md border-t",
+        (!row.groupedWithNext || row.expanded) && "rounded-b-md",
+      )}
+    >
+      <button
+        type="button"
+        aria-expanded={row.expanded}
+        data-scroll-anchor-ignore
+        onClick={() => ctx.onToggleTurnFold(row.runId)}
+        className="flex w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 py-1 text-start text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      >
+        <Chevron aria-hidden className="size-3.5 shrink-0" />
+        <span className="min-w-0 truncate">{row.line}</span>
+        {row.earlierReplies > 0 ? (
+          <span className="shrink-0 text-xs opacity-70">+{row.earlierReplies}</span>
+        ) : null}
+        <TimelineRowTimestamp
+          createdAt={row.createdAt}
+          timestampFormat={ctx.timestampFormat}
+          className="ms-auto shrink-0"
+        />
+      </button>
     </div>
   );
 }
