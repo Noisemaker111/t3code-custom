@@ -60,7 +60,12 @@
     "release:smoke": "node scripts/release-smoke.ts",
     "clip:whats-new": "node scripts/whats-new-clip.ts",
     "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/*/dist apps/*/dist-electron packages/*/dist .vite-plus apps/*/.vite-plus packages/*/.vite-plus",
-    "sync:repos": "node scripts/sync-reference-repos.ts"
+    "sync:repos": "node scripts/sync-reference-repos.ts",
+    "t3:release": "python -B scripts/t3_release.py",
+    "t3:check": "python -B scripts/t3_release.py --check",
+    "t3:frontend": "python -B scripts/t3_frontend.py",
+    "theme": "node scripts/t3-theme.ts",
+    "mod": "python -B scripts/mods/mod.py"
   },
   "devDependencies": {
     "@coderabbitai/config": "1.2.0",
