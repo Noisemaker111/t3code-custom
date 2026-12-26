@@ -1,12 +1,15 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, t3code/namespace-node-imports -- a small command line helper, not an Effect program.
 /** Compile staged files without loading app entrypoints. Run trusted local expression cases. */
+import { realpathSync } from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import { join } from "node:path";
 import assert from "node:assert/strict";
+import { text } from "node:stream/consumers";
 
-const { texts, sources, cases, id, catalog } = JSON.parse(await new Response(process.stdin).text());
-const web = createRequire(join(process.cwd(), "apps/web/package.json"));
-const gt = createRequire(web.resolve("gt/package.json"));
+const { texts, sources, cases, id, catalog } = JSON.parse(await text(process.stdin));
+const gt = createRequire(
+  realpathSync(join(process.cwd(), "apps/web/node_modules/gt/package.json")),
+);
 const { hashSource } = gt("generaltranslation/id");
 const hash = (source: string) => hashSource({ source, dataFormat: "MESSAGE_TREE" });
 assert.equal(hash("Swipe to sidebar"), "264fc2949528f40b");
