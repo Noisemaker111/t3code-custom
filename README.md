@@ -8,7 +8,7 @@ Every fork feature is cataloged in [`packages/contracts/src/jonLabs.ts`](./packa
 
 - **Workspace Hub tabs & remote pages:** Dashboard, Ettin, Telemetry & Analytics, Token Control, Compute, and Design (embeds Quilt), plus phone/remote read-only hub access (`hub-remote-pages`).
 - **Sidebar & composer ergonomics:** Upgrade buttons (Backend, Frontend, T3 update, Providers), thread companion quick-asks, open-ask strips, subagent robot dock, swipe-to-sidebar, festive published themes, and mobile auto-updates.
-- **Ettin & delegation controls:** Ettin routing/planning (`ettin`, `ettin-planning`), next-move dialogue bar (`next-move-dialogue`), cross-project delegation, worker secret cards in the sending thread, 2-helpers-per-chat queue (`helper-cap`), stop handoffs (`stop-handoff`), no Claude Fable for agents (`no-fable-agents`), and isolated agent preview.
+- **Ettin & delegation controls:** Ettin routing/planning (`ettin`, `ettin-planning`), next-move dialogue bar (`next-move-dialogue`), cross-project delegation, worker secret cards in the sending thread, 2-helpers-per-chat queue (`helper-cap`), stop handoffs (`stop-handoff`), and isolated agent preview.
 - **Run supervisor (`run-supervisor`):** Defaults to **on** on `feat/workspace-tabs` (steers/interrupts stalled or looping threads). Note: unmerged branch `rescue/main-checkout-features-2026-12-20` contains an observation-only, off-by-default variant — resolve before rebuilding.
 
 ### Work on this fork

@@ -584,7 +584,7 @@ it.effect("a worker launched by a thread starts with that thread's tool override
   ),
 );
 
-it.effect("an agent's launch never starts Claude Fable", () =>
+it.effect("an agent's launch can pick and inherit Claude Fable", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
@@ -631,22 +631,19 @@ it.effect("an agent's launch never starts Claude Fable", () =>
           ...(model === undefined ? {} : { modelSelection: { instanceId: claude, model } }),
         }).pipe(Effect.map((result) => result.at(-1)?.result));
 
-      for (const model of ["claude-fable-5-2", "fable"]) {
-        expect(yield* launch(model)).toMatchObject({
-          code: "invalid_request",
-          message: expect.stringContaining("is Claude Fable"),
-        });
-      }
-      expect(launched).toHaveLength(0);
+      yield* launch("claude-fable-5-2");
+      yield* launch("fable");
       yield* launch();
-      expect(launched.map((launch) => launch.modelSelection?.model)).toEqual(["claude-opus-5-5"]);
+      expect(launched.map((launch) => launch.modelSelection?.model)).toEqual([
+        "claude-fable-5-2",
+        "claude-fable-5-2",
+        "claude-fable-5-2",
+      ]);
     }),
   ),
 );
 
-it.effect(
-  "an agent's launch with no model inherits the caller's model (with Fable swapped to Opus)",
-  () =>
+it.effect("an agent's launch with no model inherits the caller's model", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];

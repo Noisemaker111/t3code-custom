@@ -720,13 +720,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs delegate task another project subagents hq orchestrate")],
   },
   {
-    id: "jon-lab-no-fable-agents",
-    title: msg("No Claude Fable for agents"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs fable model delegate subagent block refuse opus")],
-  },
-  {
     id: "jon-lab-worker-secret-cards",
     title: msg("Worker secret cards in the sending thread"),
     to: "/settings/labs",
