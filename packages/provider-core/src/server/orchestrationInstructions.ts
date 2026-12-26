@@ -20,7 +20,7 @@ Ordinary coding tasks need no T3 tools.
       ? `Subagents: native tool for a child on your provider with your settings (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Anything else, a background agent or its own checkout included: \`delegate_task\`.`
       : `Use \`delegate_task\` for subagents, including on your own provider and model.`
   } Workflow only when asked. As a subagent or child, do the work yourself; start no subagents unless your task says to.
-- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for one.
+- \`t3_thread_launch\` makes a new top-level thread, only when the user asks for one.
 - Given a thread id, \`t3_thread_read\` it before you answer about it. Mention a thread by its \`link\`, verbatim.
 - A login, token, PIN, pairing code or sudo password only the user can give: \`request_secret\`, not chat.
 - T3 itself has tools: settle or archive \`t3_thread_organize\`, other machines \`t3_environment_links\`, MCP servers \`t3_mcp_server_update\`, its theme and sidebar rows \`t3_theme_set\` (never settings.json).
@@ -54,9 +54,9 @@ Never do those with \`xcrun simctl\`, \`idb\`, \`adb\`, ssh, or scripts that wra
 /** Device guidance for sessions holding the `device` capability, from top-level threads to delegated children. */
 export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS = deviceToolInstructions("");
 
-/** Claude's tool list leaves the device tools out (see `RARELY_USED_TOOLS`), so its copy says how to run them. */
+/** Claude Code defers MCP tools behind ToolSearch, so Claude's copy says how to load them. */
 export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstructions(
-  ` They are not in your tool list: load \`mcp__t3-code__tool_search\` and \`mcp__t3-code__tool_call\`, then find ${T3_CODE_DEVICE_TOOLS.map((tool) => `\`${tool}\``).join(", ")} with the first and run them with the second.`,
+  ` Load them with ToolSearch \`select:${T3_CODE_DEVICE_TOOLS.map((tool) => `mcp__t3-code__${tool}`).join(",")}\`.`,
 );
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
