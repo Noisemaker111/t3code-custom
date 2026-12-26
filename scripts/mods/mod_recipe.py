@@ -124,7 +124,7 @@ def stage(root, spec, cat, register, existing=False):
     }
     probe = Path(__file__).with_name("mod-probe.ts")
     result = subprocess.run(
-        ["bun", str(probe)],
+        ["node", str(probe)],
         cwd=root,
         input=json.dumps(data).encode(),
         stdout=subprocess.PIPE,

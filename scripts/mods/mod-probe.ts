@@ -1,9 +1,10 @@
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, t3code/namespace-node-imports -- a small command line helper, not an Effect program.
 /** Compile staged files without loading app entrypoints. Run trusted local expression cases. */
-import { createRequire } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 
-const { texts, sources, cases, id, catalog } = await Bun.stdin.json();
+const { texts, sources, cases, id, catalog } = JSON.parse(await new Response(process.stdin).text());
 const web = createRequire(join(process.cwd(), "apps/web/package.json"));
 const gt = createRequire(web.resolve("gt/package.json"));
 const { hashSource } = gt("generaltranslation/id");
@@ -13,16 +14,13 @@ const { format } = createRequire(
   createRequire(join(process.cwd(), "package.json")).resolve("vite-plus"),
 )("oxfmt");
 for (const [path, code] of Object.entries(sources)) {
-  const loader = path.endsWith(".tsx") ? "tsx" : "ts";
   const formatted = await format(path, code as string);
   assert.equal(formatted.errors.length, 0);
   sources[path] = formatted.code;
-  new Bun.Transpiler({ loader }).transformSync(code as string);
 }
 const contracts = createRequire(join(process.cwd(), "packages/contracts/package.json"));
-const transpiler = new Bun.Transpiler({ loader: "ts" });
 // Load the proposed catalog with the fork's actual schema dependency.
-const js = transpiler.transformSync(
+const js = stripTypeScriptTypes(
   catalog.replace('import * as Schema from "effect/Schema";', "").replace(/^export /gm, ""),
 );
 const enabled = new Function("Schema", js + "\nreturn isJonLabEnabled;")(

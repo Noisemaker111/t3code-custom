@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, t3code/namespace-node-imports, t3code/no-global-process-runtime -- a command line tool for theme files, not an Effect program.
 // Command: `node scripts/t3-theme.ts <list|validate|sync|preview|export|check|--help>` — list, validate, preview, export, sync and check T3 Code theme presets
 
 import { spawn } from "node:child_process";
@@ -235,14 +236,13 @@ export function resolveThemeSpec(
 
   if (spec.startsWith("git:")) {
     const refSpec = spec.slice(4);
-    const [ref, explicitRel] = refSpec.includes(":") ? refSpec.split(":", 2) : [refSpec, ""];
-    const targetId = fallbackThemeId ?? "holiday-hearth";
-    const relPath = explicitRel || `themes/${targetId}.json`;
-    const theme = loadGitThemeSnapshot(ref, relPath, REPO_ROOT);
+    const [ref = "HEAD", explicitRel] = refSpec.split(":", 2);
+    const targetId = explicitRel
+      ? basename(explicitRel, ".json")
+      : (fallbackThemeId ?? "holiday-hearth");
     return {
+      ...loadGitThemeSnapshot(REPO_ROOT, ref, targetId),
       themeId: `${targetId}@${ref.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
-      theme,
-      backgroundPath: null,
     };
   }
 
@@ -508,14 +508,14 @@ async function cmdPreview(args: string[]): Promise<number> {
     ? { url: usageUrl, label: parseFlagValue(args, "--usage-label") ?? "Usage source" }
     : undefined;
   const saved = await captureRealT3Previews({
-    t3CustomDir,
+    ...(t3CustomDir ? { t3CustomDir } : {}),
     width,
     height,
     terminal,
     subagents,
     asks,
     picker: args.includes("--picker"),
-    usageSource,
+    ...(usageSource ? { usageSource } : {}),
     targets,
   });
   for (let i = 0; i < saved.length; i++) {

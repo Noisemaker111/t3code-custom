@@ -1,8 +1,6 @@
-// Real hidden T3 Code Showcase previewer: boots an isolated instance of Jon's actual
-// custom T3 server + frontend (this checkout) against a temp `--base-dir`,
-// runs a $0 `Replay (dev)` `showcase` chat inside it, applies themes via `t3 theme set`,
-// and captures real PNGs over headless Chrome CDP — zero fake HTML, zero window flash,
-// and zero writes to `~/.t3/userdata`.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/global-fetch, effecttsgo/crypto-random-uuid, t3code/namespace-node-imports, t3code/no-global-process-runtime -- drives a real server and browser, not an Effect program.
+// Screenshots a theme on an isolated copy of this checkout's built server and web app, over
+// headless Chrome. Never touches `~/.t3/userdata`.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
@@ -15,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import net from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -875,6 +873,7 @@ export async function captureRealT3Previews(opts: RealPreviewOptions): Promise<s
         .catch(() => null);
       throw new Error(
         `${err instanceof Error ? err.message : String(err)}\nPage: ${JSON.stringify(diag)}\nPairUrl: ${pairUrl}`,
+        { cause: err },
       );
     }
 
