@@ -1303,12 +1303,15 @@ interface AcpMcpContext {
   readonly endpoint?: string;
   readonly authorization?: string;
   /** Only proxy mode reaches the stdio and MCP-over-ACP bridges; Copilot lists every tool there. */
-  readonly bridgeToolExposure?: McpProviderSession.McpToolExposureMode;
+  readonly bridgeToolExposure?: AcpToolExposureMode;
 }
+
+/** ACP agents never ask for `"trimmed"`, which is Claude Code's. */
+type AcpToolExposureMode = Exclude<McpProviderSession.McpToolExposureMode, "trimmed">;
 
 function mcpToolExposureMode(
   deferMcpTools: boolean | "proxy" | undefined,
-): McpProviderSession.McpToolExposureMode | undefined {
+): AcpToolExposureMode | undefined {
   if (deferMcpTools === "proxy") return "deferred-proxy";
   return deferMcpTools === true ? "deferred" : undefined;
 }
