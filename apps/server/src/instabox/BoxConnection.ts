@@ -9,6 +9,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
+import { SERVER_ONLY, SETTINGS } from "./boxHome.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
 import { BoxCheckoutSync, type BoxLink, runProcess } from "./BoxSync.ts";
@@ -27,27 +28,8 @@ const OPENCODE = "opencode";
 const UNUSED = "unused";
 const NOT_PREPARED = "t3box-not-prepared";
 
-/** Settings and programs a box takes from this server, relative to home. Logins are not in it. */
-const HOME_FILES = [
-  ".claude/settings.json",
-  ".claude/CLAUDE.md",
-  ".claude/skills",
-  ".claude/output-styles",
-  ".claude/plugins",
-  ".codex/config.toml",
-  ".codex/hooks.json",
-  ".codex/AGENTS.md",
-  ".codex/model-catalog.json",
-  ".codex/skills",
-  ".config/opencode",
-  ".cache/opencode/models.json",
-  ".gemini/GEMINI.md",
-  ".gemini/config",
-  ".agents/skills",
-  ".optmem/memory/RULES.txt",
-  ".gitconfig",
-  "cliproxyapi/access-key.txt",
-];
+/** Settings, and what they read. Provider logins are not in it. */
+const HOME_FILES = [...SETTINGS, "cliproxyapi/access-key.txt"];
 /** Gigabytes the image already has, so only what changed here since then is worth looking at. */
 const PROGRAM_FILES = [
   ".local/bin",
@@ -403,7 +385,13 @@ export class BoxConnection {
       before === null ? present(HOME_FILES) : changedSince(home, present(HOME_FILES), before);
     const programs =
       scope === "all" ? changedSince(home, present(PROGRAM_FILES), before ?? imageTime) : [];
-    await this.sync.rsync("toBox", home, [...settings, ...programs], ["-r"]);
+    const files = [...settings, ...programs].filter((rel) => !SERVER_ONLY.includes(rel));
+    await this.sync.rsync("toBox", home, files, [
+      "-r",
+      // The image may still have a setting that is gone here. Nothing of the box's own is there yet.
+      ...(before === null ? ["--delete"] : []),
+      ...SERVER_ONLY.map((rel) => `--exclude=/${rel}`),
+    ]);
     // A settings-only look must not hide a program change from the next full one.
     if (scope === "all") NodeFS.writeFileSync(stamp, String(from));
   }

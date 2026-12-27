@@ -7,11 +7,14 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 import { spentSince } from "./BoxBudget.ts";
 import { type BoxLaunch, sentEnvironment } from "./BoxConnection.ts";
 import {
+  InstaBoxApiError,
   type InstaBoxClient,
+  type InstaBoxExecResult,
   type InstaBoxMachine,
   loadInstaBoxApiKey,
   makeInstaBoxClient,
@@ -389,6 +392,87 @@ NodeTest.it(
     NodeFS.rmSync(stateDir, { recursive: true });
   },
 );
+
+/** A pool of `poolSize` whose boxes are only accepted, and get no further, until `finish`. */
+const heldPool = (poolSize: number, fails: boolean) => {
+  const fake = fakeBoxes();
+  const stateDir = tempDir();
+  const accepted = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let held = 0;
+  const createMachine: InstaBoxClient["createMachine"] = (input) =>
+    Effect.gen(function* () {
+      const machine = yield* fake.client.createMachine(input);
+      held += 1;
+      if (held > poolSize) return machine;
+      accepted.resolve();
+      yield* Effect.promise(() => finish.promise);
+      if (fails) yield* fake.client.deleteMachine(machine.id);
+      return fails ? yield* Effect.die(new Error("it did not start")) : machine;
+    }).pipe(
+      Effect.catchDefect((cause) =>
+        Effect.fail(
+          new InstaBoxApiError({
+            status: 500,
+            method: "POST",
+            path: "/machines",
+            detail: String(cause),
+          }),
+        ),
+      ),
+    );
+  const manager = makeInstaBoxThreadManager({
+    stateDir,
+    client: {
+      ...fake.client,
+      createMachine,
+      exec: () => Effect.succeed({ exitCode: 0 } as InstaBoxExecResult),
+    },
+    connect: fake.connect,
+    defaultEnabled: true,
+    poolSize,
+    lingerSeconds: 180,
+    extraUsd: 0,
+  });
+  return { ...fake, stateDir, accepted, finish, manager };
+};
+
+for (const fails of [false, true]) {
+  NodeTest.it(
+    fails
+      ? "a chat waiting for a box that then fails gets another"
+      : "a chat that finds no box ready takes the one being made",
+    async () => {
+      const { stateDir, accepted, finish, manager } = heldPool(1, fails);
+      await Effect.gen(function* () {
+        const boxes = yield* manager;
+        yield* Effect.promise(() => accepted.promise);
+        const chat = yield* boxes
+          .wrapCommand({ ...launch, command: "claude" })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        finish.resolve();
+        yield* Fiber.join(chat);
+        const machineId = (yield* boxes.getThreadRecord("one"))?.machineId;
+        NodeAssert.equal(machineId === "m1", !fails);
+        NodeAssert.ok(machineId !== undefined);
+      }).pipe(Effect.scoped, Effect.runPromise);
+      NodeFS.rmSync(stateDir, { recursive: true });
+    },
+  );
+}
+
+NodeTest.it("boxes made side by side stay within the plan's disk", async () => {
+  const { stateDir, machines, state, accepted, finish, manager } = heldPool(3, false);
+  state.diskGiB = 180;
+  await Effect.gen(function* () {
+    const boxes = yield* manager;
+    yield* Effect.promise(() => accepted.promise);
+    finish.resolve();
+    yield* boxes.wrapCommand({ ...launch, command: "claude" });
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeAssert.deepEqual([...machines.keys()], ["m1"]);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
 
 NodeTest.it("fails instead of running on the server, and honours the local setting", async () => {
   const stateDir = tempDir();
