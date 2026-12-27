@@ -4,6 +4,7 @@ import * as NodeTest from "node:test";
 import {
   decideWatchSend,
   isExternallyWatched,
+  isPausedOnPullRequest,
   launchNoticeText,
   parseExternalWatchers,
   replaceWatchesForPair,
@@ -129,6 +130,12 @@ NodeTest.test(
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, targetSettledOrGone: true }), false);
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, status: "gone" }), false);
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, callerDeletedOrArchived: true }), false);
+    // A worker that just wrote to its launcher is not announced a second time; a failure still is.
+    NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, alreadyReported: true }), false);
+    NodeAssert.equal(
+      shouldNotifyLaunchWatch({ ...base, status: "failed", alreadyReported: true }),
+      true,
+    );
     const notice = (status, reply) =>
       launchNoticeText({ target: "[A](t)", status, reply, read: "threadId t" });
     const lead = "The thread you launched, [A](t),";
@@ -139,3 +146,11 @@ NodeTest.test(
     NodeAssert.match(notice("completed", "One two. ".repeat(400)), /two\.\n\n\[Cut here\. Read/);
   },
 );
+
+NodeTest.test("a turn that ends with its pull request still merging is a pause", () => {
+  const base = { status: "completed", reply: "PR is in the queue.", watchesPullRequest: true };
+  NodeAssert.equal(isPausedOnPullRequest(base), true);
+  NodeAssert.equal(isPausedOnPullRequest({ ...base, watchesPullRequest: false }), false);
+  NodeAssert.equal(isPausedOnPullRequest({ ...base, status: "failed" }), false);
+  NodeAssert.equal(isPausedOnPullRequest({ ...base, reply: "Merge it anyway?" }), false);
+});
