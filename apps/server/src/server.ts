@@ -48,6 +48,7 @@ import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import * as ChecksHttp from "./checks/ChecksHttp.ts";
 import * as PagesHttp from "./pages/PagesHttp.ts";
+import * as WhiteboardsHttp from "./whiteboards/WhiteboardsHttp.ts";
 import * as JonHubProxy from "./jonHubProxy.ts";
 import {
   exemptLongUploadsFromRequestTimeout,
@@ -1019,6 +1020,7 @@ const layerMakeRoutes = Layer.mergeAll(
     JonHubProxy.layerHubProxyRoute,
     ChecksHttp.layer,
     PagesHttp.layer,
+    WhiteboardsHttp.layer,
     ServerHttp.layerDesktopReadinessProofRoute,
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,

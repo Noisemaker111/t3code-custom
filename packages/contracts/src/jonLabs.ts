@@ -13,6 +13,7 @@ export const JonLabFeatureId = Schema.Literals([
   "hub-remote-pages",
   "token-control-page",
   "design-page",
+  "whiteboard-page",
   "dashboard-strip",
   "festive-themes",
   "thread-companion",
@@ -52,7 +53,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "sidebar-tabs",
     title: "Sidebar tabs",
     description:
-      "The tab row under the wordmark: Dashboard, Telemetry & Analytics, Token Control, Compute, Checks, and Design. Individual tabs can still be switched off on their own below.",
+      "The tab row under the wordmark: Dashboard, Telemetry & Analytics, Token Control, Compute, Checks, Whiteboard, and Design. Individual tabs can still be switched off on their own below.",
     offDescription:
       "The whole tab row disappears from the sidebar. The stock sidebar navigation (New thread, projects, threads) is unaffected.",
     defaultEnabled: true,
@@ -109,6 +110,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "The Design tab (replaces Whiteboard): embeds Quilt, a local open-source infinite canvas for multi-screen HTML designs, prototypes, design systems, and MCP agent editing across all projects.",
     offDescription:
       "The Design tab disappears, and /design shows a turned-off notice instead of the page.",
+    defaultEnabled: true,
+  },
+  {
+    id: "whiteboard-page",
+    title: "Whiteboard page",
+    description:
+      "The Whiteboard tab: boards to draw on from any device, kept as files on T3's server (`customize-whiteboards` in its data folder), where agents can read and draw on them too.",
+    offDescription:
+      "The Whiteboard tab disappears, and /whiteboard shows a turned-off notice. The boards stay on the server.",
     defaultEnabled: true,
   },
   {

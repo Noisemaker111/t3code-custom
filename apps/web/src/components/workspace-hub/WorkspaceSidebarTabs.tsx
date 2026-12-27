@@ -6,6 +6,7 @@ import {
   HomeIcon,
   ListChecksIcon,
   PenToolIcon,
+  PresentationIcon,
 } from "lucide-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { Badge } from "../ui/badge";
@@ -19,6 +20,7 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
   const sidebarTabsEnabled = useJonLabEnabled("sidebar-tabs");
   const tokenControlEnabled = useJonLabEnabled("token-control-page");
   const designEnabled = useJonLabEnabled("design-page");
+  const whiteboardEnabled = useJonLabEnabled("whiteboard-page");
   const computeEnabled = useJonLabEnabled("compute-page");
   const checksEnabled = useJonLabEnabled("checks-page");
   const telemetryEnabled = useJonLabEnabled("telemetry-page");
@@ -97,6 +99,20 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
             onClick: () => {
               closeIfMobile();
               void navigate({ to: "/checks" });
+            },
+          },
+        ]
+      : []),
+    ...(whiteboardEnabled
+      ? [
+          {
+            id: "whiteboard",
+            label: "Whiteboard",
+            icon: PresentationIcon,
+            active: pathname === "/whiteboard",
+            onClick: () => {
+              closeIfMobile();
+              void navigate({ to: "/whiteboard" });
             },
           },
         ]
