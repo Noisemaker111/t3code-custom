@@ -1,6 +1,5 @@
 name: checks
-# Runs on every push, in one short job. This repo is private, so GitHub bills a job rounded up to a whole minute.
-# paid-ci: ok (Jon, 2026-12-27: small checks on every push, on GitHub's runners)
+# Runs on every push, in one short job. This repo is public, so GitHub's runners are free.
 on:
   push:
   workflow_dispatch:
@@ -19,19 +18,38 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - uses: ./.github/actions/setup-ci-deps # vp and the pnpm store come from GitHub's cache
-      - name: Tests
-        run: node --test $(git grep -lE "^(import|const) .*['\"]node:test['\"]" -- ':!.repos' ':!hq' '*.test.*js' '*.test.ts')
-      - name: Lint and types of what changed
-        run: node scripts/check-changed.ts origin/feat/workspace-tabs --compact --budget 240 --only 'check,unused patches,graphql,astro check'
+          # .repos is 24,000 reference files no check reads.
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+      - name: What this change needs
+        id: need
+        run: |
+          base=$(git merge-base HEAD origin/feat/workspace-tabs)
+          if [ "$base" = "$(git rev-parse HEAD)" ]; then base=${{ github.event.before || 'HEAD~1' }}; fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          node scripts/ci-plan.mjs "$base" | tee -a "$GITHUB_OUTPUT"
+      # No package cache: unpacking a saved copy takes longer than downloading what is needed.
+      - name: Install dependencies
+        run: vp install ${{ steps.need.outputs.install }}
+      - name: Tests, with lint and types of what changed
+        run: |
+          node scripts/check-changed.ts origin/feat/workspace-tabs --compact --budget 200 --only 'check,unused patches,graphql,astro check' > "$RUNNER_TEMP/lint.log" 2>&1 & lint=$!
+          node --test ${{ steps.need.outputs.tests }}; tests=$?
+          wait $lint; lint=$?
+          cat "$RUNNER_TEMP/lint.log"
+          exit $((tests | lint))
+        shell: bash --noprofile --norc {0}
       # HQ (hq/) is its own program: these run only when it, or this file, changed.
       - name: Did hq change
         if: ${{ !cancelled() }}
         id: hq
         run: |
-          base=$(git merge-base HEAD origin/feat/workspace-tabs)
-          if [ "$base" = "$(git rev-parse HEAD)" ]; then base=${{ github.event.before }}; fi
-          git diff --quiet "$base" HEAD -- hq .github/workflows/checks.yml || echo changed=1 >> "$GITHUB_OUTPUT"
+          git diff --quiet "${{ steps.need.outputs.base }}" HEAD -- hq .github/workflows/checks.yml || echo changed=1 >> "$GITHUB_OUTPUT"
       - name: Date each hq file by its content
         if: ${{ !cancelled() && steps.hq.outputs.changed }}
         # Blood keeps a test's result while the files it was built from keep their dates, and a checkout dates every file today.
