@@ -21,6 +21,8 @@ Boxes get none. An agent's box receives only the variables listed by name for it
 
 On GitHub a box may change only its thread's own repositories: the remotes of its folder, or of the projects it opened when it works in a folder of them. It may read those, public ones, and private ones that the project's build files name on GitHub's default branch. So a project that needs another private repository, such as one holding its recorded test packs, names its URL in a build file (a `package.json` key will do) and merges that; boxes that have not yet used the project read the new list. The gateway refuses other git and REST requests with the reason; the rules are in [`BoxGitHub.ts`](../../apps/server/src/instabox/BoxGitHub.ts).
 
+Files a project needs that may not go on GitHub, such as a game's own art, stay on the server in `~/private-files/<owner>/<name>`, in small letters. A box that may read that repository reads them at `$HTTPS_PROXY/files/<owner>/<name>/`, any range of them, and cannot change them; `rclone mount` shows them as a folder without copying them. The code is in [`BoxFiles.ts`](../../apps/server/src/instabox/BoxFiles.ts).
+
 **Known gap:** GraphQL is not limited yet. `gh` uses it for most of its commands, and a GraphQL request does not name a repository in its address, so through it a box can still read and change every repository this server's GitHub sign-in can.
 
 Antigravity's Google sign-in works only where it was made, so `agy` itself runs on the server. The shells it finds run each command in the thread's box, with a save before and after. If the box or a save fails, the command fails; it never runs on the server.
