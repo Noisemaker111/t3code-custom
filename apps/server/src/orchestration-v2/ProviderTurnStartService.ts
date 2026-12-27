@@ -79,6 +79,7 @@ import {
   latestNativeContextUsage,
 } from "@t3tools/provider-core/server/handoffBudget";
 import {
+  contextDeliveryUncertain,
   deliverContextHandoffs,
   isSlashCommandMessage,
   withInlineContext,
@@ -2466,12 +2467,13 @@ export const layer: Layer.Layer<
             }),
           );
         }
-        const uncertainDelivery = projection.contextHandoffs.some(
-          (handoff) =>
-            handoff.toProviderThreadId === providerThread.id &&
-            handoff.delivery?.nativeThreadId === providerThread.nativeThreadRef?.nativeId &&
-            handoff.delivery?.status === "pending",
-        );
+        const uncertainDelivery = contextDeliveryUncertain({
+          handoffs: projection.contextHandoffs,
+          providerThread,
+          attempts: projection.attempts,
+          providerTurns: projection.providerTurns,
+          injectsHistory: session.injectHistory !== undefined,
+        });
         const readRejectedHistory = Effect.gen(function* () {
           if (session.driver !== "codex") return false;
           const acceptedAttemptIds = new Set(

@@ -199,7 +199,17 @@ export function restartContinuationRun(
   if (!run) return;
   const preparedContinuation =
     run.status === "starting" && run.restartContinuationOfRunId !== undefined;
-  const settled = run.status === "completed" || run.status === "waiting";
+  // Subagents outlive the turn that started them, even a failed one.
+  const failedWithSubagents =
+    run.status === "failed" &&
+    projection.turnItems.some(
+      (item) =>
+        item.type === "subagent" &&
+        item.origin === "provider_native" &&
+        (item.status === "pending" || item.status === "running" || item.status === "waiting") &&
+        awaitingProviderThreadId(item, projection.runs) === run.providerThreadId,
+    );
+  const settled = run.status === "completed" || run.status === "waiting" || failedWithSubagents;
   if (run.status !== "running" && !preparedContinuation && !settled) return;
   if (restartContinuationBlocked(projection, run, now, settled)) return;
   const liveTurnRequired = !preparedContinuation && !settled;

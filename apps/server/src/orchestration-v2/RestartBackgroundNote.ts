@@ -143,15 +143,23 @@ const MAX_NOTE_ENTRIES = 10;
 /** Why background work stopped: a T3 server restart, or the provider process exiting under a live server. */
 export type BackgroundWorkLossCause = "server_restart" | "provider_exit";
 
-/** Bounds entries and labels to protect the context budget. */
+/**
+ * Bounds entries and labels to protect the context budget. Every subagent is named: without its
+ * id the agent cannot resume it and starts its work over.
+ */
 export function restartCancelledBackgroundWorkNote(
   work: ReadonlyArray<Work>,
   cause: BackgroundWorkLossCause = "server_restart",
 ): string {
-  const omitted = work.length - MAX_NOTE_ENTRIES;
+  const others = work.filter((entry) => entry.kind !== "subagent");
+  const omitted = others.length - MAX_NOTE_ENTRIES;
+  const listed = [
+    ...work.filter((entry) => entry.kind === "subagent"),
+    ...others.slice(0, MAX_NOTE_ENTRIES),
+  ];
   return [
     `Note: ${cause === "provider_exit" ? "the agent runtime process exited" : "the T3 server restarted"}, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:`,
-    ...work.slice(0, MAX_NOTE_ENTRIES).map((entry) => `- ${entry.kind}: ${entry.label}`),
+    ...listed.map((entry) => `- ${entry.kind}: ${entry.label}`),
     ...(omitted > 0 ? [`- and ${omitted} more`] : []),
   ].join("\n");
 }
@@ -290,9 +298,12 @@ function isNoteSource(
 ): boolean {
   return (
     // Failed and interrupted turns never continue; recovery-cancelled waiting runs still qualify.
+    // A failed turn's subagents outlive it, so losing those still wakes the thread.
     (source.status === "completed" ||
       source.status === "waiting" ||
-      source.status === "cancelled") &&
+      source.status === "cancelled" ||
+      (source.status === "failed" &&
+        (source.restartCancelledBackgroundWork ?? []).some((work) => work.kind === "subagent"))) &&
     (source.restartCancelledBackgroundWork?.length ?? 0) > 0 &&
     !attemptCancelled(source.activeAttemptId)
   );
