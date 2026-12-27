@@ -10,7 +10,7 @@ Jon's fork of T3 Code (Node server, web, desktop, mobile) on branch `feat/worksp
 
 ## Release, themes, mods
 
-- Release only when Jon asks, from the main checkout: `pnpm t3:check`, then `pnpm t3:release` (`scripts/t3_release.py`). It puts the same bytes on every host in `tokens-and-context/harness/hosts.json` one at a time, dev-box last; each host must prove its turns resumed before the next, and if one fails all go back. A game running under the T3 account postpones that host; run it again to finish. `--stage` boots the build on every host without switching anything.
+- Release only when Jon asks: `pnpm t3:release` (`scripts/t3_release.py`) has GitHub build trunk (`server-build.yml`) and puts the same bytes on every host in `tokens-and-context/harness/hosts.json` one at a time, dev-box last; each host must prove its turns resumed before the next, and if one fails all go back. A game running under the T3 account postpones that host; run it again to finish. `--stage` boots the build on every host without switching anything.
 - The open PC window comes last: the release ends with "backend has not reloaded" until T3 is relaunched (`scripts/t3-relaunch.ps1 -ResumeRelease`, run outside T3; the sidebar Backend button does both). Never hand-edit `~/.t3/userdata/settings.json`: it restarts providers and kills active turns.
 - Themes: edit `themes/<id>.css`, `pnpm theme sync <id> --stage`, `pnpm theme preview <id> --both`; apply with `t3_theme_set` when asked. Roles and selectors: `docs/t3-theming.md`.
 - New fork features get a switch in `JON_LAB_FEATURES` (`docs/t3-mods.md`).

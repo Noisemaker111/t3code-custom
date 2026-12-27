@@ -1,4 +1,6 @@
-"""Build one T3 release, install the PC shortcut and publish the same bytes to every fleet host.
+"""Put trunk's T3 on every server: GitHub builds it, this installs exactly those bytes.
+
+`--pc` builds here instead and also updates the PC's own T3 ("Old PC chats").
 
 The hosts are the Linux entries of tokens-and-context/harness/hosts.json (all but CI
 runner accounts), the builder first. A new server is one entry there.
@@ -14,6 +16,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.request
 import uuid
 from pathlib import Path
@@ -488,6 +491,89 @@ def verify_live(files):
         print(f"PC launcher, web entry and running {host['name']} release agree")
 
 
+def pack(revision, folder):
+    """The built server as one archive with a manifest of every file in it."""
+    web = ROOT / "apps/web/dist"
+    server = ROOT / "apps/server/dist"
+    if not (server / "bin.mjs").is_file() or not (web / "index.html").is_file():
+        raise RuntimeError("Incomplete build")
+    if sha(web / "index.html") != sha(server / "client/index.html") or inventory(
+        web / "assets"
+    ) != inventory(server / "client/assets"):
+        raise RuntimeError("Server client differs from the web build")
+    dependencies = json.loads(
+        output(
+            "node",
+            "--input-type=module",
+            "-e",
+            """
+import {selectCliRuntimeExternalDependencies as external} from './scripts/lib/cli-external-packages.ts';
+import p from './apps/server/package.json' with {type:'json'};
+import fs from 'node:fs';
+console.log(JSON.stringify(Object.fromEntries(Object.keys(external(p.dependencies)).map(n =>
+ [n,JSON.parse(fs.readFileSync('apps/server/node_modules/'+n+'/package.json')).version]))));
+""",
+        )
+    )
+    files = inventory(server)
+    encoded = json.dumps(
+        {"revision": revision, "files": files, "dependencies": dependencies}, sort_keys=True
+    ).encode()
+    release = release_name(revision, encoded)
+    if output("git", "rev-parse", "HEAD") != revision:
+        raise RuntimeError("Checkout changed during build")
+    run("git", "diff", "--quiet", "HEAD")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "release.json").write_bytes(encoded)
+    archive = folder / f"{release}.tar.gz"
+    with tarfile.open(archive, "w:gz", compresslevel=2) as tar:
+        for entry in files:
+            tar.add(server / entry, arcname=entry)
+        tar.add(folder / "release.json", arcname="release.json")
+    print("Packed", release, flush=True)
+    return archive, release, files, encoded
+
+
+def release_name(revision, encoded):
+    return revision[:12] + "-" + hashlib.sha256(encoded).hexdigest()[:12]
+
+
+REPO = "Noisemaker111/t3code-custom"
+TRUNK = "feat/workspace-tabs"
+
+
+def built_on_github(revision, folder):
+    """The archive GitHub built from this commit, building it first when there is none."""
+
+    def runs():
+        found = json.loads(
+            output(
+                "gh", "run", "list", "--repo", REPO, "--workflow", "server-build",
+                "--commit", revision, "--limit", "5", "--json", "databaseId,status,conclusion",
+            )
+        )
+        return [r for r in found if r["status"] != "completed" or r["conclusion"] == "success"]
+
+    if not runs():
+        run("gh", "workflow", "run", "server-build", "--repo", REPO, "--ref", TRUNK)
+        deadline = time.monotonic() + 60
+        while not runs():
+            if time.monotonic() > deadline:
+                raise RuntimeError("GitHub did not start the build. Trunk may have moved: pull and retry")
+            time.sleep(4)
+    build = str(runs()[0]["databaseId"])
+    print("GitHub builds it: run", build, flush=True)
+    run("gh", "run", "watch", build, "--repo", REPO, "--exit-status", "--interval", "10", stdout=subprocess.DEVNULL)
+    run("gh", "run", "download", build, "--repo", REPO, "--name", "server", "--dir", str(folder))
+    (archive,) = folder.glob("*.tar.gz")
+    release = archive.name.removesuffix(".tar.gz")
+    with tarfile.open(archive) as tar:
+        encoded = tar.extractfile("release.json").read()
+    if json.loads(encoded)["revision"] != revision or release_name(revision, encoded) != release:
+        raise RuntimeError("GitHub built another commit")
+    return archive, release
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -523,7 +609,16 @@ def main():
         action="store_true",
         help="skip git fetch origin before live-guard check",
     )
+    parser.add_argument(
+        "--pc",
+        action="store_true",
+        help="build on this computer and update its own T3 as well",
+    )
+    parser.add_argument("--pack", metavar="FOLDER", help="only pack what is already built")
     args = parser.parse_args()
+    if args.pack:
+        pack(output("git", "rev-parse", "HEAD"), Path(args.pack))
+        return
     if args.resume and (args.check or args.stage or args.built):
         parser.error("--resume runs on its own")
     os.environ["PATH"] = (
@@ -543,7 +638,7 @@ def main():
         return
     run("git", "diff", "--quiet", "HEAD")
     # An installed release links to this checkout's node_modules, so it must outlive the release.
-    if not args.stage and (ROOT / ".git").is_file():
+    if args.pc and not args.stage and (ROOT / ".git").is_file():
         raise RuntimeError("Release from the main checkout, not a worktree (--stage works here)")
     hosts = fleet()
     checked = None
@@ -607,45 +702,23 @@ def main():
         # Avoid replacing the local build while any host is recording a game.
         for host in hosts:
             helper_call(host, revision[:12] + "-000000000000", "ready", helper)
+    if not args.pc:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive, release = built_on_github(revision, Path(tmp))
+            stage_fleet(hosts, release, helper, archive)
+        if args.stage:
+            return
+        activate_fleet(hosts, release, helper)
+        for host in hosts:
+            if remote_t3_revision(host) != revision:
+                raise RuntimeError(f"{host['name']} does not run this release")
+            print(f"{host['name']} runs {release}", flush=True)
+        record_release(checked, args.rollback, args.reason)
+        return
     if not args.built:
         run("vp.cmd", "run", "build:desktop")
-    if not (server / "bin.mjs").is_file() or not (web / "index.html").is_file():
-        raise RuntimeError("Incomplete build")
-    if sha(web / "index.html") != sha(server / "client/index.html") or inventory(
-        web / "assets"
-    ) != inventory(server / "client/assets"):
-        raise RuntimeError("Server client differs from the web build")
-    dependencies = json.loads(
-        output(
-            "node",
-            "--input-type=module",
-            "-e",
-            """
-import {selectCliRuntimeExternalDependencies as external} from './scripts/lib/cli-external-packages.ts';
-import p from './apps/server/package.json' with {type:'json'};
-import fs from 'node:fs';
-console.log(JSON.stringify(Object.fromEntries(Object.keys(external(p.dependencies)).map(n =>
- [n,JSON.parse(fs.readFileSync('apps/server/node_modules/'+n+'/package.json')).version]))));
-""",
-        )
-    )
-    files = inventory(server)
-    manifest = {"revision": revision, "files": files, "dependencies": dependencies}
-    encoded = json.dumps(manifest, sort_keys=True).encode()
-    release = revision[:12] + "-" + hashlib.sha256(encoded).hexdigest()[:12]
-    print("Publishing", release, flush=True)
-    if output("git", "rev-parse", "HEAD") != revision:
-        raise RuntimeError("Checkout changed during build")
-    run("git", "diff", "--quiet", "HEAD")
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp)
-        (path / "release.json").write_bytes(encoded)
-        archive = path / "release.tar.gz"
-        with tarfile.open(archive, "w:gz", compresslevel=2) as tar:
-            for entry in files:
-                src = server / entry
-                tar.add(src, arcname=entry)
-            tar.add(path / "release.json", arcname="release.json")
+        archive, release, files, encoded = pack(revision, Path(tmp))
         stage_fleet(hosts, release, helper, archive)
     if args.stage:
         return
@@ -679,6 +752,10 @@ def complete_install(hosts, dest, release, helper, files, checked=None, rollback
     pin_sandbox(dest)
     verify_live(files)
     check_labs(True)
+    record_release(checked, rollback, reason)
+
+
+def record_release(checked, rollback, reason):
     if checked and checked.get("candidate"):
         rargs = [
             "record",
