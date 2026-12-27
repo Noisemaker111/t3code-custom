@@ -64,6 +64,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
@@ -137,99 +138,100 @@ const NativeTodoList = Schema.Struct({
 });
 const isNativeTodoList = Schema.is(NativeTodoList);
 
-const OpenCode2ProviderCapabilities = {
-  sessions: {
-    supportsMultipleProviderThreadsPerSession: true,
-    supportsModelSwitchInSession: true,
-    supportsProviderSwitchingViaHandoff: true,
-    supportsRuntimeModeSwitchInSession: true,
-    pendingRequestsSurviveRestart: false,
-  },
-  threads: {
-    canCreateEmptyThread: true,
-    canReadThreadSnapshot: true,
-    canRollbackThread: true,
-    canForkThread: true,
-    canForkFromTurn: true,
-    canForkFromSubagentThread: false,
-    exposesNativeThreadId: true,
-  },
-  turns: {
-    exposesNativeTurnId: false,
-    emitsTurnStarted: true,
-    emitsTurnCompleted: true,
-    supportsInterrupt: true,
-    supportsNativeResume: true,
-    supportsActiveSteering: true,
-    supportsSteeringByInterruptRestart: true,
-    supportsQueuedMessages: true,
-    terminalStatusQuality: "strong",
-  },
-  streaming: {
-    streamsAssistantText: true,
-    streamsReasoning: true,
-    streamsToolOutput: false,
-    streamsPlanText: false,
-    emitsMessageCompleted: true,
-  },
-  tools: {
-    exposesToolItemIds: true,
-    emitsToolStarted: true,
-    emitsToolCompleted: true,
-    emitsToolOutput: true,
-    supportsMcpTools: false,
-    supportsDynamicToolCallbacks: false,
-    supportsBackgroundWait: true,
-  },
-  approvals: {
-    supportsCommandApproval: true,
-    supportsFileReadApproval: true,
-    supportsFileChangeApproval: true,
-    supportsApplyPatchApproval: true,
-    approvalsHaveNativeRequestIds: true,
-    approvalCallbacksAreLiveOnly: true,
-    approvalsCanOriginateFromSubagents: true,
-  },
-  planning: {
-    emitsPlanUpdated: true,
-    emitsTodoList: true,
-    emitsProposedPlan: false,
-    supportsStructuredQuestions: true,
-    planDeltasHaveItemIds: false,
-  },
-  subagents: {
-    supportsSubagents: true,
-    exposesSubagentThreadIds: true,
-    emitsSubagentLifecycle: true,
-    canWaitForSubagents: true,
-    canCloseSubagents: false,
-    canForkSubagentThread: false,
-  },
-  context: {
-    acceptsSystemContext: false,
-    acceptsDeveloperContext: false,
-    acceptsSyntheticUserContext: true,
-    canGenerateSummaries: false,
-    canConsumeHandoffSummaries: true,
-    supportsDeltaHandoff: true,
-    supportsFullThreadHandoff: true,
-    maxRecommendedHandoffChars: null,
-  },
-  checkpointing: {
-    appCanCheckpointFilesystem: true,
-    supportsNestedCheckpointScopes: true,
-    providerCanRollbackConversation: true,
-    providerRollbackReturnsSnapshot: true,
-    providerCanReadConversationSnapshot: true,
-  },
-  identity: {
-    nativeThreadIds: "strong",
-    nativeTurnIds: "weak",
-    nativeItemIds: "strong",
-    nativeRequestIds: "strong",
-  },
-  runtimePolicy: { enforcement: "native" },
-} satisfies OrchestrationV2ProviderCapabilities;
+const capabilitiesOf = (perThreadProcesses: boolean) =>
+  ({
+    sessions: {
+      supportsMultipleProviderThreadsPerSession: !perThreadProcesses,
+      supportsModelSwitchInSession: true,
+      supportsProviderSwitchingViaHandoff: true,
+      supportsRuntimeModeSwitchInSession: true,
+      pendingRequestsSurviveRestart: false,
+    },
+    threads: {
+      canCreateEmptyThread: true,
+      canReadThreadSnapshot: true,
+      canRollbackThread: true,
+      canForkThread: true,
+      canForkFromTurn: true,
+      canForkFromSubagentThread: false,
+      exposesNativeThreadId: true,
+    },
+    turns: {
+      exposesNativeTurnId: false,
+      emitsTurnStarted: true,
+      emitsTurnCompleted: true,
+      supportsInterrupt: true,
+      supportsNativeResume: true,
+      supportsActiveSteering: true,
+      supportsSteeringByInterruptRestart: true,
+      supportsQueuedMessages: true,
+      terminalStatusQuality: "strong",
+    },
+    streaming: {
+      streamsAssistantText: true,
+      streamsReasoning: true,
+      streamsToolOutput: false,
+      streamsPlanText: false,
+      emitsMessageCompleted: true,
+    },
+    tools: {
+      exposesToolItemIds: true,
+      emitsToolStarted: true,
+      emitsToolCompleted: true,
+      emitsToolOutput: true,
+      supportsMcpTools: false,
+      supportsDynamicToolCallbacks: false,
+      supportsBackgroundWait: true,
+    },
+    approvals: {
+      supportsCommandApproval: true,
+      supportsFileReadApproval: true,
+      supportsFileChangeApproval: true,
+      supportsApplyPatchApproval: true,
+      approvalsHaveNativeRequestIds: true,
+      approvalCallbacksAreLiveOnly: true,
+      approvalsCanOriginateFromSubagents: true,
+    },
+    planning: {
+      emitsPlanUpdated: true,
+      emitsTodoList: true,
+      emitsProposedPlan: false,
+      supportsStructuredQuestions: true,
+      planDeltasHaveItemIds: false,
+    },
+    subagents: {
+      supportsSubagents: true,
+      exposesSubagentThreadIds: true,
+      emitsSubagentLifecycle: true,
+      canWaitForSubagents: true,
+      canCloseSubagents: false,
+      canForkSubagentThread: false,
+    },
+    context: {
+      acceptsSystemContext: false,
+      acceptsDeveloperContext: false,
+      acceptsSyntheticUserContext: true,
+      canGenerateSummaries: false,
+      canConsumeHandoffSummaries: true,
+      supportsDeltaHandoff: true,
+      supportsFullThreadHandoff: true,
+      maxRecommendedHandoffChars: null,
+    },
+    checkpointing: {
+      appCanCheckpointFilesystem: true,
+      supportsNestedCheckpointScopes: true,
+      providerCanRollbackConversation: true,
+      providerRollbackReturnsSnapshot: true,
+      providerCanReadConversationSnapshot: true,
+    },
+    identity: {
+      nativeThreadIds: "strong",
+      nativeTurnIds: "weak",
+      nativeItemIds: "strong",
+      nativeRequestIds: "strong",
+    },
+    runtimePolicy: { enforcement: "native" },
+  }) satisfies OrchestrationV2ProviderCapabilities;
 
 type EventOf<T extends OpenCodeEvent["type"]> = Extract<OpenCodeEvent, { readonly type: T }>;
 type Tokens = EventOf<"session.step.ended">["data"]["tokens"];
@@ -883,6 +885,7 @@ const stepTokenUsage = (step: Tokens, maxTokens: number | undefined, updatedAt: 
 
 export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: ProviderInstanceId) {
   const server = yield* OpenCode2Server.OpenCode2Server;
+  const OpenCode2ProviderCapabilities = capabilitiesOf((yield* AgentScope).perThreadProcesses);
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -897,12 +900,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   const userMcpPrefixFor = (threadId: string) =>
     userMcpServerPrefix(threadId).pipe(Effect.provideService(Digest.Digest, crypto));
 
-  const borrow = Effect.gen(function* () {
+  const borrow = Effect.fn("OpenCode2Adapter.borrow")(function* (
+    input: Parameters<ProviderAdapter.ProviderAdapter["Service"]["openSession"]>[0],
+  ) {
+    const own = yield* server.forThread(input.threadId, input.runtimePolicy.cwd ?? host.paths.cwd);
     const lent = yield* Deferred.make<
       OpenCode2Server.OpenCode2Connection,
       OpenCodeRuntime.OpenCodeRuntimeError
     >();
-    yield* server
+    yield* own
       .withConnection((connection) =>
         Deferred.succeed(lent, connection).pipe(Effect.andThen(Effect.never)),
       )
@@ -4204,7 +4210,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       // Release the borrow on every failure, including reconnect interruption, so spawned servers can idle-stop.
       const scope = yield* Scope.make();
       const { next, stream } = yield* Effect.gen(function* () {
-        const next = yield* borrow.pipe(Effect.provideService(Scope.Scope, scope));
+        const next = yield* borrow(input).pipe(Effect.provideService(Scope.Scope, scope));
         const events = next.events.pipe(Effect.provideService(Scope.Scope, scope));
         return { next, stream: yield* whileAlive(next.processExit, events) };
       }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
@@ -6182,7 +6188,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       function* (input) {
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer((exit) => Scope.close(scope, exit));
-        const connection = yield* borrow.pipe(Effect.provideService(Scope.Scope, scope));
+        const connection = yield* borrow(input).pipe(Effect.provideService(Scope.Scope, scope));
         return yield* openSession(input, { connection, scope });
       },
       (effect, input) =>

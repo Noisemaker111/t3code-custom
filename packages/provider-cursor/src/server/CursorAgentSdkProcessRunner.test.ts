@@ -281,6 +281,7 @@ describe("CursorAgentSdkProcessRunner", () => {
               }),
           }).pipe(
             Effect.provideService(AgentScope, {
+              perThreadProcesses: false,
               wrap: ({ command, args, name }) =>
                 Effect.succeed({ command, args, unit: `unit-${name}` }),
               oomKilled: () => Effect.succeed(false),

@@ -1,6 +1,7 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 // One OpenCode 2 process serves all directories; share it across instance threads.
 import type { OpenCodeClient } from "@opencode/client/effect";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -11,6 +12,7 @@ import * as P from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as HttpClientError from "effect/http/HttpClientError";
 
@@ -28,12 +30,22 @@ export interface OpenCode2Connection extends OpenCode2Client.OpenCode2Api {
   readonly processExit?: Effect.Effect<void>;
 }
 
+type WithConnection = <A, E, R>(
+  use: (connection: OpenCode2Connection) => Effect.Effect<A, E, R>,
+) => Effect.Effect<A, E | OpenCodeRuntime.OpenCodeRuntimeError, R>;
+
 export class OpenCode2Server extends Context.Service<
   OpenCode2Server,
   {
-    readonly withConnection: <A, E, R>(
-      use: (connection: OpenCode2Connection) => Effect.Effect<A, E, R>,
-    ) => Effect.Effect<A, E | OpenCodeRuntime.OpenCodeRuntimeError, R>;
+    readonly withConnection: WithConnection;
+    /**
+     * A server for one thread, where threads run on machines of their own; otherwise this one.
+     * It stops with the caller's scope.
+     */
+    readonly forThread: (
+      threadId: string,
+      directory: string,
+    ) => Effect.Effect<{ readonly withConnection: WithConnection }, never, Scope.Scope>;
     /** Drops a configured server's verified connection, so the next use reads its version again. */
     readonly forget: Effect.Effect<void>;
     /** Stops an owned server no one is borrowing; a configured server is not T3's to stop. */
@@ -159,6 +171,8 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     const version = yield* verifyServer(api.client, input.environment);
     return { ...api, url, version, external } satisfies OpenCode2Connection;
   });
+  const { perThreadProcesses } = yield* AgentScope;
+  const runtime = yield* OpenCodeRuntime.OpenCodeRuntime;
   let latest: OpenCode2Connection | undefined;
   const verified = yield* Effect.acquireRelease(
     PubSub.unbounded<OpenCode2Connection>(),
@@ -176,12 +190,16 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     const connect = connectTo(serverUrl, Redacted.make(input.serverPassword), true).pipe(
       Effect.tap(remember),
     );
-    return OpenCode2Server.of({
-      withConnection: Effect.fn("OpenCode2Server.withConnection")(function (use) {
+    const withConnection: WithConnection = Effect.fn("OpenCode2Server.withConnection")(
+      function (use) {
         return Effect.suspend(() => (latest === undefined ? connect : Effect.succeed(latest))).pipe(
           Effect.flatMap(use),
         );
-      }),
+      },
+    );
+    return OpenCode2Server.of({
+      withConnection,
+      forThread: Effect.fn("OpenCode2Server.forThread")(() => Effect.succeed({ withConnection })),
       forget: Effect.sync(() => {
         latest = undefined;
       }),
@@ -191,24 +209,55 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   }
 
   const password = yield* generatePassword;
-  const owner = yield* OpenCodeServerOwner.make({
-    binaryPath: input.binaryPath,
-    directory: input.directory,
-    environment: Effect.map(input.disableBackgroundCompaction ?? Effect.succeed(false), (disable) =>
-      serverEnvironment(input.environment, password, disable),
-    ),
-    verify: (url) => connectTo(url, password, false).pipe(Effect.flatMap(remember)),
+  const own = Effect.fn("OpenCode2Server.own")(function* (
+    directory: string,
+    threadId: string | undefined,
+    onVerified: (connection: OpenCode2Connection) => Effect.Effect<string>,
+  ) {
+    let current: OpenCode2Connection | undefined;
+    const owner = yield* OpenCodeServerOwner.make({
+      binaryPath: input.binaryPath,
+      directory,
+      ...(threadId === undefined ? {} : { threadId }),
+      environment: Effect.map(
+        input.disableBackgroundCompaction ?? Effect.succeed(false),
+        (disable) => ({
+          ...serverEnvironment(input.environment, password, disable),
+          // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
+          ...(threadId === undefined ? {} : { T3CODE_THREAD_ID: threadId }),
+        }),
+      ),
+      verify: (url) =>
+        connectTo(url, password, false).pipe(
+          Effect.tap((connection) =>
+            Effect.sync(() => {
+              current = connection;
+            }),
+          ),
+          Effect.flatMap(onVerified),
+        ),
+    }).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime));
+    const withConnection: WithConnection = Effect.fn("OpenCode2Server.withConnection")(
+      function (use) {
+        return owner.withServer((server) =>
+          current?.url === server.url
+            ? use({ ...current, processExit: server.exitCode.pipe(Effect.asVoid) })
+            : Effect.die(new Error("OpenCode 2 server was lent before verification.")),
+        );
+      },
+    );
+    return { withConnection, closeIdle: owner.closeIdle };
   });
+
+  const { withConnection, closeIdle } = yield* own(input.directory, undefined, remember);
   return OpenCode2Server.of({
-    withConnection: Effect.fn("OpenCode2Server.withConnection")(function (use) {
-      return owner.withServer((server) =>
-        latest?.url === server.url
-          ? use({ ...latest, processExit: server.exitCode.pipe(Effect.asVoid) })
-          : Effect.die(new Error("OpenCode 2 server was lent before verification.")),
-      );
+    withConnection,
+    forThread: Effect.fn("OpenCode2Server.forThread")(function* (threadId, directory) {
+      if (!perThreadProcesses) return { withConnection };
+      return yield* own(directory, threadId, (connection) => Effect.succeed(connection.version));
     }),
     forget: Effect.void,
-    closeIdle: owner.closeIdle,
+    closeIdle,
     connections,
   });
 });

@@ -340,6 +340,8 @@ export class OpenCodeRuntime extends Context.Service<
     readonly startOpenCodeServerProcess: (input: {
       readonly binaryPath: string;
       readonly directory: string;
+      /** Set for a server that belongs to one thread, which may run on that thread's own machine. */
+      readonly threadId?: string;
       readonly serverPassword?: string;
       readonly environment?: NodeJS.ProcessEnv;
       readonly port?: number;
@@ -639,8 +641,11 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       command: input.binaryPath,
       args,
       name: "opencode",
+      threadId: input.threadId,
       env: input.environment,
-      shared: true,
+      cwd: input.directory,
+      listenPort: port,
+      shared: input.threadId === undefined,
     });
     const spawnCommand = yield* resolveCommand(launch.command, launch.args, input.environment);
     // A server T3 starts always has a password; without a configured one it is generated and

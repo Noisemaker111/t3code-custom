@@ -31,6 +31,7 @@ export class OpenCodeServerOwner extends Context.Service<
 export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
   readonly binaryPath: string;
   readonly directory: string;
+  readonly threadId?: string;
   readonly serverPassword?: string;
   readonly environment?: NodeJS.ProcessEnv | Effect.Effect<NodeJS.ProcessEnv>;
   readonly verify?: (url: string) => Effect.Effect<string, OpenCodeRuntime.OpenCodeRuntimeError>;
@@ -107,6 +108,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
                 .startOpenCodeServerProcess({
                   binaryPath: input.binaryPath,
                   directory: input.directory,
+                  ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
                   ...(input.serverPassword !== undefined
                     ? { serverPassword: input.serverPassword }
                     : {}),

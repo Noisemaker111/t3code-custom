@@ -1,0 +1,276 @@
+/**
+ * Run with `node` on both the server and the box, so both describe a checkout the same way. JSON in and
+ * out, except the git packs. Text because a box has no copy of this repository: no backticks inside.
+ */
+export const BOX_HELPER = String.raw`
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+const [command, argument] = process.argv.slice(2);
+const ADMIN_FILES = ["HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "ORIG_HEAD", "SQUASH_MSG"];
+const ADMIN_FOLDERS = ["rebase-merge", "rebase-apply", "sequencer"];
+const IGNORED_FOLDER_BYTES = 20 * 1024 * 1024;
+const IGNORED_FOLDER_FILES = 2000;
+
+const fail = (text) => { process.stderr.write(text + "\n"); process.exit(1); };
+const run = (root, args, options = {}) => spawnSync("git", ["-C", root, ...args], { maxBuffer: 1 << 30, ...options });
+const git = (root, args, options) => {
+  const r = run(root, args, options);
+  if (r.status !== 0) fail("git " + args.slice(0, 3).join(" ") + " in " + root + ": " + String(r.stderr ?? r.error).trim().slice(0, 600));
+  return r.stdout;
+};
+const zlist = (buffer) => buffer.toString("utf8").split("\0").filter(Boolean);
+const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
+const writeJson = (file, value) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file + ".new", JSON.stringify(value), { mode: 0o600 });
+  fs.renameSync(file + ".new", file);
+};
+const request = () => JSON.parse(fs.readFileSync(0, "utf8"));
+const lstat = (file) => { try { return fs.lstatSync(file); } catch { return null; } };
+
+const signature = (file, info) =>
+  info.isSymbolicLink() ? "l:" + fs.readlinkSync(file)
+  : info.isFile() ? "f:" + info.size + ":" + Math.trunc(info.mtimeMs) + ":" + (info.mode & 0o100 ? 1 : 0)
+  : null;
+
+function places(root) {
+  const r = run(root, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]);
+  if (r.status !== 0) return null;
+  const [top, gitDir, commonDir] = r.stdout.toString("utf8").trim().split("\n");
+  return { top, gitDir, commonDir };
+}
+
+/** Small ignored folders (local settings, rules) travel; big ones are builds and installs, which each side makes itself. */
+function ignoredFolder(root, rel, files) {
+  const found = [];
+  let bytes = 0;
+  const queue = [rel];
+  while (queue.length > 0) {
+    const dir = queue.pop();
+    for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+      const child = dir + entry.name;
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules" || entry.name === ".git") return false;
+        queue.push(child + "/");
+        continue;
+      }
+      const info = lstat(path.join(root, child));
+      const sign = info && signature(path.join(root, child), info);
+      if (!sign) continue;
+      bytes += info.size;
+      found.push([child, sign]);
+      if (bytes > IGNORED_FOLDER_BYTES || found.length > IGNORED_FOLDER_FILES) return false;
+    }
+  }
+  for (const [name, sign] of found) files[name] = sign;
+  return true;
+}
+
+function describe(root, where) {
+  const files = {};
+  for (const rel of new Set(zlist(git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])))) {
+    if (rel.endsWith("/")) continue;
+    const info = lstat(path.join(root, rel));
+    const sign = info && signature(path.join(root, rel), info);
+    if (sign) files[rel] = sign;
+  }
+  const left = [];
+  for (const rel of zlist(git(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]))) {
+    if (rel.endsWith("/")) {
+      let kept = false;
+      try { kept = path.basename(rel) !== "node_modules" && ignoredFolder(root, rel, files); } catch {}
+      if (!kept) left.push(rel);
+      continue;
+    }
+    const file = path.join(root, rel);
+    const info = lstat(file);
+    if (!info) continue;
+    if (info.isSymbolicLink()) {
+      // A link into a machine's own cache means nothing on the other machine.
+      const target = path.resolve(path.dirname(file), fs.readlinkSync(file));
+      if (!target.startsWith(root + path.sep)) { left.push(rel); continue; }
+    }
+    if (info.size > IGNORED_FOLDER_BYTES) { left.push(rel); continue; }
+    const sign = signature(file, info);
+    if (sign) files[rel] = sign;
+  }
+  const refs = {};
+  for (const line of git(root, ["for-each-ref", "--format=%(objectname) %(symref) %(refname)", "refs/heads", "refs/tags", "refs/remotes", "refs/stash"]).toString("utf8").split("\n")) {
+    const match = /^([0-9a-f]+)  (.+)$/.exec(line);
+    if (match) refs[match[2]] = match[1];
+  }
+  const admin = {};
+  const keep = (rel) => {
+    const info = lstat(path.join(where.gitDir, rel));
+    if (info?.isFile()) admin[rel] = fs.readFileSync(path.join(where.gitDir, rel)).toString("base64");
+    if (info?.isDirectory()) for (const name of fs.readdirSync(path.join(where.gitDir, rel))) keep(rel + "/" + name);
+  };
+  for (const name of [...ADMIN_FILES, ...ADMIN_FOLDERS]) keep(name);
+  const index = createHash("sha1").update(git(root, ["ls-files", "--stage", "-z"])).digest("hex");
+  return { files, left, refs, admin, index };
+}
+
+const elsewhere = (root) => {
+  const out = [];
+  let tree = "";
+  for (const line of git(root, ["worktree", "list", "--porcelain"]).toString("utf8").split("\n")) {
+    if (line.startsWith("worktree ")) tree = line.slice(9);
+    if (line.startsWith("branch ") && tree !== root) out.push(line.slice(7));
+  }
+  return out;
+};
+
+const headOf = (root) => { const r = run(root, ["rev-parse", "--verify", "-q", "HEAD"]); return r.status === 0 ? r.stdout.toString().trim() : null; };
+
+const commands = {
+  scan() {
+    const { root, state } = request();
+    const base = readJson(path.join(state, "base.json"));
+    const where = fs.existsSync(root) ? places(root) : null;
+    if (where === null) return { missing: true, hadBase: base !== null };
+    const now = describe(root, where);
+    writeJson(path.join(state, "scan.json"), now);
+    const changed = {};
+    for (const [rel, sign] of Object.entries(now.files)) if (base?.files[rel] !== sign) changed[rel] = sign;
+    const deleted = base === null ? [] : Object.keys(base.files).filter((rel) => !(rel in now.files) && lstat(path.join(root, rel)) === null);
+    return {
+      missing: false, hadBase: base !== null, where, changed, deleted, left: now.left,
+      count: Object.keys(now.files).length, head: headOf(root), elsewhere: elsewhere(root),
+      refs: now.refs, admin: now.admin, index: now.index,
+      base: base === null ? null : { refs: base.refs, admin: base.admin, index: base.index },
+    };
+  },
+
+  /** Lays out an empty checkout that points at the same git folder as the other machine's. */
+  ensure() {
+    const { root, gitDir, commonDir, config, exclude, head } = request();
+    if (!fs.existsSync(path.join(commonDir, "HEAD"))) {
+      fs.mkdirSync(path.dirname(commonDir), { recursive: true });
+      const r = spawnSync("git", ["init", "-q", ...(commonDir.endsWith("/.git") ? [path.dirname(commonDir)] : ["--bare", commonDir])]);
+      if (r.status !== 0) fail("git init: " + r.stderr);
+    }
+    fs.writeFileSync(path.join(commonDir, "config"), Buffer.from(config, "base64"));
+    fs.mkdirSync(path.join(commonDir, "info"), { recursive: true });
+    fs.writeFileSync(path.join(commonDir, "info/exclude"), Buffer.from(exclude, "base64"));
+    fs.mkdirSync(root, { recursive: true });
+    if (gitDir !== commonDir) {
+      fs.mkdirSync(gitDir, { recursive: true });
+      fs.writeFileSync(path.join(gitDir, "commondir"), path.relative(gitDir, commonDir) + "\n");
+      fs.writeFileSync(path.join(gitDir, "gitdir"), path.join(root, ".git") + "\n");
+      fs.writeFileSync(path.join(root, ".git"), "gitdir: " + gitDir + "\n");
+    }
+    fs.writeFileSync(path.join(gitDir, "HEAD"), Buffer.from(head, "base64"));
+    return {};
+  },
+
+  /** Is each pair's first commit an ancestor of its second? */
+  ancestors() {
+    const { root, pairs } = request();
+    return pairs.map(([older, newer]) => run(root, ["merge-base", "--is-ancestor", older, newer]).status === 0);
+  },
+
+  apply() {
+    const { root, state, refs, admin, index, remove, received } = request();
+    const where = places(root);
+    if (where === null) fail(root + " is not a git checkout");
+    if (refs.length > 0) {
+      const lines = refs.map(({ name, value, old }) => value === null ? "delete " + name + " " + old : "update " + name + " " + value + (old === undefined ? "" : " " + (old ?? "0".repeat(value.length))));
+      git(root, ["update-ref", "--stdin", "--no-deref", "-m", "t3: from the thread's box"], { input: lines.join("\n") + "\n" });
+    }
+    for (const [rel, content] of Object.entries(admin)) {
+      const file = path.join(where.gitDir, rel);
+      if (content === null) { fs.rmSync(file, { force: true }); continue; }
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file + ".t3new", Buffer.from(content, "base64"));
+      fs.renameSync(file + ".t3new", file);
+    }
+    for (const rel of ADMIN_FOLDERS) try { if (fs.readdirSync(path.join(where.gitDir, rel)).length === 0) fs.rmdirSync(path.join(where.gitDir, rel)); } catch {}
+    for (const rel of remove) {
+      const file = path.resolve(root, rel);
+      if (!file.startsWith(root + path.sep)) fail("refusing to delete outside the checkout: " + rel);
+      fs.rmSync(file, { force: true });
+      for (let dir = path.dirname(file); dir !== root; dir = path.dirname(dir)) try { fs.rmdirSync(dir); } catch { break; }
+    }
+    const next = readJson(path.join(state, "scan.json"));
+    if (index !== null) {
+      // Git's own protocol: whoever creates index.lock may replace the index.
+      const lock = path.join(where.gitDir, "index.lock");
+      try { fs.copyFileSync(index.file, lock, fs.constants.COPYFILE_EXCL); } catch (error) { fail("the git index is in use: " + error.message); }
+      fs.renameSync(lock, path.join(where.gitDir, "index"));
+      fs.rmSync(index.file, { force: true });
+      next.index = index.hash;
+      run(root, ["update-index", "-q", "--refresh"]);
+    }
+    for (const rel of remove) delete next.files[rel];
+    Object.assign(next.files, received);
+    for (const { name, value } of refs) if (value === null) delete next.refs[name]; else next.refs[name] = value;
+    for (const [rel, content] of Object.entries(admin)) if (content === null) delete next.admin[rel]; else next.admin[rel] = content;
+    // Built from the scan, not from the disk now, so an edit made since the scan is seen by the next one.
+    delete next.left;
+    writeJson(path.join(state, "base.json"), next);
+    return { head: headOf(root) };
+  },
+
+  pack() {
+    const { root, want, have, index } = request();
+    const blobs = [];
+    if (index) {
+      const head = headOf(root);
+      const raw = head === null
+        ? zlist(git(root, ["ls-files", "--stage", "-z"])).map((line) => line.split(" ")[1])
+        : zlist(git(root, ["diff-index", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "HEAD"])).filter((part) => part.startsWith(":")).map((part) => part.split(" ")[3]);
+      const unmerged = zlist(git(root, ["ls-files", "--unmerged", "-z"])).map((line) => line.split(" ")[1]);
+      for (const sha of new Set([...raw, ...unmerged])) if (!/^0+$/.test(sha)) blobs.push(sha);
+    }
+    const known = (list) => {
+      if (list.length === 0) return [];
+      const out = git(root, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: list.join("\n") + "\n" }).toString("utf8").trim().split("\n");
+      return out.filter((line) => !line.endsWith(" missing")).map((line) => line.split(" ")[0]);
+    };
+    const wanted = known([...want, ...blobs]);
+    if (wanted.length === 0) return process.exit(0);
+    const child = spawn("git", ["-C", root, "pack-objects", "--revs", "--thin", "--stdout", "--delta-base-offset", "-q"], { stdio: ["pipe", "inherit", "inherit"] });
+    child.stdin.end([...wanted, "--not", ...known(have)].join("\n") + "\n");
+    child.on("close", (code) => process.exit(code ?? 1));
+    return undefined;
+  },
+
+  unpack() {
+    const root = argument;
+    let head = Buffer.alloc(0);
+    let child = null;
+    process.stdin.on("data", (chunk) => {
+      if (child !== null) { if (!child.stdin.write(chunk)) { process.stdin.pause(); child.stdin.once("drain", () => process.stdin.resume()); } return; }
+      head = Buffer.concat([head, chunk]);
+      if (head.length < 12) return;
+      if (head.subarray(0, 4).toString() !== "PACK") fail("expected a git pack, got: " + head.subarray(0, 200).toString("utf8"));
+      const few = head.readUInt32BE(8) < 500;
+      child = spawn("git", ["-C", root, ...(few ? ["unpack-objects", "-q"] : ["index-pack", "--stdin", "--fix-thin"])], { stdio: ["pipe", "ignore", "inherit"] });
+      child.on("close", (code) => process.exit(code ?? 1));
+      child.stdin.write(head);
+    });
+    process.stdin.on("end", () => { if (child === null) process.exit(head.length === 0 ? 0 : 1); child.stdin.end(); });
+    return undefined;
+  },
+
+  /** Ends everything a launch left running, wherever it moved itself. */
+  reap() {
+    const marker = "T3CODE_BOX_UNIT=" + argument;
+    const find = () => fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid).filter((pid) => {
+      try { return fs.readFileSync("/proc/" + pid + "/environ", "latin1").split("\0").includes(marker); } catch { return false; }
+    });
+    const signal = (name) => { for (const pid of find()) try { process.kill(Number(pid), name); } catch {} };
+    signal("SIGTERM");
+    for (let i = 0; i < 30 && find().length > 0; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    signal("SIGKILL");
+    return { left: find().length };
+  },
+};
+
+if (!(command in commands)) fail("unknown command: " + command);
+const result = commands[command]();
+if (result !== undefined) process.stdout.write(JSON.stringify(result));
+`;

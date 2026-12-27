@@ -1547,6 +1547,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           name: "acp",
           threadId: yield* AgentScopeThreadId,
           env: commandLookupEnv,
+          cwd: options.spawn.cwd ?? options.cwd,
         });
   // A shell launch (a Windows .cmd) keeps its command line; its scope can only hold it once it runs.
   const scopedSpawnCommand =

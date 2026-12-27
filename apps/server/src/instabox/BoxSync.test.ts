@@ -1,0 +1,131 @@
+// oxlint-disable effecttsgo/node-builtin-import -- drives real git checkouts in temp dirs through node:test.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+
+import { BOX_LAUNCH_SCRIPT } from "./BoxConnection.ts";
+import { BoxCheckoutSync, runProcess } from "./BoxSync.ts";
+
+const has = (command: string, ...args: ReadonlyArray<string>) =>
+  NodeChildProcess.spawnSync(command, args, { stdio: "ignore" }).status === 0;
+// The box has the same absolute paths, so a private mount namespace plays the box. Ubuntu lets only
+// root make one, so there it goes through passwordless sudo and back to this user.
+const { uid, gid } = NodeOS.userInfo();
+const namespace = has("unshare", "-rm", "true")
+  ? { enter: "unshare -rm", leave: "" }
+  : has("sudo", "-n", "unshare", "-m", "true")
+    ? {
+        enter: "sudo -n unshare -m",
+        leave: `setpriv --reuid ${uid} --regid ${gid} --clear-groups env HOME="${NodeOS.homedir()}" PATH="${process.env.PATH}"`,
+      }
+    : null;
+const canMount = namespace !== null && has("rsync", "--version");
+
+NodeTest.it(
+  "passes every argument to the box unchanged",
+  { skip: !has("sh", "-c", "true") },
+  () => {
+    const args = ["", "it's", "two\nlines\n", '$HOME "q" \\n `x`', "é", "'"];
+    const out = NodeChildProcess.execFileSync("sh", [
+      "-c",
+      BOX_LAUNCH_SCRIPT,
+      "t",
+      "exec",
+      "2",
+      "sh",
+      "-c",
+      process.execPath,
+      "-e",
+      "console.log(JSON.stringify(process.argv.slice(1)))",
+      "--",
+      ...args,
+    ]);
+    NodeAssert.deepEqual(JSON.parse(out.toString()), args);
+  },
+);
+
+NodeTest.it(
+  "carries work both ways and never loses the server's",
+  { skip: !canMount },
+  async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-sync-"));
+    const work = NodePath.join(dir, "work");
+    const boxWork = NodePath.join(dir, "box-work");
+    const boxState = NodePath.join(dir, "box-state");
+    for (const folder of [work, boxWork, boxState]) NodeFS.mkdirSync(folder);
+    // Runs one script in the box; rsync calls it as: shell <host> <words of the remote command>.
+    const shell = NodePath.join(dir, "shell");
+    NodeFS.writeFileSync(
+      shell,
+      `#!/bin/sh
+shift
+exec ${namespace?.enter} sh -c 'mount --bind "${boxWork}" "${work}"; exec "$@"' b ${namespace?.leave} sh -c "$*"
+`,
+      { mode: 0o755 },
+    );
+    const command = (script: string) =>
+      [shell, ["box", script]] as readonly [string, ReadonlyArray<string>];
+    const inBox = async (script: string) =>
+      (await runProcess(...command(`cd '${root}' && ${script}`))).toString("utf8").trim();
+    const here = (script: string) =>
+      NodeChildProcess.execFileSync("sh", ["-c", script], { cwd: root, encoding: "utf8" }).trim();
+
+    const root = NodePath.join(work, "repo");
+    NodeFS.mkdirSync(root);
+    const identity = "git config user.name t && git config user.email t@t";
+    here(
+      `git init -q -b main && ${identity} && echo one > a && echo keep > b && git add . && git commit -qm one`,
+    );
+    here("echo dirty >> a && echo new > untracked");
+
+    const sync = new BoxCheckoutSync({
+      link: {
+        command,
+        run: (script, stdin) => runProcess(...command(script), stdin),
+        remoteShell: shell,
+        host: "box",
+        stateDir: boxState,
+      },
+      stateDir: NodePath.join(dir, "server-state"),
+      machine: "m1",
+    });
+    NodeFS.copyFileSync(
+      NodePath.join(dir, "server-state/helper.mjs"),
+      NodePath.join(boxState, "helper.mjs"),
+    );
+
+    await sync.sync(root);
+    NodeAssert.equal(
+      await inBox("cat a untracked; git status --short"),
+      here("cat a untracked; git status --short"),
+    );
+
+    await inBox(
+      "git checkout -qb feature && git add -A && git commit -qm two && rm b && echo box > c",
+    );
+    await sync.sync(root);
+    NodeAssert.equal(here("git rev-parse HEAD"), await inBox("git rev-parse HEAD"));
+    NodeAssert.equal(here("git branch --show-current"), "feature");
+    NodeAssert.equal(here("git status --short"), "D b\n?? c");
+    NodeAssert.equal(here("git fsck --no-dangling 2>&1"), "");
+
+    // The same file changes on both sides: the box's stays, the server's is set aside.
+    here("echo server > c");
+    await inBox("echo longer from the box > c");
+    const { notes } = await sync.sync(root);
+    NodeAssert.equal(here("cat c"), "longer from the box");
+    const kept = NodePath.join(dir, "server-state/kept");
+    const [folder] = NodeFS.readdirSync(kept);
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(kept, folder!, "c"), "utf8"), "server\n");
+    NodeAssert.equal(notes.length, 1);
+
+    // A box that lost the checkout must not empty the server's.
+    await runProcess(...command(`rm -rf '${root}'`));
+    await NodeAssert.rejects(sync.sync(root), /removed inside the box/);
+    NodeAssert.equal(here("cat c"), "longer from the box");
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);

@@ -463,8 +463,8 @@ export const make = Effect.gen(function* () {
 
   const kill: AgentScopeShape["kill"] = Effect.fn("AgentScope.kill")(function* (threadId) {
     if (instaBox.enabled) {
-      const suspended = yield* instaBox.suspendThread(threadId);
-      if (suspended) return true;
+      const killed = yield* instaBox.killThread(threadId);
+      if (killed) return true;
     }
     const tracked = scopeByThread.get(threadId);
     if (tracked === undefined || tracked.shared) return false;
@@ -543,6 +543,7 @@ export const make = Effect.gen(function* () {
   });
 
   return {
+    perThreadProcesses: instaBox.defaultEnabled,
     wrap: Effect.fn("AgentScope.wrap")(function* ({
       command,
       args,
@@ -551,31 +552,31 @@ export const make = Effect.gen(function* () {
       env,
       survivesRestart,
       shared,
+      cwd,
+      listenPort,
     }) {
       if (threadId !== undefined && instaBox.enabled) {
         const useInstaBox = yield* instaBox.shouldUseInstaBox(threadId, env ?? hostEnvironment);
         if (useInstaBox) {
-          const sshBin = (yield* resolve("ssh", env ?? hostEnvironment)) ?? "ssh";
+          // Never the server instead: the thread shows why its box is not available.
           return yield* instaBox
             .wrapCommand({
               threadId,
+              name,
               command,
               args,
+              cwd,
               env: env ?? hostEnvironment,
-              shell,
-              sshBin,
+              listenPort,
             })
             .pipe(
-              Effect.catchTags({
-                InstaBoxApiError: (error) =>
-                  Effect.logError("InstaBox wrap failed for thread", {
-                    threadId,
-                    status: error.status,
-                    method: error.method,
-                    path: error.path,
-                    detail: error.detail,
-                  }).pipe(Effect.andThen(Effect.die(error))),
-              }),
+              Effect.tapError((error) =>
+                Effect.logError("A thread's box did not start", {
+                  threadId,
+                  detail: error.message,
+                }),
+              ),
+              Effect.orDie,
             );
         }
       }

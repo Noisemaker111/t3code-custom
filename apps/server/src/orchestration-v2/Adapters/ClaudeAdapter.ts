@@ -2041,6 +2041,7 @@ export const makeLayerQueryRunner = (
                 name: "claude",
                 threadId: input.untracked ? undefined : input.threadId,
                 env: queryOptions.env,
+                cwd: queryOptions.cwd,
               });
         const options =
           launch === undefined || launch.args.length === 0

@@ -1,0 +1,306 @@
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- a proxy that ends TLS itself, which Effect's server does not offer.
+/**
+ * A box holds placeholders, never keys. Its git, gh and OpenCode go through this loopback proxy, which
+ * swaps a placeholder for the real key, only for boxes it was issued to and only for that key's sites.
+ */
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeDnsPromises from "node:dns/promises";
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodeHttps from "node:https";
+import * as NodeNet from "node:net";
+import * as NodePath from "node:path";
+import type * as NodeStream from "node:stream";
+
+import { fromLenientJson } from "@t3tools/shared/schemaJson";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+const GITHUB_HOSTS = ["github.com", "api.github.com", "uploads.github.com", "gist.github.com"];
+const decodeLenient = Schema.decodeOption(fromLenientJson(Schema.Unknown));
+
+type Json = Record<string, unknown>;
+const record = (value: unknown): Json =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
+const readJson = (file: string): Json => {
+  try {
+    return record(Option.getOrUndefined(decodeLenient(NodeFS.readFileSync(file, "utf8"))));
+  } catch {
+    return {};
+  }
+};
+const hostOf = (url: unknown): ReadonlyArray<string> => {
+  const parsed = typeof url === "string" ? URL.parse(url) : null;
+  return parsed === null || parsed.protocol !== "https:" ? [] : [parsed.hostname];
+};
+
+/** Each key file OpenCode's configuration points at, and the sites that key is for. */
+export function openCodeKeyFiles(home: string): ReadonlyMap<string, ReadonlySet<string>> {
+  const config = readJson(NodePath.join(home, ".config/opencode/opencode.jsonc"));
+  const catalog = readJson(NodePath.join(home, ".cache/opencode/models.json"));
+  const files = new Map<string, Set<string>>();
+  for (const [section, settingsKey] of [
+    ["provider", "options"],
+    ["providers", "settings"],
+  ] as const) {
+    for (const [name, value] of Object.entries(record(config[section]))) {
+      const settings = record(record(value)[settingsKey]);
+      const file = /^\{file:~\/(.+)\}$/.exec(String(settings.apiKey ?? ""))?.[1];
+      if (file === undefined) continue;
+      const known = record(catalog[name]);
+      const hosts = [
+        ...hostOf(settings.baseURL),
+        ...hostOf(known.api),
+        ...Object.values(record(known.models)).flatMap((model) =>
+          hostOf(record(record(model).provider).api),
+        ),
+        ...(name === "anthropic" ? ["api.anthropic.com"] : []),
+      ];
+      // A key used only on this server's loopback, such as the sign-in hub's, is not a site key.
+      if (hosts.length === 0) continue;
+      files.set(file, new Set([...(files.get(file) ?? []), ...hosts]));
+    }
+  }
+  return files;
+}
+
+const idOf = (file: string) =>
+  NodeCrypto.createHash("sha256").update(file).digest("hex").slice(0, 12);
+
+export interface BoxGateway {
+  readonly port: number;
+  /** The authority that signs what the proxy presents; boxes trust it for these programs only. */
+  readonly certificate: string;
+  readonly secretFor: (threadId: string) => string;
+  readonly placeholder: (threadId: string, key: "github" | { readonly file: string }) => string;
+  readonly close: () => void;
+}
+
+const isPublic = (address: string) =>
+  !/^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1$|::$|f[cd]|fe80|::ffff:)/i.test(
+    address,
+  );
+
+export async function startBoxGateway(input: {
+  readonly stateDir: string;
+  readonly home: string;
+  readonly port: number;
+}): Promise<BoxGateway> {
+  const { stateDir, home } = input;
+  NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const file = (name: string) => NodePath.join(stateDir, name);
+  const openssl = (...args: ReadonlyArray<string>) =>
+    NodeChildProcess.execFileSync("openssl", args, { stdio: ["ignore", "pipe", "pipe"] });
+  if (!NodeFS.existsSync(file("secret"))) {
+    NodeFS.writeFileSync(file("secret"), NodeCrypto.randomBytes(32), { mode: 0o600 });
+  }
+  const master = NodeFS.readFileSync(file("secret"));
+  const secretFor = (threadId: string) =>
+    NodeCrypto.createHmac("sha256", master).update(threadId).digest("hex");
+  const issued = new Set<string>();
+
+  if (!NodeFS.existsSync(file("ca.pem"))) {
+    openssl(
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
+      "-nodes",
+      "-days",
+      "3650",
+      "-subj",
+      "/CN=T3 box gateway",
+      "-addext",
+      "basicConstraints=critical,CA:TRUE",
+      "-keyout",
+      file("ca.key"),
+      "-out",
+      file("ca.pem"),
+    );
+    NodeFS.chmodSync(file("ca.key"), 0o600);
+  }
+
+  let keys = new Map<
+    string,
+    { readonly hosts: ReadonlySet<string>; readonly read: () => string }
+  >();
+  let github = { value: "", at: 0 };
+  const githubToken = () => {
+    if (Date.now() - github.at > 300_000) {
+      const value = NodeChildProcess.execFileSync("gh", ["auth", "token"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, HOME: home },
+      }).trim();
+      github = { value, at: Date.now() };
+    }
+    return github.value;
+  };
+  const loadKeys = () => {
+    keys = new Map([["github", { hosts: new Set(GITHUB_HOSTS), read: githubToken }]]);
+    for (const [name, hosts] of openCodeKeyFiles(home)) {
+      const read = () => NodeFS.readFileSync(NodePath.join(home, name), "utf8").trim();
+      keys.set(idOf(name), { hosts, read });
+    }
+  };
+  loadKeys();
+  const siteHosts = () =>
+    [...new Set([...keys.values()].flatMap(({ hosts }) => [...hosts]))].sort();
+
+  let served = "";
+  const certificate = () => {
+    const hosts = siteHosts();
+    served = hosts.join(",");
+    openssl(
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
+      "-nodes",
+      "-days",
+      "397",
+      "-subj",
+      "/CN=T3 box gateway site",
+      "-CA",
+      file("ca.pem"),
+      "-CAkey",
+      file("ca.key"),
+      "-addext",
+      `subjectAltName=${hosts.map((host) => `DNS:${host}`).join(",")}`,
+      "-addext",
+      "basicConstraints=critical,CA:FALSE",
+      "-keyout",
+      file("site.key"),
+      "-out",
+      file("site.pem"),
+    );
+    NodeFS.chmodSync(file("site.key"), 0o600);
+    return {
+      key: NodeFS.readFileSync(file("site.key")),
+      cert: NodeFS.readFileSync(file("site.pem")),
+    };
+  };
+
+  const swap = (value: string, host: string): string => {
+    const basic = /^Basic (.+)$/i.exec(value);
+    if (basic) {
+      const plain = Buffer.from(basic[1]!, "base64").toString("utf8");
+      const swapped = swap(plain, host);
+      return swapped === plain ? value : `Basic ${Buffer.from(swapped).toString("base64")}`;
+    }
+    return value.replace(/t3box_([0-9a-f]{64})_([a-z0-9]+)/g, (_, secret: string, id: string) => {
+      const key = keys.get(id);
+      if (!issued.has(secret) || key === undefined || !key.hosts.has(host)) {
+        throw new Error("That key is not for this site");
+      }
+      return key.read();
+    });
+  };
+
+  const sites = NodeHttps.createServer({ ...certificate(), ALPNProtocols: ["http/1.1"] });
+  sites.on("request", (request, response) => {
+    const host = String(request.headers.host ?? "").replace(/:443$/, "");
+    const refuse = (status: number, text: string) => {
+      response.writeHead(status, { "content-type": "text/plain" });
+      response.end(`T3 box gateway: ${text}\n`);
+    };
+    if (!siteHosts().includes(host)) return refuse(403, `${host} is not one of its sites`);
+    const headers: NodeHttp.OutgoingHttpHeaders = {};
+    try {
+      for (const [name, value] of Object.entries(request.headers)) {
+        if (value === undefined) continue;
+        headers[name] = Array.isArray(value)
+          ? value.map((one) => swap(one, host))
+          : swap(value, host);
+      }
+    } catch (cause) {
+      return refuse(403, cause instanceof Error ? cause.message : String(cause));
+    }
+    const upstream = NodeHttps.request(
+      { host, port: 443, method: request.method, path: request.url, headers },
+      (answer) => {
+        response.writeHead(answer.statusCode ?? 502, answer.rawHeaders);
+        answer.pipe(response);
+        answer.on("error", () => response.destroy());
+      },
+    );
+    upstream.on("error", (cause) =>
+      response.headersSent ? response.destroy() : refuse(502, cause.message),
+    );
+    response.on("close", () => upstream.destroy());
+    request.pipe(upstream);
+  });
+  sites.on("tlsClientError", () => {});
+
+  const proxy = NodeHttp.createServer((_request, response) => {
+    response.writeHead(405);
+    response.end("T3 box gateway: HTTPS only\n");
+  });
+  const onConnect = async (
+    request: NodeHttp.IncomingMessage,
+    socket: NodeStream.Duplex,
+    head: Buffer,
+  ) => {
+    socket.on("error", () => socket.destroy());
+    const refuse = (status: string) => socket.end(`HTTP/1.1 ${status}\r\n\r\n`);
+    const login = /^Basic (.+)$/i.exec(request.headers["proxy-authorization"] ?? "")?.[1] ?? "";
+    const secret = Buffer.from(login, "base64").toString("utf8").split(":")[1] ?? "";
+    if (!issued.has(secret)) return refuse("407 Proxy Authentication Required");
+    const [host = "", port] = String(request.url).split(":");
+    if (port !== "443") return refuse("403 Forbidden");
+    loadKeys();
+    const hosts = siteHosts();
+    if (hosts.includes(host)) {
+      if (hosts.join(",") !== served) sites.setSecureContext(certificate());
+      socket.write("HTTP/1.1 200 OK\r\n\r\n");
+      if (head.length > 0) socket.unshift(head);
+      sites.emit("connection", socket);
+      return undefined;
+    }
+    // Anywhere else passes through untouched, but never into this server's own network.
+    const address = await NodeDnsPromises.lookup(host).catch(() => null);
+    if (address === null || !isPublic(address.address)) return refuse("403 Forbidden");
+    const out = NodeNet.connect(443, address.address, () => {
+      socket.write("HTTP/1.1 200 OK\r\n\r\n");
+      out.write(head);
+      out.pipe(socket);
+      socket.pipe(out);
+    });
+    out.on("error", () => socket.destroy());
+    socket.on("close", () => out.destroy());
+    return undefined;
+  };
+  proxy.on("connect", (request, socket, head) => {
+    onConnect(request, socket, head).catch(() => socket.destroy());
+  });
+  await new Promise<void>((resolve, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(input.port, "127.0.0.1", resolve);
+  });
+  const address = proxy.address();
+  return {
+    port: typeof address === "object" && address !== null ? address.port : input.port,
+    certificate: NodeFS.readFileSync(file("ca.pem"), "utf8"),
+    secretFor: (threadId) => {
+      const secret = secretFor(threadId);
+      issued.add(secret);
+      return secret;
+    },
+    placeholder: (threadId, key) => {
+      const secret = secretFor(threadId);
+      issued.add(secret);
+      return `t3box_${secret}_${key === "github" ? "github" : idOf(key.file)}`;
+    },
+    close: () => {
+      proxy.close();
+      sites.close();
+      proxy.closeAllConnections();
+      sites.closeAllConnections();
+    },
+  };
+}
