@@ -9,6 +9,8 @@ export interface AgentProcess {
 }
 
 export interface AgentScopeShape {
+  /** Threads may run on machines of their own, so no agent process may serve two of them. */
+  readonly perThreadProcesses: boolean;
   /** On macOS the native monitor can only identify an agent tree by its live root PID. */
   readonly processes?: {
     readonly roots: ReadonlyMap<number, AgentProcess>;
@@ -20,6 +22,12 @@ export interface AgentScopeShape {
     readonly name: string;
     readonly threadId?: string | undefined;
     readonly env?: NodeJS.ProcessEnv | undefined;
+    /** The folder the agent works in. A thread's own machine needs it before the agent starts. */
+    readonly cwd?: string | undefined;
+    /** A loopback port the agent will listen on for this server. */
+    readonly listenPort?: number | undefined;
+    /** Runs first when the machine the command goes to is not awake yet. */
+    readonly onSlowStart?: Effect.Effect<void> | undefined;
     /** Terminals may survive restarts; agents must remain eligible for orphan cleanup. */
     readonly survivesRestart?: boolean | undefined;
     /**
@@ -99,6 +107,7 @@ export interface AgentScopeCommand {
 
 export const AgentScope = Context.Reference<AgentScopeShape>("@t3tools/shared/AgentScope", {
   defaultValue: () => ({
+    perThreadProcesses: false,
     wrap: ({ command, args }) => Effect.succeed({ command, args }),
     oomKilled: () => Effect.succeed(false),
     stop: () => Effect.void,

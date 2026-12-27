@@ -1,8 +1,9 @@
-import { type CheckpointRef } from "@t3tools/contracts";
+import { type CheckpointRef, VcsRepositoryDetectionError } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { InstaBoxThreadManager } from "../instabox/InstaBoxThreadManager.ts";
 import type { CheckpointStoreError } from "./Errors.ts";
 import type {
   VcsCaptureCheckpointInput,
@@ -116,6 +117,17 @@ export class CheckpointStore extends Context.Service<
 /** @public */
 export const make = Effect.gen(function* () {
   const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
+  // A thread's box may be ahead of this folder, or need to follow a restore of it.
+  const boxes = yield* InstaBoxThreadManager;
+  const saveBoxes = (operation: string, cwd: string) =>
+    boxes
+      .saveFolder(cwd)
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new VcsRepositoryDetectionError({ operation, cwd, detail: cause.message, cause }),
+        ),
+      );
 
   const resolveCheckpoints = Effect.fn("CheckpointStore.resolveCheckpoints")(function* (
     cwd: string,
@@ -136,6 +148,7 @@ export const make = Effect.gen(function* () {
   const captureCheckpoint: CheckpointStore["Service"]["captureCheckpoint"] = Effect.fn(
     "captureCheckpoint",
   )(function* (input) {
+    yield* saveBoxes("CheckpointStore.captureCheckpoint", input.cwd);
     const checkpoints = yield* resolveCheckpoints(input.cwd);
     return yield* checkpoints.captureCheckpoint(input);
   });
@@ -143,6 +156,7 @@ export const make = Effect.gen(function* () {
   const resolveCleanHead: CheckpointStore["Service"]["resolveCleanHead"] = Effect.fn(
     "CheckpointStore.resolveCleanHead",
   )(function* (cwd) {
+    yield* saveBoxes("CheckpointStore.resolveCleanHead", cwd);
     const checkpoints = yield* resolveCheckpoints(cwd);
     return yield* checkpoints.resolveCleanHead(cwd);
   });
@@ -177,8 +191,11 @@ export const make = Effect.gen(function* () {
   const restoreCheckpoint: CheckpointStore["Service"]["restoreCheckpoint"] = Effect.fn(
     "restoreCheckpoint",
   )(function* (input) {
+    yield* saveBoxes("CheckpointStore.restoreCheckpoint", input.cwd);
     const checkpoints = yield* resolveCheckpoints(input.cwd);
-    return yield* checkpoints.restoreCheckpoint(input);
+    const restored = yield* checkpoints.restoreCheckpoint(input);
+    yield* saveBoxes("CheckpointStore.restoreCheckpoint", input.cwd);
+    return restored;
   });
 
   const diffCheckpoints: CheckpointStore["Service"]["diffCheckpoints"] = Effect.fn(

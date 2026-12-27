@@ -1,0 +1,45 @@
+# Thread boxes
+
+On a Linux server with an InstaBox key, each thread's agent, its shell, tools and git run in a cloud box of its own. T3, history and provider logins stay on the server. The code is in [`apps/server/src/instabox`](../../apps/server/src/instabox).
+
+## What happens to a thread
+
+- **Start.** T3 keeps two boxes set up and paused, with recently used projects already in them. Typing in the composer wakes one. A new thread takes it, and T3 makes a replacement in the background. A box that served one thread never serves another.
+- **Work.** Folders have the same paths as on the server. Changes come back every 30 seconds, before each checkpoint, and before a run counts as finished. A run whose work could not be saved fails, and says so.
+- **Pause.** A box pauses about three minutes after a turn. Opening the thread or typing in it wakes the box.
+- **End.** Archiving or deleting a thread deletes its box once its work is saved. So do three days without use; the next message gets a new box.
+
+A box failure is an error in the thread. It never runs the agent on the server instead. If the same file changed on both sides, the box's version goes into the checkout and the server's is kept beside it; the log says where. Branches that both sides moved are kept under `refs/t3-box/`.
+
+Only folders in a git checkout can use a box. Installs and builds that git ignores stay on the machine that made them.
+
+## Logins
+
+Boxes get none. Local services on the server, such as the model proxy, answer at the same loopback ports inside a box. Keys that settings need for outside sites are replaced with placeholders, and a gateway on the server swaps in the real key for that site only.
+
+Antigravity is signed in on the server and cannot yet use a box. Its threads show an error that says so.
+
+## Cost
+
+T3 reads what the plan includes and what has been used from InstaBox, and adds what has run since. When the included credit is nearly used up, new starts fail with a message, and running boxes save and pause. Set `T3CODE_INSTABOX_EXTRA_USD` to allow that many dollars a month beyond it; the default is 0. Boxes made ahead stop first, at 30% left.
+
+## Settings
+
+| Variable                         | Effect                                                                   |
+| -------------------------------- | ------------------------------------------------------------------------ |
+| `INSTABOX_API_KEY`               | The account key. It is also read from `~/.secrets/instabox-api-key.txt`. |
+| `T3CODE_INSTABOX=0`              | Runs every agent on the server.                                          |
+| `T3CODE_INSTABOX_EXTRA_USD`      | Monthly spend allowed past the included credit.                          |
+| `T3CODE_INSTABOX_LINGER_SECONDS` | How long a box stays awake once its agent has exited. The default is 60. |
+
+A thread's execution host `local` runs that thread on the server.
+
+## Refreshing the image
+
+New boxes start from the newest image, which holds the server's programs, settings and project history but no logins. Run this on the server after installing or updating a provider:
+
+```sh
+node scripts/box-snapshot.mjs
+```
+
+Boxes made ahead from an older image are replaced. Smaller changes to programs and settings reach every box without a new image.

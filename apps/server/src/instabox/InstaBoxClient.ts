@@ -9,10 +9,10 @@ import * as Schema from "effect/Schema";
 
 export const INSTABOX_DEFAULT_BASE_URL = "https://api.instabox.sh/v1";
 export const INSTABOX_DEFAULT_SNAPSHOT_NAME = "t3os-base";
-export const INSTABOX_DEFAULT_TEMPLATE_ID = "universal";
 const INSTABOX_API_KEY_RELATIVE_PATH = NodePath.join(".secrets", "instabox-api-key.txt");
-const OPERATION_POLL_INTERVAL_MS = 400;
-const OPERATION_POLL_MAX_ATTEMPTS = 150;
+const OPERATION_POLL_INTERVAL_MS = 100;
+// A box from an image this account just saved has taken over a minute to start.
+const OPERATION_POLL_MAX_ATTEMPTS = 1500;
 
 const JsonStringCodec = Schema.fromJsonString(Schema.Unknown);
 const encodeJson = Schema.encodeSync(JsonStringCodec);
@@ -51,7 +51,8 @@ export interface InstaBoxOperation {
 export interface InstaBoxSnapshot {
   readonly id: string;
   readonly name?: string | undefined;
-  readonly state?: string | undefined;
+  readonly status?: string | undefined;
+  readonly createdAt?: string | undefined;
 }
 
 export interface InstaBoxSshToken {
@@ -73,25 +74,40 @@ export interface InstaBoxExecResult {
   readonly oomKilled: boolean;
 }
 
-export type InstaBoxBaseImage =
-  | { readonly kind: "snapshot"; readonly snapshotId: string; readonly snapshotName: string }
-  | { readonly kind: "template"; readonly templateId: string };
+export interface InstaBoxBaseImage {
+  readonly snapshotId: string;
+  readonly snapshotName: string;
+}
 
 export interface InstaBoxClientConfig {
   readonly apiKey: string;
   readonly baseUrl?: string | undefined;
   readonly snapshotName?: string | undefined;
-  readonly templateId?: string | undefined;
   readonly fetchImpl?: typeof globalThis.fetch | undefined;
   readonly pollIntervalMs?: number | undefined;
 }
 
+/** InstaBox's own count, which runs up to about an hour behind. */
+export interface InstaBoxUsage {
+  readonly costUsd: number;
+  readonly includedUsd: number;
+  /** Epoch milliseconds up to which `costUsd` counts. */
+  readonly countedUntil: number;
+  readonly allocatedDiskGiB: number;
+  readonly includedDiskGiB: number;
+  /** Share of the included starts left, in the tightest window; past it each one costs extra. */
+  readonly startsLeftShare: number;
+}
+
 export interface InstaBoxClient {
+  readonly usage: () => Effect.Effect<InstaBoxUsage, InstaBoxApiError>;
   readonly resolveBaseImage: () => Effect.Effect<InstaBoxBaseImage, InstaBoxApiError>;
   readonly createMachine: (input: {
     readonly name: string;
     readonly baseImage: InstaBoxBaseImage;
     readonly metadata?: Record<string, string> | undefined;
+    /** Called with the new machine's id before it has started, so no failure can lose track of it. */
+    readonly onAccepted?: ((machineId: string) => void) | undefined;
   }) => Effect.Effect<InstaBoxMachine, InstaBoxApiError>;
   readonly getMachine: (
     machineId: string,
@@ -131,7 +147,6 @@ export function loadInstaBoxApiKey(
 export function makeInstaBoxClient(config: InstaBoxClientConfig): InstaBoxClient {
   const baseUrl = (config.baseUrl ?? INSTABOX_DEFAULT_BASE_URL).replace(/\/+$/u, "");
   const snapshotName = config.snapshotName ?? INSTABOX_DEFAULT_SNAPSHOT_NAME;
-  const templateId = config.templateId ?? INSTABOX_DEFAULT_TEMPLATE_ID;
   const fetchImpl = config.fetchImpl ?? globalThis.fetch;
   const pollIntervalMs = config.pollIntervalMs ?? OPERATION_POLL_INTERVAL_MS;
 
@@ -217,39 +232,41 @@ export function makeInstaBoxClient(config: InstaBoxClientConfig): InstaBoxClient
   const getMachine = (machineId: string) =>
     request<InstaBoxMachine | null>("GET", `/machines/${machineId}`, { allow404: true });
 
-  const resolveBaseImage = (): Effect.Effect<InstaBoxBaseImage, InstaBoxApiError> =>
-    request<{ readonly snapshots?: ReadonlyArray<InstaBoxSnapshot> }>("GET", "/snapshots").pipe(
-      Effect.map((response): InstaBoxBaseImage => {
-        const match = (response.snapshots ?? []).find(
-          (snap) =>
-            snap.name === snapshotName && (snap.state === undefined || snap.state === "ready"),
-        );
-        if (match !== undefined) {
-          return { kind: "snapshot", snapshotId: match.id, snapshotName };
-        }
-        return { kind: "template", templateId };
-      }),
-      Effect.orElseSucceed((): InstaBoxBaseImage => ({ kind: "template", templateId })),
+  // The refresh command saves `<name>-<time>`. A bare template has none of the projects or programs,
+  // so having no image is an error rather than an empty box.
+  const resolveBaseImage: InstaBoxClient["resolveBaseImage"] = Effect.fn(
+    "InstaBoxClient.resolveBaseImage",
+  )(function* () {
+    const response = yield* request<{ readonly snapshots?: ReadonlyArray<InstaBoxSnapshot> }>(
+      "GET",
+      "/snapshots",
     );
+    const newest = (response.snapshots ?? [])
+      .filter((snap) => snap.name?.startsWith(`${snapshotName}-`) && snap.status === "ready")
+      .toSorted((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0];
+    if (newest?.name === undefined) {
+      return yield* new InstaBoxApiError({
+        status: 404,
+        method: "GET",
+        path: "/snapshots",
+        detail: `no ready ${snapshotName}-* image; run scripts/box-snapshot.mjs on the server`,
+      });
+    }
+    return { snapshotId: newest.id, snapshotName: newest.name };
+  });
 
   const createMachine: InstaBoxClient["createMachine"] = Effect.fn("InstaBoxClient.createMachine")(
-    function* ({ name, baseImage, metadata }) {
-      const payload =
-        baseImage.kind === "snapshot"
-          ? {
-              name,
-              snapshotId: baseImage.snapshotId,
-              ...(metadata ? { metadata } : {}),
-            }
-          : {
-              name,
-              templateId: baseImage.templateId,
-              ...(metadata ? { metadata } : {}),
-            };
+    function* ({ name, baseImage, metadata, onAccepted }) {
+      const payload = {
+        name,
+        snapshotId: baseImage.snapshotId,
+        ...(metadata ? { metadata } : {}),
+      };
       const op = yield* request<InstaBoxOperation>("POST", "/machines", {
         body: payload,
         idempotent: true,
       });
+      onAccepted?.(op.machineId);
       const done = yield* waitForOperation(op.id);
       if (done.machine !== undefined) return done.machine;
       const fetched = yield* getMachine(op.machineId);
@@ -302,6 +319,31 @@ export function makeInstaBoxClient(config: InstaBoxClientConfig): InstaBoxClient
     },
   );
 
+  const usage: InstaBoxClient["usage"] = () =>
+    request<{
+      readonly cost: {
+        readonly costUSD: number;
+        readonly allowanceUSD: number;
+        readonly ratedUntil: string;
+        readonly allocatedDiskGiB: number;
+        readonly includedDiskGiB: number;
+        readonly starts: {
+          readonly windows: ReadonlyArray<{ readonly included: number; readonly used: number }>;
+        };
+      };
+    }>("GET", "/usage").pipe(
+      Effect.map(({ cost }) => ({
+        costUsd: cost.costUSD,
+        includedUsd: cost.allowanceUSD,
+        countedUntil: Date.parse(cost.ratedUntil),
+        allocatedDiskGiB: cost.allocatedDiskGiB,
+        includedDiskGiB: cost.includedDiskGiB,
+        startsLeftShare: Math.min(
+          ...cost.starts.windows.map(({ included, used }) => (included - used) / included),
+        ),
+      })),
+    );
+
   const createSshToken: InstaBoxClient["createSshToken"] = (machineId) =>
     request<InstaBoxSshToken>("POST", `/machines/${machineId}/ssh-tokens`, {
       body: {},
@@ -314,6 +356,7 @@ export function makeInstaBoxClient(config: InstaBoxClientConfig): InstaBoxClient
     });
 
   return {
+    usage,
     resolveBaseImage,
     createMachine,
     getMachine,

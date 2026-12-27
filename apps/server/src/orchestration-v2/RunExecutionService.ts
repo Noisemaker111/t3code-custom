@@ -45,6 +45,7 @@ import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import { InstaBoxThreadManager } from "../instabox/InstaBoxThreadManager.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import { ThreadViewers } from "./ThreadViewers.ts";
@@ -798,6 +799,7 @@ export const layer: Layer.Layer<
     const scope = yield* Effect.scope;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
+    const boxes = yield* InstaBoxThreadManager;
     const eventSink = yield* EventSink.EventSinkV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
@@ -1443,12 +1445,31 @@ export const layer: Layer.Layer<
             : input.hasWorkspaceMoved(),
         );
         const finalizeRootRun = Effect.fn("RunExecutionService.finalizeRootRun")(function* (
-          terminal: ProviderTerminalEvent,
+          reported: ProviderTerminalEvent,
           abandonedProviderTurn?: OrchestrationV2ProviderTurn,
         ) {
           if (yield* Ref.get(rootRunFinalized)) {
             return;
           }
+          // Whoever waits for this run reads its files here, so its box is saved before it is done.
+          const unsaved =
+            reported.status === "completed"
+              ? yield* boxes.saveFolder(input.checkpointScope.cwd).pipe(
+                  Effect.as(null),
+                  Effect.catch((error) => Effect.succeed(error)),
+                )
+              : null;
+          const terminal =
+            unsaved === null
+              ? reported
+              : makeFailedTerminalEvent(
+                  makeProviderFailure({
+                    cause: unsaved,
+                    message: `${unsaved.message} The work is still in the box.`,
+                    class: "unknown",
+                  }),
+                  input.providerTurnOrdinal * 100 + 1,
+                );
           const providerThread = yield* Ref.get(latestProviderThread);
           const openSubagents = yield* Ref.get(openRunOwnedSubagents);
           const writeTerminal = Effect.fnUntraced(
@@ -1489,7 +1510,7 @@ export const layer: Layer.Layer<
                 ...(abandonedProviderTurn === undefined ? {} : { abandonedProviderTurn }),
                 ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
                 terminal: settledTerminal,
-                failureItemPersisted: settledTerminal.status === "failed",
+                failureItemPersisted: settledTerminal.status === "failed" && unsaved === null,
                 refreshAfterTurn,
               });
             },

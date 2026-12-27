@@ -1,0 +1,108 @@
+/**
+ * Keeps box time inside the credit the plan includes. InstaBox counts about an hour late, so time
+ * since its last count is added from this server's own record of which boxes ran.
+ */
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+
+import { InstaBoxApiError, type InstaBoxClient, type InstaBoxUsage } from "./InstaBoxClient.ts";
+
+/** 4 vCPU at $0.004 and 8 GiB at $0.00225 an hour, as the usage report charges them. */
+const BOX_USD_PER_HOUR = 0.034;
+const HOUR = 3_600_000;
+/** Stops this early, for what neither count has seen yet. */
+const RESERVE_USD = 0.25;
+/** Boxes started only to be quick may not use the last part of the credit, or of the free starts. */
+const EXTRAS_KEEP = 0.3;
+const REPORT_AGE = 5 * 60_000;
+const BOX_DISK_GIB = 20;
+
+export interface BoxRun {
+  readonly machineId: string;
+  readonly from: number;
+  readonly to: number | null;
+}
+
+/** `needed` for a thread that waits for it; `extra` for one started ahead. */
+export type StartReason = "needed" | "extra";
+
+export function spentSince(runs: ReadonlyArray<BoxRun>, counted: number, now: number): number {
+  const time = runs.reduce(
+    (sum, run) => sum + Math.max(0, (run.to ?? now) - Math.max(run.from, counted)),
+    0,
+  );
+  return (time / HOUR) * BOX_USD_PER_HOUR;
+}
+
+export function makeBoxBudget(options: {
+  readonly client: Pick<InstaBoxClient, "usage">;
+  /** Dollars allowed past the included credit. */
+  readonly extraUsd: number;
+  readonly runs: Array<BoxRun>;
+  readonly persist: () => void;
+}) {
+  const { client, extraUsd, runs, persist } = options;
+  let report: { readonly usage: InstaBoxUsage; readonly at: number } | undefined;
+
+  const read = Effect.fn("BoxBudget.read")(function* (maxAge: number) {
+    const now = yield* Clock.currentTimeMillis;
+    if (report !== undefined && now - report.at <= maxAge) return report.usage;
+    const usage = yield* client.usage().pipe(
+      // The last report plus this server's own count is still right; with no report, nothing is known.
+      Effect.catch((error) => (report === undefined ? Effect.fail(error) : Effect.succeed(null))),
+    );
+    if (usage === null) return report!.usage;
+    report = { usage, at: now };
+    const kept = runs.filter((run) => run.to === null || run.to > usage.countedUntil);
+    runs.splice(0, runs.length, ...kept);
+    return usage;
+  });
+
+  const left = Effect.fn("BoxBudget.left")(function* (usage: InstaBoxUsage) {
+    const now = yield* Clock.currentTimeMillis;
+    const limit = usage.includedUsd + extraUsd;
+    return { limit, usd: limit - usage.costUsd - spentSince(runs, usage.countedUntil, now) };
+  });
+
+  const refuse = (detail: string) =>
+    new InstaBoxApiError({ status: 402, method: "POST", path: "/machines", detail });
+
+  return {
+    /** Fails, with what to do about it, when starting a box would cost money that is not included. */
+    allowStart: Effect.fn("BoxBudget.allowStart")(function* (reason: StartReason) {
+      const usage = yield* read(REPORT_AGE);
+      const { limit, usd } = yield* left(usage);
+      const keep = reason === "extra" ? Math.max(RESERVE_USD, limit * EXTRAS_KEEP) : RESERVE_USD;
+      if (usd <= keep) {
+        return yield* refuse(
+          `this month's box credit is used up ($${usd.toFixed(2)} of $${limit.toFixed(2)} left). Boxes start again when it renews, or raise T3CODE_INSTABOX_EXTRA_USD to allow extra spend`,
+        );
+      }
+      if (usage.startsLeftShare <= (reason === "extra" ? EXTRAS_KEEP : 0.01)) {
+        return yield* refuse("the plan's included box starts are used up for now; try again later");
+      }
+    }),
+    /** Whether one more box's disk fits in what the plan includes. */
+    diskFits: read(0).pipe(
+      Effect.map((usage) => usage.allocatedDiskGiB + BOX_DISK_GIB <= usage.includedDiskGiB),
+    ),
+    /** Nothing may keep running: the credit is about to end. */
+    exhausted: read(REPORT_AGE).pipe(
+      Effect.flatMap(left),
+      Effect.map(({ usd }) => usd <= RESERVE_USD),
+    ),
+    started: (machineId: string) =>
+      Effect.map(Clock.currentTimeMillis, (from) => {
+        if (runs.some((run) => run.machineId === machineId && run.to === null)) return;
+        runs.push({ machineId, from, to: null });
+        persist();
+      }),
+    stopped: (machineId: string) =>
+      Effect.map(Clock.currentTimeMillis, (to) => {
+        const at = runs.findIndex((run) => run.machineId === machineId && run.to === null);
+        if (at === -1) return;
+        runs[at] = { ...runs[at]!, to };
+        persist();
+      }),
+  };
+}

@@ -1,0 +1,597 @@
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- pipes git packs and rsync between two processes.
+/**
+ * Both sides remember the last sync, so a change is known by who made it. The box wins when both changed
+ * one file, after the server's version is set aside; the server only deletes what the box had and deleted.
+ */
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import { BOX_HELPER } from "./BoxHelper.ts";
+
+export const BOX_STATE = ".t3box";
+
+export interface BoxLink {
+  /** Runs a shell script in the box. */
+  readonly run: (script: string, input?: string) => Promise<Buffer>;
+  /** `ssh` and its options for a program that takes a remote shell, such as rsync. */
+  readonly remoteShell: string;
+  /** The host name `remoteShell` connects to. */
+  readonly host: string;
+  /** The ssh command and arguments that run a script in the box. */
+  readonly command: (script: string) => readonly [string, ReadonlyArray<string>];
+  /** The box's own folder for this link's state, absolute. */
+  readonly stateDir: string;
+}
+
+interface Places {
+  readonly top: string;
+  readonly gitDir: string;
+  readonly commonDir: string;
+}
+
+interface Scan {
+  readonly missing: false;
+  readonly hadBase: boolean;
+  readonly where: Places;
+  readonly changed: Record<string, string>;
+  readonly deleted: ReadonlyArray<string>;
+  readonly left: ReadonlyArray<string>;
+  readonly count: number;
+  /** Before the first sync only: tracked files as HEAD has them, and tracked files deleted here. */
+  readonly clean: ReadonlyArray<string>;
+  readonly gone: ReadonlyArray<string>;
+  readonly head: string | null;
+  /** Branches other worktrees of the same repository have checked out. */
+  readonly elsewhere: ReadonlyArray<string>;
+  readonly refs: Record<string, string>;
+  readonly admin: Record<string, string>;
+  readonly index: string;
+  readonly base: {
+    readonly refs: Record<string, string>;
+    readonly admin: Record<string, string>;
+    readonly index: string;
+  } | null;
+}
+type ScanResult =
+  | Scan
+  | {
+      readonly missing: true;
+      readonly hadBase: boolean;
+      /** What the history already there has, when the folder has only just been laid out. */
+      readonly refs: Record<string, string>;
+    };
+
+export interface RefUpdate {
+  readonly name: string;
+  readonly value: string | null;
+  readonly old?: string | null;
+}
+
+export interface SyncPlan {
+  readonly filesToBox: ReadonlyArray<string>;
+  readonly filesToServer: ReadonlyArray<string>;
+  readonly removeInBox: ReadonlyArray<string>;
+  readonly removeOnServer: ReadonlyArray<string>;
+  /** Server files the box's version replaces although the server changed them too. */
+  readonly keepAside: ReadonlyArray<string>;
+  readonly refsToBox: ReadonlyArray<RefUpdate>;
+  readonly refsToServer: ReadonlyArray<RefUpdate>;
+  /** Branches both sides moved, or that another worktree on the server has checked out. */
+  readonly contested: ReadonlyArray<string>;
+  readonly adminToBox: Record<string, string | null>;
+  readonly adminToServer: Record<string, string | null>;
+  readonly indexTo: "box" | "server" | null;
+}
+
+/** What each side has to receive. Pure, so the rules can be checked without a box. */
+export function planSync(server: Scan, box: Scan): SyncPlan {
+  // A box that never synced has nothing of its own: whatever its image carried is only old.
+  const fresh = !box.hadBase;
+  const boxChanged = fresh ? {} : box.changed;
+  const boxDeleted = fresh ? [] : box.deleted;
+  const boxDeletedSet = new Set(boxDeleted);
+
+  const filesToBox: Array<string> = [];
+  const filesToServer: Array<string> = [];
+  const keepAside: Array<string> = [];
+  for (const [rel, sign] of Object.entries(boxChanged)) {
+    if (server.changed[rel] === sign) continue;
+    filesToServer.push(rel);
+    if (rel in server.changed || server.deleted.includes(rel)) keepAside.push(rel);
+  }
+  for (const [rel, sign] of Object.entries(server.changed)) {
+    if (rel in boxChanged) continue;
+    if (fresh && box.changed[rel] === sign) continue;
+    filesToBox.push(rel);
+  }
+  // A file one side deleted and the other edited is kept.
+  const removeOnServer = boxDeleted.filter((rel) => !(rel in server.changed));
+  const removeInBox = server.deleted.filter(
+    (rel) => !(rel in boxChanged) && !boxDeletedSet.has(rel),
+  );
+
+  const refsToBox: Array<RefUpdate> = [];
+  const refsToServer: Array<RefUpdate> = [];
+  const contested: Array<string> = [];
+  for (const name of new Set([...Object.keys(server.refs), ...Object.keys(box.refs)])) {
+    const s = server.refs[name];
+    const b = box.refs[name];
+    if (s === b) continue;
+    const boxMoved = !fresh && b !== box.base?.refs[name];
+    const serverMoved = server.base === null || s !== server.base.refs[name];
+    if (!boxMoved) {
+      if (serverMoved || fresh) refsToBox.push({ name, value: s ?? null, old: b ?? null });
+    } else if (
+      (serverMoved && !fresh && name.startsWith("refs/heads/")) ||
+      server.elsewhere.includes(name)
+    ) {
+      if (b !== undefined) contested.push(name);
+    } else if (serverMoved) {
+      // Remote-tracking branches and tags: the server's own fetch is at least as good.
+      refsToBox.push({ name, value: s ?? null, old: b ?? null });
+    } else {
+      refsToServer.push({ name, value: b ?? null, old: s ?? null });
+    }
+  }
+
+  const adminToBox: Record<string, string | null> = {};
+  const adminToServer: Record<string, string | null> = {};
+  for (const name of new Set([...Object.keys(server.admin), ...Object.keys(box.admin)])) {
+    const s = server.admin[name];
+    const b = box.admin[name];
+    if (s === b) continue;
+    if (!fresh && b !== box.base?.admin[name]) adminToServer[name] = b ?? null;
+    else adminToBox[name] = s ?? null;
+  }
+  const indexTo =
+    server.index === box.index ? null : !fresh && box.index !== box.base?.index ? "server" : "box";
+
+  return {
+    filesToBox,
+    filesToServer,
+    removeInBox,
+    removeOnServer,
+    keepAside,
+    refsToBox,
+    refsToServer,
+    contested,
+    adminToBox,
+    adminToServer,
+    indexTo,
+  };
+}
+
+/** Nothing on this side differs from the last sync. */
+function unchanged(scan: ScanResult): boolean {
+  if (scan.missing || scan.base === null) return false;
+  const same = (now: Record<string, string>, before: Record<string, string>) =>
+    Object.keys(now).length === Object.keys(before).length &&
+    Object.entries(now).every(([name, value]) => before[name] === value);
+  return (
+    Object.keys(scan.changed).length === 0 &&
+    scan.deleted.length === 0 &&
+    scan.index === scan.base.index &&
+    same(scan.refs, scan.base.refs) &&
+    same(scan.admin, scan.base.admin)
+  );
+}
+
+function nothing(plan: SyncPlan): boolean {
+  return (
+    plan.indexTo === null &&
+    [
+      plan.filesToBox,
+      plan.filesToServer,
+      plan.removeInBox,
+      plan.removeOnServer,
+      plan.refsToBox,
+      plan.refsToServer,
+      plan.contested,
+      Object.keys(plan.adminToBox),
+      Object.keys(plan.adminToServer),
+    ].every((items) => items.length === 0)
+  );
+}
+
+const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+export function runProcess(
+  command: string,
+  args: ReadonlyArray<string>,
+  input?: string | Buffer,
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = NodeChildProcess.spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const out: Array<Buffer> = [];
+    let err = "";
+    child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => {
+      err = (err + chunk.toString("utf8")).slice(-2000);
+    });
+    child.on("error", reject);
+    // A program that exits early closes its input; its exit code says why.
+    child.stdin.on("error", () => {});
+    child.on("close", (code) =>
+      code === 0
+        ? resolve(Buffer.concat(out))
+        : reject(
+            Object.assign(
+              new Error(
+                `${NodePath.basename(command)} ${args.slice(0, 2).join(" ")} exited ${code}: ${err.trim()}`,
+              ),
+              { code },
+            ),
+          ),
+    );
+    child.stdin.end(input ?? "");
+  });
+}
+
+function pipeline(
+  [fromCommand, fromArgs]: readonly [string, ReadonlyArray<string>],
+  fromInput: string,
+  [toCommand, toArgs]: readonly [string, ReadonlyArray<string>],
+  before: Buffer = Buffer.alloc(0),
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const from = NodeChildProcess.spawn(fromCommand, fromArgs, { stdio: ["pipe", "pipe", "pipe"] });
+    const to = NodeChildProcess.spawn(toCommand, toArgs, { stdio: ["pipe", "pipe", "pipe"] });
+    const out: Array<Buffer> = [];
+    to.stdout.on("data", (chunk: Buffer) => out.push(chunk));
+    let err = "";
+    const note = (chunk: Buffer) => {
+      err = (err + chunk.toString("utf8")).slice(-2000);
+    };
+    from.stderr.on("data", note);
+    to.stderr.on("data", note);
+    from.stdin.on("error", () => {});
+    to.stdin.on("error", () => {});
+    to.stdin.write(before);
+    from.stdout.pipe(to.stdin);
+    from.stdin.end(fromInput);
+    const ended = (child: NodeChildProcess.ChildProcess) =>
+      new Promise<number>((done) => {
+        child.on("error", (cause) => {
+          err += String(cause);
+          done(-1);
+        });
+        child.on("close", (code) => done(code ?? -1));
+      });
+    void Promise.all([ended(from), ended(to)]).then(([a, b]) =>
+      a === 0 && b === 0
+        ? resolve(Buffer.concat(out))
+        : reject(new Error(`Copying git objects failed (${a}, ${b}): ${err.trim()}`)),
+    );
+  });
+}
+
+export interface BoxSyncResult {
+  /** Things the thread's owner should know, in plain words. */
+  readonly notes: ReadonlyArray<string>;
+  readonly changed: boolean;
+}
+
+/** How the server lays this checkout out, for a box that has no folder there yet. */
+async function layoutOf(root: string) {
+  const [gitDir, commonDir] = (
+    await runProcess("git", [
+      "-C",
+      root,
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-dir",
+      "--git-common-dir",
+    ])
+  )
+    .toString("utf8")
+    .trim()
+    .split("\n") as [string, string];
+  const text = (file: string) =>
+    NodeFS.existsSync(file) ? NodeFS.readFileSync(file).toString("base64") : "";
+  return {
+    gitDir,
+    commonDir,
+    config: text(NodePath.join(commonDir, "config")),
+    exclude: text(NodePath.join(commonDir, "info/exclude")),
+    head: text(NodePath.join(gitDir, "HEAD")),
+  };
+}
+
+const checkoutTurns = new Map<string, Promise<void>>();
+
+export class BoxCheckoutSync {
+  private readonly helper: string;
+  readonly link: BoxLink;
+  readonly stateDir: string;
+  readonly machine: string;
+
+  constructor(input: {
+    readonly link: BoxLink;
+    /** This box's folder on the server. */
+    readonly stateDir: string;
+    readonly machine: string;
+  }) {
+    this.link = input.link;
+    this.stateDir = input.stateDir;
+    this.machine = input.machine;
+    NodeFS.mkdirSync(input.stateDir, { recursive: true, mode: 0o700 });
+    this.helper = NodePath.join(input.stateDir, "helper.mjs");
+    NodeFS.writeFileSync(this.helper, BOX_HELPER);
+  }
+
+  private serverCommand(command: string, argument = ""): readonly [string, ReadonlyArray<string>] {
+    return [process.execPath, [this.helper, command, argument]];
+  }
+
+  private boxCommand(command: string, argument = ""): readonly [string, ReadonlyArray<string>] {
+    return this.link.command(
+      `node ${quote(`${this.link.stateDir}/helper.mjs`)} ${command} ${quote(argument)}`,
+    );
+  }
+
+  private async server<A>(command: string, request: unknown): Promise<A> {
+    const [bin, args] = this.serverCommand(command);
+    return JSON.parse((await runProcess(bin, args, JSON.stringify(request))).toString("utf8")) as A;
+  }
+
+  private async box<A>(command: string, request: unknown, argument = ""): Promise<A> {
+    const [bin, args] = this.boxCommand(command, argument);
+    return JSON.parse((await runProcess(bin, args, JSON.stringify(request))).toString("utf8")) as A;
+  }
+
+  private async pack(
+    direction: "toBox" | "toServer",
+    request: {
+      readonly root: string;
+      readonly want: ReadonlyArray<string>;
+      readonly have: ReadonlyArray<string>;
+      readonly index: boolean;
+    },
+  ): Promise<void> {
+    const toBox = direction === "toBox";
+    await pipeline(
+      toBox ? this.serverCommand("pack") : this.boxCommand("pack"),
+      JSON.stringify(request),
+      toBox ? this.boxCommand("unpack", request.root) : this.serverCommand("unpack", request.root),
+    );
+  }
+
+  reap(unit: string): Promise<{ readonly left: number }> {
+    return this.box("reap", {}, unit);
+  }
+
+  async rsync(
+    direction: "toBox" | "toServer",
+    root: string,
+    files: ReadonlyArray<string>,
+    extra: ReadonlyArray<string> = [],
+  ): Promise<void> {
+    if (files.length === 0) return;
+    const there = `${this.link.host}:${root}/`;
+    const here = `${root}/`;
+    const args = [
+      "-a",
+      "--no-owner",
+      "--no-group",
+      "--from0",
+      "--files-from=-",
+      ...extra,
+      "-e",
+      this.link.remoteShell,
+      ...(direction === "toBox" ? [here, there] : [there, here]),
+    ];
+    await runProcess("rsync", args, `${files.join("\0")}\0`).catch((cause: { code?: number }) => {
+      // 24: a file was deleted after the scan, which the next sync sees.
+      if (cause.code !== 24) throw cause;
+    });
+  }
+
+  /** The checkout a folder belongs to, or null when it is not under git. */
+  static async rootOf(cwd: string): Promise<string | null> {
+    return runProcess("git", ["-C", cwd, "rev-parse", "--show-toplevel"]).then(
+      (out) => out.toString("utf8").trim(),
+      () => null,
+    );
+  }
+
+  /**
+   * Two boxes on one checkout take turns, so neither compares against a half-applied change.
+   * `boxUntouched`: nothing has run in the box since its last sync, so only this side can differ.
+   */
+  sync(root: string, boxUntouched = false): Promise<BoxSyncResult> {
+    const turn = (checkoutTurns.get(root) ?? Promise.resolve()).then(() =>
+      this.syncNow(root, boxUntouched),
+    );
+    checkoutTurns.set(
+      root,
+      turn.then(
+        () => {},
+        () => {},
+      ),
+    );
+    return turn;
+  }
+
+  private async syncNow(root: string, boxUntouched: boolean): Promise<BoxSyncResult> {
+    const key = root.replaceAll(/[^A-Za-z0-9]+/g, "-");
+    const serverState = NodePath.join(this.stateDir, "checkouts", key);
+    const boxState = `${this.link.stateDir}/checkouts/${key}`;
+    const scanning = this.server<ScanResult>("scan", { root, state: serverState });
+    if (boxUntouched && unchanged(await scanning)) return { notes: [], changed: false };
+    const [scanned, firstBox] = await Promise.all([
+      scanning,
+      layoutOf(root).then((layout) =>
+        this.box<ScanResult>("scan", { root, state: boxState, layout }),
+      ),
+    ]);
+    if (scanned.missing) throw new Error(`${root} is no longer a git checkout on the server.`);
+    let server = scanned;
+    let box = firstBox;
+    if (box.missing) {
+      if (box.hadBase) {
+        throw new Error(
+          `${root} was removed inside the box. Nothing was changed on the server, and the box was kept.`,
+        );
+      }
+      const there = box.refs;
+      const refs = [
+        ...Object.entries(server.refs).flatMap(([name, value]) =>
+          there[name] === value ? [] : [{ name, value }],
+        ),
+        ...Object.keys(there).flatMap((name) =>
+          name in server.refs ? [] : [{ name, value: null }],
+        ),
+      ];
+      const request = Buffer.from(
+        JSON.stringify({ root, state: boxState, refs, admin: server.admin }),
+      );
+      const size = Buffer.alloc(4);
+      size.writeUInt32BE(request.length);
+      const laid = await pipeline(
+        this.serverCommand("pack"),
+        JSON.stringify({
+          root,
+          want: [...Object.values(server.refs), ...(server.head === null ? [] : [server.head])],
+          have: [...new Set(Object.values(there))],
+          index: false,
+        }),
+        this.boxCommand("lay"),
+        Buffer.concat([size, request]),
+      );
+      box = JSON.parse(laid.toString("utf8")) as ScanResult;
+      if (box.missing) throw new Error(`Could not lay out ${root} in the box.`);
+      const clean = new Set(server.clean);
+      server = {
+        ...server,
+        deleted: server.gone,
+        changed: Object.fromEntries(
+          Object.entries(server.changed).filter(([rel]) => !clean.has(rel)),
+        ),
+      };
+    }
+
+    const plan = planSync(server, box);
+    const notes: Array<string> = [];
+    const moved = (updates: ReadonlyArray<RefUpdate>) =>
+      updates.flatMap((update) => (update.value === null ? [] : [update.value]));
+    const commits = (admin: Record<string, string | null>) =>
+      Object.values(admin).flatMap((content) => {
+        const text = content === null ? "" : Buffer.from(content, "base64").toString("utf8").trim();
+        return /^[0-9a-f]{40,64}$/.test(text) ? [text] : [];
+      });
+    const has = (scan: Scan) => [
+      ...new Set([...Object.values(scan.refs), ...(scan.head === null ? [] : [scan.head])]),
+    ];
+
+    const packToBox = {
+      root,
+      want: [...moved(plan.refsToBox), ...commits(plan.adminToBox)],
+      have: has(box),
+      index: plan.indexTo === "box",
+    };
+    if (packToBox.want.length > 0 || packToBox.index) await this.pack("toBox", packToBox);
+    const packToServer = {
+      root,
+      want: [
+        ...moved(plan.refsToServer),
+        ...commits(plan.adminToServer),
+        ...plan.contested.map((name) => box.refs[name]!),
+      ],
+      have: has(server),
+      index: plan.indexTo === "server",
+    };
+    if (packToServer.want.length > 0 || packToServer.index) {
+      await this.pack("toServer", packToServer);
+    }
+
+    const refsToServer = [...plan.refsToServer];
+    if (plan.contested.length > 0) {
+      const pairs = plan.contested.map((name) => [server.refs[name], box.refs[name]]);
+      const ahead = await this.server<ReadonlyArray<boolean>>("ancestors", {
+        root,
+        pairs: pairs.map(([s, b]) => [s ?? "none", b]),
+      });
+      plan.contested.forEach((name, i) => {
+        const [s, b] = pairs[i]!;
+        if (ahead[i] && !server.elsewhere.includes(name)) {
+          refsToServer.push({ name, value: b!, old: s ?? null });
+          return;
+        }
+        const aside = `refs/t3-box/${this.machine}/${name.replace(/^refs\//, "")}`;
+        refsToServer.push({ name: aside, value: b! });
+        notes.push(
+          `The box moved ${name.replace("refs/heads/", "")}, but the server's copy ${
+            server.elsewhere.includes(name) ? "is checked out in another folder" : "moved too"
+          }. The box's commits are saved as ${aside}.`,
+        );
+      });
+    }
+
+    if (plan.keepAside.length > 0) {
+      const aside = NodePath.join(this.stateDir, "kept", String(Date.now()));
+      for (const rel of plan.keepAside) {
+        const file = NodePath.join(root, rel);
+        if (!NodeFS.existsSync(file)) continue;
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(aside, rel)), { recursive: true });
+        NodeFS.copyFileSync(file, NodePath.join(aside, rel));
+      }
+      notes.push(
+        `${plan.keepAside.length} file(s) changed both on the server and in the box. The box's version is in the checkout; the server's is in ${aside}.`,
+      );
+    }
+
+    await this.rsync("toServer", root, plan.filesToServer);
+    await this.rsync("toBox", root, plan.filesToBox);
+    let indexOnServer: { file: string; hash: string } | null = null;
+    let indexInBox: { file: string; hash: string } | null = null;
+    if (plan.indexTo === "server") {
+      const file = NodePath.join(serverState, "index");
+      await runProcess("rsync", [
+        "-e",
+        this.link.remoteShell,
+        `${this.link.host}:${box.where.gitDir}/index`,
+        file,
+      ]);
+      indexOnServer = { file, hash: box.index };
+    } else if (plan.indexTo === "box" && NodeFS.existsSync(`${server.where.gitDir}/index`)) {
+      const file = `${boxState}/index`;
+      await runProcess("rsync", [
+        "-e",
+        this.link.remoteShell,
+        `${server.where.gitDir}/index`,
+        `${this.link.host}:${file}`,
+      ]);
+      indexInBox = { file, hash: server.index };
+    }
+    const signs = (files: ReadonlyArray<string>, from: Scan) =>
+      Object.fromEntries(files.map((rel) => [rel, from.changed[rel]]));
+
+    await this.server("apply", {
+      root,
+      state: serverState,
+      refs: refsToServer,
+      admin: plan.adminToServer,
+      index: indexOnServer,
+      remove: plan.removeOnServer,
+      received: signs(plan.filesToServer, box),
+    });
+    // Its record of the last sync is already right when nothing moved either way.
+    if (nothing(plan) && unchanged(box)) return { notes, changed: false };
+    await this.box("apply", {
+      root,
+      state: boxState,
+      refs: plan.refsToBox,
+      admin: plan.adminToBox,
+      index: indexInBox,
+      remove: plan.removeInBox,
+      received: signs(plan.filesToBox, server),
+    });
+    return {
+      notes,
+      changed:
+        plan.filesToServer.length + plan.removeOnServer.length + refsToServer.length > 0 ||
+        plan.indexTo === "server",
+    };
+  }
+}

@@ -1127,7 +1127,16 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
   },
 );
 
+const codexCapabilities = (perThreadProcesses: boolean): OrchestrationV2ProviderCapabilities => ({
+  ...CodexProviderCapabilities,
+  sessions: {
+    ...CodexProviderCapabilities.sessions,
+    supportsMultipleProviderThreadsPerSession: !perThreadProcesses,
+  },
+});
+
 function providerSession(input: {
+  readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
   readonly providerInstanceId: ProviderInstanceId;
   readonly cwd: string | null;
@@ -1141,7 +1150,7 @@ function providerSession(input: {
     status: "ready",
     cwd: input.cwd ?? process.cwd(),
     model: input.model,
-    capabilities: CodexProviderCapabilities,
+    capabilities: input.capabilities,
     createdAt: input.now,
     updatedAt: input.now,
     lastError: null,
@@ -2044,6 +2053,8 @@ export const makeCodexAppServerSpawnCommand = Effect.fn(
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly extendEnv?: boolean | undefined;
   readonly threadId?: string | undefined;
+  /** The thread's folder. A shared app-server is not started in it. */
+  readonly threadCwd?: string | undefined;
 }) {
   const launch = yield* (yield* AgentScope).wrap({
     command: input.command,
@@ -2051,6 +2062,7 @@ export const makeCodexAppServerSpawnCommand = Effect.fn(
     name: "codex",
     threadId: input.threadId,
     env: input.env,
+    cwd: input.threadCwd,
     shared: true,
   });
   const spawnCommand = yield* resolveSpawnCommand(launch.command, launch.args, {
@@ -2261,6 +2273,7 @@ export const layerAppServerClientFactory: Layer.Layer<
           args,
           env: environment,
           threadId: input.threadId,
+          threadCwd: input.runtimePolicy.cwd ?? (yield* HostProcess.WorkingDirectory),
         }).pipe(Effect.provideService(AgentScope, agentScope));
         // Finalizers run in reverse order: reap detached work after terminating the app-server.
         if (unit !== undefined) yield* Scope.addFinalizer(scope, agentScope.stop(unit));
@@ -2427,6 +2440,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   adapterOptions: CodexAdapterOptions,
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const capabilities = codexCapabilities((yield* AgentScope).perThreadProcesses);
   // The elicitation handler shows T3 Code's own requests and passes on the person's answer to each.
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
@@ -2450,7 +2464,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     requiresInstallationWhileRunning: true,
     viewedIdlePolicy: adapterOptions.viewedIdlePolicy ?? codexViewedIdlePolicy,
     getCapabilities: Effect.fn("CodexAdapter.getCapabilities")(function () {
-      return Effect.succeed(CodexProviderCapabilities);
+      return Effect.succeed(capabilities);
     }),
     planSelectionTransition: Effect.fn("CodexAdapter.planSelectionTransition")(function () {
       return Effect.succeed(turnScopedSelectionTransition());
@@ -2653,6 +2667,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           );
         const now = yield* DateTime.now;
         const session = providerSession({
+          capabilities,
           providerSessionId: input.providerSessionId,
           providerInstanceId: adapterOptions.instanceId,
           cwd: input.runtimePolicy.cwd,
