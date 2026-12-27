@@ -172,7 +172,7 @@ NodeTest.it(
     await save();
     await inBox("cd ../../plain && echo more >> loose && rm notes/n");
     await sync.syncFolder(plain, false, []);
-    NodeAssert.equal(sh(plain)("cat loose; ls notes"), "note\nmore");
+    NodeAssert.equal(sh(plain)("cat loose; ls"), "note\nmore\nloose");
     await inBox("echo two > a");
     await inBox(
       `git clone -q . ../made && cd ../made && ${identity} && echo kept > k && git add k && git commit -qm made && echo loose > l && git config core.fsmonitor /bin/evil`,
