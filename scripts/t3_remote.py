@@ -22,6 +22,7 @@ os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 if not re.fullmatch(r"[0-9a-f]{12}-[0-9a-f]{12}", name) or action not in (
     "stage",
     "ready",
+    "quiet",
     "activate",
     "rollback",
     "deps",
