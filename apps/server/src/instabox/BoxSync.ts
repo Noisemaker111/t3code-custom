@@ -8,6 +8,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { BOX_HELPER } from "./BoxHelper.ts";
+import { projectsIn } from "./BoxProjects.ts";
 
 export const BOX_STATE = ".t3box";
 
@@ -288,30 +289,12 @@ interface Layout {
   readonly commonDir: string;
 }
 
-/** Loose files of a folder without git; a checkout the agent made in the box. */
-type CheckoutKind = "plain" | "madeInBox";
+/** Loose files of a folder without git; a checkout the agent made; a project of a folder it opened. */
+type CheckoutKind = "plain" | "madeInBox" | "opened";
 /** A box nothing has ever run in: still waiting for a thread, or just taken by one. */
 export type UnusedBox = "waiting" | "taken";
 
 const PARALLEL_CHECKOUTS = 6;
-/** Bringing every project along would take minutes, so such a folder is refused before a box is used. */
-export function refuseProjects(folder: string): void {
-  if (!NodeFS.existsSync(folder)) return;
-  const isCheckout = (path: string) => NodeFS.existsSync(NodePath.join(path, ".git"));
-  const inside = (path: string) =>
-    NodeFS.readdirSync(path, { withFileTypes: true }).flatMap((entry) =>
-      entry.isDirectory() ? [NodePath.join(path, entry.name)] : [],
-    );
-  const children = inside(folder);
-  const count = [
-    ...children,
-    ...children.filter((path) => !isCheckout(path)).flatMap(inside),
-  ].filter(isCheckout).length;
-  if (count === 0) return;
-  throw new Error(
-    `${folder} is a folder of ${count} projects, which boxes cannot open yet. Start the thread in one of the projects inside it.`,
-  );
-}
 
 const checkoutTurns = new Map<string, Promise<void>>();
 
@@ -343,9 +326,14 @@ export class BoxCheckoutSync {
     return [process.execPath, [this.helper, command, argument]];
   }
 
+  /** Before a command in the box: what this server does there never opens a project of a folder. */
+  private get plainView(): string {
+    return quote(`${this.link.stateDir}/bin/plain`);
+  }
+
   private boxCommand(command: string, argument = ""): readonly [string, ReadonlyArray<string>] {
     return this.link.command(
-      `node ${quote(`${this.link.stateDir}/helper.mjs`)} ${command} ${quote(argument)}`,
+      `${this.plainView} node ${quote(`${this.link.stateDir}/helper.mjs`)} ${command} ${quote(argument)}`,
     );
   }
 
@@ -400,6 +388,7 @@ export class BoxCheckoutSync {
       "--no-group",
       // A box takes about 1 MB a second, far less than either end can pack.
       "--compress",
+      `--rsync-path=${this.plainView} rsync`,
       "--from0",
       "--files-from=-",
       ...extra,
@@ -452,6 +441,37 @@ export class BoxCheckoutSync {
       NodePath.join(this.stateDir, "checkouts", key),
       `${this.link.stateDir}/checkouts/${key}`,
     ];
+  }
+
+  /** The box and this server have had the same copy of this checkout before. */
+  has(root: string): boolean {
+    return NodeFS.existsSync(NodePath.join(this.places(root)[0], "base.json"));
+  }
+
+  /**
+   * Starts a public project from GitHub, which a box reaches a hundred times faster than this server, so
+   * that only what GitHub lacks has to come from here. A private one says no at once and comes from here.
+   */
+  async seed(root: string): Promise<void> {
+    const origin = await runProcess("git", ["-C", root, "remote", "get-url", "origin"]).then(
+      (out) => out.toString("utf8").trim(),
+      () => "",
+    );
+    const path = /^https:\/\/(?:[^/@]*@)?github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
+      origin,
+    )?.[1];
+    if (path === undefined) return;
+    const [, boxState] = this.places(root);
+    const layout = await this.server<Layout>("layout", { root });
+    const box = await this.box<ScanResult>("scan", { root, state: boxState, layout });
+    if (!box.missing) return;
+    const from = quote(`https://github.com/${path}.git`);
+    const git = `GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null git -c credential.helper= -c gc.auto=0 -c maintenance.auto=false`;
+    await this.link
+      .run(
+        `${this.plainView} env ${git} -C ${quote(root)} fetch -q --no-tags ${from} '+refs/heads/*:refs/remotes/origin/*'`,
+      )
+      .catch(() => {});
   }
 
   /** Makes a checkout the agent created in the box exist here, as far as git history goes. */
@@ -537,7 +557,10 @@ export class BoxCheckoutSync {
     unused?: UnusedBox,
   ): Promise<ReadonlyArray<string>> {
     const own = await BoxCheckoutSync.rootOf(cwd);
-    if (own === null) refuseProjects(cwd);
+    // Of a folder of projects, those the box has opened.
+    const opened = (own === null ? projectsIn(cwd) : []).filter(
+      (root) => !this.made.has(root) && this.has(root),
+    );
     // Both ask the box, and a round trip to it takes half a second.
     const mainly =
       own === null
@@ -555,14 +578,17 @@ export class BoxCheckoutSync {
       groups.set(group, [...(groups.get(group) ?? []), work]);
     const known = new Set([own ?? cwd]);
     add(own ?? cwd, async () => (await mainly).notes);
+    for (const root of opened) {
+      known.add(root);
+      add("opened", async () => (await this.sync(root, boxUntouched, "opened")).notes);
+    }
     const allowed = [...projectFolders, cwd].map((folder) => `${folder}/`);
     const made = there.toSorted((a, b) => a.gitDir.length - b.gitDir.length);
     for (const { root, commonDir, used } of made) {
       if (!used || known.has(root)) continue;
       if (!allowed.some((folder) => NodePath.normalize(root).startsWith(folder))) continue;
       known.add(root);
-      const [serverState] = this.places(root);
-      const mine = NodeFS.existsSync(NodePath.join(serverState, "base.json"));
+      const mine = this.has(root);
       const group = groups.has(commonDir) || own === null ? commonDir : own;
       add(group, async () => {
         if (!mine && NodeFS.existsSync(NodePath.join(root, ".git"))) return this.keepAside(root);
@@ -616,7 +642,7 @@ export class BoxCheckoutSync {
     unused: boolean,
   ): Promise<BoxSyncResult> {
     const plain = kind === "plain";
-    const madeInBox = kind === "madeInBox";
+    const madeInBox = kind === "madeInBox" || kind === "opened";
     const [serverState, boxState] = this.places(root);
     const scanning = this.server<ScanResult>("scan", { root, state: serverState, plain });
     if (boxUntouched && unchanged(await scanning)) return { notes: [], changed: false };
@@ -730,6 +756,7 @@ export class BoxCheckoutSync {
     if (plan.indexTo === "server") {
       const file = NodePath.join(serverState, "index");
       await runProcess("rsync", [
+        `--rsync-path=${this.plainView} rsync`,
         "-e",
         this.link.remoteShell,
         `${this.link.host}:${box.where.gitDir}/index`,
@@ -739,6 +766,7 @@ export class BoxCheckoutSync {
     } else if (plan.indexTo === "box" && NodeFS.existsSync(`${server.where.gitDir}/index`)) {
       const file = `${boxState}/index`;
       await runProcess("rsync", [
+        `--rsync-path=${this.plainView} rsync`,
         "-e",
         this.link.remoteShell,
         `${server.where.gitDir}/index`,

@@ -12,6 +12,7 @@ import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
 import { SERVER_ONLY, SETTINGS } from "./boxHome.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
+import { PLAIN_VIEW, projectsIn, showProjects } from "./BoxProjects.ts";
 import { BoxCheckoutSync, type BoxLink, runProcess } from "./BoxSync.ts";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -26,6 +27,8 @@ const SSH_QUIET = [
 const CONNECT_ATTEMPTS = 1200;
 const OPENCODE = "opencode";
 const UNUSED = "unused";
+/** Left free in a box, for builds, after a project of a folder comes over. */
+const KEPT_FREE_BYTES = 1 << 30;
 const NOT_PREPARED = "t3box-not-prepared";
 
 /** Gigabytes the image already has, so only what changed here since then is worth looking at. */
@@ -136,6 +139,8 @@ export class BoxConnection {
   private untouched: boolean;
   /** What each kind of chat file looked like here when both sides last matched. */
   private readonly seen: Map<string, string>;
+  /** The projects each folder shows in the box. */
+  private readonly shown = new Map<string, string>();
   private readonly prepare: string;
   private readonly version: string;
   private master: NodeChildProcess.ChildProcess | null = null;
@@ -253,6 +258,8 @@ export class BoxConnection {
         "",
       ].join("\n"),
       [`${dir}/helper.mjs`]: BOX_HELPER,
+      [`${dir}/bin/plain`]: PLAIN_VIEW,
+      [`${dir}/gateway`]: proxy,
       [`${dir}/ca.pem`]: gateway.certificate,
       [`${dir}/gitconfig`]: [
         "[include]",
@@ -288,7 +295,7 @@ export class BoxConnection {
         ([file, content]) =>
           `mkdir -p ${quote(NodePath.dirname(file))}; printf %s ${Buffer.from(content).toString("base64")} | base64 -d > ${quote(file)}`,
       ),
-      `chmod 700 ${quote(`${dir}/bin/gh`)}`,
+      `chmod 700 ${quote(`${dir}/bin/gh`)} ${quote(`${dir}/bin/plain`)}`,
       `cat /etc/ssl/certs/ca-certificates.crt ${quote(`${dir}/ca.pem`)} > ${quote(`${dir}/bundle.pem`)}`,
       `test -f ${quote(`${dir}/host_key`)} || ssh-keygen -q -t ed25519 -N '' -f ${quote(`${dir}/host_key`)}`,
       // Skips Claude's first-run questions; it holds no account.
@@ -470,6 +477,7 @@ export class BoxConnection {
     );
     const waiting = this.owner === null ? "waiting" : "taken";
     const unused = this.seen.get(UNUSED) === "yes" ? waiting : undefined;
+    await this.showProjects(cwd);
     const [notes] = await Promise.all([
       this.timed("checkout", this.sync.syncFolder(cwd, boxUntouched, projects, unused)),
       this.timed("sessions", this.syncSessions(cwd, boxUntouched)),
@@ -479,6 +487,36 @@ export class BoxConnection {
     this.folders.add(cwd);
     this.untouched = wasUntouched && this.units.size === 0;
     return notes;
+  }
+
+  /** Every project of a folder opens on first use. One the agent made in the box is there already. */
+  private async showProjects(cwd: string): Promise<void> {
+    const projects = projectsIn(cwd).filter((root) => !this.sync.made.has(root));
+    const state = projects.join("\n");
+    if (projects.length === 0 || this.owner === null || this.shown.get(cwd) === state) return;
+    if ((await BoxCheckoutSync.rootOf(cwd)) !== null) return;
+    await this.timed("projects", this.link.run(showProjects(this.control, cwd, projects)));
+    this.shown.set(cwd, state);
+  }
+
+  /** Brings over a project of a folder that something in the box is waiting to open. */
+  async openProject(root: string): Promise<void> {
+    if (!this.sync.has(root)) {
+      const [needs, free] = await Promise.all([
+        projectBytes(root),
+        this.link
+          .run(`df --output=avail -B1 ${quote(this.input.home)} | tail -1`)
+          .then((out) => Number(out.toString())),
+      ]);
+      if (free - needs < KEPT_FREE_BYTES) {
+        const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
+        throw new Error(
+          `it needs ${gb(needs)}, and this thread's box has ${gb(free)} free. Start a thread in that project instead.`,
+        );
+      }
+      await this.sync.seed(root);
+    }
+    await this.sync.sync(root);
   }
 
   private async bringAttachments(): Promise<void> {
@@ -614,6 +652,20 @@ export function loopbackPortsIn(files: ReadonlyArray<string>): ReadonlyArray<num
     .join("\n");
   const found = text.matchAll(/(?:127\.0\.0\.1|localhost):(\d{2,5})\b/g);
   return [...new Set([...found].map((match) => Number(match[1])))];
+}
+
+/** What a project takes in a box: its history, once more while that is unpacked, and its files. */
+async function projectBytes(root: string): Promise<number> {
+  const git = async (...args: ReadonlyArray<string>) =>
+    (await runProcess("git", ["-C", root, ...args])).toString("utf8");
+  const [objects, tree] = await Promise.all([
+    git("count-objects", "-v"),
+    git("ls-tree", "-r", "--format=%(objectsize)", "HEAD").catch(() => ""),
+  ]);
+  const kib = [...objects.matchAll(/^size(?:-pack)?: (\d+)$/gm)];
+  const sum = (sizes: ReadonlyArray<string>) =>
+    sizes.reduce((total, size) => total + (Number(size) || 0), 0);
+  return sum(kib.map((match) => match[1]!)) * 1024 * 2 + sum(tree.split("\n"));
 }
 
 const codexFolders = new Map<string, string>();

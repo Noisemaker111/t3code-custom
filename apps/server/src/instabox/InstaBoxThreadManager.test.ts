@@ -136,6 +136,7 @@ function fakeBoxes() {
         homeReady: Promise.resolve(),
         save,
         saveAll: save,
+        openProject: async (root) => void calls.push(`opened ${root}`),
         forward: async (port) => void calls.push(`port ${port}`),
         launch: (launch) => {
           units.set(launch.unit, launch);

@@ -30,7 +30,8 @@ import {
   startBoxGateway,
 } from "./BoxGateway.ts";
 import { type BoxShell, openBoxShell } from "./BoxShell.ts";
-import { BoxCheckoutSync, refuseProjects } from "./BoxSync.ts";
+import { projectsIn } from "./BoxProjects.ts";
+import { BoxCheckoutSync } from "./BoxSync.ts";
 import {
   InstaBoxApiError,
   type InstaBoxClient,
@@ -158,6 +159,8 @@ export interface InstaBoxThreadManagerShape {
   readonly isAwake: (threadId: string) => Effect.Effect<boolean>;
   /** Someone is typing a message for this folder. */
   readonly typing: (cwd: string) => Effect.Effect<void>;
+  /** Something in a box opened a project of its thread's folder that is only on this server so far. */
+  readonly openProject: (machineId: string, root: string) => Effect.Effect<void, BoxError>;
   /** Saves and deletes an archived or deleted thread's box. */
   readonly retire: (threadId: string, reason: "archived" | "deleted") => Effect.Effect<void>;
 }
@@ -176,6 +179,7 @@ const disabledManager: InstaBoxThreadManagerShape = {
   viewing: () => Effect.void,
   isAwake: () => Effect.succeed(true),
   typing: () => Effect.void,
+  openProject: () => Effect.void,
   retire: () => Effect.void,
 };
 
@@ -194,6 +198,7 @@ export type ThreadBox = Pick<
   | "claim"
   | "save"
   | "homeReady"
+  | "openProject"
   | "saveAll"
   | "forward"
   | "launch"
@@ -791,9 +796,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         threadId,
         Effect.gen(function* () {
           const from = performance.now();
-          yield* attempt("opening its folder", async () => {
-            if ((await BoxCheckoutSync.rootOf(cwd)) === null) refuseProjects(cwd);
-          });
+          if (`${hostEnv?.HOME ?? "/"}/`.startsWith(`${cwd}/`.replace("//", "/"))) {
+            return yield* new BoxError({
+              step: "opening its folder",
+              detail: `${cwd} holds this server's own sign-ins, which never go into a box. Start the thread in a folder inside it`,
+            });
+          }
           const box = yield* ready(threadId);
           const readyMs = Math.round(performance.now() - from);
           const unit = `${UNIT_PREFIX}${hashOf(threadId)}:${NodeCrypto.randomUUID().slice(0, 8)}`;
@@ -979,6 +987,24 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       }
     }
     if (ended && only !== undefined) settled.add(only);
+  });
+
+  const openProject: InstaBoxThreadManagerShape["openProject"] = Effect.fn(
+    "InstaBoxThreadManager.openProject",
+  )(function* (machineId, root) {
+    const record = [...records.values()].find((one) => one.machineId === machineId);
+    const box = record && boxes.get(record.threadId);
+    if (!box || !record.folders?.some((folder) => projectsIn(folder).includes(root))) {
+      return yield* new BoxError({
+        step: "opening a project",
+        detail: `${root} is not a project of this thread's folder`,
+      });
+    }
+    // With the lock, no save sees half of it.
+    yield* locked(
+      record.threadId,
+      attempt("opening a project", () => box.openProject(root)),
+    );
   });
 
   const working = (threadId: string) => Effect.sync(() => void settled.delete(threadId));
@@ -1190,6 +1216,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             );
       }),
     saveFolder,
+    openProject,
     working,
     isAwake: (threadId) =>
       Effect.sync(() => {
@@ -1284,7 +1311,7 @@ export const layer = Layer.effect(
         ),
       );
     });
-    return yield* makeInstaBoxThreadManager({
+    const manager = yield* makeInstaBoxThreadManager({
       stateDir,
       client: {
         ...client,
@@ -1300,5 +1327,10 @@ export const layer = Layer.effect(
       hostEnv,
       connect,
     });
+    const context = yield* Effect.context<never>();
+    gateway.onProject((machineId, root) =>
+      Effect.runPromiseWith(context)(manager.openProject(machineId, root)),
+    );
+    return manager;
   }),
 );
