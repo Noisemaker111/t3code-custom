@@ -9,9 +9,11 @@ On a Linux server with an InstaBox key, each thread's agent, its shell, tools an
 - **Pause.** A box pauses about three minutes after a turn. Opening the thread or typing in it wakes the box.
 - **End.** Archiving or deleting a thread deletes its box once its work is saved. So do three days without use; the next message gets a new box.
 
+A thread may also work in a folder that holds many projects. Its box shows all of them, but a project comes over only when something there first opens it. That open waits, then works or fails with the reason; it never shows an empty folder. A public project starts from GitHub, a private one comes from the server. From then on it is saved like any other folder. A search of the whole folder is refused with a message, as is a project the box has no room for. A folder that holds the server's own home is refused, because its sign-ins are in it. The box side is in [`BoxProjects.ts`](../../apps/server/src/instabox/BoxProjects.ts).
+
 A box failure is an error in the thread. It never runs the agent on the server instead. If the same file changed on both sides, the box's version goes into the checkout and the server's is kept beside it; the log says where. Branches that both sides moved are kept under `refs/t3-box/`.
 
-A folder that holds several checkouts cannot use a box yet; its threads say so. When the plan's disk is full, the box used longest ago whose work is saved is deleted to make room, and its thread gets a new one, with every checkout its agent made, when it returns. That happens ahead of need when no box is waiting; a box with unsaved work is never deleted for it. Installs and builds that git ignores stay on the machine that made them.
+When the plan's disk is full, the box used longest ago whose work is saved is deleted to make room, and its thread gets a new one, with every checkout its agent made, when it returns. That happens ahead of need when no box is waiting; a box with unsaved work is never deleted for it. Installs and builds that git ignores stay on the machine that made them.
 
 ## Logins
 

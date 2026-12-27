@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import { BOX_LAUNCH_SCRIPT } from "./BoxConnection.ts";
+import { PLAIN_VIEW, projectsIn } from "./BoxProjects.ts";
 import { BoxCheckoutSync, runProcess } from "./BoxSync.ts";
 
 const has = (command: string, ...args: ReadonlyArray<string>) =>
@@ -83,6 +84,8 @@ exec ${namespace?.enter} sh -c 'mount --bind "${boxWork}" "${work}"; exec "$@"' 
     NodePath.join(dir, "server-state/helper.mjs"),
     NodePath.join(boxState, "helper.mjs"),
   );
+  NodeFS.mkdirSync(NodePath.join(boxState, "bin"));
+  NodeFS.writeFileSync(NodePath.join(boxState, "bin/plain"), PLAIN_VIEW, { mode: 0o755 });
   const sh = (cwd: string) => (script: string) =>
     NodeChildProcess.execFileSync("sh", ["-c", script], { cwd, encoding: "utf8" }).trim();
   return { dir, work, sync, command, sh };
@@ -155,7 +158,7 @@ NodeTest.it(
 );
 
 NodeTest.it(
-  "brings back loose files and the checkouts the agent made, but takes no folder of projects",
+  "brings back loose files and the checkouts the agent made",
   { skip: !canMount },
   async () => {
     const { dir, work, sync, command, sh } = fakeBox();
@@ -169,10 +172,6 @@ NodeTest.it(
     }
     const here = sh(cwd);
     const save = () => sync.syncFolder(cwd, false, [work]);
-    await NodeAssert.rejects(
-      sync.syncFolder(NodePath.join(work, "all"), true, [work]),
-      /folder of 2 projects/,
-    );
     const plain = NodePath.join(work, "plain");
     NodeFS.mkdirSync(NodePath.join(plain, "notes"), { recursive: true });
     sh(plain)("echo note > loose && echo deep > notes/n");
@@ -217,6 +216,52 @@ NodeTest.it(
     await inBox("rm -rf ../p-task");
     await save();
     NodeAssert.equal(here("cat ../p-task/a"), "edit");
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it(
+  "keeps a folder of projects the same, but only those of them the box opened",
+  { skip: !canMount },
+  async () => {
+    const { dir, work, sync, command, sh } = fakeBox();
+    const inBox = async (script: string) =>
+      (await runProcess(...command(`cd '${work}' && ${script}`))).toString("utf8").trim();
+    const here = sh(work);
+    for (const name of ["p", "group/q", "r"]) {
+      NodeFS.mkdirSync(NodePath.join(work, name), { recursive: true });
+      const start = `git init -q -b main && ${identity} && echo one > a && git add . && git commit -qm one`;
+      sh(NodePath.join(work, name))(start);
+    }
+    here("echo note > loose");
+    const projects = ["p", "r", "group/q"].map((name) => NodePath.join(work, name));
+    NodeAssert.deepEqual([...projectsIn(work)].toSorted(), projects.toSorted());
+    NodeAssert.deepEqual(projectsIn(projects[0]!), []);
+
+    // As a box shows them before anything opens one: folders nobody may read.
+    await inBox("mkdir -p -m 000 p r && mkdir group && mkdir -m 000 group/q");
+    const save = (untouched = false) => sync.syncFolder(work, untouched, [work]);
+    await save();
+    NodeAssert.equal(await inBox("cat loose; stat -c %a p r group/q"), "note\n0\n0\n0");
+
+    await inBox("chmod 755 p");
+    await sync.sync(projects[0]!);
+    NodeAssert.ok(sync.has(projects[0]!) && !sync.has(projects[1]!));
+    await inBox(
+      "cd p && echo two > a && git commit -qam two && echo n > n && echo more >> ../loose",
+    );
+    NodeAssert.deepEqual(await save(), []);
+    NodeAssert.equal(
+      here("cat loose p/a p/n; git -C p log -1 --format=%s"),
+      "note\nmore\ntwo\nn\ntwo",
+    );
+    here("echo later > p/n");
+    await save(true);
+    NodeAssert.equal(await inBox("cat p/n"), "later", "a change here reaches a box at rest");
+    NodeAssert.equal(await inBox("stat -c %a r group/q"), "0\n0");
+    NodeAssert.equal(here("cat r/a group/q/a; git -C r status --short"), "one\none");
+    NodeAssert.equal(sync.made.size, 0);
+    NodeChildProcess.execFileSync("chmod", ["-R", "u+rwx", dir]);
     NodeFS.rmSync(dir, { recursive: true, force: true });
   },
 );

@@ -6,6 +6,7 @@ export const BOX_HELPER = String.raw`
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import * as http from "node:http";
 import * as path from "node:path";
 
 const [command, argument] = process.argv.slice(2);
@@ -14,6 +15,11 @@ const ADMIN_FOLDERS = ["rebase-merge", "rebase-apply", "sequencer"];
 const IGNORED_FOLDER_BYTES = 20 * 1024 * 1024;
 const IGNORED_FOLDER_FILES = 2000;
 const CHECKOUT_DEPTH = 4;
+/** Programs that walk whole folders. One that does not name a project is not looking for that project. */
+const SEARCHERS = ["grep", "rg", "ripgrep", "ugrep", "ag", "find", "fd", "fdfind", "du", "tree", "ls", "wc"];
+/** A program that opens this many projects, each within this time of the last, is going through them all. */
+const SWEEP_PROJECTS = 3;
+const SWEEP_GAP_MS = 2000;
 
 const fail = (text) => { process.stderr.write(text + "\n"); process.exit(1); };
 const run = (root, args, options = {}) => spawnSync("git", ["-C", root, ...args], { maxBuffer: 1 << 30, ...options });
@@ -102,6 +108,8 @@ function describePlain(root) {
       const file = path.join(root, rel);
       const info = lstat(file);
       if (info?.isDirectory()) {
+        // A project of the server's that has not come over.
+        if ((info.mode & 0o777) === 0) continue;
         if (path.basename(rel) === "node_modules" || lstat(path.join(file, ".git")) !== null) continue;
         for (const name of fs.readdirSync(file)) queue.push(rel + "/" + name);
         continue;
@@ -443,6 +451,68 @@ const commands = {
     return undefined;
   },
 
+  /** Something here opened a project that is only on the server: gets it, or tells that program why not. */
+  async open() {
+    const root = argument;
+    const control = path.dirname(process.argv[1]);
+    const text = (file) => { try { return fs.readFileSync(file, "utf8"); } catch { return ""; } };
+    const unit = spawnSync("systemd-escape", ["-p", "--suffix=automount", root]).stdout.toString().trim();
+    const log = spawnSync("sudo", ["-n", "journalctl", "-u", unit, "-n", "1", "-o", "cat"]).stdout.toString();
+    const thread = /triggered by (\d+)/.exec(log)?.[1] ?? "none";
+    const program = /^Tgid:\s*(\d+)/m.exec(text("/proc/" + thread + "/status"))?.[1] ?? thread;
+    const words = text("/proc/" + program + "/cmdline").split("\0");
+    let cwd = "";
+    try { cwd = fs.readlinkSync("/proc/" + program + "/cwd"); } catch {}
+    // Its number and when it started: numbers are used again.
+    const key = program + "-" + (text("/proc/" + program + "/stat").split(") ").pop().split(" ")[19] ?? "");
+    const notes = path.join(control, "opened");
+    fs.mkdirSync(notes, { recursive: true });
+    const refuse = (reason, once = false) => {
+      // Its own error only says "No such device", so the reason goes where that program's errors go.
+      try {
+        if (once) fs.writeFileSync(path.join(notes, key + ".told"), "", { flag: "wx" });
+        fs.appendFileSync("/proc/" + program + "/fd/2", reason + "\n");
+      } catch {}
+      fail(reason);
+    };
+
+    const name = path.basename(root);
+    const named = (cwd + "/").startsWith(root + "/") || words.some((word) => word.split("/").includes(name));
+    const file = path.join(notes, key);
+    const last = readJson(file);
+    const count = last !== null && Date.now() - last.at < SWEEP_GAP_MS ? last.count : 0;
+    // One program may open several at the same moment.
+    const note = (next) => {
+      fs.writeFileSync(file + "." + process.pid, JSON.stringify({ at: Date.now(), count: next }));
+      fs.renameSync(file + "." + process.pid, file);
+    };
+    if ((SEARCHERS.includes(path.basename(words[0])) && !named) || count >= SWEEP_PROJECTS) {
+      note(SWEEP_PROJECTS);
+      refuse("Projects in " + path.dirname(root) + " come from the server one at a time, when they are used, so a search of all of them stops here. Name the project to search, such as " + root + ".", true);
+    }
+
+    const folder = text(path.join(control, "projects")).split("\n").find((dir) => dir !== "" && root.startsWith(dir + "/")) ?? fail("no such project: " + root);
+    const plain = path.join(control, "plain" + folder, path.relative(folder, root));
+    fs.chmodSync(plain, 0o755);
+    const gateway = new URL(text(path.join(control, "gateway")).trim());
+    const problem = await new Promise((resolve) => {
+      const headers = { authorization: "Basic " + Buffer.from("box:" + gateway.password).toString("base64") };
+      const ask = http.request({ host: gateway.hostname, port: gateway.port, method: "POST", path: "/project", headers }, (answer) => {
+        const parts = [];
+        answer.on("data", (part) => parts.push(part));
+        answer.on("end", () => resolve(answer.statusCode === 200 ? null : Buffer.concat(parts).toString("utf8").trim()));
+        answer.on("error", (error) => resolve(error.message));
+      });
+      ask.on("error", (error) => resolve(error.message));
+      ask.end(root);
+    });
+    note(count + 1);
+    if (problem === null) return undefined;
+    const state = path.join(control, "checkouts", root.replaceAll(/[^A-Za-z0-9]+/g, "-"), "base.json");
+    if (!fs.existsSync(state)) fs.chmodSync(plain, 0);
+    return refuse(root + " could not be opened: " + problem);
+  },
+
   left: () => ({ left: processesOf(argument).length }),
 
   /** Ends everything a launch left running, wherever it moved itself. */
@@ -457,6 +527,6 @@ const commands = {
 };
 
 if (!(command in commands)) fail("unknown command: " + command);
-const result = commands[command]();
+const result = await commands[command]();
 if (result !== undefined) process.stdout.write(JSON.stringify(result));
 `;

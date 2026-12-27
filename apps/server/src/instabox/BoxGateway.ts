@@ -82,6 +82,8 @@ export interface BoxGateway {
   readonly placeholder: (machineId: string, key: "github" | { readonly file: string }) => string;
   /** A deleted box's placeholders open nothing any more. */
   readonly revoke: (machineId: string) => void;
+  /** What to do when something in a box opens a project that is only here. A failure says why. */
+  readonly onProject: (open: (machineId: string, root: string) => Promise<void>) => void;
   readonly close: () => void;
 }
 
@@ -123,7 +125,11 @@ export async function startBoxGateway(input: {
   const master = NodeFS.readFileSync(file("secret"));
   const secretFor = (machineId: string) =>
     NodeCrypto.createHmac("sha256", master).update(machineId).digest("hex");
-  const issued = new Set<string>();
+  /** The box each secret belongs to. */
+  const issued = new Map<string, string>();
+  let openProject: (machineId: string, root: string) => Promise<void> = async () => {
+    throw new Error("the server is still starting; try again");
+  };
 
   if (!NodeFS.existsSync(file("ca.pem"))) {
     openssl(
@@ -326,9 +332,24 @@ export async function startBoxGateway(input: {
   });
   sites.on("tlsClientError", () => {});
 
-  const proxy = NodeHttp.createServer((_request, response) => {
-    response.writeHead(405);
-    response.end("T3 box gateway: HTTPS only\n");
+  const secretIn = (header = "") => {
+    const login = /^Basic (.+)$/i.exec(header)?.[1] ?? "";
+    return Buffer.from(login, "base64").toString("utf8").split(":")[1] ?? "";
+  };
+  const proxy = NodeHttp.createServer(async (request, response) => {
+    const refuse = refusal(response);
+    if (request.method !== "POST" || request.url !== "/project") return refuse(405, "HTTPS only");
+    const machineId = issued.get(secretIn(request.headers.authorization));
+    if (machineId === undefined) return refuse(401, "this box's pass is missing");
+    let root = "";
+    for await (const part of request) root += String(part);
+    return openProject(machineId, root).then(
+      () => void response.end(),
+      (cause) => {
+        response.writeHead(500, { "content-type": "text/plain" });
+        response.end(cause instanceof Error ? cause.message : String(cause));
+      },
+    );
   });
   const onConnect = async (
     request: NodeHttp.IncomingMessage,
@@ -337,9 +358,8 @@ export async function startBoxGateway(input: {
   ) => {
     socket.on("error", () => socket.destroy());
     const refuse = (status: string) => socket.end(`HTTP/1.1 ${status}\r\n\r\n`);
-    const login = /^Basic (.+)$/i.exec(request.headers["proxy-authorization"] ?? "")?.[1] ?? "";
-    const secret = Buffer.from(login, "base64").toString("utf8").split(":")[1] ?? "";
-    if (!issued.has(secret)) return refuse("407 Proxy Authentication Required");
+    if (!issued.has(secretIn(request.headers["proxy-authorization"])))
+      return refuse("407 Proxy Authentication Required");
     const [host = "", target] = String(request.url).split(":");
     if (target !== "443") return refuse("403 Forbidden");
     loadKeys();
@@ -374,13 +394,16 @@ export async function startBoxGateway(input: {
     certificate: NodeFS.readFileSync(file("ca.pem"), "utf8"),
     secretFor: (machineId) => {
       const secret = secretFor(machineId);
-      issued.add(secret);
+      issued.set(secret, machineId);
       return secret;
     },
     placeholder: (machineId, key) => {
       const secret = secretFor(machineId);
-      issued.add(secret);
+      issued.set(secret, machineId);
       return `t3box_${secret}_${key === "github" ? "github" : idOf(key.file)}`;
+    },
+    onProject: (open) => {
+      openProject = open;
     },
     revoke: (machineId) => void issued.delete(secretFor(machineId)),
     close: () => {
