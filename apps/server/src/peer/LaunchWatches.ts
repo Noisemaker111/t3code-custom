@@ -14,8 +14,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -37,6 +39,7 @@ import {
   decideWatchSend,
   EMPTY_EXTERNAL_WATCHERS,
   isExternallyWatched,
+  isPausedOnPullRequest,
   launchNoticeText,
   parseExternalWatchers,
   replaceWatchesForPair,
@@ -56,6 +59,8 @@ const Watch = Schema.Struct({
   title: Schema.optional(Schema.String),
   prompt: Schema.optional(Schema.String),
   kind: Schema.optional(Schema.Literals(["launch", "send"])),
+  /** Its run ended with a pull request still merging, so the newest run is followed instead. */
+  paused: Schema.optional(Schema.Boolean),
 });
 export type Watch = typeof Watch.Type;
 const WatchList = Schema.fromJsonString(Schema.Array(Watch));
@@ -64,6 +69,10 @@ const encodeWatches = Schema.encodeEffect(WatchList);
 
 /** One wait on the thread; a run longer than this is simply waited on again. */
 const LOCAL_WAIT_MS = 10 * 60 * 1_000;
+/** How often a thread paused on its pull request is looked at again. */
+const PAUSED_POLL = Duration.seconds(15);
+/** A report this close to the end of a run already tells the launcher it ended. */
+const REPORT_AT_END_MS = 5 * 60 * 1_000;
 const RETRY_MAX = Duration.minutes(5);
 const MAX_WATCH_PROMPT_CHARS = 4_000;
 const MAX_DETAIL_SECTION_CHARS = 7_500;
@@ -222,6 +231,47 @@ const make = Effect.gen(function* () {
     } satisfies McpInvocationContext.McpThreadInvocationScope;
   });
 
+  const newestRunOf = (threadId: ThreadId) =>
+    threads
+      .getThreadRecords(threadId, ["runs"])
+      .pipe(Effect.map(({ runs }) => runs.toSorted((a, b) => b.ordinal - a.ordinal)[0]?.id));
+
+  const pausedOnPullRequest = Effect.fn("LaunchWatches.pausedOnPullRequest")(function* (
+    threadId: ThreadId,
+    run: { readonly id: RunId; readonly status: string },
+  ) {
+    const { thread } = yield* threads.getThreadRecords(threadId, []);
+    const watchesPullRequest = visibleThreadPullRequests(thread.pullRequests ?? []).some(
+      (link) => link.watch !== undefined,
+    );
+    if (!watchesPullRequest) return false;
+    const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
+      messageRoles: ["assistant"],
+      messageRunIds: [run.id],
+    });
+    const reply = messages.findLast((message) => message.text.trim().length > 0)?.text;
+    return isPausedOnPullRequest({ status: run.status, reply, watchesPullRequest });
+  });
+
+  /** True when the thread wrote to `callerId` as its run was ending, so a notice repeats it. */
+  const reportedAtEnd = Effect.fn("LaunchWatches.reportedAtEnd")(function* (
+    watch: Watch,
+    settledRunId: string,
+  ) {
+    const { runs } = yield* threads.getThreadRecords(watch.threadId, ["runs"]);
+    const run = runs.find((candidate) => candidate.id === settledRunId);
+    if (run?.completedAt == null) return false;
+    const endedAt = DateTime.toEpochMillis(run.completedAt);
+    const { messages } = yield* threads.getThreadRecords(watch.callerId, ["messages"], {
+      messageRoles: ["user"],
+    });
+    return messages.some(
+      (message) =>
+        message.senderThreadId === watch.threadId &&
+        Math.abs(endedAt - DateTime.toEpochMillis(message.createdAt)) <= REPORT_AT_END_MS,
+    );
+  });
+
   /** The run's outcome and settled run id, or "gone" when its thread or run no longer exists. */
   const ended = Effect.fn("LaunchWatches.ended")(
     function* (watch: Watch) {
@@ -234,15 +284,30 @@ const make = Effect.gen(function* () {
         if (watch.projectId === undefined) {
           return { status: "gone", settledRunId: watch.runId as string };
         }
+        const key = keyOf(watch);
+        const newest =
+          open.get(key)?.paused === true ? yield* newestRunOf(watch.threadId) : undefined;
         const result = yield* threads.waitForThread({
           ...wait,
+          runId: newest ?? watch.runId,
           projectId: watch.projectId,
           timeoutMs: LOCAL_WAIT_MS,
         });
         const run = result.timedOut ? undefined : (result.resultRun ?? result.run);
-        return run == null
-          ? undefined
-          : { status: runOutcome(run), settledRunId: run.id as string };
+        if (run == null) return undefined;
+        const status = runOutcome(run);
+        if (yield* pausedOnPullRequest(watch.threadId, { id: run.id, status })) {
+          const current = open.get(key);
+          // An unwatched or replaced watch has nobody to tell.
+          if (current === undefined) return { status: "gone", settledRunId: run.id as string };
+          if (current.paused !== true) {
+            open.set(key, { ...current, paused: true });
+            yield* save;
+          }
+          yield* Effect.sleep(PAUSED_POLL);
+          return undefined;
+        }
+        return { status, settledRunId: run.id as string };
       }
       const scope = yield* callerScope(watch.callerId);
       const result = yield* forwarding.waitForThread(scope, watch.environmentId, {
@@ -378,6 +443,10 @@ const make = Effect.gen(function* () {
       watch.environmentId === undefined
         ? yield* readLocalTargetState(watch.threadId)
         : { latestRunId: undefined, targetSettledOrGone: false };
+    const alreadyReported =
+      watch.environmentId === undefined &&
+      status === "completed" &&
+      (yield* reportedAtEnd(watch, settledRunId).pipe(Effect.orElseSucceed(() => false)));
     if (
       !shouldNotifyLaunchWatch({
         status,
@@ -387,6 +456,7 @@ const make = Effect.gen(function* () {
         latestRunId: targetState.latestRunId,
         watchRunId: settledRunId,
         targetSettledOrGone: targetState.targetSettledOrGone,
+        alreadyReported,
       })
     ) {
       return;

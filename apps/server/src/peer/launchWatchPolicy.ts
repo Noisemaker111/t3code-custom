@@ -95,6 +95,8 @@ export interface NotifyDecisionInput {
   readonly latestRunId: string | undefined;
   readonly watchRunId: string;
   readonly targetSettledOrGone?: boolean | undefined;
+  /** The thread already wrote to its launcher during the run that ended. */
+  readonly alreadyReported?: boolean | undefined;
 }
 
 export const shouldNotifyLaunchWatch = (input: NotifyDecisionInput): boolean => {
@@ -103,9 +105,21 @@ export const shouldNotifyLaunchWatch = (input: NotifyDecisionInput): boolean => 
   if (input.callerDeletedOrArchived) return false;
   if (input.externallyWatched) return false;
   if (input.targetSettledOrGone === true) return false;
+  if (input.alreadyReported === true && input.status === "completed") return false;
   if (input.latestRunId !== undefined && input.latestRunId !== input.watchRunId) return false;
   return true;
 };
+
+const asksQuestion = (reply: string | undefined): boolean =>
+  /\?[*_`"')\]]*$/.test(reply?.trim() ?? "");
+
+/** A turn that ended while its pull request is still being merged is a pause, not an ending. */
+export const isPausedOnPullRequest = (input: {
+  readonly status: string;
+  readonly reply: string | undefined;
+  readonly watchesPullRequest: boolean;
+}): boolean =>
+  input.status === "completed" && input.watchesPullRequest && !asksQuestion(input.reply);
 
 const NOTICE_MESSAGE_CHARS = 2_000;
 
@@ -136,7 +150,7 @@ export const launchNoticeText = (input: {
         ? "was stopped"
         : input.status !== "completed"
           ? `ended: ${input.status}`
-          : /\?[*_`"')\]]*$/.test(reply)
+          : asksQuestion(reply)
             ? "asked a question"
             : "finished";
   const lead = `The thread you launched, ${input.target}, ${ending}`;

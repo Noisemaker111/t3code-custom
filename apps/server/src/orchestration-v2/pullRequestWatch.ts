@@ -51,6 +51,14 @@ function isReviewAcknowledgement(remark: PullRequestComment): boolean {
   );
 }
 
+/** Passing checks ask nothing of a chat whose pull request then merges without it. */
+export function changesToAct(
+  changes: ReadonlyArray<PullRequestWatchChange>,
+  mergesItself: boolean,
+): ReadonlyArray<PullRequestWatchChange> {
+  return mergesItself ? changes.filter((change) => change.kind !== "checks-passed") : changes;
+}
+
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
   detail: Pick<
