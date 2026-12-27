@@ -14,6 +14,7 @@ Jon's fork of T3 Code (Node server, web, desktop, mobile) on branch `feat/worksp
 - The open PC window comes last: the release ends with "backend has not reloaded" until T3 is relaunched (`scripts/t3-relaunch.ps1 -ResumeRelease`, run outside T3; the sidebar Backend button does both). Never hand-edit `~/.t3/userdata/settings.json`: it restarts providers and kills active turns.
 - Themes: edit `themes/<id>.css`, `pnpm theme sync <id> --stage`, `pnpm theme preview <id> --both`; apply with `t3_theme_set` when asked. Roles and selectors: `docs/t3-theming.md`.
 - New fork features get a switch in `JON_LAB_FEATURES` (`docs/t3-mods.md`).
+- Checks page (`/checks`) and `node scripts/checks.ts` show every check run of every project from one store, `<T3 home>/checks/checks.sqlite`. How a log becomes parts is only in `packages/shared/src/checkRuns.ts`: teach it a new test runner there, and add a line of its output to `apps/server/src/checks/CheckStore.test.ts`.
 - The sidebar upgrade buttons and custom-tab data come from the Hub, which is still in `~/Projects/customize`.
 
 ## The PC app

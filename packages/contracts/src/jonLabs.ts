@@ -8,6 +8,7 @@ export const JonLabFeatureId = Schema.Literals([
   "upgrade-buttons",
   "sidebar-tabs",
   "compute-page",
+  "checks-page",
   "telemetry-page",
   "hub-remote-pages",
   "token-control-page",
@@ -51,7 +52,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "sidebar-tabs",
     title: "Sidebar tabs",
     description:
-      "The tab row under the wordmark: Dashboard, Telemetry & Analytics, Token Control, Compute, and Design. Individual tabs can still be switched off on their own below.",
+      "The tab row under the wordmark: Dashboard, Telemetry & Analytics, Token Control, Compute, Checks, and Design. Individual tabs can still be switched off on their own below.",
     offDescription:
       "The whole tab row disappears from the sidebar. The stock sidebar navigation (New thread, projects, threads) is unaffected.",
     defaultEnabled: true,
@@ -81,6 +82,15 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "The Compute page showing this machine's CPU/GPU/RAM pool, live jobs, and inline Guard/Routing controls, reached from the sidebar tabs or /compute.",
     offDescription:
       "The Compute menu entry disappears, and /compute shows a turned-off notice instead of the page. No pool polling happens from the UI.",
+    defaultEnabled: true,
+  },
+  {
+    id: "checks-page",
+    title: "Checks page",
+    description:
+      "The Checks tab: every check and test run of every project, how long each took and where the time went, with parts to pick and copy for an agent. Also `checks` in a terminal.",
+    offDescription:
+      "The Checks menu entry disappears, and /checks shows a turned-off notice instead of the page. Runs are still collected once the page has been opened.",
     defaultEnabled: true,
   },
   {

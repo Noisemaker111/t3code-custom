@@ -39,7 +39,8 @@ export function buildPromotedQuickAnswerPrompt(card: QuickAnswerCard): string {
   return `Follow-up from a quick check ("${card.question}"):\n${card.answer}\n\nPlease take a look and handle this in the main chat.`;
 }
 
-async function companionFetch<T>(
+/** Reads this T3 server's own routes, signed in the way this window is. */
+export async function companionFetch<T>(
   pathname: string,
   options: { readonly searchParams?: Record<string, string>; readonly init?: RequestInit } = {},
 ): Promise<T> {
