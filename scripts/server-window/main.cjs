@@ -7,7 +7,10 @@ const path = require("node:path");
 
 const SERVER = "http://127.0.0.1:3776";
 const testShot = process.env.T3_WINDOW_TEST_SHOT;
-app.setPath("userData", process.env.T3_WINDOW_DATA || path.join(process.env.LOCALAPPDATA, "T3ServerWindow"));
+app.setPath(
+  "userData",
+  process.env.T3_WINDOW_DATA || path.join(process.env.LOCALAPPDATA, "T3ServerWindow"),
+);
 app.setAppUserModelId("Jon.T3Code.Server");
 
 const isServer = (url) => {
@@ -29,18 +32,27 @@ const notice = (text) =>
 
 function pair() {
   if (pairing) return;
-  if (pairTries >= 3) return void notice("The server would not pair this PC. Tell Claude: T3 window pairing failed.");
+  if (pairTries >= 3)
+    return void notice("The server would not pair this PC. Tell Claude: T3 window pairing failed.");
   pairing = true;
   pairTries += 1;
   execFile(
     "ssh.exe",
-    ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "t3", "~/.local/bin/t3 pair --ttl 5m --label 'Jon PC app'"],
+    [
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "ConnectTimeout=10",
+      "t3",
+      "~/.local/bin/t3 pair --ttl 5m --label 'Jon PC app'",
+    ],
     { windowsHide: true, timeout: 30000 },
     (_error, out) => {
       pairing = false;
       const token = /^Token: ([A-Z0-9]+)$/m.exec(out || "")?.[1];
       // From /pair itself, adding only a token would not reload the page, and it reads the token at load.
-      if (token) win.loadURL("about:blank").then(() => win.loadURL(`${SERVER}/pair#token=${token}`));
+      if (token)
+        win.loadURL("about:blank").then(() => win.loadURL(`${SERVER}/pair#token=${token}`));
       else setTimeout(pair, 3000);
     },
   );
@@ -49,10 +61,14 @@ function pair() {
 const onUrl = (url) => {
   if (!isServer(url)) return;
   const { pathname, hash } = new URL(url);
-  if (pathname === "/pair" && !hash.includes("token=")) setTimeout(() => {
-    // The page drops the token from its address while it is being used, so ask again only if it stays here.
-    if (!win.isDestroyed() && new URL(win.webContents.getURL()).pathname === "/pair") pair();
-  }, pairTries === 0 ? 0 : 8000);
+  if (pathname === "/pair" && !hash.includes("token="))
+    setTimeout(
+      () => {
+        // The page drops the token from its address while it is being used, so ask again only if it stays here.
+        if (!win.isDestroyed() && new URL(win.webContents.getURL()).pathname === "/pair") pair();
+      },
+      pairTries === 0 ? 0 : 8000,
+    );
   else if (pathname !== "/pair") pairTries = 0;
 };
 
@@ -92,11 +108,14 @@ function open() {
   });
   win.loadURL(SERVER);
   if (testShot)
-    setTimeout(async () => {
-      fs.writeFileSync(testShot, (await web.capturePage()).toPNG());
-      console.log(JSON.stringify({ url: web.getURL().split("#")[0], title: win.getTitle() }));
-      app.quit();
-    }, Number(process.env.T3_WINDOW_TEST_MS || 25000));
+    setTimeout(
+      async () => {
+        fs.writeFileSync(testShot, (await web.capturePage()).toPNG());
+        console.log(JSON.stringify({ url: web.getURL().split("#")[0], title: win.getTitle() }));
+        app.quit();
+      },
+      Number(process.env.T3_WINDOW_TEST_MS || 25000),
+    );
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -109,10 +128,30 @@ else {
   app.on("window-all-closed", () => app.quit());
   app.whenReady().then(() => {
     Menu.setApplicationMenu(
-      Menu.buildFromTemplate([{ role: "editMenu" }, { label: "View", submenu: [{ role: "reload" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { role: "togglefullscreen" }] }]),
+      Menu.buildFromTemplate([
+        { role: "editMenu" },
+        {
+          label: "View",
+          submenu: [
+            { role: "reload" },
+            { role: "resetZoom" },
+            { role: "zoomIn" },
+            { role: "zoomOut" },
+            { role: "togglefullscreen" },
+          ],
+        },
+      ]),
     );
-    const wanted = new Set(["notifications", "media", "clipboard-read", "clipboard-sanitized-write", "fullscreen"]);
-    session.defaultSession.setPermissionRequestHandler((contents, permission, done) => done(isServer(contents.getURL()) && wanted.has(permission)));
+    const wanted = new Set([
+      "notifications",
+      "media",
+      "clipboard-read",
+      "clipboard-sanitized-write",
+      "fullscreen",
+    ]);
+    session.defaultSession.setPermissionRequestHandler((contents, permission, done) =>
+      done(isServer(contents.getURL()) && wanted.has(permission)),
+    );
     open();
   });
 }
