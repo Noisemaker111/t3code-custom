@@ -2,6 +2,7 @@
 /**
  * A box holds placeholders, never keys. Its git, gh and OpenCode go through this loopback proxy, which
  * swaps a placeholder for the real key, only for boxes it was issued to and only for that key's sites.
+ * For GraphQL the GitHub sign-in's placeholder gets a GitHub App token instead (BoxGitHubApp.ts).
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -15,6 +16,7 @@ import type * as NodeStream from "node:stream";
 
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { type BoxRepositories, gitHubAccess } from "./BoxGitHub.ts";
+import { type GitHubCall, gitHubAppTokens } from "./BoxGitHubApp.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -116,8 +118,10 @@ export async function startBoxGateway(input: {
   readonly home: string;
   /** The sign-in hub's port on this server. */
   readonly hubPort: number;
+  /** How requests to sites leave this server. */
+  readonly send?: typeof NodeHttps.request;
 }): Promise<BoxGateway> {
-  const { stateDir, home } = input;
+  const { stateDir, home, send = NodeHttps.request } = input;
   NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const file = (name: string) => NodePath.join(stateDir, name);
   const openssl = (...args: ReadonlyArray<string>) =>
@@ -256,33 +260,50 @@ export async function startBoxGateway(input: {
     }
     return headers;
   };
+  const callGitHub: GitHubCall = (method, path, authorization, body) =>
+    new Promise((resolve, reject) => {
+      const headers = {
+        authorization,
+        accept: "application/vnd.github+json",
+        "user-agent": "t3-box-gateway",
+      };
+      const to = { host: "api.github.com", port: 443, method, path, headers };
+      const request = send(to, (answer) => {
+        const parts: Array<Buffer> = [];
+        answer.on("data", (part: Buffer) => parts.push(part));
+        answer.on("error", reject);
+        answer.on("end", () => {
+          const read = decodeLenient(Buffer.concat(parts).toString("utf8"));
+          resolve({ status: answer.statusCode ?? 502, body: record(Option.getOrUndefined(read)) });
+        });
+      });
+      request.on("error", reject);
+      request.setTimeout(30_000, () => request.destroy(new Error("GitHub did not answer")));
+      request.end(body === undefined ? undefined : JSON.stringify(body));
+    });
+  const appToken = gitHubAppTokens(home, callGitHub);
   /** What GitHub says about a repository, by its name or number. Null when it shows none. */
   const looked = new Map<string, { readonly at: number; readonly found: Promise<Json | null> }>();
   const lookUp = (path: string): Promise<Json | null> => {
     const kept = looked.get(path);
     if (kept !== undefined && Date.now() - kept.at < 600_000) return kept.found;
-    const found = new Promise<Json | null>((resolve, reject) => {
-      const headers = { authorization: `Bearer ${githubToken()}`, "user-agent": "t3-box-gateway" };
-      const request = NodeHttps.get({ host: "api.github.com", path, headers }, (answer) => {
-        const parts: Array<Buffer> = [];
-        answer.on("data", (part: Buffer) => parts.push(part));
-        answer.on("error", reject);
-        answer.on("end", () => {
-          const body = decodeLenient(Buffer.concat(parts).toString("utf8"));
-          resolve(answer.statusCode === 200 ? record(Option.getOrUndefined(body)) : null);
-        });
-      });
-      request.on("error", reject);
-    });
+    const found = callGitHub("GET", path, `Bearer ${githubToken()}`).then(({ status, body }) =>
+      status === 200 ? body : null,
+    );
     looked.set(path, { at: Date.now(), found });
     found.catch(() => looked.delete(path));
     return found;
   };
-  /** Throws why a request may not go to GitHub; otherwise says whether it goes signed in. */
-  const signedInAtGitHub = async (
+  /**
+   * Throws why a request may not go to GitHub. Otherwise the headers it goes with: `swapped` holds this
+   * server's sign-in, `given` is what the box sent.
+   */
+  const forGitHub = async (
     request: { readonly host: string; readonly method: string; readonly url: string },
     machineId: string | undefined,
-  ): Promise<boolean> => {
+    given: NodeHttp.IncomingHttpHeaders,
+    swapped: NodeHttp.OutgoingHttpHeaders,
+  ): Promise<NodeHttp.OutgoingHttpHeaders> => {
     const allowed = repositories.get(machineId ?? "");
     let answer = gitHubAccess(request, allowed);
     if (answer.as === "byNumber") {
@@ -291,11 +312,18 @@ export async function startBoxGateway(input: {
       answer = gitHubAccess({ ...request, url: `/repos/${name}${answer.rest}` }, allowed);
     }
     if (answer.as === "refused") throw new Error(answer.reason);
+    if (answer.as === "app") {
+      const token = await appToken(allowed?.own ?? new Set()).catch((cause: Error) => {
+        throw new Error(`GraphQL is refused: ${cause.message}`);
+      });
+      return { ...given, authorization: `Bearer ${token}` };
+    }
     if (answer.as === "ifPublic") {
-      if ((await lookUp(`/repos/${answer.repository}`))?.private === false) return true;
+      if ((await lookUp(`/repos/${answer.repository}`))?.private === false) return swapped;
       throw new Error(`this thread's box may not read ${answer.repository}, or it does not exist`);
     }
-    return answer.as === "signedIn";
+    if (answer.as === "anonymous") delete swapped.authorization;
+    return swapped;
   };
 
   const refusal = (response: NodeHttp.ServerResponse) => (status: number, text: string) => {
@@ -378,9 +406,8 @@ export async function startBoxGateway(input: {
         const { authorization = "" } = request.headers;
         const shown = secretIn(authorization) || authorization;
         const secret = /t3box_([0-9a-f]{64})_/.exec(shown)?.[1] ?? "";
-        if (!(await signedInAtGitHub({ host, method, url: path }, issued.get(secret)))) {
-          delete headers.authorization;
-        }
+        const target = { host, method, url: path };
+        headers = await forGitHub(target, issued.get(secret), request.headers, headers);
       }
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : String(cause);
@@ -390,7 +417,7 @@ export async function startBoxGateway(input: {
       return void response.end(JSON.stringify({ message: `T3 box gateway: ${reason}` }));
     }
     return pass(request, response, (answered) =>
-      NodeHttps.request({ host, port: 443, method, path, headers }, answered),
+      send({ host, port: 443, method, path, headers }, answered),
     );
   });
   sites.on("tlsClientError", () => {});

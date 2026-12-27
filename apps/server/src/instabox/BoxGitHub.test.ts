@@ -46,8 +46,8 @@ NodeTest.it("changes only the thread's own repository, and reads what its projec
     ["GET", "api.github.com/repos/me/mine/..%2fsecret/contents/key", "refused"],
     ["GET", "api.github.com/repos/me/mine/git/ref/heads%2Ffix", "signedIn"],
     ["POST", "gist.github.com/me/1.git/git-receive-pack", "refused"],
-    // Open to every repository until Jon chooses how to limit it.
-    ["POST", "api.github.com/graphql", "signedIn"],
+    ["POST", "api.github.com/graphql", "app"],
+    ["GET", "api.github.com//graphql", "refused"],
   ];
   for (const [method, address, answer] of expected) {
     NodeAssert.equal(ask(method, address, allowed), answer, `${method} ${address}`);
