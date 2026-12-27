@@ -193,6 +193,15 @@ export interface MakeInstaBoxThreadManagerOptions {
   }) => Effect.Effect<ThreadBox, InstaBoxApiError | BoxError>;
 }
 
+/** The one error a thread shows. A refusal, such as used-up credit, already says what to do. */
+const asBoxError = (error: InstaBoxApiError | BoxError) =>
+  error._tag === "BoxError"
+    ? error
+    : new BoxError({
+        step: "starting",
+        detail: error.status === 402 ? error.detail : error.message,
+      });
+
 const attempt = <A>(step: string, run: () => Promise<A>) =>
   Effect.tryPromise({
     try: run,
@@ -573,55 +582,62 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
 
   const wrapCommand: InstaBoxThreadManagerShape["wrapCommand"] = Effect.fn(
     "InstaBoxThreadManager.wrapCommand",
-  )(function* ({ threadId, name, command, args, cwd, env, listenPort }) {
-    if (NodePath.basename(command) === "agy") {
-      return yield* new BoxError({
-        step: "starting",
-        detail:
-          "Antigravity's Google sign-in stays on the server, and running only its commands in the box is not built yet. Use another provider in this thread for now.",
-      });
-    }
-    if (cwd === undefined) {
-      return yield* new BoxError({
-        step: "starting",
-        detail: `${name} did not say which folder it works in`,
-      });
-    }
-    return yield* locked(
-      threadId,
-      Effect.gen(function* () {
-        const from = performance.now();
-        const box = yield* ready(threadId);
-        const readyMs = Math.round(performance.now() - from);
-        const unit = `${UNIT_PREFIX}${hashOf(threadId)}:${NodeCrypto.randomUUID().slice(0, 8)}`;
-        return yield* Effect.gen(function* () {
-          recentFolders = [cwd, ...recentFolders.filter((folder) => folder !== cwd)].slice(0, 10);
-          update(threadId, {
-            saved: false,
-            retired: undefined,
-            folders: [...new Set([...(records.get(threadId)?.folders ?? []), cwd])],
-          });
-          yield* report(threadId, yield* attempt("bringing its folder over", () => box.save(cwd)));
-          if (listenPort !== undefined) {
-            yield* attempt("opening its port", () => box.forward(listenPort));
-          }
-          yield* Effect.logInfo("A thread's box is ready", {
-            threadId,
-            name,
-            readyMs,
-            totalMs: Math.round(performance.now() - from),
-            ...box.timings,
-          });
-          const launch = box.launch({ unit, name, command, cwd, env });
-          unitThreads.set(unit, threadId);
-          return { command: launch.command, args: [...launch.args, ...args], unit };
-        }).pipe(
-          Effect.tapCause(() => (box.units.size === 0 ? pause(threadId, box) : Effect.void)),
-          Effect.ensuring(Effect.sync(() => wantedAt.set(threadId, nowMs()))),
-        );
-      }),
-    );
-  }, Effect.uninterruptible);
+  )(
+    function* ({ threadId, name, command, args, cwd, env, listenPort }) {
+      if (NodePath.basename(command) === "agy") {
+        return yield* new BoxError({
+          step: "starting",
+          detail:
+            "Antigravity's Google sign-in stays on the server, and running only its commands in the box is not built yet. Use another provider in this thread for now.",
+        });
+      }
+      if (cwd === undefined) {
+        return yield* new BoxError({
+          step: "starting",
+          detail: `${name} did not say which folder it works in`,
+        });
+      }
+      return yield* locked(
+        threadId,
+        Effect.gen(function* () {
+          const from = performance.now();
+          const box = yield* ready(threadId);
+          const readyMs = Math.round(performance.now() - from);
+          const unit = `${UNIT_PREFIX}${hashOf(threadId)}:${NodeCrypto.randomUUID().slice(0, 8)}`;
+          return yield* Effect.gen(function* () {
+            recentFolders = [cwd, ...recentFolders.filter((folder) => folder !== cwd)].slice(0, 10);
+            update(threadId, {
+              saved: false,
+              retired: undefined,
+              folders: [...new Set([...(records.get(threadId)?.folders ?? []), cwd])],
+            });
+            yield* report(
+              threadId,
+              yield* attempt("bringing its folder over", () => box.save(cwd)),
+            );
+            if (listenPort !== undefined) {
+              yield* attempt("opening its port", () => box.forward(listenPort));
+            }
+            yield* Effect.logInfo("A thread's box is ready", {
+              threadId,
+              name,
+              readyMs,
+              totalMs: Math.round(performance.now() - from),
+              ...box.timings,
+            });
+            const launch = box.launch({ unit, name, command, cwd, env });
+            unitThreads.set(unit, threadId);
+            return { command: launch.command, args: [...launch.args, ...args], unit };
+          }).pipe(
+            Effect.tapCause(() => (box.units.size === 0 ? pause(threadId, box) : Effect.void)),
+            Effect.ensuring(Effect.sync(() => wantedAt.set(threadId, nowMs()))),
+          );
+        }),
+      );
+    },
+    Effect.mapError(asBoxError),
+    Effect.uninterruptible,
+  );
 
   const reap = (threadId: string, box: ThreadBox, unit: string) =>
     attempt("stopping its processes", () => box.sync.reap(unit)).pipe(
