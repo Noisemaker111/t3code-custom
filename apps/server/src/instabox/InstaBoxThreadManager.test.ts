@@ -105,8 +105,8 @@ function fakeBoxes() {
     createMachine: ({ onAccepted }) =>
       Effect.suspend(() => {
         const id = `m${(state.madeSoFar += 1)}`;
-        onAccepted?.(id);
-        return set(id, "running");
+        // The account counts a box before it says so.
+        return Effect.tap(set(id, "running"), () => Effect.sync(() => onAccepted?.(id)));
       }),
     getMachine: (id) => Effect.sync(() => machines.get(id) ?? null),
     resumeMachine: (id) => set(id, "running"),

@@ -22,7 +22,13 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "../config.ts";
 import { type BoxRun, makeBoxBudget, type StartReason } from "./BoxBudget.ts";
 import { BoxConnection, loopbackPortsIn, sentEnvironment } from "./BoxConnection.ts";
-import { type BoxGateway, openCodeKeyFiles, startBoxGateway } from "./BoxGateway.ts";
+import {
+  type BoxGateway,
+  HUB_KEY_FILE,
+  HUB_PORT,
+  openCodeKeyFiles,
+  startBoxGateway,
+} from "./BoxGateway.ts";
 import { type BoxShell, openBoxShell } from "./BoxShell.ts";
 import { BoxCheckoutSync, refuseProjects } from "./BoxSync.ts";
 import {
@@ -1232,7 +1238,9 @@ export const layer = Layer.effect(
     });
     const boxesDir = NodePath.join(stateDir, "boxes");
     const gateway: BoxGateway = yield* Effect.acquireRelease(
-      Effect.promise(() => startBoxGateway({ stateDir: NodePath.join(boxesDir, "gateway"), home })),
+      Effect.promise(() =>
+        startBoxGateway({ stateDir: NodePath.join(boxesDir, "gateway"), home, hubPort: HUB_PORT }),
+      ),
       (opened) => Effect.sync(opened.close),
     );
     const tokens = new Map<string, { readonly token: InstaBoxSshToken; readonly at: number }>();
@@ -1262,7 +1270,7 @@ export const layer = Layer.effect(
             keyFile: NodePath.join(boxesDir, "key"),
             loopbackPorts: [...new Set([port, gateway.port, ...ports])],
             gateway,
-            keyFiles: [...openCodeKeyFiles(home).keys()],
+            keyFiles: [HUB_KEY_FILE, ...openCodeKeyFiles(home).keys()],
             saved,
           },
           async (script) => {
@@ -1278,7 +1286,13 @@ export const layer = Layer.effect(
     });
     return yield* makeInstaBoxThreadManager({
       stateDir,
-      client,
+      client: {
+        ...client,
+        deleteMachine: (machineId) =>
+          client
+            .deleteMachine(machineId)
+            .pipe(Effect.tap(() => Effect.sync(() => gateway.revoke(machineId)))),
+      },
       defaultEnabled: true,
       poolSize: POOL_SIZE,
       lingerSeconds: Number(hostEnv.T3CODE_INSTABOX_LINGER_SECONDS ?? LINGER_SECONDS),

@@ -17,6 +17,10 @@ import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+/** The sign-in hub's address on this server and its key, which opens every subscription. */
+export const HUB_PORT = 8317;
+export const HUB_KEY_FILE = "cliproxyapi/access-key.txt";
+const HUB = "hub";
 const GITHUB_HOSTS = ["github.com", "api.github.com", "uploads.github.com", "gist.github.com"];
 const decodeLenient = Schema.decodeOption(fromLenientJson(Schema.Unknown));
 
@@ -70,10 +74,14 @@ const idOf = (file: string) =>
 
 export interface BoxGateway {
   readonly port: number;
+  /** Where a box's connection to one of this server's loopback ports ends. */
+  readonly target: (port: number) => number;
   /** The authority that signs what the proxy presents; boxes trust it for these programs only. */
   readonly certificate: string;
   readonly secretFor: (machineId: string) => string;
   readonly placeholder: (machineId: string, key: "github" | { readonly file: string }) => string;
+  /** A deleted box's placeholders open nothing any more. */
+  readonly revoke: (machineId: string) => void;
   readonly close: () => void;
 }
 
@@ -101,6 +109,8 @@ const isPublic = (address: string) =>
 export async function startBoxGateway(input: {
   readonly stateDir: string;
   readonly home: string;
+  /** The sign-in hub's port on this server. */
+  readonly hubPort: number;
 }): Promise<BoxGateway> {
   const { stateDir, home } = input;
   NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -160,10 +170,14 @@ export async function startBoxGateway(input: {
       const read = () => NodeFS.readFileSync(NodePath.join(home, name), "utf8").trim();
       keys.set(idOf(name), { hosts, read });
     }
+    const hubKey = () => NodeFS.readFileSync(NodePath.join(home, HUB_KEY_FILE), "utf8").trim();
+    keys.set(idOf(HUB_KEY_FILE), { hosts: new Set([HUB]), read: hubKey });
   };
   loadKeys();
   const siteHosts = () =>
-    [...new Set([...keys.values()].flatMap(({ hosts }) => [...hosts]))].sort();
+    [...new Set([...keys.values()].flatMap(({ hosts }) => [...hosts]))]
+      .filter((host) => host !== HUB)
+      .sort();
 
   let served = "";
   const certificate = () => {
@@ -217,38 +231,98 @@ export async function startBoxGateway(input: {
     });
   };
 
-  const sites = NodeHttps.createServer({ ...certificate(), ALPNProtocols: ["http/1.1"] });
-  sites.on("request", (request, response) => {
-    const host = String(request.headers.host ?? "").replace(/:443$/, "");
-    const refuse = (status: number, text: string) => {
-      response.writeHead(status, { "content-type": "text/plain" });
-      response.end(`T3 box gateway: ${text}\n`);
-    };
-    if (!siteHosts().includes(host)) return refuse(403, `${host} is not one of its sites`);
+  const swapAll = (from: NodeHttp.IncomingHttpHeaders, host: string) => {
     const headers: NodeHttp.OutgoingHttpHeaders = {};
-    try {
-      for (const [name, value] of Object.entries(request.headers)) {
-        if (value === undefined) continue;
-        headers[name] = Array.isArray(value)
-          ? value.map((one) => swap(one, host))
-          : swap(value, host);
-      }
-    } catch (cause) {
-      return refuse(403, cause instanceof Error ? cause.message : String(cause));
+    for (const [name, value] of Object.entries(from)) {
+      if (value === undefined) continue;
+      headers[name] = Array.isArray(value)
+        ? value.map((one) => swap(one, host))
+        : swap(value, host);
     }
-    const upstream = NodeHttps.request(
-      { host, port: 443, method: request.method, path: request.url, headers },
-      (answer) => {
-        response.writeHead(answer.statusCode ?? 502, answer.rawHeaders);
-        answer.pipe(response);
-        answer.on("error", () => response.destroy());
-      },
-    );
+    return headers;
+  };
+  const refusal = (response: NodeHttp.ServerResponse) => (status: number, text: string) => {
+    response.writeHead(status, { "content-type": "text/plain" });
+    response.end(`T3 box gateway: ${text}\n`);
+  };
+  const pass = (
+    request: NodeHttp.IncomingMessage,
+    response: NodeHttp.ServerResponse,
+    open: (answered: (answer: NodeHttp.IncomingMessage) => void) => NodeHttp.ClientRequest,
+  ) => {
+    const upstream = open((answer) => {
+      response.writeHead(answer.statusCode ?? 502, answer.rawHeaders);
+      answer.pipe(response);
+      answer.on("error", () => response.destroy());
+    });
     upstream.on("error", (cause) =>
-      response.headersSent ? response.destroy() : refuse(502, cause.message),
+      response.headersSent ? response.destroy() : refusal(response)(502, cause.message),
     );
     response.on("close", () => upstream.destroy());
     request.pipe(upstream);
+  };
+
+  /** Only a box's own pass opens the hub, not a real key that got into one. */
+  const forHub = ({ headers: given }: NodeHttp.IncomingMessage) => {
+    const headers = swapAll(given, HUB);
+    if (!["authorization", "x-api-key"].some((name) => headers[name] !== given[name])) {
+      throw new Error("This box's pass is missing");
+    }
+    return headers;
+  };
+  const hub = NodeHttp.createServer((request, response) => {
+    let headers: NodeHttp.OutgoingHttpHeaders;
+    try {
+      headers = forHub(request);
+    } catch (cause) {
+      return refusal(response)(401, cause instanceof Error ? cause.message : String(cause));
+    }
+    const { method, url: path } = request;
+    const to = { host: "127.0.0.1", port: input.hubPort, method, path, headers, agent: false };
+    return pass(request, response, (answered) => NodeHttp.request(to, answered));
+  });
+  // Codex keeps one websocket for a whole chat.
+  hub.on("upgrade", (request, socket, head) => {
+    socket.on("error", () => socket.destroy());
+    let headers: NodeHttp.OutgoingHttpHeaders;
+    try {
+      headers = forHub(request);
+    } catch {
+      return void socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+    }
+    const lines = Object.entries(headers).flatMap(([name, value]) =>
+      [value ?? []].flat().map((one) => `${name}: ${one}`),
+    );
+    const out = NodeNet.connect(input.hubPort, "127.0.0.1", () => {
+      out.write(`GET ${request.url} HTTP/1.1\r\n${lines.join("\r\n")}\r\n\r\n`);
+      out.write(head);
+      out.pipe(socket);
+      socket.pipe(out);
+    });
+    out.on("error", () => socket.destroy());
+    socket.on("close", () => out.destroy());
+    return undefined;
+  });
+  const hubPort = await new Promise<number>((resolve, reject) => {
+    hub.once("error", reject);
+    hub.listen(0, "127.0.0.1", () => resolve((hub.address() as NodeNet.AddressInfo).port));
+  });
+
+  const sites = NodeHttps.createServer({ ...certificate(), ALPNProtocols: ["http/1.1"] });
+  sites.on("request", (request, response) => {
+    const host = String(request.headers.host ?? "").replace(/:443$/, "");
+    const refuse = refusal(response);
+    if (!siteHosts().includes(host)) return refuse(403, `${host} is not one of its sites`);
+    let headers: NodeHttp.OutgoingHttpHeaders;
+    try {
+      headers = swapAll(request.headers, host);
+    } catch (cause) {
+      return refuse(403, cause instanceof Error ? cause.message : String(cause));
+    }
+    const { method, url: path } = request;
+    return pass(request, response, (answered) =>
+      NodeHttps.request({ host, port: 443, method, path, headers }, answered),
+    );
   });
   sites.on("tlsClientError", () => {});
 
@@ -296,6 +370,7 @@ export async function startBoxGateway(input: {
   const port = await listenOn(proxy, file("port"));
   return {
     port,
+    target: (wanted) => (wanted === input.hubPort ? hubPort : wanted),
     certificate: NodeFS.readFileSync(file("ca.pem"), "utf8"),
     secretFor: (machineId) => {
       const secret = secretFor(machineId);
@@ -307,7 +382,10 @@ export async function startBoxGateway(input: {
       issued.add(secret);
       return `t3box_${secret}_${key === "github" ? "github" : idOf(key.file)}`;
     },
+    revoke: (machineId) => void issued.delete(secretFor(machineId)),
     close: () => {
+      hub.close();
+      hub.closeAllConnections();
       proxy.close();
       sites.close();
       proxy.closeAllConnections();
