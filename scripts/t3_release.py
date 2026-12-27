@@ -99,12 +99,12 @@ def seed_dependencies(source, host, release, helper):
         run(*remote(host, f"mkdir -p .cache && cat > .cache/{release}.deps.tar.gz"), stdin=packed)
 
 
-QUIET_WAIT = 60 * 60
+QUIET_WAIT = 3 * 60
 
 
 def wait_until_quiet(hosts, release, helper):
-    """Switching restarts T3, which cuts every turn and helper, so it waits for a moment without
-    any. Where the work never stops, it goes ahead after QUIET_WAIT."""
+    """Switching restarts T3, which cuts every turn and helper, so it waits a little for a moment
+    without any. Then it goes ahead: what it cuts is continued, each helper by its id."""
     deadline = time.monotonic() + QUIET_WAIT
     for host in hosts:
         while time.monotonic() < deadline:
