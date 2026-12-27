@@ -2042,6 +2042,7 @@ export const makeLayerQueryRunner = (
                 threadId: input.untracked ? undefined : input.threadId,
                 env: queryOptions.env,
                 cwd: queryOptions.cwd,
+                continues: queryOptions.resume,
                 onSlowStart: input.onStartupPhase?.("box"),
               });
         if (launch !== undefined) yield* input.onStartupPhase?.(undefined) ?? Effect.void;

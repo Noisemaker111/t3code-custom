@@ -132,6 +132,7 @@ function fakeBoxes() {
         timings: {},
         units,
         folders: new Set([state.folder]),
+        chats: new Set(),
         claim: () => {},
         homeReady: Promise.resolve(),
         save,
@@ -276,7 +277,13 @@ NodeTest.it("saves a finished run once, and waits for no other thread's box", as
 
 NodeTest.it("passes over a waiting box that no longer exists", async () => {
   const stateDir = tempDir();
-  const waiting = { machineId: "gone", machineName: "t3-gone", image: "base-1", ready: true };
+  const waiting = {
+    machineId: "gone",
+    machineName: "t3-gone",
+    image: "base-1",
+    ready: true,
+    project: null,
+  };
   NodeFS.writeFileSync(
     NodePath.join(stateDir, "instabox-threads.json"),
     JSON.stringify({ version: 1, threads: {}, pool: [waiting] }),
@@ -300,7 +307,13 @@ NodeTest.it("passes over a waiting box that no longer exists", async () => {
 
 NodeTest.it("a run being prepared wakes the box its agent then starts in", async () => {
   const stateDir = tempDir();
-  const waiting = { machineId: "ready", machineName: "t3-r", image: "t3os-base-1", ready: true };
+  const waiting = {
+    machineId: "ready",
+    machineName: "t3-r",
+    image: "t3os-base-1",
+    ready: true,
+    project: null,
+  };
   NodeFS.writeFileSync(
     NodePath.join(stateDir, "instabox-threads.json"),
     JSON.stringify({ version: 1, threads: {}, pool: [waiting] }),
@@ -318,13 +331,51 @@ NodeTest.it("a run being prepared wakes the box its agent then starts in", async
       extraUsd: 0,
     });
     yield* manager.setExecutionHost("two", "local");
-    yield* manager.preparing("two", false);
-    yield* manager.preparing("one", false);
+    yield* manager.preparing("two", "/w", false);
+    yield* manager.preparing("one", "/w", false);
     yield* manager.wrapCommand({ ...launch, command: "claude" });
     NodeAssert.equal((yield* manager.getThreadRecord("one"))?.machineId, "ready");
     NodeAssert.equal((yield* manager.getThreadRecord("two"))?.machineId, undefined);
     NodeAssert.deepEqual([...machines.keys()], ["ready"]);
     NodeAssert.equal(calls.filter((call) => call === "running ready").length, 1);
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
+NodeTest.it("gives a thread a box of its own project or a blank one, never another's", async () => {
+  const stateDir = tempDir();
+  const made = (machineId: string, project?: string | null) => ({
+    machineId,
+    machineName: machineId,
+    image: "t3os-base-1",
+    ready: true,
+    ...(project === undefined ? {} : { project }),
+  });
+  const pool = [made("older"), made("other", "/other"), made("blank", null), made("own", "/w")];
+  NodeFS.writeFileSync(
+    NodePath.join(stateDir, "instabox-threads.json"),
+    JSON.stringify({ version: 1, threads: {}, pool }),
+  );
+  const { machines, client, connect } = fakeBoxes();
+  for (const { machineId: id } of pool) machines.set(id, { id, name: id, state: "suspended" });
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const boxOf = Effect.fn(function* (threadId: string, cwd = "/w") {
+      yield* manager.wrapCommand({ ...launch, threadId, cwd, command: "claude" });
+      return (yield* manager.getThreadRecord(threadId))?.machineId;
+    });
+    NodeAssert.equal(yield* boxOf("one"), "own");
+    NodeAssert.equal(yield* boxOf("two"), "blank");
+    NodeAssert.equal(yield* boxOf("three"), "m1", "made for it, with two others waiting");
+    NodeAssert.equal(yield* boxOf("four", "/other"), "other");
   }).pipe(Effect.scoped, Effect.runPromise);
   NodeFS.rmSync(stateDir, { recursive: true });
 });

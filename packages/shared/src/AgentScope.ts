@@ -26,6 +26,8 @@ export interface AgentScopeShape {
     readonly cwd?: string | undefined;
     /** A loopback port the agent will listen on for this server. */
     readonly listenPort?: number | undefined;
+    /** The agent's own id of the chat it continues, when it is known before the agent starts. */
+    readonly continues?: string | undefined;
     /** Runs first when the machine the command goes to is not awake yet. */
     readonly onSlowStart?: Effect.Effect<void> | undefined;
     /** Terminals may survive restarts; agents must remain eligible for orphan cleanup. */
