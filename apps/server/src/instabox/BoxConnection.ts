@@ -165,6 +165,15 @@ export class BoxConnection {
     return result;
   }
 
+  /** The server's gateway as this box reaches it, with the box's own pass to it. */
+  private get gatewayUrl(): string {
+    const { gateway, address } = this.input;
+    const url = new URL(`http://127.0.0.1:${gateway.port}`);
+    url.username = "box";
+    url.password = gateway.secretFor(address.machineId);
+    return url.href.replace(/\/$/, "");
+  }
+
   private get muxArgs(): ReadonlyArray<string> {
     // Without the shared connection there is nowhere to go; never let ssh look for a host named "box".
     return [...SSH_QUIET, "-S", this.socket, "-o", "ProxyCommand=false"];
@@ -219,8 +228,7 @@ export class BoxConnection {
 
   private prepareScript(): string {
     const { home, gateway, address, keyFile, keyFiles } = this.input;
-    const secret = gateway.secretFor(address.machineId);
-    const proxy = `http://box:${secret}@127.0.0.1:${gateway.port}`;
+    const proxy = this.gatewayUrl;
     const github = gateway.placeholder(address.machineId, "github");
     const dir = this.control;
     const files: Record<string, string> = {
@@ -509,7 +517,7 @@ export class BoxConnection {
       // Its model keys belong to sites, so only the gateway can use them.
       ...(launch.name.startsWith("opencode")
         ? {
-            HTTPS_PROXY: `http://box:${gateway.secretFor(address.machineId)}@127.0.0.1:${gateway.port}`,
+            HTTPS_PROXY: this.gatewayUrl,
             NO_PROXY: "127.0.0.1,localhost",
             NODE_EXTRA_CA_CERTS: `${this.control}/ca.pem`,
           }
