@@ -457,6 +457,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
   t3_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
   t3_jon_lab_list: tool(["List", "Listing", "List", "Jon's Labs features"], "jon-lab-list"),
+  t3_checks: tool(["Look at", "Looking at", "Looked at", "check runs"], "thread-search"),
   t3_jon_lab_set: tool(["Set", "Setting", "Set", "Jon's Labs features"], "jon-lab-set"),
   t3_mcp_servers_read: tool(["List", "Listing", "Listed", "MCP servers"], "mcp-server-list"),
   t3_mcp_server_update: tool(
