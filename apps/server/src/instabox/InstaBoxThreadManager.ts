@@ -102,6 +102,8 @@ const TOKEN_KEPT_MS = 24 * 60 * 60_000;
 /** How long an awake pool box waits for the new thread someone began to type. */
 const AWAKE_MS = 4 * 60_000;
 const POOL_SIZE = 3;
+/** Agents start threads in groups. Those started together have their boxes by then. */
+const NEXT_AFTER = "5 seconds";
 /** Each box holds 20 GB of the plan's disk, so an idle thread's box is saved and deleted. */
 const KEEP_IDLE_BOX_MS = 3 * 24 * 3_600_000;
 const START_WAITS = 180;
@@ -161,6 +163,8 @@ export interface InstaBoxThreadManagerShape {
   readonly typing: (cwd: string) => Effect.Effect<void>;
   /** Something in a box opened a project of its thread's folder that is only on this server so far. */
   readonly openProject: (machineId: string, root: string) => Effect.Effect<void, BoxError>;
+  /** A run of this thread is being prepared, by an agent or by someone who typed. */
+  readonly preparing: (threadId: string, byAgent: boolean) => Effect.Effect<void>;
   /** Saves and deletes an archived or deleted thread's box. */
   readonly retire: (threadId: string, reason: "archived" | "deleted") => Effect.Effect<void>;
 }
@@ -179,6 +183,7 @@ const disabledManager: InstaBoxThreadManagerShape = {
   viewing: () => Effect.void,
   isAwake: () => Effect.succeed(true),
   typing: () => Effect.void,
+  preparing: () => Effect.void,
   openProject: () => Effect.void,
   retire: () => Effect.void,
 };
@@ -583,7 +588,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     .pipe(Effect.catch(notFull));
 
   /** Wakes a pool box for a thread that is about to be sent, with the folder already in it. */
-  const wake = (cwd: string) =>
+  const wake = (cwd?: string) =>
     awakeLock
       .withPermits(1)(
         Effect.gen(function* () {
@@ -597,7 +602,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           }
           awake.at = nowMs();
           const { box, entry: woken } = awake;
-          if (!box.folders.has(cwd)) {
+          if (cwd !== undefined && !box.folders.has(cwd)) {
             yield* attempt("bringing its folder over", () => box.save(cwd)).pipe(
               Effect.tapError(() =>
                 Effect.sync(() => {
@@ -1241,6 +1246,23 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       // A message for the thread on screen, else the first one of a new thread.
       const work = viewed.length > 0 ? Effect.forEach(viewed, rouse, { discard: true }) : wake(cwd);
       yield* work.pipe(Effect.forkIn(layerScope));
+    }),
+    preparing: Effect.fn("InstaBoxThreadManager.preparing")(function* (threadId, byAgent) {
+      const host = records.get(threadId)?.executionHost;
+      if (host === undefined ? !defaultEnabled : host !== "instabox") return;
+      // Its worktree is made meanwhile. A failure shows when its agent starts, which tries again.
+      yield* locked(threadId, ready(threadId)).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not get a box while a run was prepared", {
+            threadId,
+            detail: error.message,
+          }),
+        ),
+        Effect.forkIn(layerScope),
+      );
+      if (!byAgent) return;
+      // Nobody types before an agent's threads, so the next one finds a box awake because of this one.
+      yield* Effect.sleep(NEXT_AFTER).pipe(Effect.andThen(wake()), Effect.forkIn(layerScope));
     }),
     retire,
   } satisfies InstaBoxThreadManagerShape;

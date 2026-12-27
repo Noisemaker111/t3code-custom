@@ -298,6 +298,37 @@ NodeTest.it("passes over a waiting box that no longer exists", async () => {
   NodeFS.rmSync(stateDir, { recursive: true });
 });
 
+NodeTest.it("a run being prepared wakes the box its agent then starts in", async () => {
+  const stateDir = tempDir();
+  const waiting = { machineId: "ready", machineName: "t3-r", image: "t3os-base-1", ready: true };
+  NodeFS.writeFileSync(
+    NodePath.join(stateDir, "instabox-threads.json"),
+    JSON.stringify({ version: 1, threads: {}, pool: [waiting] }),
+  );
+  const { calls, machines, client, connect } = fakeBoxes();
+  machines.set("ready", { id: "ready", name: "ready", state: "suspended" });
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    yield* manager.setExecutionHost("two", "local");
+    yield* manager.preparing("two", false);
+    yield* manager.preparing("one", false);
+    yield* manager.wrapCommand({ ...launch, command: "claude" });
+    NodeAssert.equal((yield* manager.getThreadRecord("one"))?.machineId, "ready");
+    NodeAssert.equal((yield* manager.getThreadRecord("two"))?.machineId, undefined);
+    NodeAssert.deepEqual([...machines.keys()], ["ready"]);
+    NodeAssert.equal(calls.filter((call) => call === "running ready").length, 1);
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
 NodeTest.it("starts nothing past the included credit, and makes room on a full disk", async () => {
   const stateDir = tempDir();
   const { calls, machines, state, client, connect } = fakeBoxes();
