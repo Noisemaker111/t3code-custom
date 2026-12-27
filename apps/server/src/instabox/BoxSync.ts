@@ -313,6 +313,8 @@ export class BoxCheckoutSync {
   readonly link: BoxLink;
   readonly stateDir: string;
   readonly machine: string;
+  /** Checkouts the agent made in the box that this server now has too. */
+  readonly made = new Set<string>();
   /** What `keepAside` last saved of each project. */
   private readonly aside = new Map<string, string>();
 
@@ -389,6 +391,8 @@ export class BoxCheckoutSync {
       "-a",
       "--no-owner",
       "--no-group",
+      // A box takes about 1 MB a second, far less than either end can pack.
+      "--compress",
       "--from0",
       "--files-from=-",
       ...extra,
@@ -538,11 +542,12 @@ export class BoxCheckoutSync {
       const [serverState] = this.places(root);
       const mine = NodeFS.existsSync(NodePath.join(serverState, "base.json"));
       const group = groups.has(commonDir) || own === null ? commonDir : own;
-      add(group, async () =>
-        mine || !NodeFS.existsSync(NodePath.join(root, ".git"))
-          ? (await this.sync(root, false, "madeInBox")).notes
-          : this.keepAside(root),
-      );
+      add(group, async () => {
+        if (!mine && NodeFS.existsSync(NodePath.join(root, ".git"))) return this.keepAside(root);
+        const { notes } = await this.sync(root, false, "madeInBox");
+        this.made.add(root);
+        return notes;
+      });
     }
     const notes: Array<string> = [];
     const failures: Array<string> = [];
