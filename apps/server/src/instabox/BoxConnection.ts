@@ -492,7 +492,7 @@ export class BoxConnection {
 
   /** The local command that runs an agent in the box; arguments added after it reach the agent. */
   launch(launch: BoxLaunch): { readonly command: string; readonly args: ReadonlyArray<string> } {
-    const { home, hostEnv, gateway, address } = this.input;
+    const { home, hostEnv } = this.input;
     this.untouched = false;
     if (launch.name.startsWith("opencode")) this.remember(OPENCODE, "ran");
     this.units.set(launch.unit, launch);
