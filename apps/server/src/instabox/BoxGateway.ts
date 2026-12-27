@@ -417,8 +417,12 @@ export async function startBoxGateway(input: {
   ) => {
     socket.on("error", () => socket.destroy());
     const refuse = (status: string) => socket.end(`HTTP/1.1 ${status}\r\n\r\n`);
+    // Git and curl send a proxy's password only once it says how. Blood hands git the address alone.
     if (!issued.has(secretIn(request.headers["proxy-authorization"])))
-      return refuse("407 Proxy Authentication Required");
+      return refuse(
+        '407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="T3 box gateway"' +
+          "\r\nContent-Length: 0\r\nConnection: close",
+      );
     const [host = "", target] = String(request.url).split(":");
     if (target !== "443") return refuse("403 Forbidden");
     loadKeys();
