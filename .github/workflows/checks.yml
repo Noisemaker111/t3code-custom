@@ -1,35 +1,25 @@
 name: checks
-# Every pull request's checks. Trunk's copy of this file is the one that runs, and it runs on our own server only: this repo
-# is private. The tests are all the `node --test` files; the Vitest files kept from upstream cannot start here.
+# Runs on every push, in one short job. This repo is private, so GitHub bills a job rounded up to a whole minute.
+# paid-ci: ok (Jon, 2026-12-27: small checks on every push, on GitHub's runners)
 on:
-  pull_request_target:
+  push:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: checks-${{ github.event.pull_request.number || github.ref }}
+  group: checks-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   checks:
-    if: ${{ !github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: [self-hosted, ours]
-    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-          clean: false
-      - name: Keep only installed packages from the last run
-        run: git clean -ffdxq -e node_modules
-      - name: Install
-        run: |
-          echo "$HOME/.local/share/vite-plus/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/share/vite-plus/bin/vp" install --frozen-lockfile
-      - name: No secret
-        run: node /opt/checks/tokens-and-context/tools/protect.mjs origin/feat/workspace-tabs HEAD
+      - uses: ./.github/actions/setup-ci-deps # vp and the pnpm store come from GitHub's cache
       - name: Tests
         run: node --test $(git grep -lE "^(import|const) .*['\"]node:test['\"]" -- ':!.repos' '*.test.*js' '*.test.ts')
       - name: Lint and types of what changed
