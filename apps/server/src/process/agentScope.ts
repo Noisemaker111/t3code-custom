@@ -554,10 +554,12 @@ export const make = Effect.gen(function* () {
       shared,
       cwd,
       listenPort,
+      onSlowStart,
     }) {
       if (threadId !== undefined && instaBox.enabled) {
         const useInstaBox = yield* instaBox.shouldUseInstaBox(threadId, env ?? hostEnvironment);
         if (useInstaBox) {
+          if (onSlowStart !== undefined && !(yield* instaBox.isAwake(threadId))) yield* onSlowStart;
           // Never the server instead: the thread shows why its box is not available.
           return yield* instaBox
             .wrapCommand({

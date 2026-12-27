@@ -53,7 +53,14 @@ interface Scan {
     readonly index: string;
   } | null;
 }
-type ScanResult = Scan | { readonly missing: true; readonly hadBase: boolean };
+type ScanResult =
+  | Scan
+  | {
+      readonly missing: true;
+      readonly hadBase: boolean;
+      /** What the history already there has, when the folder has only just been laid out. */
+      readonly refs: Record<string, string>;
+    };
 
 export interface RefUpdate {
   readonly name: string;
@@ -170,6 +177,23 @@ function unchanged(scan: ScanResult): boolean {
   );
 }
 
+function nothing(plan: SyncPlan): boolean {
+  return (
+    plan.indexTo === null &&
+    [
+      plan.filesToBox,
+      plan.filesToServer,
+      plan.removeInBox,
+      plan.removeOnServer,
+      plan.refsToBox,
+      plan.refsToServer,
+      plan.contested,
+      Object.keys(plan.adminToBox),
+      Object.keys(plan.adminToServer),
+    ].every((items) => items.length === 0)
+  );
+}
+
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 export function runProcess(
@@ -208,10 +232,13 @@ function pipeline(
   [fromCommand, fromArgs]: readonly [string, ReadonlyArray<string>],
   fromInput: string,
   [toCommand, toArgs]: readonly [string, ReadonlyArray<string>],
-): Promise<void> {
+  before: Buffer = Buffer.alloc(0),
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const from = NodeChildProcess.spawn(fromCommand, fromArgs, { stdio: ["pipe", "pipe", "pipe"] });
-    const to = NodeChildProcess.spawn(toCommand, toArgs, { stdio: ["pipe", "ignore", "pipe"] });
+    const to = NodeChildProcess.spawn(toCommand, toArgs, { stdio: ["pipe", "pipe", "pipe"] });
+    const out: Array<Buffer> = [];
+    to.stdout.on("data", (chunk: Buffer) => out.push(chunk));
     let err = "";
     const note = (chunk: Buffer) => {
       err = (err + chunk.toString("utf8")).slice(-2000);
@@ -220,6 +247,7 @@ function pipeline(
     to.stderr.on("data", note);
     from.stdin.on("error", () => {});
     to.stdin.on("error", () => {});
+    to.stdin.write(before);
     from.stdout.pipe(to.stdin);
     from.stdin.end(fromInput);
     const ended = (child: NodeChildProcess.ChildProcess) =>
@@ -232,7 +260,7 @@ function pipeline(
       });
     void Promise.all([ended(from), ended(to)]).then(([a, b]) =>
       a === 0 && b === 0
-        ? resolve()
+        ? resolve(Buffer.concat(out))
         : reject(new Error(`Copying git objects failed (${a}, ${b}): ${err.trim()}`)),
     );
   });
@@ -242,6 +270,32 @@ export interface BoxSyncResult {
   /** Things the thread's owner should know, in plain words. */
   readonly notes: ReadonlyArray<string>;
   readonly changed: boolean;
+}
+
+/** How the server lays this checkout out, for a box that has no folder there yet. */
+async function layoutOf(root: string) {
+  const [gitDir, commonDir] = (
+    await runProcess("git", [
+      "-C",
+      root,
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-dir",
+      "--git-common-dir",
+    ])
+  )
+    .toString("utf8")
+    .trim()
+    .split("\n") as [string, string];
+  const text = (file: string) =>
+    NodeFS.existsSync(file) ? NodeFS.readFileSync(file).toString("base64") : "";
+  return {
+    gitDir,
+    commonDir,
+    config: text(NodePath.join(commonDir, "config")),
+    exclude: text(NodePath.join(commonDir, "info/exclude")),
+    head: text(NodePath.join(gitDir, "HEAD")),
+  };
 }
 
 const checkoutTurns = new Map<string, Promise<void>>();
@@ -286,7 +340,7 @@ export class BoxCheckoutSync {
     return JSON.parse((await runProcess(bin, args, JSON.stringify(request))).toString("utf8")) as A;
   }
 
-  private pack(
+  private async pack(
     direction: "toBox" | "toServer",
     request: {
       readonly root: string;
@@ -296,7 +350,7 @@ export class BoxCheckoutSync {
     },
   ): Promise<void> {
     const toBox = direction === "toBox";
-    return pipeline(
+    await pipeline(
       toBox ? this.serverCommand("pack") : this.boxCommand("pack"),
       JSON.stringify(request),
       toBox ? this.boxCommand("unpack", request.root) : this.serverCommand("unpack", request.root),
@@ -367,7 +421,9 @@ export class BoxCheckoutSync {
     if (boxUntouched && unchanged(await scanning)) return { notes: [], changed: false };
     const [scanned, firstBox] = await Promise.all([
       scanning,
-      this.box<ScanResult>("scan", { root, state: boxState }),
+      layoutOf(root).then((layout) =>
+        this.box<ScanResult>("scan", { root, state: boxState, layout }),
+      ),
     ]);
     if (scanned.missing) throw new Error(`${root} is no longer a git checkout on the server.`);
     let server = scanned;
@@ -378,36 +434,32 @@ export class BoxCheckoutSync {
           `${root} was removed inside the box. Nothing was changed on the server, and the box was kept.`,
         );
       }
-      const common = (name: string) => {
-        const file = NodePath.join(server.where.commonDir, name);
-        return NodeFS.existsSync(file) ? NodeFS.readFileSync(file).toString("base64") : "";
-      };
-      await this.box("ensure", {
-        root,
-        gitDir: server.where.gitDir,
-        commonDir: server.where.commonDir,
-        config: common("config"),
-        exclude: common("info/exclude"),
-        head: server.admin.HEAD,
-      });
-      const mirror = await this.box<ScanResult>("scan", { root, state: boxState });
-      if (mirror.missing) throw new Error(`Could not lay out ${root} in the box.`);
+      const there = box.refs;
       const refs = [
         ...Object.entries(server.refs).flatMap(([name, value]) =>
-          mirror.refs[name] === value ? [] : [{ name, value }],
+          there[name] === value ? [] : [{ name, value }],
         ),
-        ...Object.keys(mirror.refs).flatMap((name) =>
+        ...Object.keys(there).flatMap((name) =>
           name in server.refs ? [] : [{ name, value: null }],
         ),
       ];
-      await this.pack("toBox", {
-        root,
-        want: [...Object.values(server.refs), ...(server.head === null ? [] : [server.head])],
-        have: [...new Set(Object.values(mirror.refs))],
-        index: false,
-      });
-      await this.box("lay", { root, state: boxState, refs, admin: server.admin });
-      box = await this.box<ScanResult>("scan", { root, state: boxState });
+      const request = Buffer.from(
+        JSON.stringify({ root, state: boxState, refs, admin: server.admin }),
+      );
+      const size = Buffer.alloc(4);
+      size.writeUInt32BE(request.length);
+      const laid = await pipeline(
+        this.serverCommand("pack"),
+        JSON.stringify({
+          root,
+          want: [...Object.values(server.refs), ...(server.head === null ? [] : [server.head])],
+          have: [...new Set(Object.values(there))],
+          index: false,
+        }),
+        this.boxCommand("lay"),
+        Buffer.concat([size, request]),
+      );
+      box = JSON.parse(laid.toString("utf8")) as ScanResult;
       if (box.missing) throw new Error(`Could not lay out ${root} in the box.`);
       const clean = new Set(server.clean);
       server = {
@@ -524,6 +576,8 @@ export class BoxCheckoutSync {
       remove: plan.removeOnServer,
       received: signs(plan.filesToServer, box),
     });
+    // Its record of the last sync is already right when nothing moved either way.
+    if (nothing(plan) && unchanged(box)) return { notes, changed: false };
     await this.box("apply", {
       root,
       state: boxState,

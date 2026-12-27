@@ -23,6 +23,7 @@ const SSH_QUIET = [
   "LogLevel=ERROR",
 ];
 const CONNECT_ATTEMPTS = 1200;
+const OPENCODE = "opencode";
 const NOT_PREPARED = "t3box-not-prepared";
 
 /** Settings and programs a box takes from this server, relative to home. Logins are not in it. */
@@ -119,6 +120,8 @@ interface BoxConnectionInput {
   readonly gateway: BoxGateway;
   readonly keyFiles: ReadonlyArray<string>;
   readonly hostEnv: NodeJS.ProcessEnv;
+  /** Nothing has run in the box since its work was last saved. */
+  readonly saved: boolean;
 }
 
 export class BoxConnection {
@@ -132,8 +135,9 @@ export class BoxConnection {
   private readonly socket: string;
   private owner: BoxOwner | null = null;
   /** Nothing has run in the box since every folder was last saved. */
-  private untouched = false;
-  private readonly seen = new Map<string, string>();
+  private untouched: boolean;
+  /** What each kind of chat file looked like here when both sides last matched. */
+  private readonly seen: Map<string, string>;
   private readonly prepare: string;
   private readonly version: string;
   private master: NodeChildProcess.ChildProcess | null = null;
@@ -141,6 +145,8 @@ export class BoxConnection {
 
   private constructor(input: BoxConnectionInput) {
     this.input = input;
+    this.untouched = input.saved;
+    this.seen = new Map(readSeen(input.stateDir));
     this.control = `${input.home}/.t3box`;
     this.socket = NodePath.join(input.stateDir, "s");
     this.prepare = this.prepareScript();
@@ -195,9 +201,9 @@ export class BoxConnection {
       }
     }
     try {
-      // Anything an earlier server left running has nobody listening to it.
       await Promise.all([
-        connection.timed("reap", connection.sync.reap("*")),
+        // Anything an earlier server left running has nobody listening to it.
+        input.saved ? null : connection.timed("reap", connection.sync.reap("*")),
         connection.timed("home", connection.bringHome()),
       ]);
     } catch (cause) {
@@ -207,10 +213,8 @@ export class BoxConnection {
     return connection;
   }
 
-  /** Its earlier OpenCode chats, if it has any, come over with the next save. */
   claim(owner: BoxOwner): void {
     this.owner = owner;
-    this.seen.clear();
   }
 
   private prepareScript(): string {
@@ -378,33 +382,53 @@ export class BoxConnection {
         (rel) => `.codex/sessions/${rel}`,
       ),
     ];
-    if (boxUntouched && this.seen.get(cwd) === fileState(home, here())) return;
-    const copied = ".t3box/opencode.db";
-    const list = `cd ${quote(home)}; for p in ${quote(claude)} .codex/sessions; do [ ! -e "$p" ] || echo "$p"; done
-db=.local/share/opencode/opencode.db
-if [ -f "$db" ]; then sqlite3 "$db" ".backup ${copied}" && echo ${copied}; fi`;
-    const there = (await this.link.run(list)).toString("utf8").trim().split("\n").filter(Boolean);
-    await this.sync.rsync("toBox", home, here(), ["-r", "--update"]);
-    await this.sync.rsync(
-      "toServer",
-      home,
-      there.filter((rel) => rel !== copied),
-      ["-r", "--update"],
-    );
-    // OpenCode keeps every chat in one database, so a thread's own copy stays beside its box.
-    if (this.owner !== null) {
-      const saved = NodePath.join(this.owner.threadDir, "opencode.db");
-      const copy = (from: string, to: string) =>
-        runProcess("rsync", ["-a", "-e", this.link.remoteShell, from, to]);
-      if (there.includes(copied)) {
-        NodeFS.mkdirSync(this.owner.threadDir, { recursive: true, mode: 0o700 });
-        await copy(`box:${home}/${copied}`, saved);
-      } else if (NodeFS.existsSync(saved)) {
-        await this.link.run(`mkdir -p ${quote(`${home}/.local/share/opencode`)}`);
-        await copy(saved, `box:${home}/.local/share/opencode/opencode.db`);
-      }
+    const state = fileState(home, here());
+    await Promise.all([
+      this.seen.get(cwd) === state
+        ? null
+        : this.sync.rsync("toBox", home, here(), ["-r", "--update"]),
+      boxUntouched
+        ? null
+        : this.sync.rsync(
+            "toServer",
+            home,
+            [claude, ".codex/sessions"],
+            ["-r", "--update", "--ignore-missing-args"],
+          ),
+      this.syncOpenCode(boxUntouched),
+    ]);
+    this.remember(cwd, boxUntouched ? state : fileState(home, here()));
+  }
+
+  /** OpenCode keeps every chat in one database, so a thread's own copy stays beside its box. */
+  private async syncOpenCode(boxUntouched: boolean): Promise<void> {
+    if (this.owner === null) return;
+    const live = `${this.input.home}/.local/share/opencode/opencode.db`;
+    const saved = NodePath.join(this.owner.threadDir, "opencode.db");
+    const copy = (from: string, to: string) =>
+      runProcess("rsync", ["-a", "-e", this.link.remoteShell, from, to]);
+    if (this.seen.has(OPENCODE)) {
+      if (boxUntouched) return;
+      const copied = `${this.control}/opencode.db`;
+      const backup = `[ ! -f ${quote(live)} ] || { sqlite3 ${quote(live)} ${quote(`.backup ${copied}`)} && echo yes; }`;
+      if ((await this.link.run(backup)).length === 0) return;
+      NodeFS.mkdirSync(this.owner.threadDir, { recursive: true, mode: 0o700 });
+      await copy(`box:${copied}`, saved);
+    } else if (NodeFS.existsSync(saved)) {
+      await this.link.run(`mkdir -p ${quote(NodePath.dirname(live))}`);
+      await copy(saved, `box:${live}`);
+      this.remember(OPENCODE, "restored");
     }
-    this.seen.set(cwd, fileState(home, here()));
+  }
+
+  private remember(what: string, state: string): void {
+    if (this.seen.get(what) === state) return;
+    this.seen.set(what, state);
+    const file = NodePath.join(this.input.stateDir, "seen.json");
+    NodeFS.writeFileSync(`${file}.new`, JSON.stringify(Object.fromEntries(this.seen)), {
+      mode: 0o600,
+    });
+    NodeFS.renameSync(`${file}.new`, file);
   }
 
   /** Makes a folder's checkout and chat files the same on both sides. */
@@ -415,7 +439,9 @@ if [ -f "$db" ]; then sqlite3 "$db" ".backup ${copied}" && echo ${copied}; fi`;
         `${cwd} is not a git checkout, so its work could not be brought back from a box. Run this thread on the server itself (execution host "local").`,
       );
     }
-    const boxUntouched = this.untouched && this.folders.has(cwd);
+    const boxUntouched = this.untouched;
+    // Until this save is whole, the next one must look at both sides.
+    this.untouched = false;
     const [{ notes }] = await Promise.all([
       this.timed("checkout", this.sync.sync(root, boxUntouched)),
       this.timed("sessions", this.syncSessions(cwd, boxUntouched)),
@@ -423,6 +449,7 @@ if [ -f "$db" ]; then sqlite3 "$db" ".backup ${copied}" && echo ${copied}; fi`;
       this.bringAttachments(),
     ]);
     this.folders.add(cwd);
+    this.untouched = boxUntouched && this.units.size === 0;
     return notes;
   }
 
@@ -437,7 +464,7 @@ if [ -f "$db" ]; then sqlite3 "$db" ".backup ${copied}" && echo ${copied}; fi`;
     const state = fileState(home, files);
     if (this.seen.get(folder) === state) return;
     await this.sync.rsync("toBox", home, files);
-    this.seen.set(folder, state);
+    this.remember(folder, state);
   }
 
   async saveAll(): Promise<ReadonlyArray<string>> {
@@ -459,6 +486,7 @@ if [ -f "$db" ]; then sqlite3 "$db" ".backup ${copied}" && echo ${copied}; fi`;
   launch(launch: BoxLaunch): { readonly command: string; readonly args: ReadonlyArray<string> } {
     const { home, hostEnv, gateway, address } = this.input;
     this.untouched = false;
+    if (launch.name.startsWith("opencode")) this.remember(OPENCODE, "ran");
     this.units.set(launch.unit, launch);
     const own = Object.keys(launch.env).filter(
       (name) =>
@@ -513,6 +541,12 @@ if [ -f "$db" ]; then sqlite3 "$db" ".backup ${copied}" && echo ${copied}; fi`;
       ],
     };
   }
+}
+
+function readSeen(stateDir: string): ReadonlyArray<readonly [string, string]> {
+  const file = NodePath.join(stateDir, "seen.json");
+  if (!NodeFS.existsSync(file)) return [];
+  return Object.entries(JSON.parse(NodeFS.readFileSync(file, "utf8")) as Record<string, string>);
 }
 
 /** Names, sizes and times of files and of everything under folders; equal text means no change. */

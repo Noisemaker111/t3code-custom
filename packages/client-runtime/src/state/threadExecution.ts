@@ -137,6 +137,8 @@ function latestMatchingRun(
 // Phases a provider can report while it prepares a turn; an unknown one keeps the plain label.
 function providerStartingPhase(phase: string | undefined, provider: string) {
   switch (phase) {
+    case "box":
+      return msg`Starting this thread's box`;
     case "plugins":
       return msg`Loading ${{ provider }} plugins`;
     case "mcp":

@@ -29,6 +29,25 @@ const writeJson = (file, value) => {
   fs.renameSync(file + ".new", file);
 };
 const request = () => JSON.parse(fs.readFileSync(0, "utf8"));
+const readSome = (buffer, from, length) => {
+  for (;;) {
+    try { return fs.readSync(0, buffer, from, length, null); }
+    catch (error) {
+      if (error.code === "EOF") return 0;
+      if (error.code !== "EAGAIN") throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+};
+const readExactly = (length) => {
+  const buffer = Buffer.alloc(length);
+  for (let at = 0; at < length;) {
+    const read = readSome(buffer, at, length - at);
+    if (read === 0) fail("the other side stopped sending");
+    at += read;
+  }
+  return buffer;
+};
 const lstat = (file) => { try { return fs.lstatSync(file); } catch { return null; } };
 
 const signature = (file, info) =>
@@ -69,6 +88,15 @@ function ignoredFolder(root, rel, files) {
   return true;
 }
 
+function refsOf(root) {
+  const refs = {};
+  for (const line of git(root, ["for-each-ref", "--format=%(objectname) %(symref) %(refname)", "refs/heads", "refs/tags", "refs/remotes", "refs/stash"]).toString("utf8").split("\n")) {
+    const match = /^([0-9a-f]+)  (.+)$/.exec(line);
+    if (match) refs[match[2]] = match[1];
+  }
+  return refs;
+}
+
 function describe(root, where) {
   const files = {};
   for (const rel of new Set(zlist(git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])))) {
@@ -97,11 +125,7 @@ function describe(root, where) {
     const sign = signature(file, info);
     if (sign) files[rel] = sign;
   }
-  const refs = {};
-  for (const line of git(root, ["for-each-ref", "--format=%(objectname) %(symref) %(refname)", "refs/heads", "refs/tags", "refs/remotes", "refs/stash"]).toString("utf8").split("\n")) {
-    const match = /^([0-9a-f]+)  (.+)$/.exec(line);
-    if (match) refs[match[2]] = match[1];
-  }
+  const refs = refsOf(root);
   const admin = {};
   const keep = (rel) => {
     const info = lstat(path.join(where.gitDir, rel));
@@ -125,58 +149,78 @@ const elsewhere = (root) => {
 
 const headOf = (root) => { const r = run(root, ["rev-parse", "--verify", "-q", "HEAD"]); return r.status === 0 ? r.stdout.toString().trim() : null; };
 
+/** Lays out an empty checkout that points at the same git folder as the other machine's. */
+function ensure(root, { gitDir, commonDir, config, exclude, head }) {
+  if (!fs.existsSync(path.join(commonDir, "HEAD"))) {
+    fs.mkdirSync(path.dirname(commonDir), { recursive: true });
+    const r = spawnSync("git", ["init", "-q", ...(commonDir.endsWith("/.git") ? [path.dirname(commonDir)] : ["--bare", commonDir])]);
+    if (r.status !== 0) fail("git init: " + r.stderr);
+  }
+  fs.writeFileSync(path.join(commonDir, "config"), Buffer.from(config, "base64"));
+  fs.mkdirSync(path.join(commonDir, "info"), { recursive: true });
+  fs.writeFileSync(path.join(commonDir, "info/exclude"), Buffer.from(exclude, "base64"));
+  fs.mkdirSync(root, { recursive: true });
+  if (gitDir !== commonDir) {
+    fs.mkdirSync(gitDir, { recursive: true });
+    fs.writeFileSync(path.join(gitDir, "commondir"), path.relative(gitDir, commonDir) + "\n");
+    fs.writeFileSync(path.join(gitDir, "gitdir"), path.join(root, ".git") + "\n");
+    fs.writeFileSync(path.join(root, ".git"), "gitdir: " + gitDir + "\n");
+  }
+  fs.writeFileSync(path.join(gitDir, "HEAD"), Buffer.from(head, "base64"));
+}
+
+function scanOf({ root, state, layout }) {
+  const base = readJson(path.join(state, "base.json"));
+  const where = fs.existsSync(root) ? places(root) : null;
+  if (where === null) {
+    if (base !== null || !layout) return { missing: true, hadBase: base !== null, refs: {} };
+    ensure(root, layout);
+    return { missing: true, hadBase: false, refs: refsOf(root) };
+  }
+  const now = describe(root, where);
+  writeJson(path.join(state, "scan.json"), now);
+  const changed = {};
+  for (const [rel, sign] of Object.entries(now.files)) if (base?.files[rel] !== sign) changed[rel] = sign;
+  const deleted = base === null ? [] : Object.keys(base.files).filter((rel) => !(rel in now.files) && lstat(path.join(root, rel)) === null);
+  // What a checkout of HEAD would not give: only asked for before the box has one.
+  const dirty = base === null
+    ? zlist(git(root, ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"])).map((entry) => entry.slice(3))
+    : [];
+  const tracked = base === null ? zlist(git(root, ["ls-files", "-z"])) : [];
+  const unclean = new Set(dirty);
+  return {
+    clean: tracked.filter((rel) => !unclean.has(rel)),
+    gone: dirty.filter((rel) => lstat(path.join(root, rel)) === null),
+    missing: false, hadBase: base !== null, where, changed, deleted, left: now.left,
+    count: Object.keys(now.files).length, head: headOf(root), elsewhere: elsewhere(root),
+    refs: now.refs, admin: now.admin, index: now.index,
+    base: base === null ? null : { refs: base.refs, admin: base.admin, index: base.index },
+  };
+}
+
 const commands = {
-  scan() {
-    const { root, state } = request();
-    const base = readJson(path.join(state, "base.json"));
-    const where = fs.existsSync(root) ? places(root) : null;
-    if (where === null) return { missing: true, hadBase: base !== null };
-    const now = describe(root, where);
-    writeJson(path.join(state, "scan.json"), now);
-    const changed = {};
-    for (const [rel, sign] of Object.entries(now.files)) if (base?.files[rel] !== sign) changed[rel] = sign;
-    const deleted = base === null ? [] : Object.keys(base.files).filter((rel) => !(rel in now.files) && lstat(path.join(root, rel)) === null);
-    // What a checkout of HEAD would not give: only asked for before the box has one.
-    const dirty = base === null
-      ? zlist(git(root, ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"])).map((entry) => entry.slice(3))
-      : [];
-    const tracked = base === null ? zlist(git(root, ["ls-files", "-z"])) : [];
-    const unclean = new Set(dirty);
-    return {
-      clean: tracked.filter((rel) => !unclean.has(rel)),
-      gone: dirty.filter((rel) => lstat(path.join(root, rel)) === null),
-      missing: false, hadBase: base !== null, where, changed, deleted, left: now.left,
-      count: Object.keys(now.files).length, head: headOf(root), elsewhere: elsewhere(root),
-      refs: now.refs, admin: now.admin, index: now.index,
-      base: base === null ? null : { refs: base.refs, admin: base.admin, index: base.index },
-    };
-  },
+  scan: () => scanOf(request()),
 
-  /** Lays out an empty checkout that points at the same git folder as the other machine's. */
-  ensure() {
-    const { root, gitDir, commonDir, config, exclude, head } = request();
-    if (!fs.existsSync(path.join(commonDir, "HEAD"))) {
-      fs.mkdirSync(path.dirname(commonDir), { recursive: true });
-      const r = spawnSync("git", ["init", "-q", ...(commonDir.endsWith("/.git") ? [path.dirname(commonDir)] : ["--bare", commonDir])]);
-      if (r.status !== 0) fail("git init: " + r.stderr);
-    }
-    fs.writeFileSync(path.join(commonDir, "config"), Buffer.from(config, "base64"));
-    fs.mkdirSync(path.join(commonDir, "info"), { recursive: true });
-    fs.writeFileSync(path.join(commonDir, "info/exclude"), Buffer.from(exclude, "base64"));
-    fs.mkdirSync(root, { recursive: true });
-    if (gitDir !== commonDir) {
-      fs.mkdirSync(gitDir, { recursive: true });
-      fs.writeFileSync(path.join(gitDir, "commondir"), path.relative(gitDir, commonDir) + "\n");
-      fs.writeFileSync(path.join(gitDir, "gitdir"), path.join(root, ".git") + "\n");
-      fs.writeFileSync(path.join(root, ".git"), "gitdir: " + gitDir + "\n");
-    }
-    fs.writeFileSync(path.join(gitDir, "HEAD"), Buffer.from(head, "base64"));
-    return {};
-  },
-
-  /** Fills an empty checkout from its own git history, which leaves only the other side's edits to send. */
+  /**
+   * Fills an empty checkout from git history, which leaves only the other side's edits to send. Takes the
+   * request's length, the request and a git pack, and answers with a scan: one trip instead of four.
+   */
   lay() {
-    const { root, state, refs, admin } = request();
+    const size = readExactly(4).readUInt32BE(0);
+    const { root, state, refs, admin } = JSON.parse(readExactly(size).toString("utf8"));
+    fs.mkdirSync(state, { recursive: true });
+    const pack = path.join(state, "pack");
+    const file = fs.openSync(pack, "w");
+    const chunk = Buffer.alloc(1 << 20);
+    let bytes = 0;
+    for (let read; (read = readSome(chunk, 0, chunk.length)) > 0; bytes += read) fs.writeSync(file, chunk, 0, read);
+    fs.closeSync(file);
+    if (bytes > 0) {
+      const input = fs.openSync(pack, "r");
+      git(root, ["index-pack", "--stdin", "--fix-thin"], { stdio: [input, "ignore", "pipe"] });
+      fs.closeSync(input);
+    }
+    fs.rmSync(pack);
     const where = places(root);
     if (where === null) fail(root + " is not a git checkout");
     if (refs.length > 0) {
@@ -191,7 +235,7 @@ const commands = {
     }
     const now = describe(root, where);
     writeJson(path.join(state, "base.json"), now);
-    return {};
+    return scanOf({ root, state });
   },
 
   /** Is each pair's first commit an ancestor of its second? */
