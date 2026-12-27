@@ -8,6 +8,7 @@ import * as NodeTest from "node:test";
 
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as Fiber from "effect/Fiber";
 
 import { spentSince } from "./BoxBudget.ts";
@@ -208,6 +209,37 @@ NodeTest.it(
     NodeFS.rmSync(stateDir, { recursive: true });
   },
 );
+
+NodeTest.it("tells the app which box each thread runs in as it changes", async () => {
+  const stateDir = tempDir();
+  const { client, connect } = fakeBoxes();
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const seen = yield* Queue.unbounded<object>();
+    yield* manager.names.pipe(
+      Stream.runForEach((boxes) => Queue.offer(seen, boxes)),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    NodeAssert.deepEqual(yield* Queue.take(seen), { names: {}, others: "instabox" });
+    yield* manager.wrapCommand({ ...launch, command: "claude" });
+    const named = (yield* Queue.take(seen)) as { names: Record<string, string> };
+    NodeAssert.match(named.names.one!, /^instabox-[0-9a-f]{8}$/);
+    yield* manager.setExecutionHost("two", "local");
+    NodeAssert.deepEqual(yield* Queue.take(seen), {
+      names: { one: named.names.one, two: null },
+      others: "instabox",
+    });
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
 
 NodeTest.it("gives a new box the checkouts the agent made in its last one, once", async () => {
   const stateDir = tempDir();

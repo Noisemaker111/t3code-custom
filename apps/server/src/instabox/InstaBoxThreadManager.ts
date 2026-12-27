@@ -7,6 +7,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import type { ThreadBoxes } from "@t3tools/contracts";
 import type { AgentScopeCommand } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -15,9 +16,11 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import { type BoxRun, makeBoxBudget, type StartReason } from "./BoxBudget.ts";
@@ -144,6 +147,8 @@ export interface InstaBoxThreadManagerShape {
     threadId: string,
     env?: NodeJS.ProcessEnv | undefined,
   ) => Effect.Effect<boolean>;
+  /** Where every thread runs, now and after each change. */
+  readonly names: Stream.Stream<ThreadBoxes>;
   readonly getThreadRecord: (threadId: string) => Effect.Effect<InstaBoxThreadRecord | undefined>;
   readonly wrapCommand: (input: {
     readonly threadId: string;
@@ -190,6 +195,7 @@ const disabledManager: InstaBoxThreadManagerShape = {
   defaultEnabled: false,
   setExecutionHost: () => Effect.void,
   shouldUseInstaBox: () => Effect.succeed(false),
+  names: Stream.make({ names: {}, others: null }),
   getThreadRecord: () => Effect.undefined,
   wrapCommand: ({ command, args }) => Effect.succeed({ command, args }),
   releaseUnit: () => Effect.void,
@@ -308,6 +314,18 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     (nowMs() - (wantedAt.get(threadId) ?? 0) < SHELL_IDLE_MS &&
       [...shells.keys()].some((unit) => unitThreads.get(unit) === threadId));
 
+  const nameWatchers = new Set<() => void>();
+  const boxNames = (): ThreadBoxes => {
+    const names: Record<string, string | null> = {};
+    for (const [threadId, { executionHost, machineName }] of records) {
+      if (executionHost === "local") names[threadId] = null;
+      else if (machineName !== undefined) {
+        names[threadId] = `instabox-${machineName.replace(/^t3-/, "").slice(0, 8)}`;
+      } else if (!defaultEnabled) names[threadId] = "instabox";
+    }
+    return { names, others: defaultEnabled ? "instabox" : null };
+  };
+
   const persist = () => {
     NodeFS.mkdirSync(stateDir, { recursive: true });
     const payload: PersistedInstaBoxState = {
@@ -320,6 +338,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const next = `${statePath}.${NodeCrypto.randomUUID().slice(0, 8)}.tmp`;
     NodeFS.writeFileSync(next, JSON.stringify(payload, null, 2), { mode: 0o600 });
     NodeFS.renameSync(next, statePath);
+    for (const changed of nameWatchers) changed();
   };
   const budget = makeBoxBudget({ client, extraUsd, runs, persist });
   const update = (threadId: string, change: Partial<InstaBoxThreadRecord>) => {
@@ -1295,6 +1314,17 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         const host = records.get(threadId)?.executionHost;
         return host === undefined ? defaultEnabled : host === "instabox";
       }),
+    names: Stream.callback<ThreadBoxes>((queue) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const send = () => Queue.offerUnsafe(queue, boxNames());
+          nameWatchers.add(send);
+          send();
+          return send;
+        }),
+        (send) => Effect.sync(() => nameWatchers.delete(send)),
+      ),
+    ).pipe(Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b))),
     getThreadRecord: (threadId) => Effect.sync(() => records.get(threadId)),
     wrapCommand,
     releaseUnit,

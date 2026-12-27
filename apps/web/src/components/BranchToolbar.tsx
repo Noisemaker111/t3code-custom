@@ -39,6 +39,7 @@ import { primaryServerKeybindingsAtom } from "../state/server";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { useProject, useThreadShellsForProjectRefs } from "../state/entities";
+import { useThreadBoxName } from "../state/threadBoxes";
 import {
   ADD_TO_MACHINE_LABEL_CLASS,
   type EnvMode,
@@ -719,10 +720,18 @@ export const BranchToolbar = memo(function BranchToolbar({
   envLocked,
   onCheckoutPullRequestRequest,
   onComposerFocusRequest,
-  availableEnvironments,
+  availableEnvironments: environmentOptions,
   onEnvironmentChange,
   trailing,
 }: BranchToolbarProps) {
+  const boxName = useThreadBoxName(environmentId, threadId);
+  // A new thread has no box yet, so it still picks the server.
+  const availableEnvironments =
+    isServerThread && boxName !== null
+      ? environmentOptions?.map((option) =>
+          option.environmentId === environmentId ? { ...option, label: boxName } : option,
+        )
+      : environmentOptions;
   const m = useMessages();
   const branchSelectorRef = useRef<BranchToolbarBranchSelectorHandle>(null);
   const threadRef = scopeThreadRef(environmentId, threadId);
