@@ -1,6 +1,6 @@
 # Thread boxes
 
-On a Linux server with an InstaBox key, each thread's agent, its shell, tools and git run in a cloud box of its own. T3, history and provider logins stay on the server. The code is in [`apps/server/src/instabox`](../../apps/server/src/instabox).
+On a Linux server with an InstaBox key, each thread's agent, its shell, tools and git run in a cloud box of its own. T3, history and provider logins stay on the server. The sidebar and the chat show the box's own name, such as `instabox-8601b34c` (the machine `t3-8601b34c-…` at InstaBox), or `instabox` while a thread has no box. The code is in [`apps/server/src/instabox`](../../apps/server/src/instabox).
 
 ## What happens to a thread
 
