@@ -1,0 +1,923 @@
+/// owners: who watches each worker. HQ alone owns every worker; there are no helper threads.
+namespace hq
+
+pub const HELPER_MAX: u64 = 0
+pub const NOTICE_WINDOW_MIN: i64 = 30
+pub const GRACE_MS: i64 = 120_000
+
+pub struct Seat {
+    pub id: str,
+    pub role: str,       // "hq" | "helper" | "ops"
+    pub title: str,
+    pub live: bool,
+    pub archived: bool,
+    pub has_jon: bool,
+    pub created: str,
+    pub turns: i64,
+    pub busy: bool,
+}
+
+pub struct Move {
+    pub at: str,
+    pub worker: str,
+    pub from: Option<str>,
+    pub to: str,
+    pub why: str,
+}
+
+pub struct Registry {
+    pub watch: Map<str, Vec<str>>,
+    pub history: Vec<Move>,
+    pub helpers: Vec<str>,
+    pub owners: Vec<str> = [],
+}
+
+pub struct Notice {
+    pub to: str,
+    pub worker: str,
+    pub at: str,
+    pub kind: str,       // "report" | "launch-notice"
+}
+
+pub fn empty_registry() -> Registry {
+    Registry { watch: Map.new(), history: [], helpers: [], owners: [] }
+}
+
+pub fn registry_file() -> str needs { std.sys.Env } {
+    env_non_empty("HQ_OWNERS_FILE") ?? join_path(hq_cache_dir(), "owners.json")
+}
+
+// ---- pure rules ----
+
+pub fn worker_running(w: Worker) -> bool {
+    w.state != "ended" || w.waiting_on.is_some()
+}
+
+pub fn claims(reg: Registry, worker_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let keys: [str] = reg.watch.keys_view()
+    for i in 0..keys.len {
+        let owner: str = keys[i].clone()
+        match reg.watch.get_view(owner) {
+            .Some(ws) => {
+                if ws.contains(worker_id) {
+                    out.push(owner)
+                }
+            },
+            .None => (),
+        }
+    }
+    out
+}
+
+pub fn owner_of(reg: Registry, w: Worker, seats: Vec<Seat>) -> Option<str> {
+    let c: Vec<str> = claims(reg, w.id)
+    if c.len() > 0 { return .Some(c[0].clone()) }
+    match w.sender {
+        .Some(sender) => {
+            for s in seats {
+                if s.id == sender { return .Some(sender.clone()) }
+            }
+            .None
+        },
+        .None => .None,
+    }
+}
+
+pub fn owner_at(reg: Registry, w: Worker, seats: Vec<Seat>, at: str) -> Option<str> {
+    let moves: Vec<Move> = []
+    for m in reg.history {
+        if m.worker == w.id { moves.push(m.clone()) }
+    }
+    let last_before: Option<str> = .None
+    for m in moves {
+        if m.at <= at { last_before = .Some(m.to.clone()) }
+    }
+    if last_before.is_some() { return last_before }
+    if moves.len() > 0 {
+        return match moves[0].from {
+            .Some(f) => .Some(f.clone()),
+            .None => w.sender.clone(),
+        }
+    }
+    owner_of(reg, w, seats)
+}
+
+pub fn hq_seat(seats: Vec<Seat>) -> Option<Seat> {
+    for s in seats {
+        if s.live && s.role == "hq" { return .Some(s.clone()) }
+    }
+    for s in seats {
+        if !s.archived && s.role == "hq" && s.has_jon { return .Some(s.clone()) }
+    }
+    .None
+}
+
+pub fn takers(seats: Vec<Seat>) -> Vec<Seat> {
+    match hq_seat(seats) {
+        .Some(h) => {
+            let out: Vec<Seat> = []
+            out.push(h)
+            out
+        },
+        .None => [],
+    }
+}
+
+pub fn live_helpers(seats: Vec<Seat>) -> Vec<Seat> {
+    let out: Vec<Seat> = []
+    for s in seats {
+        if s.live && s.role == "helper" { out.push(s.clone()) }
+    }
+    out.sort_by { a, b =>
+        if a.created < b.created { Ordering.Less }
+        else if a.created > b.created { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+    out
+}
+
+pub fn seat_label(seats: Vec<Seat>, id_opt: Option<str>) -> str {
+    let .Some(id) = id_opt else { return "nobody" }
+    let found: Option<Seat> = .None
+    for s in seats {
+        if s.id == id {
+            found = .Some(s.clone())
+            break
+        }
+    }
+    let .Some(s) = found else { return "unknown thread" }
+    if !s.live {
+        let st: str = if s.archived { "archived" } else { "settled" }
+        return "${s.title} (${st})"
+    }
+    if s.role == "helper" {
+        let hs: Vec<Seat> = live_helpers(seats)
+        for i in 0..hs.len() {
+            if hs[i].id == id { return "helper ${i + 1}" }
+        }
+        return "helper 0"
+    }
+    if s.role == "hq" {
+        match hq_seat(seats) {
+            .Some(h) => if h.id == id { return "HQ" } else { return s.title.clone() },
+            .None => return s.title.clone(),
+        }
+    }
+    "Ops"
+}
+
+/// Returns load in quarters (running = 4 quarters = 1.0, ended = 1 quarter = 0.25).
+pub fn seat_load_quarters(seat: Seat, workers: Vec<Worker>, reg: Registry, seats: Vec<Seat>) -> u64 {
+    let q: u64 = 0
+    for w in workers {
+        match owner_of(reg, w, seats) {
+            .Some(o) => if o == seat.id {
+                q += if worker_running(w) { 4 } else { 1 }
+            },
+            .None => (),
+        }
+    }
+    q
+}
+
+pub fn format_quarters(q: u64) -> str {
+    let whole: u64 = q / 4
+    let rem: u64 = q % 4
+    if rem == 0 { "${whole}" }
+    else if rem == 1 { "${whole}.25" }
+    else if rem == 2 { "${whole}.5" }
+    else { "${whole}.75" }
+}
+
+pub fn pick_owner(seats: Vec<Seat>) -> Option<Seat> {
+    hq_seat(seats)
+}
+
+pub fn set_owner(mut reg: Registry, w: Worker, seats: Vec<Seat>, to: str, why: str, at_iso: str) -> Move {
+    let from: Option<str> = owner_of(reg, w, seats)
+    let keys: Vec<str> = []
+    let kv: [str] = reg.watch.keys_view()
+    for i in 0..kv.len { keys.push(kv[i].clone()) }
+    for o in keys {
+        let list: Vec<str> = reg.watch.remove(o) ?? []
+        let kept: Vec<str> = []
+        for x in list {
+            if x != w.id { kept.push(x.clone()) }
+        }
+        if kept.len() > 0 {
+            reg.watch.insert(o.clone(), move kept)
+        }
+    }
+    let cur: Vec<str> = reg.watch.remove(to) ?? []
+    cur.push(w.id.clone())
+    reg.watch.insert(to.clone(), move cur)
+    if !reg.owners.contains(to) { reg.owners.push(to.clone()) }
+    let m: Move = Move { at: at_iso.clone(), worker: w.id.clone(), from, to: to.clone(), why: why.clone() }
+    reg.history.push(m.clone())
+    if reg.history.len() > 500 {
+        let start: u64 = reg.history.len() - 500
+        let trimmed: Vec<Move> = []
+        for i in start..reg.history.len() { trimmed.push(reg.history[i].clone()) }
+        reg.history = move trimmed
+    }
+    m
+}
+
+pub fn rebalance_owners(mut reg: Registry, workers: Vec<Worker>, seats: Vec<Seat>, at_iso: str) -> Vec<Move> {
+    let moves: Vec<Move> = []
+    let open: Set<str> = Set.new()
+    for w in workers { let _ = open.insert(w.id.clone()) }
+    let keys: Vec<str> = []
+    let kv: [str] = reg.watch.keys_view()
+    for i in 0..kv.len { keys.push(kv[i].clone()) }
+    for o in keys {
+        let list: Vec<str> = reg.watch.remove(o) ?? []
+        let kept: Vec<str> = []
+        for x in list {
+            if open.contains(x) { kept.push(x.clone()) }
+        }
+        if kept.len() > 0 {
+            reg.watch.insert(o.clone(), move kept)
+        }
+    }
+    match pick_owner(seats) {
+        .Some(to) => {
+            if !reg.owners.contains(to.id) { reg.owners.push(to.id.clone()) }
+            for w in workers {
+                let c: Vec<str> = claims(reg, w.id)
+                let owner: Option<str> = owner_of(reg, w, seats)
+                let already: bool = c.len() == 1 && match owner { .Some(o) => o == to.id, .None => false }
+                if already { continue }
+                let why: str = if c.len() > 1 {
+                    let lbls: Vec<str> = []
+                    for x in c { lbls.push(seat_label(seats, .Some(x.clone()))) }
+                    "double owner (${std.text.join(lbls, ", ")})"
+                } else if owner.is_none() {
+                    "no owner"
+                } else {
+                    "HQ owns all workers"
+                }
+                moves.push(set_owner(mut reg, w, seats, to.id, why, at_iso))
+            }
+        },
+        .None => (),
+    }
+    reg.helpers = []
+    moves
+}
+
+pub fn owner_problems(reg: Registry, workers: Vec<Worker>, seats: Vec<Seat>, notices: Vec<Notice>, now_ms_val: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    let helpers: Vec<Seat> = live_helpers(seats)
+    if helpers.len() > HELPER_MAX {
+        let hs: Vec<str> = []
+        for h in helpers { hs.push("${h.title} (${h.id})") }
+        out.push("${helpers.len()} helper threads are open, at most ${HELPER_MAX}: ${std.text.join(hs, "; ")}")
+    }
+    let current_hq_id: Option<str> = match hq_seat(seats) {
+        .Some(h) => .Some(h.id),
+        .None => .None,
+    }
+    for w in workers {
+        let c: Vec<str> = claims(reg, w.id)
+        let owner: Option<str> = owner_of(reg, w, seats)
+        let seat_opt: Option<Seat> = match owner {
+            .Some(oid) => {
+                let found: Option<Seat> = .None
+                for s in seats {
+                    if s.id == oid { found = .Some(s.clone()); break }
+                }
+                found
+            },
+            .None => .None,
+        }
+        let usable_hq: bool = if seat_opt is .Some(s) {
+            if current_hq_id is .Some(hid) { s.role == "hq" && s.id == hid && !s.archived } else { false }
+        } else {
+            false
+        }
+        if c.len() > 1 {
+            let lbls: Vec<str> = []
+            for x in c { lbls.push(seat_label(seats, .Some(x.clone()))) }
+            out.push("${w.title} (${w.id}) has ${c.len()} owners: ${std.text.join(lbls, ", ")}")
+        }
+        match seat_opt {
+            .Some(s) => {
+                if s.archived {
+                    out.push("${w.title} (${w.id}) is owned by an archived thread, ${s.title} (${s.id})")
+                } else if worker_running(w) && !s.live && !usable_hq {
+                    out.push("${w.title} (${w.id}) is running with no live owner (${seat_label(seats, owner)})")
+                }
+            },
+            .None => {
+                if worker_running(w) {
+                    out.push("${w.title} (${w.id}) is running with no live owner (${seat_label(seats, owner)})")
+                }
+            },
+        }
+    }
+    let since_iso: str = format_iso_ms(now_ms_val - NOTICE_WINDOW_MIN * 60_000)
+    let by_id: Map<str, Worker> = Map.new()
+    for w in workers { by_id.insert(w.id.clone(), w.clone()) }
+    for n in notices {
+        let .Some(w) = by_id.lookup(n.worker) else { continue }
+        if n.at < since_iso { continue }
+        let owner: Option<str> = owner_at(reg, w, seats, n.at)
+        let matches_owner: bool = match owner.clone() { .Some(o) => o == n.to, .None => false }
+        if matches_owner { continue }
+        let at_ms: i64 = parse_iso_ms(n.at) ?? 0
+        let grace_iso: str = format_iso_ms(at_ms - GRACE_MS)
+        let grace_owner: Option<str> = owner_at(reg, w, seats, grace_iso)
+        let matches_grace: bool = match grace_owner { .Some(o) => o == n.to, .None => false }
+        if matches_grace { continue }
+        out.push("a ${n.kind} from ${w.title} (${w.id}) reached ${seat_label(seats, .Some(n.to.clone()))} (${n.to}) at ${n.at}, but its owner was ${seat_label(seats, owner)}")
+    }
+    out
+}
+
+// ---- SQLite readers ----
+
+priv fn is_helper_brief(mut rc: RegexCache, text: str) -> bool {
+    re_is_match(mut rc, r"(?i)^\s*you are (?:an?\s+)?hq helper\b", text)
+}
+
+priv fn is_helper_title(mut rc: RegexCache, title: str) -> bool {
+    re_is_match(mut rc, r"(?i)\bhelper\b", title)
+}
+
+priv struct SeatRow {
+    pub seat: Seat,
+    pub jon: Option<str>,
+}
+
+pub fn read_seats(conn: DbConn, hq_root: str, now_ms_val: i64, cwd: str) -> Vec<Seat> needs { HqShim } {
+    let hq_ids: Vec<str> = []
+    let ops_ids: Vec<str> = []
+    let ops_root: str = "${resolve_path_with_cwd(hq_root, cwd)}-ops"
+    let p_stmt: i64 = HqShim.prepare(conn.handle, "select project_id, workspace_root from projection_projects where deleted_at is null")
+    if p_stmt != 0 {
+        defer HqShim.finalize(p_stmt)
+        while HqShim.step(p_stmt) == 1 {
+            let pid: str = stmt_col_text(p_stmt, 0) ?? ""
+            let wr: str = stmt_col_text(p_stmt, 1) ?? ""
+            if same_path(wr, hq_root, cwd) { hq_ids.push(pid.clone()) }
+            if same_path(wr, ops_root, cwd) { ops_ids.push(pid.clone()) }
+        }
+    }
+    if hq_ids.len() == 0 && ops_ids.len() == 0 { return [] }
+    let ops_set: Set<str> = Set.new()
+    for oid in ops_ids { let _ = ops_set.insert(oid.clone()) }
+    let all_ids: Vec<str> = []
+    for hid in hq_ids { all_ids.push(hid.clone()) }
+    for oid in ops_ids { all_ids.push(oid.clone()) }
+    let qmarks: Vec<str> = []
+    for _i in 0..all_ids.len() { qmarks.push("?") }
+    let t_sql: str = "select thread_id, project_id, title, archived_at, created_at, json_extract(payload_json, '$.createdBy'), json_extract(payload_json, '$.settledAt'), json_extract(payload_json, '$.settledOverride') from orchestration_v2_projection_threads where deleted_at is null and project_id in (${std.text.join(qmarks, ",")}) and json_extract(payload_json, '$.worktreePath') is null and json_extract(payload_json, '$.lineage.parentThreadId') is null"
+    let t_stmt: i64 = HqShim.prepare(conn.handle, t_sql)
+    if t_stmt == 0 { return [] }
+    let raw_rows: Vec<(str, str, str, Option<str>, str, Option<str>, Option<str>, Option<str>)> = []
+    {
+        defer HqShim.finalize(t_stmt)
+        for i in 0..all_ids.len() {
+            let _ = HqShim.bind_text(t_stmt, (i + 1).to_i32(), all_ids[i])
+        }
+        while HqShim.step(t_stmt) == 1 {
+            let id: str = stmt_col_text(t_stmt, 0) ?? ""
+            let proj: str = stmt_col_text(t_stmt, 1) ?? ""
+            let title: str = stmt_col_text(t_stmt, 2) ?? ""
+            let archived: Option<str> = stmt_col_text(t_stmt, 3)
+            let created: str = stmt_col_text(t_stmt, 4) ?? ""
+            let created_by: Option<str> = stmt_col_text(t_stmt, 5)
+            let settled: Option<str> = stmt_col_text(t_stmt, 6)
+            let over: Option<str> = stmt_col_text(t_stmt, 7)
+            raw_rows.push((id, proj, title, archived, created, created_by, settled, over))
+        }
+    }
+
+    let typed_stmt: i64 = HqShim.prepare(conn.handle, "select created_at from orchestration_v2_projection_messages where thread_id = ? and role = 'user' and json_extract(payload_json, '$.createdBy') = 'user' order by created_at desc limit 1")
+    let first_stmt: i64 = HqShim.prepare(conn.handle, "select json_extract(payload_json, '$.senderThreadId'), json_extract(payload_json, '$.text') from orchestration_v2_projection_messages where thread_id = ? and role = 'user' order by created_at limit 1")
+    let turns_stmt: i64 = HqShim.prepare(conn.handle, "select count(*) from orchestration_v2_projection_runs where thread_id = ? and requested_at >= ?")
+    let last_stmt: i64 = HqShim.prepare(conn.handle, "select status from orchestration_v2_projection_runs where thread_id = ? order by ordinal desc limit 1")
+    defer {
+        if typed_stmt != 0 { HqShim.finalize(typed_stmt) }
+        if first_stmt != 0 { HqShim.finalize(first_stmt) }
+        if turns_stmt != 0 { HqShim.finalize(turns_stmt) }
+        if last_stmt != 0 { HqShim.finalize(last_stmt) }
+    }
+
+    let since_iso: str = format_iso_ms(now_ms_val - 30 * 60_000)
+    let rc: RegexCache = RegexCache.new()
+    let rows_out: Vec<SeatRow> = []
+
+    for r in raw_rows {
+        let (id, proj, title, archived, created, created_by, settled, over) = r
+        let jon: Option<str> = .None
+        if typed_stmt != 0 {
+            let _ = HqShim.reset(typed_stmt)
+            let _ = HqShim.bind_text(typed_stmt, 1, id)
+            if HqShim.step(typed_stmt) == 1 {
+                jon = stmt_col_text(typed_stmt, 0)
+            }
+        }
+        let has_first: bool = false
+        let first_text: str = ""
+        // A chat another chat started is that chat's helper whoever writes in it later: Jon answering it there does not
+        // move HQ, and the digests with it, away from the chat that holds everything HQ knows.
+        let started_by_chat: bool = false
+        if first_stmt != 0 {
+            let _ = HqShim.reset(first_stmt)
+            let _ = HqShim.bind_text(first_stmt, 1, id)
+            if HqShim.step(first_stmt) == 1 {
+                has_first = true
+                first_text = stmt_col_text(first_stmt, 1) ?? ""
+                started_by_chat = (stmt_col_text(first_stmt, 0) ?? "").len() > 0
+            }
+        }
+        let is_ops: bool = ops_set.contains(proj)
+        let cb_user: bool = match created_by { .Some(c) => c == "user", .None => false }
+        if !is_ops && jon.is_none() && !has_first && cb_user && !is_helper_brief(mut rc, first_text) && !is_helper_title(mut rc, title) {
+            continue
+        }
+        let turns_n: i64 = 0
+        if turns_stmt != 0 {
+            let _ = HqShim.reset(turns_stmt)
+            let _ = HqShim.bind_text(turns_stmt, 1, id)
+            let _ = HqShim.bind_text(turns_stmt, 2, since_iso)
+            if HqShim.step(turns_stmt) == 1 {
+                turns_n = HqShim.col_i64(turns_stmt, 0)
+            }
+        }
+        let status_opt: Option<str> = .None
+        if last_stmt != 0 {
+            let _ = HqShim.reset(last_stmt)
+            let _ = HqShim.bind_text(last_stmt, 1, id)
+            if HqShim.step(last_stmt) == 1 {
+                status_opt = stmt_col_text(last_stmt, 0)
+            }
+        }
+        let busy: bool = match status_opt {
+            .Some(st) => !is_done_status(st),
+            .None => false,
+        }
+        let role: str = if is_ops { "ops" } else if jon.is_some() && !started_by_chat { "hq" } else { "helper" }
+        let over_settled: bool = match over { .Some(v) => v == "settled", .None => false }
+        let live: bool = archived.is_none() && settled.is_none() && !over_settled
+        rows_out.push(SeatRow {
+            seat: Seat {
+                id: id.clone(),
+                role,
+                title: title.clone(),
+                live,
+                archived: archived.is_some(),
+                has_jon: jon.is_some(),
+                created: created.clone(),
+                turns: turns_n,
+                busy,
+            },
+            jon,
+        })
+    }
+
+    rows_out.sort_by { a, b =>
+        let ra: i64 = if a.seat.role == "hq" { 0 } else { 1 }
+        let rb: i64 = if b.seat.role == "hq" { 0 } else { 1 }
+        if ra < rb { return Ordering.Less }
+        if ra > rb { return Ordering.Greater }
+        if a.seat.role == "hq" {
+            let ka: str = a.jon ?? a.seat.created.clone()
+            let kb: str = b.jon ?? b.seat.created.clone()
+            if kb < ka { Ordering.Less } else if kb > ka { Ordering.Greater } else { Ordering.Equal }
+        } else {
+            let ka: str = a.jon ?? ""
+            let kb: str = b.jon ?? ""
+            if kb < ka { Ordering.Less } else if kb > ka { Ordering.Greater } else { Ordering.Equal }
+        }
+    }
+
+    let seats_out: Vec<Seat> = Vec.with_capacity(rows_out.len())
+    for r in rows_out { seats_out.push(r.seat.clone()) }
+    seats_out
+}
+
+pub fn read_notices(conn: DbConn, seat_ids: Vec<str>, worker_ids: Vec<str>, since_iso: str) -> Vec<Notice> needs { HqShim } {
+    if seat_ids.len() == 0 { return [] }
+    let workers: Set<str> = Set.new()
+    for wid in worker_ids { let _ = workers.insert(wid.clone()) }
+    let qmarks: Vec<str> = []
+    for _i in 0..seat_ids.len() { qmarks.push("?") }
+    let sql: str = "select thread_id, created_at, json_extract(payload_json, '$.senderThreadId'), json_extract(payload_json, '$.id') from orchestration_v2_projection_messages where role = 'user' and created_at >= ? and thread_id in (${std.text.join(qmarks, ",")})"
+    let stmt: i64 = HqShim.prepare(conn.handle, sql)
+    if stmt == 0 { return [] }
+    defer HqShim.finalize(stmt)
+    let _ = HqShim.bind_text(stmt, 1, since_iso)
+    for i in 0..seat_ids.len() {
+        let _ = HqShim.bind_text(stmt, (i + 2).to_i32(), seat_ids[i])
+    }
+    let rc: RegexCache = RegexCache.new()
+    let out: Vec<Notice> = []
+    while HqShim.step(stmt) == 1 {
+        let to: str = stmt_col_text(stmt, 0) ?? ""
+        let at: str = stmt_col_text(stmt, 1) ?? ""
+        let sender: Option<str> = stmt_col_text(stmt, 2)
+        let mid: Option<str> = stmt_col_text(stmt, 3)
+        match (sender, mid.clone()) {
+            (.Some(s), .Some(m)) => {
+                if workers.contains(s) && m.contains(":thread-send:") {
+                    out.push(Notice { to: to.clone(), worker: s, at: at.clone(), kind: "report" })
+                }
+            },
+            _ => (),
+        }
+        match mid {
+            .Some(m) => {
+                match re_captures(mut rc, r"^message:launch-notice:[^:]+:(.+?):run:", m) {
+                    .Some(caps) => {
+                        match cap_str(caps, m, 1) {
+                            .Some(wid) => {
+                                if workers.contains(wid) {
+                                    out.push(Notice { to: to.clone(), worker: wid, at: at.clone(), kind: "launch-notice" })
+                                }
+                            },
+                            .None => (),
+                        }
+                    },
+                    .None => (),
+                }
+            },
+            .None => (),
+        }
+    }
+    out
+}
+
+// ---- Registry JSON persistence ----
+
+pub fn read_registry(file: str) -> Registry needs { std.sys.Fs } {
+    let .Some(raw) = read_text_opt(file) else { return empty_registry() }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = parsed else { return empty_registry() }
+    let reg: Registry = empty_registry()
+    match json_get(v, "watch") {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                let k: str = keys.get(i).clone()
+                let arr: Vec<str> = []
+                for item in json_list(values.get(i)) {
+                    match item.as_str() {
+                        .Some(s) => arr.push(s),
+                        .None => (),
+                    }
+                }
+                reg.watch.insert(k, move arr)
+            }
+        },
+        _ => (),
+    }
+    for item in json_list(json_get(v, "history")) {
+        let at: str = json_get(item, "at").as_str() ?? ""
+        let worker: str = json_get(item, "worker").as_str() ?? ""
+        let from: Option<str> = json_get(item, "from").as_str()
+        let to: str = json_get(item, "to").as_str() ?? ""
+        let why: str = json_get(item, "why").as_str() ?? ""
+        reg.history.push(Move { at, worker, from, to, why })
+    }
+    for item in json_list(json_get(v, "helpers")) {
+        match item.as_str() {
+            .Some(s) => reg.helpers.push(s),
+            .None => (),
+        }
+    }
+    for item in json_list(json_get(v, "owners")) {
+        match item.as_str() {
+            .Some(s) => if s.len() > 0 && !reg.owners.contains(s) { reg.owners.push(s) },
+            .None => (),
+        }
+    }
+    reg
+}
+
+pub fn write_registry(file: str, reg: Registry) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let watch_ob: std.json.ObjectBuilder = std.json.object()
+    let owners_out: Vec<str> = []
+    for o in reg.owners {
+        if o.len() > 0 && !owners_out.contains(o) { owners_out.push(o.clone()) }
+    }
+    let keys: [str] = reg.watch.keys_view()
+    for i in 0..keys.len {
+        let k: str = keys[i].clone()
+        if k.len() > 0 && !owners_out.contains(k) { owners_out.push(k.clone()) }
+        let ws: Vec<str> = reg.watch.lookup(k) ?? []
+        watch_ob.push(k, json_list_from_strs(ws))
+    }
+    let hist_items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for m in reg.history {
+        let mo: std.json.ObjectBuilder = std.json.object()
+        mo.push("at", json_str_val(m.at))
+        mo.push("worker", json_str_val(m.worker))
+        mo.push("from", json_opt_str_val(m.from))
+        mo.push("to", json_str_val(m.to))
+        mo.push("why", json_str_val(m.why))
+        hist_items.push(mo.finish())
+    }
+    let root: std.json.ObjectBuilder = std.json.object()
+    root.push("owners", json_list_from_strs(owners_out))
+    root.push("watch", watch_ob.finish())
+    root.push("history", std.json.Value.List { items: hist_items })
+    root.push("helpers", json_list_from_strs(reg.helpers))
+    write_text_atomic(file, json_pretty(root.finish()))?
+}
+
+/// Ensure `owner_id` is listed in `owners.json`'s `owners` array so T3's `LaunchWatches`
+/// suppresses duplicate native completion notices even before the first `--assign`.
+pub fn ensure_owner_registered(file: str, owner_id: str) needs { std.sys.Fs, std.sys.Clock } {
+    if owner_id.len() == 0 { return }
+    let reg: Registry = read_registry(file)
+    if reg.owners.contains(owner_id) { return }
+    reg.owners.push(owner_id.clone())
+    let _: bool = try { write_registry(file, reg)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn seat_to_json(s: Seat) -> std.json.Value {
+    let ob: std.json.ObjectBuilder = std.json.object()
+    ob.push("id", json_str_val(s.id))
+    ob.push("role", json_str_val(s.role))
+    ob.push("title", json_str_val(s.title))
+    ob.push("live", json_bool_val(s.live))
+    ob.push("archived", json_bool_val(s.archived))
+    ob.push("hasJon", json_bool_val(s.has_jon))
+    ob.push("created", json_str_val(s.created))
+    ob.push("turns", json_i64_val(s.turns))
+    ob.push("busy", json_bool_val(s.busy))
+    ob.finish()
+}
+
+pub fn seat_from_json(v: std.json.Value) -> Seat {
+    let has_jon_val: std.json.Value = json_get(v, "hasJon")
+    let has_jon: bool = match has_jon_val {
+        .Bool { value } => value,
+        _ => true,
+    }
+    Seat {
+        id: json_get(v, "id").as_str() ?? "",
+        role: json_get(v, "role").as_str() ?? "helper",
+        title: json_get(v, "title").as_str() ?? "",
+        live: match json_get(v, "live") { .Bool { value } => value, _ => false },
+        archived: match json_get(v, "archived") { .Bool { value } => value, _ => false },
+        has_jon,
+        created: json_get(v, "created").as_str() ?? "",
+        turns: json_get(v, "turns").as_i64() ?? 0,
+        busy: match json_get(v, "busy") { .Bool { value } => value, _ => false },
+    }
+}
+
+pub fn format_owner_worker_line(w: Worker, now_ms_val: i64) -> str {
+    match elapsed_minutes(w.since, now_ms_val) {
+        .Some(m) => {
+            let rtag: str = runaway_tag(w, now_ms_val)
+            "    ${w.title} | ${w.state} ${m}m${rtag} | ${w.id}"
+        },
+        .None => "    ${w.title} | ${w.state} | ${w.id}",
+    }
+}
+
+// ---- CLI ----
+
+pub fn cmd_owners(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, HqShim } {
+    if has_flag(args, "--help") {
+        out_line("owners: who watches each worker. HQ alone owns every worker; there are no helper threads.")
+        out_line("  hq owners [--list]                      HQ and the workers it owns")
+        out_line("  hq owners --me [--of <id>]              the threadId this worker reports to")
+        out_line("  hq owners --assign <worker> [--to <id>] assign a new worker to HQ; prints the owner")
+        out_line("           [--family \"<product>/<family>[,<family>]\"]  all the failing families it owns, replacing any it had: scored now,")
+        out_line("                                          continued while one still fails. \"<product>/grow pack\" is the recorder's job")
+        out_line("  hq owners --rebalance                   move every open worker onto HQ and drop settled ones")
+        out_line("  hq owners --check                       exit 1 on any ownership problem")
+        return 0
+    }
+    let db_path: str = get_flag(args, "--db") ?? default_db_path()
+    if !file_exists(db_path) {
+        out_line("T3's thread store is not on this machine (${os_hostname()}). Run owners on the PC that runs T3.")
+        return 2
+    }
+    let cwd: str = current_cwd()
+    let hq_root: str = get_flag(args, "--root") ?? live_hq_root()
+    let reg_path: str = registry_file()
+
+    // Fast path for `--me`: check owners.json first without scanning the full board or 30m notices.
+    if has_flag(args, "--me") {
+        let me_opt: Option<str> = match get_flag(args, "--of") {
+            .Some(v) => .Some(v),
+            .None => env_non_empty("T3CODE_THREAD_ID"),
+        }
+        let .Some(me) = me_opt else {
+            err_line("no T3CODE_THREAD_ID here: pass --of <your threadId>")
+            return 2
+        }
+        let reg: Registry = read_registry(reg_path)
+        let cs: Vec<str> = claims(reg, me)
+        if cs.len() > 0 {
+            let claimed: str = cs[0].clone()
+            match db_open_ro(db_path) {
+                .Some(conn) => {
+                    let row_ok: bool = false
+                    let row_title: str = ""
+                    let stmt: i64 = HqShim.prepare(conn.handle, "select title, archived_at, json_extract(payload_json, '$.settledAt'), json_extract(payload_json, '$.settledOverride') from orchestration_v2_projection_threads where thread_id = ? and deleted_at is null")
+                    if stmt != 0 {
+                        defer HqShim.finalize(stmt)
+                        let _ = HqShim.bind_text(stmt, 1, claimed)
+                        if HqShim.step(stmt) == 1 {
+                            row_title = stmt_col_text(stmt, 0) ?? ""
+                            let arch: Option<str> = stmt_col_text(stmt, 1)
+                            let sett: Option<str> = stmt_col_text(stmt, 2)
+                            let over: Option<str> = stmt_col_text(stmt, 3)
+                            let over_s: bool = match over { .Some(v) => v == "settled", .None => false }
+                            if arch.is_none() && sett.is_none() && !over_s {
+                                row_ok = true
+                            }
+                        }
+                    }
+                    db_close(conn)
+                    if row_ok {
+                        let helper_idx: i64 = -1
+                        for i in 0..reg.helpers.len() {
+                            if reg.helpers[i] == claimed { helper_idx = i.to_i64(); break }
+                        }
+                        let who: str = if helper_idx >= 0 {
+                            "helper ${helper_idx + 1}"
+                        } else if row_title.len() > 0 {
+                            row_title
+                        } else {
+                            "HQ"
+                        }
+                        err_line("routine report: save details with `hq handoff write --thread <id> --ask <n> --summary \"...\"`, post `hq inbox post --ask <n> --state <done|broken|question> --priority digest --summary \"...\"`, and keep your chat reply short (`<done/not tried> — handoff: <path>`). Only if urgent/blocked, message ${who} with t3_thread_send threadId:")
+                        out_line(claimed)
+                        return 0
+                    }
+                },
+                .None => (),
+            }
+        }
+    }
+
+    let .Some(conn) = db_open_ro(db_path) else {
+        err_line("cannot open T3 store: ${db_path}")
+        return 2
+    }
+    let now_val: i64 = now_ms()
+    let board: Board = read_everyone(conn, hq_root, now_val, cwd)
+    let all: Vec<Seat> = board.seats.clone()
+    let workers: Vec<Worker> = board.workers.clone()
+    let need_notices: bool = !has_flag(args, "--me") && !has_flag(args, "--assign") && !has_flag(args, "--rebalance")
+    let heard: Vec<Notice> = if need_notices {
+        let sids: Vec<str> = []
+        for s in all { sids.push(s.id.clone()) }
+        let wids: Vec<str> = []
+        for w in workers { wids.push(w.id.clone()) }
+        read_notices(conn, sids, wids, format_iso_ms(now_val - NOTICE_WINDOW_MIN * 60_000))
+    } else {
+        []
+    }
+    db_close(conn)
+    match get_flag(args, "--assign") {
+        // A worker just launched on a server is not in its last list yet: only asking that server can find it.
+        .Some(wid) => {
+            let known: bool = false
+            let own: Vec<Worker> = []
+            for w in workers { if w.id == wid { known = true }; if w.server.is_none() { own.push(w.clone()) } }
+            if !known {
+                for e in refresh_servers() { err_line(e) }
+                workers = with_servers(own, all)
+            }
+        },
+        .None => (),
+    }
+
+    if has_flag(args, "--me") {
+        let me_opt: Option<str> = match get_flag(args, "--of") {
+            .Some(v) => .Some(v),
+            .None => env_non_empty("T3CODE_THREAD_ID"),
+        }
+        let .Some(me) = me_opt else {
+            err_line("no T3CODE_THREAD_ID here: pass --of <your threadId>")
+            return 2
+        }
+        let found_w: Option<Worker> = .None
+        for w in workers {
+            if w.id == me { found_w = .Some(w.clone()); break }
+        }
+        let .Some(w) = found_w else {
+            err_line("${me} is not an open worker launched from HQ or Ops")
+            return 2
+        }
+        let reg: Registry = read_registry(reg_path)
+        let .Some(owner) = owner_of(reg, w, all) else { return 1 }
+        err_line("routine report: save details with `hq handoff write --thread <id> --ask <n> --summary \"...\"`, post `hq inbox post --ask <n> --state <done|broken|question> --priority digest --summary \"...\"`, and keep your chat reply short (`<done/not tried> — handoff: <path>`). Only if urgent/blocked, message ${seat_label(all, .Some(owner.clone()))} with t3_thread_send threadId:")
+        out_line(owner)
+        return 0
+    }
+
+    if has_flag(args, "--assign") {
+        let .Some(wid) = get_flag(args, "--assign") else {
+            err_line("usage: hq owners --assign <worker> [--to <owner>]")
+            return 2
+        }
+        let found_w: Option<Worker> = .None
+        for w in workers {
+            if w.id == wid { found_w = .Some(w.clone()); break }
+        }
+        let .Some(w) = found_w else {
+            err_line("${wid} is not an open worker launched from HQ or Ops")
+            return 2
+        }
+        let want: Option<str> = get_flag(args, "--to")
+        let to_seat: Option<Seat> = match want.clone() {
+            .Some(tid) => {
+                let f: Option<Seat> = .None
+                for s in all {
+                    if s.id == tid && !s.archived && s.role == "hq" { f = .Some(s.clone()); break }
+                }
+                f
+            },
+            .None => pick_owner(all),
+        }
+        let .Some(to) = to_seat else {
+            match want {
+                .Some(tid) => err_line("${tid} is not an unarchived HQ thread"),
+                .None => err_line("no HQ thread found"),
+            }
+            return 1
+        }
+        let reg: Registry = read_registry(reg_path)
+        let why: str = if want.is_some() { "assigned by hand" } else { "HQ owns all workers" }
+        let m: Move = set_owner(mut reg, w, all, to.id.clone(), why, format_iso_ms(now_val))
+        reg.helpers = []
+        let _: bool = try { write_registry(reg_path, reg)?; true } catch { std.sys.IoError { .. } => false }
+        err_line("${w.title}: ${seat_label(all, m.from)} -> ${seat_label(all, .Some(m.to.clone()))} (${m.why})")
+        out_line(m.to)
+        match get_flag(args, "--family") {
+            .Some(spec) => match assign_family(hq_root, w, spec, score_book_file()) {
+                .Ok(line) => err_line(line),
+                .Err(e) => { err_line("no family assigned: ${e}"); return 1 },
+            },
+            .None => (),
+        }
+        return 0
+    }
+
+    if has_flag(args, "--rebalance") {
+        let reg: Registry = read_registry(reg_path)
+        let moves: Vec<Move> = rebalance_owners(mut reg, workers, all, format_iso_ms(now_val))
+        let _: bool = try { write_registry(reg_path, reg)?; true } catch { std.sys.IoError { .. } => false }
+        for m in moves {
+            let title: str = m.worker.clone()
+            for w in workers {
+                if w.id == m.worker { title = w.title.clone(); break }
+            }
+            out_line("${m.at} ${title}: ${seat_label(all, m.from)} -> ${seat_label(all, .Some(m.to.clone()))} (${m.why})")
+        }
+        if moves.len() == 0 {
+            out_line("balanced: no moves")
+        }
+    }
+
+    let reg: Registry = read_registry(reg_path)
+    let found: Vec<str> = owner_problems(reg, workers, all, heard, now_val)
+    if !has_flag(args, "--check") && !has_flag(args, "--rebalance") {
+        let shown_seats: Vec<Seat> = takers(all)
+        for s in all {
+            if s.live && s.role == "ops" { shown_seats.push(s.clone()) }
+        }
+        for s in shown_seats {
+            let owned: Vec<Worker> = []
+            let run_list: Vec<Worker> = []
+            for w in workers {
+                match owner_of(reg, w, all) {
+                    .Some(o) => if o == s.id {
+                        if worker_running(w) { run_list.push(w.clone()) }
+                        owned.push(w.clone())
+                    },
+                    .None => (),
+                }
+            }
+            let lq: u64 = seat_load_quarters(s, workers, reg, all)
+            out_line("${seat_label(all, .Some(s.id.clone()))} (${s.id}) load ${format_quarters(lq)}: ${run_list.len()} running, ${owned.len()} watched")
+            for w in run_list {
+                out_line(format_owner_worker_line(w, now_val))
+            }
+        }
+    }
+    for p in found {
+        out_line("problem: ${p}")
+    }
+    if has_flag(args, "--check") {
+        if found.len() == 0 {
+            let run_n: u64 = 0
+            for w in workers { if worker_running(w) { run_n += 1 } }
+            out_line("owners ok: ${live_helpers(all).len()} helper(s), ${run_n} running worker(s), each with one live owner")
+        }
+        return if found.len() > 0 { 1 } else { 0 }
+    }
+    0
+}

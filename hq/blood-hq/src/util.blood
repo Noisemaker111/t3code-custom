@@ -1,0 +1,660 @@
+/// Shared utilities, lazy RegexCache, JSON helpers, path normalization, and ISO-8601 time helpers.
+namespace hq
+
+// ---------- Stdout / stderr ----------
+
+pub fn out_line(s: str) needs { std.sys.Stdio } {
+    let msg: str = "${s}\n"
+    let _: bool = try { std.sys.Stdio.write_out(msg)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn err_line(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+pub fn read_all_stdin() -> str needs { std.sys.Stdio } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _: bool = try {
+        while std.sys.Stdio.read_in(mut b)? > 0 {}
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(b.view_of()) }
+}
+
+// ---------- Environment & paths ----------
+
+pub fn env_non_empty(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => if v.len() > 0 { .Some(v) } else { .None },
+        .None => .None,
+    }
+}
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    if std.os.windows() {
+        env_non_empty("USERPROFILE") ?? (env_non_empty("HOME") ?? "C:/Users/Default")
+    } else {
+        env_non_empty("HOME") ?? "/tmp"
+    }
+}
+
+pub fn current_cwd() -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+}
+
+/// What this machine says about itself: `~/.config/hq/config.json` (`HQ_CONFIG` names another). The program holds
+/// nobody's paths, hosts or repo names: they come from here (the keys are in hq/README.md).
+pub fn setting(key: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs } {
+    let file: str = env_non_empty("HQ_CONFIG") ?? join_path(home_dir(), ".config/hq/config.json")
+    let raw: str = read_text_opt(file) ?? "{}"
+    let v: std.json.Value = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => { assert false
+        std.json.Value.Null } }
+    json_get(v, key)
+}
+
+/// A leading `~/` means this machine's home.
+pub fn expand_home(p: str) -> str needs { std.sys.Env } {
+    if p.starts_with("~/") { join_path(home_dir(), p[2..p.len()].clone()) } else { p.clone() }
+}
+
+pub fn path_setting(key: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    match setting(key).as_str() {
+        .Some(v) => if v.len() > 0 { .Some(expand_home(v)) } else { .None },
+        .None => .None,
+    }
+}
+
+/// The HQ folder T3 knows as the HQ project, where the ledger and scorers.json are kept. Never the caller's folder: from
+/// an HQ worktree the board would match no project, come back empty, and every stop there would go unheard.
+pub fn live_hq_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    env_non_empty("HQ_ROOT") ?? (path_setting("root") ?? join_path(join_path(home_dir(), "Projects"), "hq"))
+}
+
+/// Where the installed `hq` finds its scripts: the installer's own checkout of trunk (`program`), because a working
+/// checkout may be on a branch with work half done. Without one, the HQ folder itself.
+pub fn program_root() -> str needs { std.sys.Env, std.sys.Fs } { path_setting("program") ?? live_hq_root() }
+
+/// Trunk's scorers.json is the one the installer put beside the scripts; without it, or for a caller that names a root
+/// with HQ_ROOT, the HQ folder's own.
+pub fn trunk_hq_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    if env_non_empty("HQ_ROOT").is_some() { return live_hq_root() }
+    let copy: str = program_root()
+    let there: bool = try { std.sys.Fs.exists(join_path(copy, "scorers.json"))? } catch { std.sys.IoError { .. } => false }
+    if there { copy } else { live_hq_root() }
+}
+
+/// The checkout the caller stands in, for commands that read this checkout's own files.
+pub fn default_hq_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    match env_non_empty("HQ_ROOT") {
+        .Some(v) => return v,
+        .None => (),
+    }
+    let cwd: str = current_cwd()
+    if cwd.len() > 0 {
+        let asks_here: bool = try { std.sys.Fs.exists(join_path(cwd, "ASKS.md"))? } catch { std.sys.IoError { .. } => false }
+        if asks_here { return cwd }
+        match path_parent(cwd) {
+            .Some(parent) => {
+                let asks_up: bool = try { std.sys.Fs.exists(join_path(parent, "ASKS.md"))? } catch { std.sys.IoError { .. } => false }
+                if asks_up { return parent }
+            },
+            .None => (),
+        }
+    }
+    live_hq_root()
+}
+
+pub fn userdata_dir() -> str needs { std.sys.Env } {
+    match env_non_empty("T3CODE_HOME") {
+        .Some(r) => join_path(r, "userdata"),
+        .None => join_path(join_path(home_dir(), ".t3"), "userdata"),
+    }
+}
+
+pub fn default_db_path() -> str needs { std.sys.Env } {
+    match env_non_empty("HQ_T3_DB") {
+        .Some(p) => p,
+        .None => join_path(userdata_dir(), "statev2.sqlite"),
+    }
+}
+
+pub fn hq_cache_dir() -> str needs { std.sys.Env } {
+    join_path(join_path(home_dir(), ".cache"), "hq")
+}
+
+pub fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+pub fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+pub fn is_ascii_alnum(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b)
+}
+
+pub fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11u8 || b == 12u8
+}
+
+pub fn to_ascii_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn eq_ascii_icase(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let ca: u8 = a.byte(i)
+        let cb: u8 = b.byte(i)
+        let la: u8 = if ca >= 'A' && ca <= 'Z' { ca + 32u8 } else { ca }
+        let lb: u8 = if cb >= 'A' && cb <= 'Z' { cb + 32u8 } else { cb }
+        if la != lb { return false }
+    }
+    true
+}
+
+pub fn contains_icase(hay: str, needle: str) -> bool {
+    if needle.len() == 0 { return true }
+    to_ascii_lower(hay).contains(to_ascii_lower(needle))
+}
+
+pub fn is_all_digits(s: str) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() {
+        if !is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn is_digits_or_dash(s: str) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if !is_ascii_digit(b) && b != '-' { return false }
+    }
+    true
+}
+
+pub fn split_whitespace(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_ascii_ws(s.byte(i)) { i += 1 }
+        if i >= n { break }
+        let start: u64 = i
+        while i < n && !is_ascii_ws(s.byte(i)) { i += 1 }
+        out.push(s[start..i].clone())
+    }
+    out
+}
+
+pub fn collapse_ws(s: str) -> str {
+    std.text.join(split_whitespace(s), " ")
+}
+
+pub fn trim_end_ws(s: str) -> str {
+    let end: u64 = s.len()
+    while end > 0 && is_ascii_ws(s.byte(end - 1)) { end -= 1 }
+    s[0..end].clone()
+}
+
+pub fn take_chars(s: str, max_chars: u64) -> str {
+    let count: u64 = 0
+    let end: u64 = 0
+    let n: u64 = s.len()
+    while end < n && count < max_chars {
+        let dec: std.text.Decoded = std.text.decode_char(s, end)
+        let w: u64 = if dec.len == 0 { 1 } else { dec.len }
+        end += w
+        count += 1
+    }
+    s[0..end].clone()
+}
+
+pub fn char_count(s: str) -> u64 {
+    let count: u64 = 0
+    let at: u64 = 0
+    let n: u64 = s.len()
+    while at < n {
+        let dec: std.text.Decoded = std.text.decode_char(s, at)
+        let w: u64 = if dec.len == 0 { 1 } else { dec.len }
+        at += w
+        count += 1
+    }
+    count
+}
+
+pub fn slice_from_char(s: str, start_char: u64) -> str {
+    let count: u64 = 0
+    let at: u64 = 0
+    let n: u64 = s.len()
+    while at < n && count < start_char {
+        let dec: std.text.Decoded = std.text.decode_char(s, at)
+        let w: u64 = if dec.len == 0 { 1 } else { dec.len }
+        at += w
+        count += 1
+    }
+    s[at..n].clone()
+}
+
+pub fn last_n_chars(s: str, max_chars: u64) -> str {
+    let total: u64 = char_count(s)
+    if total <= max_chars { return s.clone() }
+    slice_from_char(s, total - max_chars)
+}
+
+pub fn split_lines_crlf(text: str) -> Vec<str> {
+    let raw: Vec<str> = text.split("\n")
+    let out: Vec<str> = Vec.with_capacity(raw.len())
+    for l in raw {
+        if l.ends_with("\r") {
+            out.push(l[0..l.len() - 1].clone())
+        } else {
+            out.push(l.clone())
+        }
+    }
+    out
+}
+
+pub fn norm_slashes(p: str) -> str {
+    p.replace("\\", "/")
+}
+
+pub fn is_abs_path(p: str) -> bool {
+    if p.len() == 0 { return false }
+    if p.byte(0) == '/' || p.byte(0) == '\\' { return true }
+    p.len() >= 3 && is_ascii_alpha(p.byte(0)) && p.byte(1) == ':' && (p.byte(2) == '/' || p.byte(2) == '\\')
+}
+
+pub fn join_path(base: str, child: str) -> str {
+    if base.len() == 0 || is_abs_path(child) { return child.clone() }
+    if child.len() == 0 { return base.clone() }
+    let b: u8 = base.byte(base.len() - 1)
+    if b == '/' || b == '\\' {
+        "${base}${child}"
+    } else {
+        "${base}/${child}"
+    }
+}
+
+pub fn rsplit_once_byte(s: str, ch: u8) -> Option<(str, str)> {
+    let i: u64 = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == ch {
+            return .Some((s[0..i].clone(), s[i + 1..s.len()].clone()))
+        }
+    }
+    .None
+}
+
+pub fn path_parent(p: str) -> Option<str> {
+    let n: str = norm_slashes(p)
+    let end: u64 = n.len()
+    while end > 1 && n.byte(end - 1) == '/' { end -= 1 }
+    let s: str = n[0..end].clone()
+    if s.len() == 2 && is_ascii_alpha(s.byte(0)) && s.byte(1) == ':' { return .None }
+    if s.len() == 3 && is_ascii_alpha(s.byte(0)) && s.byte(1) == ':' && s.byte(2) == '/' { return .None }
+    if s == "/" || s.len() == 0 { return .None }
+    match rsplit_once_byte(s, '/') {
+        .Some((left, _)) => {
+            if left.len() == 0 { .Some("/") }
+            else if left.len() == 2 && is_ascii_alpha(left.byte(0)) && left.byte(1) == ':' { .Some("${left}/") }
+            else { .Some(left) }
+        },
+        .None => .None,
+    }
+}
+
+pub fn normalize_path(p: str) -> str {
+    let s: str = norm_slashes(p)
+    let drive: str = ""
+    let abs: bool = false
+    let rest: str = s.clone()
+    if s.len() >= 2 && is_ascii_alpha(s.byte(0)) && s.byte(1) == ':' {
+        drive = s[0..2].clone()
+        rest = s[2..s.len()].clone()
+        if rest.starts_with("/") {
+            abs = true
+            rest = rest[1..rest.len()].clone()
+        }
+    } else if s.starts_with("/") {
+        abs = true
+        rest = rest[1..rest.len()].clone()
+    }
+    let parts: Vec<str> = []
+    for seg in rest.split("/") {
+        if seg.len() == 0 || seg == "." { continue }
+        if seg == ".." {
+            if parts.len() > 0 && parts[parts.len() - 1] != ".." {
+                let _: bool = try { let _ = parts.pop()?; true } catch { NotFound {} => false }
+            } else if !abs {
+                parts.push("..")
+            }
+        } else {
+            parts.push(seg.clone())
+        }
+    }
+    let body: str = std.text.join(parts, "/")
+    if drive.len() > 0 {
+        if abs { "${drive}/${body}" } else { "${drive}${body}" }
+    } else if abs {
+        "/${body}"
+    } else if body.len() == 0 {
+        "."
+    } else {
+        body
+    }
+}
+
+pub fn resolve_path_with_cwd(p: str, cwd: str) -> str {
+    let s: str = norm_slashes(p)
+    if is_abs_path(s) {
+        normalize_path(s)
+    } else {
+        normalize_path(join_path(cwd, s))
+    }
+}
+
+pub fn norm_path_key(p: str, cwd: str) -> str {
+    let r: str = resolve_path_with_cwd(p, cwd)
+    let end: u64 = r.len()
+    while end > 1 && r.byte(end - 1) == '/' {
+        if end == 3 && is_ascii_alpha(r.byte(0)) && r.byte(1) == ':' { break }
+        end -= 1
+    }
+    to_ascii_lower(r[0..end].clone())
+}
+
+pub fn same_path(a: str, b: str, cwd: str) -> bool {
+    norm_path_key(a, cwd) == norm_path_key(b, cwd)
+}
+
+pub fn path_inside(p: str, dir: str, cwd: str) -> bool {
+    let np: str = norm_path_key(p, cwd)
+    let nd: str = norm_path_key(dir, cwd)
+    np == nd || np.starts_with("${nd}/")
+}
+
+// ---------- Time helpers ----------
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000
+}
+
+pub fn format_iso_ms(ms: i64) -> str {
+    let ts: std.time.Timestamp = std.time.Timestamp { ns: ms * 1_000_000 }
+    let dt: std.time.DateTime = std.time.utc(ts)
+    let y: i32 = dt.date.year
+    let mo: u8 = dt.date.month
+    let d: u8 = dt.date.day
+    let hh: u8 = dt.time.hour
+    let mm: u8 = dt.time.minute
+    let ss: u8 = dt.time.second
+    let rem_ms: i64 = (dt.time.nano / 1_000_000).to_i64()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(28)
+    push_pad_u64(mut out, y.to_u64(), 4)
+    out.push_byte('-')
+    push_pad_u64(mut out, mo.to_u64(), 2)
+    out.push_byte('-')
+    push_pad_u64(mut out, d.to_u64(), 2)
+    out.push_byte('T')
+    push_pad_u64(mut out, hh.to_u64(), 2)
+    out.push_byte(':')
+    push_pad_u64(mut out, mm.to_u64(), 2)
+    out.push_byte(':')
+    push_pad_u64(mut out, ss.to_u64(), 2)
+    out.push_byte('.')
+    push_pad_u64(mut out, rem_ms.to_u64(), 3)
+    out.push_byte('Z')
+    try { out.to_str()? } catch { std.Malformed { .. } => "1970-01-01T00:00:00.000Z" }
+}
+
+pub fn push_pad_u64(mut out: std.bytes.Bytes, v: u64, width: u64) {
+    let s: str = "${v}"
+    if s.len() < width {
+        for _i in 0..(width - s.len()) { out.push_byte('0') }
+    }
+    out.push_str(s)
+}
+
+pub fn now_iso() -> str needs { std.sys.Clock } {
+    format_iso_ms(now_ms())
+}
+
+pub fn parse_iso_ms(s: str) -> Option<i64> {
+    let trimmed: str = s.trim()
+    if trimmed.len() == 0 { return .None }
+    try {
+        let ts: std.time.Timestamp = std.time.parse_rfc3339(trimmed)?
+        .Some(ts.ns / 1_000_000)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+pub fn round_div_i64(num: i64, den: i64) -> i64 {
+    if den <= 0 { return 0 }
+    if num >= 0 {
+        (num + den / 2) / den
+    } else {
+        (num - den / 2) / den
+    }
+}
+
+// ---------- File I/O helpers ----------
+
+pub fn ensure_parent_dir(file: str) needs { std.sys.Fs } {
+    match path_parent(file) {
+        .Some(dir) => {
+            let _: bool = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+        },
+        .None => (),
+    }
+}
+
+pub fn write_text_atomic(file: str, text: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    ensure_parent_dir(file)
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    for attempt in 0..5 {
+        let ok: bool = try {
+            std.sys.Fs.write_atomic(file, bytes.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if ok { return }
+        if attempt == 4 {
+            std.sys.write_text(file, text)?
+            return
+        }
+        std.time.sleep(std.time.millis(((attempt + 1) * 10).to_i64()))
+    }
+}
+
+pub fn read_text_opt(file: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(file)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+// ---------- CLI arg helpers ----------
+
+pub fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for a in args {
+        if a == flag { return true }
+    }
+    false
+}
+
+pub fn get_flag(args: Vec<str>, flag: str) -> Option<str> {
+    let n: u64 = args.len()
+    for i in 0..n {
+        if args[i] == flag {
+            if i + 1 < n {
+                return .Some(args[i + 1].clone())
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+// ---------- JSON Value helpers ----------
+
+pub fn json_get(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { NotFound {} => std.json.Value.Null }
+}
+
+pub fn json_str_val(s: str) -> std.json.Value {
+    std.json.Value.Str { value: s.clone() }
+}
+
+pub fn json_bool_val(b: bool) -> std.json.Value {
+    std.json.Value.Bool { value: b }
+}
+
+pub fn json_i64_val(n: i64) -> std.json.Value {
+    std.json.Value.Number { value: std.json.Number { text: "${n}" } }
+}
+
+pub fn json_opt_str_val(v: Option<str>) -> std.json.Value {
+    match v {
+        .Some(s) => std.json.Value.Str { value: s.clone() },
+        .None => std.json.Value.Null,
+    }
+}
+
+pub fn json_list(v: std.json.Value) -> Vec<std.json.Value> {
+    match v {
+        .List { items } => {
+            let out: Vec<std.json.Value> = Vec.with_capacity(items.len())
+            for i in 0..items.len() { out.push(items.get(i).clone()) }
+            out
+        },
+        _ => [],
+    }
+}
+
+pub fn json_pretty(v: std.json.Value) -> str {
+    let raw: str = std.json.encode(v)
+    try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw }
+}
+
+pub fn json_list_from_strs(xs: Vec<str>) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for x in xs {
+        items.push(std.json.Value.Str { value: x.clone() })
+    }
+    std.json.Value.List { items }
+}
+
+// ---------- Lazy RegexCache ----------
+
+pub struct RegexCache {
+    pub matchers: Map<str, regex.Matcher>,
+}
+
+pub fn RegexCache.new() -> RegexCache {
+    RegexCache { matchers: Map.new() }
+}
+
+pub fn RegexCache.get_or_compile(mut rc: RegexCache, pat: str) -> Option<view regex.Matcher> {
+    if !rc.matchers.contains(pat) {
+        let opts: regex.CompileOptions = regex.CompileOptions {
+            unicode: false,
+            budget: regex.BudgetMode.Runtime,
+        }
+        let compiled: Option<regex.Matcher> = try {
+            .Some(regex.Matcher.compile(pat, opts)?)
+        } catch {
+            regex.Refused { .. } => .None,
+        }
+        match compiled {
+            .Some(m) => rc.matchers.insert(pat.clone(), move m),
+            .None => return .None,
+        }
+    }
+    rc.matchers.get_view(pat)
+}
+
+pub fn re_is_match(mut rc: RegexCache, pat: str, hay: str) -> bool {
+    match rc.get_or_compile(pat) {
+        .Some(m) => regex.is_match(m, hay),
+        .None => false,
+    }
+}
+
+pub fn re_find(mut rc: RegexCache, pat: str, hay: str) -> Option<regex.Span> {
+    match rc.get_or_compile(pat) {
+        .Some(m) => regex.find(m, hay),
+        .None => .None,
+    }
+}
+
+pub fn re_find_all(mut rc: RegexCache, pat: str, hay: str) -> Vec<regex.Span> {
+    let out: Vec<regex.Span> = []
+    match rc.get_or_compile(pat) {
+        .Some(m) => {
+            let spans: buf<regex.Span> = regex.find_all(m, hay)
+            for i in 0..spans.len() { out.push(spans.get(i)) }
+        },
+        .None => (),
+    }
+    out
+}
+
+pub fn re_captures(mut rc: RegexCache, pat: str, hay: str) -> Option<regex.Captures> {
+    match rc.get_or_compile(pat) {
+        .Some(m) => m.captures(hay),
+        .None => .None,
+    }
+}
+
+pub fn re_captures_all(mut rc: RegexCache, pat: str, hay: str) -> Vec<regex.Captures> {
+    match rc.get_or_compile(pat) {
+        .Some(m) => m.captures_all(hay),
+        .None => [],
+    }
+}
+
+pub fn cap_str(caps: regex.Captures, hay: str, idx: u64) -> Option<str> {
+    match caps.group(idx) {
+        .Some((lo, hi)) => if lo <= hi && hi <= hay.len() { .Some(hay[lo..hi].clone()) } else { .None },
+        .None => .None,
+    }
+}
+
+pub fn re_replace_all(mut rc: RegexCache, pat: str, hay: str, rep: str) -> str {
+    let spans: Vec<regex.Span> = re_find_all(mut rc, pat, hay)
+    if spans.len() == 0 { return hay.clone() }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(hay.len())
+    let cursor: u64 = 0
+    for sp in spans {
+        if sp.lo > cursor { out.push_str(hay[cursor..sp.lo]) }
+        out.push_str(rep)
+        cursor = sp.hi
+    }
+    if cursor < hay.len() { out.push_str(hay[cursor..hay.len()]) }
+    try { out.to_str()? } catch { std.Malformed { .. } => hay.clone() }
+}

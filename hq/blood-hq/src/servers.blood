@@ -1,0 +1,306 @@
+/// servers: HQ's workers on the other machines, treated like the ones on this PC.
+/// A server's Stop hook runs `hq alert` there; with no HQ on that machine it adds one line, its whole worker list, to
+/// `~/.cache/hq/stops.jsonl`. The PC follows that file over an ssh connection it opens itself (a logon
+/// task the machines' installer registers) and gives each line to `hq alert --from <host>`, which runs the ordinary alert. No server can log in to the PC, and nothing polls.
+namespace hq
+
+priv const SSH_TIMEOUT_NS: u64 = 15_000_000_000u64
+priv const KEPT_STOPS: u64 = 5
+priv const MAX_REPORT_CHARS: u64 = 20_000
+
+/// What only the worker's own machine could read about it.
+pub struct ServerInfo {
+    pub host: str,
+    pub env: str,
+    pub final_text: str,
+    pub handoff: str,
+    pub landing: bool,       // a door job of its own is still running there
+    pub question: bool,      // it has an open question in that machine's inbox
+}
+
+pub struct ServerHost {
+    pub name: str,
+    pub ssh: str,
+    pub user: str,
+}
+
+pub struct ServerBoard {
+    pub at: str,
+    pub env: str,
+    pub stopped: str,
+    pub workers: Vec<Worker>,
+}
+
+priv fn parse_opt(raw: str) -> Option<std.json.Value> {
+    try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn json_true(v: std.json.Value) -> bool {
+    match v { .Bool { value } => value, _ => false }
+}
+
+pub fn server_hosts() -> Vec<ServerHost> needs { std.sys.Env, std.sys.Fs } {
+    let named: Option<str> = match env_non_empty("HQ_HOSTS_FILE") { .Some(f) => .Some(f), .None => path_setting("hosts") }
+    let .Some(file) = named else { return [] }
+    let .Some(v) = parse_opt(read_text_opt(file) ?? "") else { return [] }
+    let out: Vec<ServerHost> = []
+    for h in json_list(json_get(v, "hosts")) {
+        if (json_get(h, "platform").as_str() ?? "") != "linux" { continue }
+        if (json_get(h, "role").as_str() ?? "") == "runner" { continue }
+        out.push(ServerHost {
+            name: json_get(h, "name").as_str() ?? "",
+            ssh: json_get(h, "ssh").as_str() ?? "",
+            user: json_get(h, "user").as_str() ?? "",
+        })
+    }
+    out
+}
+
+pub fn find_server(name: str) -> Option<ServerHost> needs { std.sys.Env, std.sys.Fs } {
+    for h in server_hosts() { if h.name == name { return .Some(h.clone()) } }
+    .None
+}
+
+priv fn sh_quote(s: str) -> str {
+    let inner: str = s.replace("'", "'\\''")
+    "'${inner}'"
+}
+
+/// The line `ssh` runs there, as the account T3 runs under: ssh logs in as it on one server and as an admin on the other.
+pub fn server_line(h: ServerHost, what: str) -> str {
+    "cd /tmp; S=; [ $$(id -un) = ${h.user} ] || S='sudo -n -u ${h.user} -H'; exec $$S ${what}"
+}
+
+priv fn ssh_program() -> str needs { std.sys.Env } { env_non_empty("HQ_SSH") ?? "ssh" }
+
+priv fn ssh_run(ssh: str, h: ServerHost, what: str) -> Result<str, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(ssh)
+    for a in ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", h.ssh.clone(), server_line(h, what)] { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, SSH_TIMEOUT_NS)
+    let res: Option<std.sys.BytesOutput> = try { .Some(std.sys.run_bytes(cmd, 16777216u64)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(out) = res else { return .Err("${h.name} did not answer in 15 s") }
+    let ok_exit: std.sys.Exit = std.sys.Exit.Code { code: 0u8 }
+    if out.status == ok_exit { return .Ok(std.text.from_utf8_lossy(out.stdout.view_of())) }
+    .Err("${h.name}: ${take_chars(collapse_ws(std.text.from_utf8_lossy(out.stderr.view_of())), 200)}")
+}
+
+/// Send a worker a message about its last stop, on whichever machine it runs. Whether it has run again since is asked where
+/// it runs, right before the send: this PC may have scored for minutes meanwhile. One HQ settled counts as moved on.
+pub fn send_to_worker(db_path: str, w: Worker, message: str) -> Result<str, str> needs { HqShim, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random } {
+    let .Some(r) = w.server else {
+        let .Some(conn) = db_open_ro(db_path) else { return .Err("T3's store could not be read") }
+        let stands: bool = !is_thread_settled(conn, w.id) && still_stopped(conn, w.id, w.run_id)
+        db_close(conn)
+        if !stands { return .Err(RAN_AGAIN) }
+        return send_to_t3_thread(w.id, message, false)
+    }
+    let .Some(h) = find_server(r.host) else { return .Err("no server ${r.host} in hosts.json") }
+    let after: str = match w.run_id { .Some(id) => " --after-run ${sh_quote(id)}", .None => "" }
+    ssh_run(ssh_program(), h, "~${h.user}/.local/bin/hq t3-send ${sh_quote(w.id)} ${sh_quote(message)}${after}")
+}
+
+/// The server's own `hq` settles it, after looking at its checkout there.
+pub fn settle_on_server(host: str, thread_id: str, run_id: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(h) = find_server(host) else { return .Err("no server ${host} in hosts.json") }
+    let after: str = match run_id { .Some(id) => " --after-run ${sh_quote(id)}", .None => "" }
+    ssh_run(ssh_program(), h, "~${h.user}/.local/bin/hq t3-settle ${sh_quote(thread_id)}${after}")
+}
+
+// ---- on a server ----
+
+/// This machine's worker list as one JSON line, with `stopped` naming the thread whose turn just ended.
+pub fn server_board_line(conn: DbConn, stopped: str, now_val: i64) -> str needs { std.sys.Env, std.sys.Fs, HqShim } {
+    let rc: RegexCache = RegexCache.new()
+    let env_id: str = (read_text_opt(join_path(userdata_dir(), "environment-id")) ?? "local").trim()
+    let waiting: Set<str> = threads_waiting_on_door(door_jobs_dir(), now_val)
+    let inbox: Inbox = read_inbox(inbox_file())
+    let asked: Set<str> = asking_threads(inbox)
+    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    let mine: Vec<Worker> = read_board(conn, "", now_val, "/", true)
+    mark_stuck(conn, mut mine, now_val)
+    for w in mine {
+        let text: str = if w.state == "working" { "" } else { read_final_assistant_text(conn, w.id) }
+        let landing: bool = waiting.contains(w.id) || is_interim_door_wait(build_alert_entry(mut rc, w, inbox, text, door_jobs_dir()))
+        let handoff_file: str = find_existing_handoff_ref(mut rc, text) ?? handoff_path_for(w.id, handoffs_dir())
+        let handoff: str = if w.state == "working" { "" } else { read_text_opt(handoff_file) ?? "" }
+        let full: Worker = w.clone()
+        full.server = .Some(ServerInfo {
+            host: "",
+            env: env_id.clone(),
+            final_text: take_chars(text, MAX_REPORT_CHARS),
+            handoff: take_chars(handoff, MAX_REPORT_CHARS),
+            landing,
+            question: asked.contains(w.id),
+        })
+        items.push(worker_to_json(full))
+    }
+    let ob: std.json.ObjectBuilder = std.json.object()
+    ob.push("at", json_str_val(format_iso_ms(now_val)))
+    ob.push("env", json_str_val(env_id))
+    ob.push("stopped", json_str_val(stopped))
+    ob.push("workers", std.json.Value.List { items })
+    std.json.encode(ob.finish())
+}
+
+pub fn stops_file() -> str needs { std.sys.Env } {
+    join_path(hq_cache_dir(), "stops.jsonl")
+}
+
+/// The Stop hook on a machine with no HQ: once T3 has committed the end of the turn, leave it for the PC.
+pub fn publish_stop(db_path: str, thread_id: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, HqShim } {
+    for _try in 0..5 {
+        std.time.sleep(std.time.millis(2_000))
+        let .Some(conn) = db_open_ro(db_path) else { return 1 }
+        let now_val: i64 = now_ms()
+        let mine: Option<Worker> = .None
+        for w in read_board(conn, "", now_val, "/", true) { if w.id == thread_id { mine = .Some(w.clone()) } }
+        let line: str = match mine.clone() {
+            .Some(w) => if w.state == "working" && w.waiting_on.is_none() { "" } else { server_board_line(conn, thread_id, now_val) },
+            .None => "",
+        }
+        db_close(conn)
+        if mine.is_none() { return 0 }
+        if line.len() == 0 { continue }
+        let file: str = stops_file()
+        let prev: str = read_text_opt(file) ?? ""
+        // Each line is the whole list, so a few are enough. A replaced file is read again from its start; `--from` skips
+        // the lines it has handled.
+        let lines: Vec<str> = []
+        for l in prev.split("\n") { if l.len() > 0 { lines.push(l.clone()) } }
+        lines.push(line)
+        let text: str = ""
+        let first: u64 = if lines.len() > KEPT_STOPS { lines.len() - KEPT_STOPS } else { 0 }
+        for i in first..lines.len() { text = "${text}${lines[i]}\n" }
+        return try { write_text_atomic(file, text)?; 0 } catch { std.sys.IoError { .. } => 1 }
+    }
+    0
+}
+
+// ---- on the PC ----
+
+priv fn servers_dir() -> str needs { std.sys.Env } {
+    join_path(hq_cache_dir(), "servers")
+}
+
+pub fn parse_server_board(raw: str, host: str, hq_id: Option<str>) -> Option<ServerBoard> {
+    let .Some(v) = parse_opt(raw.trim()) else { return .None }
+    let .Some(at) = json_get(v, "at").as_str() else { return .None }
+    let env: str = json_get(v, "env").as_str() ?? ""
+    let workers: Vec<Worker> = []
+    for item in json_list(json_get(v, "workers")) {
+        let w: Worker = worker_from_json(item)
+        // T3 stamps no sender on a thread launched from another machine: HQ is the one that launches there.
+        w.sender = hq_id.clone()
+        match w.server.clone() {
+            .Some(info) => { info.host = host.clone(); info.env = env.clone(); w.server = .Some(info) },
+            .None => continue,
+        }
+        workers.push(w)
+    }
+    .Some(ServerBoard { at, env, stopped: json_get(v, "stopped").as_str() ?? "", workers })
+}
+
+/// Keep the newest list known for a server. An older line never replaces a newer one.
+pub fn store_server_board(host: str, raw: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let .Some(b) = parse_server_board(raw, host, .None) else { return false }
+    let file: str = join_path(servers_dir(), "${host}.json")
+    match parse_server_board(read_text_opt(file) ?? "", host, .None) {
+        .Some(old) => if old.at > b.at { return true },
+        .None => (),
+    }
+    try { write_text_atomic(file, raw.trim())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn known_server_workers(hq_id: Option<str>) -> Vec<Worker> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Worker> = []
+    for h in server_hosts() {
+        match parse_server_board(read_text_opt(join_path(servers_dir(), "${h.name}.json")) ?? "", h.name, hq_id) {
+            .Some(b) => for w in b.workers { out.push(w.clone()) },
+            .None => (),
+        }
+    }
+    out
+}
+
+/// Ask every server for its list, side by side. Returns one line per server that did not answer: its workers are then as last known.
+pub fn refresh_servers() -> Vec<str> needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let hosts: Vec<ServerHost> = server_hosts()
+    let ssh: str = ssh_program()
+    let said: Vec<Result<str, str>> = std.tasks.par_map(hosts, { h => ssh_run(ssh, h, "~${h.user}/.local/bin/hq workers --server") })
+    let bad: Vec<str> = []
+    for i in 0..hosts.len() {
+        match said[i].clone() {
+            .Ok(raw) => if !store_server_board(hosts[i].name, raw) { bad.push("${hosts[i].name}: unreadable worker list") },
+            .Err(e) => bad.push(e),
+        }
+    }
+    bad
+}
+
+pub struct Board {
+    pub seats: Vec<Seat>,
+    pub workers: Vec<Worker>, // this PC's from its store, the servers' from their lists as last heard
+}
+
+/// HQ's own threads and its workers on every machine.
+pub fn read_everyone(conn: DbConn, hq_root: str, now_ms_val: i64, cwd: str) -> Board needs { std.sys.Env, std.sys.Fs, HqShim } {
+    let seats: Vec<Seat> = read_seats(conn, hq_root, now_ms_val, cwd)
+    let workers: Vec<Worker> = with_servers(read_board(conn, hq_root, now_ms_val, cwd, false), seats)
+    Board { seats, workers }
+}
+
+pub fn with_servers(own: Vec<Worker>, seats: Vec<Seat>) -> Vec<Worker> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Worker> = []
+    for w in own { out.push(w.clone()) }
+    let hq_id: Option<str> = match hq_seat(seats) { .Some(h) => .Some(h.id), .None => return out }
+    for w in known_server_workers(hq_id) { out.push(w.clone()) }
+    out.sort_by { a, b =>
+        if a.since < b.since { Ordering.Less } else if a.since > b.since { Ordering.Greater } else { Ordering.Equal }
+    }
+    out
+}
+
+/// How old each server's list is, in words.
+pub fn server_ages(now_val: i64) -> str needs { std.sys.Env, std.sys.Fs } {
+    let said: Vec<str> = []
+    for h in server_hosts() {
+        match parse_server_board(read_text_opt(join_path(servers_dir(), "${h.name}.json")) ?? "", h.name, .None) {
+            .Some(b) => said.push("${h.name} ${how_long(now_val - (parse_iso_ms(b.at) ?? 0))} ago"),
+            .None => said.push("${h.name} never"),
+        }
+    }
+    if said.len() == 0 { "" } else { "Servers last heard: ${std.text.join(said, ", ")}." }
+}
+
+/// Take one line a server wrote: keep its list, then run the installed `hq`'s own alert for the thread that stopped.
+priv fn take_stop(host: str, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let .Some(b) = parse_server_board(line, host, .None) else { return }
+    let cursor: str = join_path(servers_dir(), "${host}.heard")
+    if (read_text_opt(cursor) ?? "").trim() >= b.at { return }
+    if !store_server_board(host, line) { return }
+    let bin: str = join_path(join_path(join_path(home_dir(), ".local"), "bin"), if std.os.windows() { "hq.exe" } else { "hq" })
+    let cmd: std.sys.Command = std.sys.command(bin)
+    for a in ["alert", "--thread", b.stopped.clone()] { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 240_000_000_000u64)
+    let ran: bool = try { let _ = std.sys.run_bytes(cmd, 65536u64)?; true } catch { std.sys.IoError { .. } => false }
+    if ran { let _: bool = try { write_text_atomic(cursor, b.at)?; true } catch { std.sys.IoError { .. } => false } }
+}
+
+pub fn take_stops(host: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let pending: Vec<u8> = []
+    while true {
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+        let n: u64 = try { std.sys.Stdio.read_in(mut chunk)? } catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { return 0 }
+        let v: [u8] = chunk.view_of()
+        for i in 0..v.len {
+            if v[i] == '\n' {
+                take_stop(host, std.text.from_utf8_lossy(pending.view_of()))
+                pending.clear()
+            } else {
+                pending.push(v[i])
+            }
+        }
+    }
+    0
+}

@@ -1,0 +1,814 @@
+/// trouble: what is going wrong right now, for `hq status` and the digest's "Needs HQ". Every line is a fact read from T3's
+/// store, git, door's ledger or a lease file, and how long it has been true. Nothing here is judged from what a worker wrote.
+namespace hq
+
+priv const STUCK_WINDOW_MS: i64 = 3 * 3_600_000
+priv const NOWHERE_MS: i64 = 3 * 3_600_000
+/// A worker that just stopped is often sent back within seconds; its unlanded work is news only after this.
+priv const IDLE_MIN_MS: i64 = 10 * 60_000
+/// Messages a chat at work has not read: too old, or too many. A turn reads its mail when it ends and most end within the
+/// hour, so a younger wait is one HQ can do nothing about: of 32 such notices for one chat in 18 hours it acted on none.
+priv const UNREAD_MS: i64 = 60 * 60_000
+priv const UNREAD_MANY: i64 = 2
+/// How long git's word on a settled chat's checkout is good for.
+priv const LEFT_WORK_MS: i64 = 6 * 3_600_000
+/// Items are read newest first by rowid, which this index keeps in order, and only until one is older than what is asked about.
+/// A bare `updated_at >` reads every item the thread ever had, most of a second. An item gets its rowid when it starts, so one
+/// that ended recently may sit behind older ones by as long as it ran.
+priv const RAN_AT_MOST_MS: i64 = 30 * 60_000
+/// A landing older than this is left alone.
+priv const LANDING_WINDOW_MS: i64 = 24 * 3_600_000
+/// The end of the note that sends a chat back to land, by which it is told apart from what somebody wrote.
+priv const LAND_AGAIN: str = "Run door again, and if it still fails say what blocks it."
+priv const ITEMS: str = "orchestration_v2_projection_turn_items indexed by orchestration_v2_projection_turn_items_thread_type_idx"
+
+/// One command that keeps being killed at the shell's limit.
+pub struct Stuck {
+    pub command: str,
+    pub times: Vec<str>,      // oldest first
+    pub written_at: str,      // when somebody last wrote to this worker; "" for never
+}
+
+/// Stopped on purpose: the stop record of the worker's latest run.
+pub struct Parked {
+    pub by: str,              // "an agent" | "Jon"
+    pub reason: str,          // the stopper's own words, "" when none were given
+    pub at: str,
+}
+
+pub struct Trouble {
+    pub worker: Option<Worker>, // none: a goal, T3 itself, or the settled chats
+    pub kind: str,              // "stuck" | "unread" | "rig" | "nowhere" wake HQ; "parked" | "idle" | "settled" | "goal" | "t3" ride along
+    pub text: str,
+    pub fresh: bool,            // waking kinds: HQ has not been told of this episode
+    pub about: str = "",        // standing kinds: the chat or goal it is about
+    pub key: str = "",          // standing kinds: said once, and again only when this changes
+}
+
+pub fn how_long(ms: i64) -> str {
+    let m: i64 = if ms < 0 { 0 } else { ms / 60_000 }
+    if m < 1 { return "less than a minute" }
+    if m < 120 { return "${m} minute${if m == 1 { "" } else { "s" }}" }
+    if m < 48 * 60 { return "${m / 60} hours" }
+    "${m / 1440} days"
+}
+
+priv fn since(iso: str, now_val: i64) -> str { how_long(now_val - (parse_iso_ms(iso) ?? now_val)) }
+
+priv fn times(n: u64) -> str { if n == 2 { "twice" } else { "${n} times" } }
+
+priv fn plural(n: u64, one: str) -> str { "${n} ${one}${if n == 1 { "" } else { "s" }}" }
+
+// ---- the same command, killed again and again ----
+
+priv fn first_text(conn: DbConn, query: str, args: Vec<str>) -> Option<str> needs { HqShim } {
+    let stmt: i64 = HqShim.prepare(conn.handle, query)
+    if stmt == 0 { return .None }
+    defer HqShim.finalize(stmt)
+    for i in 0..args.len() { let _ = HqShim.bind_text(stmt, (i + 1).to_i32(), args[i]) }
+    if HqShim.step(stmt) != 1 { return .None }
+    stmt_col_text(stmt, 0)
+}
+
+/// What was running when a command line was killed: its last step, without what its output was piped through. "git add x &&
+/// door" and "$env:A=1; door" both died in door. A line whose last step can't be told apart is taken whole.
+pub fn last_step(input: str) -> str {
+    let whole: str = collapse_ws(input)
+    if input.contains("<<") || input.contains("@'") || input.contains("@\"") { return whole }
+    let step: str = input.trim()
+    for mark in ["\n", ";", "&&"] {
+        let parts: Vec<str> = []
+        for part in step.split(mark) { if part.trim().len() > 0 { parts.push(part.trim()) } }
+        if parts.len() > 0 { step = parts[parts.len() - 1].clone() }
+    }
+    for mark in ["|", "2>", ">"] { step = step.split(mark)[0].trim() }
+    step = collapse_ws(step)
+    let word: str = step.split(" ")[0].clone()
+    let quiet: Vec<str> = ["echo", "exit", "fi", "done", "cat", "tail", "sleep", "cd", "Write-Host", "Write-Output", "Get-Content"]
+    if step.len() < 3 || !is_ascii_alpha(step.byte(0)) || quiet.contains(word) || step.contains("\"") != whole.contains("\"") && step.ends_with("\"") { return whole }
+    step
+}
+
+/// The command this worker was killed on twice or more, while that is still the last thing it did. A command that ran to
+/// its end and exited has given its answer, whatever the code; and a worker that has since run anything else or edited a
+/// file has moved on. A success of the same command clears the count.
+pub fn read_stuck(conn: DbConn, thread_id: str, now_val: i64) -> Option<Stuck> needs { HqShim } {
+    let from: str = format_iso_ms(now_val - STUCK_WINDOW_MS)
+    let end: str = format_iso_ms(now_val - STUCK_WINDOW_MS - RAN_AT_MOST_MS)
+    let stmt: i64 = HqShim.prepare(conn.handle, "select updated_at, status, json_extract(payload_json,'$.input'), instr(payload_json,'[wall] killed at') > 0 from ${ITEMS} where thread_id = ? and type = 'command_execution' order by rowid desc")
+    if stmt == 0 { return .None }
+    defer HqShim.finalize(stmt)
+    let _ = HqShim.bind_text(stmt, 1, thread_id)
+    let command: str = ""
+    let at: Vec<str> = [] // newest first
+    while HqShim.step(stmt) == 1 {
+        let when: str = stmt_col_text(stmt, 0) ?? ""
+        if when < end { break }
+        let status: str = stmt_col_text(stmt, 1) ?? ""
+        let input: str = stmt_col_text(stmt, 2) ?? ""
+        let killed: bool = status == "failed" && HqShim.col_i64(stmt, 3) == 1
+        if at.len() == 0 {
+            if !killed || when < from || input.len() == 0 { return .None }
+            command = last_step(input)
+            at.push(when)
+            continue
+        }
+        if when < from || !input.contains(command.split(" ")[0].clone()) || last_step(input) != command { continue }
+        if status == "completed" { break }
+        // Two of one batch end together: that is one failure.
+        if killed && (parse_iso_ms(at[at.len() - 1]) ?? 0) - (parse_iso_ms(when) ?? 0) >= 2_000 { at.push(when) }
+    }
+    if at.len() < 2 { return .None }
+    if (first_text(conn, "select updated_at from ${ITEMS} where thread_id = ? and type = 'file_change' and status = 'completed' order by rowid desc limit 1", [thread_id.clone()]) ?? "") > at[0] { return .None }
+    let times: Vec<str> = []
+    let i: u64 = at.len()
+    while i > 0 { i -= 1; times.push(at[i].clone()) }
+    // What this program itself sends a worker is no answer to its trouble.
+    let written_at: str = first_text(conn, "select max(updated_at) from ${ITEMS} where thread_id = ? and type = 'user_message' and instr(payload_json, 'Still failing in ') = 0 and instr(payload_json, ?) = 0 and instr(payload_json, ?) = 0", [thread_id.clone(), OPEN_WAVE_MESSAGE.clone(), LAND_AGAIN]) ?? ""
+    .Some(Stuck { command, times, written_at })
+}
+
+/// Told once per episode. A new one starts when somebody wrote to the worker after HQ was told and it still happened twice more.
+pub fn is_new_episode(s: Stuck, told_at: Option<str>, now_val: i64) -> bool {
+    let .Some(told) = told_at else { return true }
+    if now_val - (parse_iso_ms(told) ?? 0) > STUCK_WINDOW_MS { return true }
+    if s.written_at <= told { return false }
+    let again: u64 = 0
+    for t in s.times { if t > s.written_at { again += 1 } }
+    again >= 2
+}
+
+pub fn stuck_text(s: Stuck, now_val: i64) -> str {
+    "The same command was killed at the time limit ${times(s.times.len())} in the last ${since(s.times[0], now_val)}, most recently ${since(s.times[s.times.len() - 1], now_val)} ago: `${take_chars(s.command, 100).replace("`", "'")}`."
+}
+
+pub fn mark_stuck(conn: DbConn, mut workers: Vec<Worker>, now_val: i64) needs { HqShim } {
+    let out: Vec<Worker> = []
+    for w in workers {
+        let next: Worker = w.clone()
+        if w.server.is_none() && w.parked.is_none() { next.stuck = read_stuck(conn, w.id, now_val) }
+        // Sent back since: it has carried on.
+        if next.stuck is .Some(s) { if (w.run_requested_at.clone() ?? "") > s.times[s.times.len() - 1] { next.stuck = .None } }
+        out.push(next)
+    }
+    workers = move out
+}
+
+// ---- stopped on purpose ----
+
+/// T3 writes why a run was stopped beside the run. A run that died with no such record was not stopped by anyone.
+pub fn read_parked(conn: DbConn, thread_id: str, run_status: str, run_requested_at: str) -> Option<Parked> needs { HqShim } {
+    if run_status != "interrupted" && run_status != "cancelled" { return .None }
+    let .Some(raw) = first_text(conn, "select updated_at || ' ' || coalesce(json_extract(payload_json,'$.message'),'') from ${ITEMS} where thread_id = ? and type = 'run_interrupt_request' and updated_at >= ? order by updated_at desc limit 1", [thread_id.clone(), run_requested_at.clone()]) else { return .None }
+    let at: str = raw.split(" ")[0].clone()
+    let said: str = raw[at.len()..raw.len()].trim()
+    let agent: str = "Stopped by an agent"
+    if !said.starts_with(agent) { return if said.starts_with("Stopped by user") { .Some(Parked { by: "Jon", reason: "", at }) } else { .None } }
+    let reason: str = said[agent.len()..said.len()].trim()
+    if reason.starts_with(":") { reason = reason[1..reason.len()].trim() }
+    .Some(Parked { by: "an agent", reason: collapse_ws(reason), at })
+}
+
+pub fn parked_text(p: Parked, now_val: i64) -> str {
+    let head: str = "Stopped by ${p.by} ${since(p.at, now_val)} ago"
+    if p.reason.len() == 0 { return "${head}, with no reason recorded." }
+    "${head}: ${p.reason}${if p.reason.ends_with(".") || p.reason.ends_with("!") { "" } else { "." }}"
+}
+
+// ---- the test rig ----
+
+priv struct Lease {
+    pub slot: str,
+    pub branch: str,
+    pub since: str,
+}
+
+/// The ARK test rigs somebody holds now (OpenARK `tools/accept/lease.ts` writes these files).
+priv fn read_leases(now_val: i64) -> Vec<Lease> needs { std.sys.Env, std.sys.Fs, HqShim } {
+    let out: Vec<Lease> = []
+    let dir: str = join_path(env_non_empty("LOCALAPPDATA") ?? "", "OpenARK-accept")
+    let slots: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+    for s in slots {
+        let .Some(raw) = read_text_opt(join_path(join_path(dir, s.name), "lease.json")) else { continue }
+        let v: std.json.Value = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => continue }
+        let until: i64 = parse_iso_ms(json_get(v, "expires").as_str() ?? "") ?? 0
+        if until <= now_val || !os_is_pid_alive(json_get(v, "pid").as_i64() ?? 0) { continue }
+        out.push(Lease { slot: s.name.clone(), branch: json_get(v, "branch").as_str() ?? "", since: json_get(v, "since").as_str() ?? "" })
+    }
+    out
+}
+
+/// A worker that is not running, whose last run was shown this very lease (its exact start time) and holds no rig itself.
+pub fn rig_waits(conn: DbConn, workers: Vec<Worker>, told: Map<str, str>, env_id: str, now_val: i64) -> Vec<Trouble> needs { std.sys.Env, std.sys.Fs, HqShim } {
+    let out: Vec<Trouble> = []
+    let leases: Vec<Lease> = read_leases(now_val)
+    if leases.len() == 0 { return out }
+    let rc: RegexCache = RegexCache.new()
+    for each in workers {
+        let w: Worker = each.clone()
+        if !is_idle(w) || w.parked.is_some() || w.server.is_some() { continue }
+        let .Some(mine) = first_text(conn, "select json_extract(payload_json,'$.branch') from orchestration_v2_projection_threads where thread_id = ?", [w.id.clone()]) else { continue }
+        let holds: bool = false
+        for l in leases { if l.branch == mine { holds = true } }
+        if holds { continue }
+        let said: Vec<str> = []
+        let fresh: bool = false
+        for l in leases {
+            let seen: str = first_text(conn, "select max(updated_at) from ${ITEMS} where thread_id = ? and type = 'command_execution' and updated_at >= ? and instr(payload_json, ?) > 0", [w.id.clone(), w.run_requested_at.clone() ?? "", l.since.clone()]) ?? ""
+            if seen.len() == 0 { continue }
+            let holder: str = first_text(conn, "select thread_id from orchestration_v2_projection_threads where json_extract(payload_json,'$.branch') = ? and deleted_at is null", [l.branch.clone()]) ?? ""
+            let title: str = first_text(conn, "select title from orchestration_v2_projection_threads where thread_id = ?", [holder.clone()]) ?? "a chat on ${l.branch}"
+            said.push("It found ${l.slot} taken ${since(seen, now_val)} ago and is not running. ${thread_link(mut rc, title, env_id, holder)} has held ${l.slot} for ${since(l.since, now_val)}.")
+            if (told.lookup("rig ${w.id}") ?? "") < l.since { fresh = true }
+        }
+        if said.len() > 0 { out.push(Trouble { worker: .Some(w.clone()), kind: "rig", text: std.text.join(said, " "), fresh }) }
+    }
+    out
+}
+
+// ---- landing without moving ----
+
+/// The commits door landed after `from`, by the id they have on trunk.
+priv fn landed_after(from: str) -> Map<str, str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Map<str, str> = Map.new()
+    let ledger: str = read_text_opt(join_path(join_path(home_dir(), ".door"), "times.jsonl")) ?? ""
+    for line in ledger.lines() {
+        if !line.contains("\"verdict\":\"landed ") { continue }
+        let v: std.json.Value = try { std.json.Value.parse(line)? } catch { std.json.Bad { .. } => continue }
+        let at: str = json_get(v, "at").as_str() ?? ""
+        let words: Vec<str> = split_whitespace(json_get(v, "verdict").as_str() ?? "")
+        if at > from && words.len() > 1 { out.insert(words[1].clone(), at) }
+    }
+    out
+}
+
+/// The commits this checkout made itself. Its history also names other workers' commits, as the base it was moved onto.
+priv fn made_here(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for entry in head_log(dir) {
+        let (id, did) = entry.clone()
+        if (did.starts_with("commit") || did.contains("(pick)") || did.contains("(continue)") || did.contains("(reword)")) && !out.contains(id) { out.push(id) }
+    }
+    out
+}
+
+/// Every family it owns has the count it had hours ago on the same recordings, in a reading taken after its commits landed.
+pub fn nowhere_since(claims: Vec<FamilyClaim>, book: ScoreBook) -> Option<(str, str)> {
+    let from: str = ""
+    let until: str = ""
+    for c in claims {
+        if c.moved_at.len() == 0 || c.family == GROW_JOB { return .None }
+        let .Some(p) = book.products.lookup(c.product) else { return .None }
+        let .Some(f) = find_family(p, c.family) else { return .None }
+        if f.matched == f.total || f.matched > c.matched || f.total != c.total || p.pack != c.pack { return .None }
+        if c.moved_at > from { from = c.moved_at.clone() }
+        until = p.at.clone()
+    }
+    if from.len() == 0 || (parse_iso_ms(until) ?? 0) - (parse_iso_ms(from) ?? 0) < NOWHERE_MS { return .None }
+    .Some((from, until))
+}
+
+priv fn going_nowhere(workers: Vec<Worker>, homes: Vec<Home>, book: ScoreBook, told: Map<str, str>, now_val: i64) -> Vec<Trouble> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out: Vec<Trouble> = []
+    for w in workers {
+        if w.parked.is_some() || w.server.is_some() { continue }
+        let claims: Vec<FamilyClaim> = book.claims.lookup(w.id) ?? []
+        let .Some((from, until)) = nowhere_since(claims, book) else { continue }
+        let dir: str = ""
+        for h in homes { if h.id == w.id { dir = h.dir.clone() } }
+        if dir.len() == 0 { continue }
+        let landed: Map<str, str> = landed_after(from)
+        let n: u64 = 0
+        for id in made_here(dir) { match landed.lookup(id) { .Some(at) => if at < until { n += 1 }, .None => () } }
+        if n < 2 { continue }
+        let names: str = if claims.len() == 1 { "Its family (${family_names(claims)}) has" } else { "None of its families (${family_names(claims)}) has" }
+        let still: str = if claims.len() == 1 { "not moved" } else { "moved" }
+        out.push(Trouble { worker: .Some(w.clone()), kind: "nowhere", text: "${names} ${still} in ${since(from, now_val)}, while ${n} of its commits landed.", fresh: (told.lookup("nowhere ${w.id}") ?? "") < from })
+    }
+    out
+}
+
+// ---- work left in a checkout ----
+
+pub struct Home {
+    pub id: str,
+    pub title: str,
+    pub dir: str,
+    pub branch: str,
+    pub settled: bool,
+    pub stopped_at: str,      // when its latest run ended; "" while one is running
+}
+
+priv fn one_case(p: str) -> str { if std.os.windows() { to_ascii_lower(p) } else { p.clone() } }
+
+/// Whether a folder is there, by listing each folder above it once: asking for thousands of removed checkouts one by one takes
+/// a quarter of a second.
+priv fn is_there(dir: str, mut lists: Map<str, Set<str>>) -> bool needs { std.sys.Fs } {
+    let cut: i64 = -1
+    for i in 0..dir.len() { if dir.byte(i) == '/' { cut = i.to_i64() } }
+    if cut < 3 { return true }
+    let above: str = dir[0..cut.to_u64()].clone()
+    let name: str = dir[(cut + 1).to_u64()..dir.len()].clone()
+    if !lists.contains(above) {
+        let names: Set<str> = Set.new()
+        if is_there(above, mut lists) {
+            let found: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(above)? } catch { std.sys.IoError { .. } => [] }
+            for f in found { let _ = names.insert(one_case(f.name)) }
+        }
+        lists.insert(above.clone(), move names)
+    }
+    match lists.get_view(above) { .Some(names) => names.contains(name), .None => false }
+}
+
+/// Every chat whose own checkout still exists. The settled ones count too: that is where forgotten work sits. The first read
+/// touches one index, the second only the few hundred threads that are left of thousands.
+pub fn read_all_homes(db_path: str) -> Vec<Home> needs { HqShim, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let out: Vec<Home> = []
+    let .Some(conn) = db_open_ro(db_path) else { return out }
+    let all: Vec<(str, str)> = []
+    // Written as T3's index on it is, so that SQLite answers from the index.
+    let path: str = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END"
+    let stmt: i64 = HqShim.prepare(conn.handle, "select thread_id, ${path} from orchestration_v2_projection_threads where deleted_at is null and ${path} is not null")
+    if stmt != 0 {
+        while HqShim.step(stmt) == 1 { all.push((stmt_col_text(stmt, 0) ?? "", stmt_col_text(stmt, 1) ?? "")) }
+        HqShim.finalize(stmt)
+    }
+    db_close(conn)
+    let lists: Map<str, Set<str>> = Map.new()
+    let ids: Vec<str> = []
+    for pair in all {
+        let (id, dir) = pair
+        if is_there(one_case(norm_slashes(dir)), mut lists) { ids.push(id.clone()) }
+    }
+    if ids.len() == 0 { return out }
+    let .Some(again) = db_open_ro(db_path) else { return out }
+    out = read_homes(again, ids)
+    db_close(again)
+    out
+}
+
+/// The checkouts of the workers that own a family: the only ones `going_nowhere` asks about.
+pub fn homes_of(conn: DbConn, workers: Vec<Worker>, book: ScoreBook) -> Vec<Home> needs { HqShim } {
+    let ids: Vec<str> = []
+    for w in workers { if w.server.is_none() && (book.claims.lookup(w.id) ?? []).len() > 0 { ids.push(w.id.clone()) } }
+    read_homes(conn, ids)
+}
+
+pub fn read_homes(conn: DbConn, ids: Vec<str>) -> Vec<Home> needs { HqShim } {
+    let out: Vec<Home> = []
+    let marks: Vec<str> = []
+    for _i in 0..ids.len() { marks.push("?") }
+    let stmt: i64 = HqShim.prepare(conn.handle, "select thread_id, title, json_extract(payload_json,'$.worktreePath'), coalesce(json_extract(payload_json,'$.branch'),''), json_extract(payload_json,'$.settledAt') is not null or coalesce(json_extract(payload_json,'$.settledOverride'),'') = 'settled', (select case when status in ('completed','failed','interrupted','cancelled','rolled_back') then coalesce(completed_at, requested_at) else '' end from orchestration_v2_projection_runs r where r.thread_id = t.thread_id order by ordinal desc limit 1) from orchestration_v2_projection_threads t where thread_id in (${std.text.join(marks, ",")}) and deleted_at is null and json_extract(payload_json,'$.worktreePath') is not null and coalesce(json_extract(payload_json,'$.lineage.relationshipToParent'),'') <> 'subagent' order by updated_at desc")
+    if stmt == 0 { return out }
+    defer HqShim.finalize(stmt)
+    for i in 0..ids.len() { let _ = HqShim.bind_text(stmt, (i + 1).to_i32(), ids[i]) }
+    while HqShim.step(stmt) == 1 {
+        out.push(Home {
+            id: stmt_col_text(stmt, 0) ?? "",
+            title: stmt_col_text(stmt, 1) ?? "",
+            dir: stmt_col_text(stmt, 2) ?? "",
+            branch: stmt_col_text(stmt, 3) ?? "",
+            settled: HqShim.col_i64(stmt, 4) == 1,
+            stopped_at: stmt_col_text(stmt, 5) ?? "",
+        })
+    }
+    out
+}
+
+/// What a checkout holds that its trunk does not, in words; "" for nothing. Commits are compared by their change, because
+/// door rebases what it lands.
+priv fn trunk_of(dir: str) -> str needs { std.sys.Fs } {
+    let trunk: str = ""
+    match read_text_opt(join_path(dir, "door.json")) {
+        .Some(raw) => {
+            let v: std.json.Value = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+            match json_get(v, "trunk").as_str() { .Some(t) => { trunk = "origin/${t}" }, .None => () }
+        },
+        .None => (),
+    }
+    if trunk.len() == 0 { trunk = origin_head(dir) ?? "origin/main" }
+    trunk
+}
+
+/// `seen`: when its chat last ran, to reuse the last look at its files while nothing changed; "" to look now.
+pub fn work_held(cache: str, dir: str, seen: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let trunk: str = trunk_of(dir)
+    let there: str = ref_id(dir, trunk) ?? trunk.clone()
+    let here: str = head_id(dir) ?? "HEAD"
+    let files: u64 = 0
+    match git_status(cache, dir, seen) { .Ok(s) => for l in s.lines() { if l.len() > 0 { files += 1 } }, .Err(_) => () }
+    let commits: u64 = 0
+    if here != there {
+        match git_by_ids(cache, dir, ["cherry", there.clone(), here.clone()], [there.clone(), here.clone()]) { .Ok(s) => for l in s.lines() { if l.starts_with("+") { commits += 1 } }, .Err(_) => () }
+    }
+    // A squash merge leaves commits `cherry` can't pair up, though merging them would change nothing on trunk.
+    if commits > 0 {
+        match (git_by_ids(cache, dir, ["merge-tree", "--write-tree", there.clone(), here.clone()], [there.clone(), here.clone()]), git_by_ids(cache, dir, ["rev-parse", "${there}^{tree}"], [there.clone()])) {
+            (.Ok(merged), .Ok(tree)) => if merged == tree { commits = 0 },
+            _ => (),
+        }
+    }
+    let parts: Vec<str> = []
+    if files > 0 { parts.push(plural(files, "changed file")) }
+    if commits > 0 { parts.push("${plural(commits, "commit")} not on trunk") }
+    and_list(parts)
+}
+
+pub fn is_idle(w: Worker) -> bool { w.state == "ended" && w.waiting_on.is_none() }
+
+priv struct Held {
+    pub home: Home,
+    pub work: str,
+}
+
+priv fn looked_file() -> str needs { std.sys.Env } { join_path(hq_cache_dir(), "left-work.json") }
+
+/// What git last said of each checkout and of T3. Asking takes a few git processes per checkout, a minute on a busy PC, so
+/// `hq refresh` and the digest ask, and `hq status` reads.
+priv fn read_looked() -> std.json.Value needs { std.sys.Env, std.sys.Fs } {
+    try { std.json.Value.parse(read_text_opt(looked_file()) ?? "")? } catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+/// Checkouts of chats that stopped a while ago and hold work. Git looks at them side by side. A settled chat's answer is good
+/// for hours while it has not run again; the others are asked at every look, because what they hold may land meanwhile.
+priv fn held_work(homes: Vec<Home>, running: Set<str>, now_val: i64, ask: bool) -> Vec<Held> needs { std.tasks.Tasks, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process, HqShim } {
+    let seen: Set<str> = Set.new()
+    for h in homes { if h.stopped_at.len() == 0 || running.contains(h.id) { let _ = seen.insert(norm_slashes(h.dir)) } }
+    let kept: std.json.Value = read_looked()
+    let kept_at: str = json_get(kept, "at").as_str() ?? ""
+    let good: bool = now_val - (parse_iso_ms(kept_at) ?? 0) <= LEFT_WORK_MS
+    let look: Vec<Home> = []
+    let out: Vec<Held> = []
+    let known: std.json.ObjectBuilder = std.json.object()
+    for h in homes {
+        if now_val - (parse_iso_ms(h.stopped_at) ?? now_val) < IDLE_MIN_MS || !seen.insert(norm_slashes(h.dir)) { continue }
+        let key: str = "${h.id} ${h.stopped_at}"
+        let answer: Option<str> = if !ask || (h.settled && good) { json_get(json_get(kept, "chats"), key).as_str() } else { .None }
+        match answer {
+            .Some(work) => {
+                known.push(key, json_str_val(work))
+                if work.len() > 0 { out.push(Held { home: h.clone(), work }) }
+            },
+            .None => if ask && file_exists(join_path(h.dir, ".git")) { look.push(h.clone()) },
+        }
+    }
+    if ask {
+        let cache: str = git_cache()
+        let found: Vec<str> = std.tasks.par_map(look, { h => work_held(cache, h.dir, h.stopped_at) })
+        for i in 0..look.len() {
+            known.push("${look[i].id} ${look[i].stopped_at}", json_str_val(found[i]))
+            if found[i].len() > 0 { out.push(Held { home: look[i].clone(), work: found[i].clone() }) }
+        }
+        let root: std.json.ObjectBuilder = std.json.object()
+        root.push("at", json_str_val(if good { kept_at } else { format_iso_ms(now_val) }))
+        root.push("chats", known.finish())
+        root.push("t3", json_str_val(t3_not_live(now_val)))
+        // Without the file the next look asks git again.
+        let _: bool = try { write_text_atomic(looked_file(), std.json.encode(root.finish()))?; true } catch { std.sys.IoError { .. } => false }
+    }
+    out.sort_by { a, b => if a.home.stopped_at > b.home.stopped_at { Ordering.Less } else if a.home.stopped_at < b.home.stopped_at { Ordering.Greater } else { Ordering.Equal } }
+    out
+}
+
+// ---- a landing that was refused or killed ----
+
+/// A worker's newest run of door, when it did not land.
+pub struct FailedLanding {
+    pub worker: Worker,
+    pub dir: str,             // its checkout
+    pub at: str,
+    pub killed: bool,
+}
+
+/// `door`, as the last step of a command line. `door plan`, `door status` and `door --no-land` land nothing.
+pub fn is_landing(input: str) -> bool {
+    let step: str = input.trim()
+    for mark in ["\n", ";", "&&"] {
+        for part in step.split(mark) { if part.trim().len() > 0 { step = part.trim() } }
+    }
+    for mark in ["|", "2>", ">"] { step = step.split(mark)[0].trim() }
+    let words: Vec<str> = split_whitespace(step)
+    if words.len() == 0 || words[0] != "door" || words.contains("--no-land") || words.contains("--help") { return false }
+    words.len() == 1 || words[1].starts_with("-")
+}
+
+/// A pipe after door hides how it exited, so its own words count too.
+priv fn door_refused(output: str) -> bool {
+    for line in output.lines() {
+        if line.starts_with("door: ") && (line.contains(" failed") || line.contains(" blocked")) { return true }
+    }
+    false
+}
+
+/// Of the workers on this PC that have not run for a while: those whose newest landing was killed or refused.
+pub fn failed_landings(conn: DbConn, workers: Vec<Worker>, now_val: i64) -> Vec<FailedLanding> needs { HqShim } {
+    let out: Vec<FailedLanding> = []
+    let end: str = format_iso_ms(now_val - LANDING_WINDOW_MS)
+    for each in workers {
+        let w: Worker = each.clone()
+        if !is_idle(w) || w.parked.is_some() || w.server.is_some() || now_val - (parse_iso_ms(w.since) ?? now_val) < IDLE_MIN_MS { continue }
+        let stmt: i64 = HqShim.prepare(conn.handle, "select updated_at, status, case when instr(payload_json,'door') > 0 then json_extract(payload_json,'$.input') end, case when instr(payload_json,'door') > 0 then json_extract(payload_json,'$.output') end from ${ITEMS} where thread_id = ? and type = 'command_execution' order by rowid desc")
+        if stmt == 0 { continue }
+        let _ = HqShim.bind_text(stmt, 1, w.id)
+        while HqShim.step(stmt) == 1 {
+            let at: str = stmt_col_text(stmt, 0) ?? ""
+            if at < end { break }
+            if !is_landing(stmt_col_text(stmt, 2) ?? "") { continue }
+            let said: str = stmt_col_text(stmt, 3) ?? ""
+            if (stmt_col_text(stmt, 1) ?? "") == "failed" || door_refused(said) {
+                let homes: Vec<Home> = read_homes(conn, [w.id.clone()])
+                if homes.len() > 0 { out.push(FailedLanding { worker: w.clone(), dir: homes[0].dir.clone(), at, killed: said.contains("[wall] killed at") }) }
+            }
+            break
+        }
+        HqShim.finalize(stmt)
+    }
+    out
+}
+
+/// A chat to send back to land.
+pub struct LandAgain {
+    pub worker: Worker,
+    pub note: str,
+    pub told: str,            // what to keep once it is sent
+}
+
+/// When the newest commit under `paths` up to `rev` was made.
+priv fn commit_ms(dir: str, rev: str, paths: Vec<str>) -> i64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let id: str = ref_id(dir, rev) ?? (head_id(dir) ?? rev.clone())
+    let args: Vec<str> = ["log", "-1", "--format=%ct", id.clone(), "--"]
+    for p in paths { args.push(p.clone()) }
+    let .Ok(s) = git_by_ids(git_cache(), dir, args, [id]) else { return 0 }
+    try { std.num.parse_i64(s)? * 1000 } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+}
+
+/// Which of them still hold commits, with something they depend on changed since the try: door's live checkout, or their trunk.
+/// Trunk moves all day, so it counts once for the same work; after that only a change to door does.
+pub fn land_again(failed: Vec<FailedLanding>, told: Map<str, str>, now_val: i64) -> Vec<LandAgain> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let out: Vec<LandAgain> = []
+    if failed.len() == 0 { return out }
+    let tool_at: i64 = commit_ms(join_path(join_path(home_dir(), ".door"), "tac"), "HEAD", ["tools/door"])
+    for f in failed {
+        let w: Worker = f.worker.clone()
+        let dir: str = f.dir.clone()
+        let trunk: str = trunk_of(dir)
+        let there: str = ref_id(dir, trunk) ?? trunk.clone()
+        let here: str = head_id(dir) ?? "HEAD"
+        let .Ok(cherry) = git_by_ids(git_cache(), dir, ["cherry", "-v", there.clone(), here.clone()], [there, here]) else { continue }
+        let held: Vec<str> = []
+        for l in cherry.lines() { if l.starts_with("+ ") { held.push(l[2..l.len()].clone()) } }
+        if held.len() == 0 { continue }
+        // The oldest commit's subject names the work: a rebase or an added commit keeps it.
+        let cut: u64 = held[0].split(" ")[0].len()
+        let work: str = held[0][cut..held[0].len()].trim()
+        let prev: Vec<str> = (told.lookup("land ${w.id}") ?? "").split("\t")
+        let same: bool = prev.len() == 2 && prev[1] == work
+        let after: i64 = parse_iso_ms(f.at) ?? now_val
+        if same { after = std.num.max<i64>(after, parse_iso_ms(prev[0]) ?? 0) }
+        let changed: Vec<str> = []
+        if tool_at > after { changed.push("the landing tool") }
+        if !same && commit_ms(dir, trunk, []) > after { changed.push("trunk") }
+        if changed.len() == 0 { continue }
+        let what: str = if changed.len() == 2 { "Both the landing tool and trunk have changed" } else if changed[0] == "trunk" { "Trunk has moved" } else { "The landing tool has changed" }
+        let note: str = "${what} since your door ${if f.killed { "was killed" } else { "was refused" }} ${since(f.at, now_val)} ago, and ${plural(held.len(), "commit")} of yours ${if held.len() == 1 { "is" } else { "are" }} still not on trunk. ${LAND_AGAIN}"
+        out.push(LandAgain { worker: w.clone(), note, told: "${format_iso_ms(now_val)}\t${work}" })
+    }
+    out
+}
+
+/// Sends each its note, once per change. Returns those sent, or in a dry run those it would send.
+pub fn send_back_to_land(db_path: str, failed: Vec<FailedLanding>, workers: Vec<Worker>, waiting_door: Set<str>, mut state: AlertState, state_file: str, dry_run: bool) -> Vec<str> needs { HqShim, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random } {
+    let sent: Vec<str> = []
+    // One that asked something, or waits on its own door job, is left alone.
+    let asked: Set<str> = active_asking_threads(read_inbox(inbox_file()), workers)
+    for l in land_again(failed, state.troubles, now_ms()) {
+        if asked.contains(l.worker.id) || waiting_door.contains(l.worker.id) { continue }
+        if !dry_run {
+            match send_to_worker(db_path, l.worker, l.note) {
+                .Ok(_) => (),
+                .Err(why) => {
+                    if !why.contains(RAN_AGAIN) { log_alert_error("land again ${l.worker.id} failed: ${why}", state_file) }
+                    continue
+                },
+            }
+            state.troubles.insert("land ${l.worker.id}", l.told.clone())
+            write_alert_state(state_file, state)
+        }
+        sent.push(l.worker.id.clone())
+    }
+    sent
+}
+
+// ---- what stands, said once ----
+
+/// Puts on the digest's lines what stands and HQ has not been told: a parking, a chat left holding work, a goal with no
+/// owner, a stale T3, each when it starts; the settled chats when one more holds work. `said` is what HQ will have been
+/// told once this digest is sent; a chat whose work is gone is forgotten there, so that new work is news again. Nothing is
+/// said about the unlanded work of a chat sent back since the last digest.
+pub fn add_standing(mut wrong: Vec<Trouble>, standing: Vec<Trouble>, workers: Vec<Worker>, mut said: Map<str, str>, sent_back: Vec<str>, now_val: i64) {
+    let holding: Set<str> = Set.new()
+    let stale_t3: bool = false
+    let settled: str = ""
+    for t in standing {
+        if t.kind == "idle" { let _ = holding.insert(t.about.clone()) }
+        if t.kind == "t3" { stale_t3 = true }
+        if t.kind == "settled" {
+            settled = t.key.clone()
+            let before: Vec<str> = (said.lookup("settled") ?? "").split("|")
+            let more: bool = false
+            for d in t.key.split("|") { if !before.contains(d) { more = true } }
+            if more { wrong.push(t.clone()) }
+            continue
+        }
+        if t.kind == "idle" && sent_back.contains(t.about) { continue }
+        let slot: str = "said ${t.kind} ${t.about}"
+        if (said.lookup(slot) ?? "") == t.key { continue }
+        said.insert(slot, t.key.clone())
+        wrong.push(t.clone())
+    }
+    said.insert("settled", settled)
+    for w in workers {
+        if is_idle(w) && now_val - (parse_iso_ms(w.since) ?? now_val) >= IDLE_MIN_MS && !holding.contains(w.id) { let _ = said.remove("said idle ${w.id}") }
+    }
+    if !stale_t3 { let _ = said.remove("said t3 ") }
+}
+
+// ---- goals and T3 itself ----
+
+/// A goal has an owner while an open worker nobody stopped holds a family of it or records its pack.
+pub fn unowned_goals(scorers: Vec<Scorer>, workers: Vec<Worker>, book: ScoreBook) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in scorers {
+        if !s.goal { continue }
+        let owned: bool = false
+        for w in workers {
+            if w.parked.is_some() { continue }
+            if w.id == s.recorder { owned = true }
+            for c in book.claims.lookup(w.id) ?? [] { if c.product == s.product { owned = true } }
+        }
+        if !owned { out.push(s.product.clone()) }
+    }
+    out
+}
+
+/// Changes on T3's trunk that the T3 now running was built without. The build in use is the newest one made before it started.
+priv fn t3_not_live(now_val: i64) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, HqShim } {
+    let raw: str = read_text_opt(join_path(userdata_dir(), "server-runtime.json")) ?? ""
+    let v: std.json.Value = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => return "" }
+    let started: str = json_get(v, "startedAt").as_str() ?? ""
+    let started_ms: i64 = parse_iso_ms(started) ?? 0
+    let releases: str = join_path(join_path(env_non_empty("LOCALAPPDATA") ?? "", "CustomT3"), "releases")
+    let built: i64 = 0
+    let rev: str = ""
+    let dirs: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(releases)? } catch { std.sys.IoError { .. } => [] }
+    for d in dirs {
+        let file: str = join_path(join_path(releases, d.name), "revision.txt")
+        let at: i64 = HqShim.file_mtime_ms(file)
+        if at > built && at < started_ms { built = at; rev = (read_text_opt(file) ?? "").trim() }
+    }
+    if rev.len() == 0 { return "" }
+    let repo: str = join_path(join_path(home_dir(), "Projects"), "t3code-custom")
+    let conf: std.json.Value = try { std.json.Value.parse(read_text_opt(join_path(repo, "door.json")) ?? "")? } catch { std.json.Bad { .. } => return "" }
+    let trunk: str = json_get(conf, "trunk").as_str() ?? "main"
+    let there: str = ref_id(repo, "origin/${trunk}") ?? "origin/${trunk}"
+    let .Ok(log) = git_by_ids(git_cache(), repo, ["log", "--format=%cI %s", "${rev}..${there}", "--", "apps/server", "apps/web", "apps/desktop", "packages"], [there]) else { return "" }
+    let n: u64 = 0
+    let oldest: str = ""
+    for line in log.lines() {
+        let at: str = line.split(" ")[0].clone()
+        if line[at.len()..line.len()].trim().starts_with("style:") { continue }
+        n += 1
+        oldest = at
+    }
+    if n == 0 { return "" }
+    "The running T3, started ${since(started, now_val)} ago, was built without ${plural(n, "change")} that ha${if n == 1 { "s" } else { "ve" }} landed since, the oldest ${since(oldest, now_val)} ago."
+}
+
+// ---- all of it ----
+
+/// What can go wrong while everyone is running, read at every stop: cheap, and the only kinds that wake HQ. The rig waits
+/// (`rig_waits`) and checkouts (`homes_of`) were read from the store, which is closed by now: git is asked here.
+pub fn waking_troubles(rigs: Vec<Trouble>, homes: Vec<Home>, workers: Vec<Worker>, book: ScoreBook, told: Map<str, str>, env_id: str, now_val: i64) -> Vec<Trouble> needs { std.sys.Env, std.sys.Fs, std.sys.Process, HqShim } {
+    let out: Vec<Trouble> = []
+    for w in workers {
+        match w.stuck { .Some(s) => out.push(Trouble { worker: .Some(w.clone()), kind: "stuck", text: stuck_text(s, now_val), fresh: is_new_episode(s, told.lookup("stuck ${w.id}"), now_val) }), .None => () }
+    }
+    for w in workers {
+        if w.unread == 0 || (w.unread <= UNREAD_MANY && now_val - (parse_iso_ms(w.unread_since) ?? now_val) < UNREAD_MS) { continue }
+        // Said once per chat: nothing more until it has read everything, which `note_standing` sees.
+        if told.contains("unread ${w.id}") { continue }
+        let text: str = if w.unread == 1 { "A message sent to it has been unread for ${since(w.unread_since, now_val)}." } else { "${w.unread} messages sent to it are unread, the oldest for ${since(w.unread_since, now_val)}." }
+        out.push(Trouble { worker: .Some(w.clone()), kind: "unread", text, fresh: true })
+    }
+    for t in rigs { out.push(t.clone()) }
+    for t in going_nowhere(workers, homes, book, told, now_val) { out.push(t.clone()) }
+    out
+}
+
+/// What stands until somebody deals with it. `look` asks git about the checkouts and T3 now and keeps the answers; without it
+/// they are as last looked at, and each settled chat holding work is listed instead of counted.
+pub fn standing_troubles(homes: Vec<Home>, workers: Vec<Worker>, scorers: Vec<Scorer>, book: ScoreBook, told: Map<str, str>, env_id: str, now_val: i64, look: bool) -> Vec<Trouble> needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, HqShim } {
+    let out: Vec<Trouble> = []
+    let running: Set<str> = Set.new()
+    let by_id: Map<str, Worker> = Map.new()
+    for w in workers {
+        by_id.insert(w.id.clone(), w.clone())
+        if !is_idle(w) { let _ = running.insert(w.id.clone()) }
+        match w.parked { .Some(p) => out.push(Trouble { worker: .Some(w.clone()), kind: "parked", text: parked_text(p, now_val), fresh: false, about: w.id.clone(), key: p.at.clone() }), .None => () }
+    }
+    let rc: RegexCache = RegexCache.new()
+    let settled: Vec<Held> = []
+    for h in held_work(homes, running, now_val, look) {
+        if h.home.settled { settled.push(h.clone()); continue }
+        let text: str = "Not running for ${since(h.home.stopped_at, now_val)}, with ${h.work}."
+        match by_id.lookup(h.home.id) {
+            .Some(w) => out.push(Trouble { worker: .Some(w), kind: "idle", text, fresh: false, about: h.home.id.clone(), key: "work" }),
+            .None => out.push(Trouble { worker: .None, kind: "idle", text: "${thread_link(mut rc, h.home.title, env_id, h.home.id)}: ${text}", fresh: false, about: h.home.id.clone(), key: "work" }),
+        }
+    }
+    for g in unowned_goals(scorers, workers, book) {
+        let long: str = match told.lookup("goal ${g}") { .Some(at) => " for ${since(at, now_val)}", .None => "" }
+        out.push(Trouble { worker: .None, kind: "goal", text: "The goal \"${g}\" has had no owner${long}.", fresh: false, about: g.clone(), key: "unowned" })
+    }
+    let t3: str = json_get(read_looked(), "t3").as_str() ?? ""
+    if t3.len() > 0 { out.push(Trouble { worker: .None, kind: "t3", text: t3, fresh: false, key: "stale" }) }
+    if settled.len() > 0 {
+        let head: str = "${plural(settled.len(), "settled chat")} still hold${if settled.len() == 1 { "s" } else { "" }} work that is not on trunk, idle for ${since(settled[0].home.stopped_at, now_val)} to ${since(settled[settled.len() - 1].home.stopped_at, now_val)}."
+        if !look { for h in settled { head = "${head}\n  - ${thread_link(mut rc, h.home.title, env_id, h.home.id)}: ${h.work}, idle for ${since(h.home.stopped_at, now_val)}." } }
+        let dirs: Vec<str> = []
+        for h in settled { dirs.push(norm_slashes(h.home.dir)) }
+        dirs.sort_by { a, b => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } }
+        out.push(Trouble { worker: .None, kind: "settled", text: head, fresh: false, key: std.text.join(dirs, "|") })
+    }
+    out
+}
+
+/// One line per worker with everything true of it, then the lines that belong to no worker.
+pub fn trouble_lines(mut rc: RegexCache, troubles: Vec<Trouble>, env_id: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let done: Set<str> = Set.new()
+    for t in troubles {
+        let .Some(w) = t.worker else { continue }
+        if !done.insert(w.id.clone()) { continue }
+        lines.push("- ${worker_link(mut rc, w, env_id)}: ${troubles_of(troubles, w.id)}")
+    }
+    for t in troubles { if t.worker.is_none() { lines.push("- ${t.text}") } }
+    lines
+}
+
+pub fn troubles_of(troubles: Vec<Trouble>, worker_id: str) -> str {
+    let said: Vec<str> = []
+    for t in troubles {
+        match t.worker { .Some(w) => if w.id == worker_id { said.push(t.text.clone()) }, .None => () }
+    }
+    std.text.join(said, " ")
+}
+
+priv struct Now {
+    pub workers: Vec<Worker>,
+    pub homes: Vec<Home>,
+    pub rigs: Vec<Trouble>,
+}
+
+/// Everything `hq status` and `hq refresh` need from T3's store, in two short reads.
+priv fn read_now(told: Map<str, str>, env_id: str, now_val: i64) -> Option<Now> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, HqShim } {
+    let .Some(conn) = db_open_ro(default_db_path()) else { return .None }
+    let workers: Vec<Worker> = read_everyone(conn, live_hq_root(), now_val, current_cwd()).workers
+    mark_stuck(conn, mut workers, now_val)
+    let rigs: Vec<Trouble> = rig_waits(conn, workers, told, env_id, now_val)
+    db_close(conn)
+    let homes: Vec<Home> = read_all_homes(default_db_path())
+    .Some(Now { workers, homes, rigs })
+}
+
+/// The part of `hq status` that says what is wrong now, and which failing families have no owner.
+pub fn needs_hq_text() -> str needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, HqShim } {
+    let hq_root: str = live_hq_root()
+    let now_val: i64 = now_ms()
+    let env_id: str = (read_text_opt(join_path(userdata_dir(), "environment-id")) ?? "local").trim()
+    let told: Map<str, str> = read_alert_state(alert_state_file()).troubles
+    let .Some(now) = read_now(told, env_id, now_val) else { return "## needs HQ\nT3's store could not be read." }
+    let book: ScoreBook = read_score_book(score_book_file())
+    let scorers: Vec<Scorer> = read_scorers(hq_root)
+    let all: Vec<Trouble> = waking_troubles(now.rigs, now.homes, now.workers, book, told, env_id, now_val)
+    for t in standing_troubles(now.homes, now.workers, scorers, book, told, env_id, now_val, false) { all.push(t.clone()) }
+    let rc: RegexCache = RegexCache.new()
+    let lines: Vec<str> = trouble_lines(mut rc, all, env_id)
+    // Written by the installer a worker's stop starts (`start_install`), and removed when it next succeeds.
+    let failed: str = (read_text_opt(join_path(hq_cache_dir(), "install-failed")) ?? "").trim()
+    if failed.len() > 0 { lines.push("- The running hq is not main's, its last install failed: ${take_chars(failed, 300)}") }
+    let looked: i64 = HqShim.file_mtime_ms(looked_file())
+    let when: str = if looked > 0 { "checkouts last looked at ${how_long(now_val - looked)} ago" } else { "checkouts not looked at yet" }
+    let out: str = "## needs HQ (${when})\n${if lines.len() == 0 { "nothing" } else { std.text.join(lines, "\n") }}"
+    let fams: str = family_board(now.workers, scorers, book, false, now_val).text
+    if fams.len() > 0 { "${out}\n## failing families\n${fams}" } else { out }
+}
+
+/// The slow half of `needs_hq_text`, done behind it: ask git about every idle checkout and keep what it says.
+pub fn look_at_checkouts() needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, HqShim } {
+    let now_val: i64 = now_ms()
+    let .Some(now) = read_now(Map.new(), "", now_val) else { return }
+    let running: Set<str> = Set.new()
+    for w in now.workers { if !is_idle(w) { let _ = running.insert(w.id.clone()) } }
+    let _ = held_work(now.homes, running, now_val, true)
+}

@@ -1,0 +1,168 @@
+/// settle: a one-off chat that finished cleanly, and that HQ has heard about, is settled so it does not wait for somebody
+/// to close it. Flagship and recorder chats, owners of a goal's family and chats with anything left open stay.
+namespace hq
+
+priv const KEPT_CHAT_PAT: str = r"(?i)\b(?:flagship|recorder|truth pack|scorer)\b|\bfamily:"
+/// A chat that could not be settled (work in its checkout, T3 refused) is looked at again after this long.
+priv const HELD_RETRY_MS: i64 = 30 * 60_000
+/// Each one asks git about its checkout, and the flush holds the alert lock meanwhile.
+priv const MAX_PER_FLUSH: u64 = 10
+
+/// What the choice of chats to settle is made from. `busy`: stuck, waiting for the rig, or landing through door.
+pub struct SettleFacts {
+    pub hq_id: str,
+    pub workers: Vec<Worker>,
+    pub texts: Map<str, str>, // worker -> its final report
+    pub busy: Set<str>,
+    pub state: AlertState,
+    pub book: ScoreBook,
+    pub scorers: Vec<Scorer>,
+    pub inbox: Inbox,
+}
+
+pub fn is_goal_project(scorers: Vec<Scorer>, project: str) -> bool {
+    for s in scorers {
+        if !s.goal { continue }
+        for p in s.projects { if eq_ascii_icase(p, project) { return true } }
+    }
+    false
+}
+
+/// A family it was given that no reading has shown passing.
+pub fn owns_open_family(book: ScoreBook, worker_id: str) -> bool {
+    for c in book.claims.lookup(worker_id) ?? [] { if c.total == 0 || c.matched < c.total { return true } }
+    false
+}
+
+/// A recorder, or the owner of any family of a goal: it carries on while the goal is open, even when its family passes today.
+priv fn is_kept_chat(mut rc: RegexCache, f: SettleFacts, w: Worker) -> bool {
+    if re_is_match(mut rc, KEPT_CHAT_PAT, w.title) { return true }
+    for s in f.scorers {
+        if s.recorder == w.id { return true }
+        if !s.goal { continue }
+        for c in f.book.claims.lookup(w.id) ?? [] { if eq_ascii_icase(c.product, s.product) { return true } }
+    }
+    false
+}
+
+/// The workers whose stop was clean and final. Whether their checkout holds work is asked where they run (`settle_block`).
+pub fn settle_candidates(mut rc: RegexCache, f: SettleFacts, jobs_dir: str) -> Vec<Worker> needs { std.sys.Fs } {
+    let asked: Set<str> = active_asking_threads(f.inbox, f.workers)
+    let out: Vec<Worker> = []
+    for w in f.workers {
+        if w.id == f.hq_id || w.state != "ended" || w.status != "completed" || w.news.is_none() { continue }
+        if w.waiting_on.is_some() || w.parked.is_some() || w.stuck.is_some() || w.unread > 0 { continue }
+        // HQ hears of a finish before the chat leaves the board.
+        if !is_already_alerted(w, f.state) || f.book.carried_on.contains(w.id) { continue }
+        if f.busy.contains(w.id) || asked.contains(w.id) || owns_open_family(f.book, w.id) || is_kept_chat(mut rc, f, w) { continue }
+        if w.server is .Some(r) { if r.landing || r.question { continue } }
+        let text: str = f.texts.lookup(w.id) ?? ""
+        if text.trim().len() == 0 { continue }
+        if build_alert_entry(mut rc, w, f.inbox, text, jobs_dir).state != "done" { continue }
+        if reports_open_work(mut rc, text, is_goal_project(f.scorers, w.project)) { continue }
+        out.push(w.clone())
+    }
+    out
+}
+
+/// Why this PC's chat must stay open; none when it may be settled. A chat somebody un-settled or pinned is theirs.
+pub fn settle_block(db_path: str, thread_id: str, run_id: Option<str>) -> Option<str> needs { HqShim, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let .Some(conn) = db_open_ro(db_path) else { return .Some("T3's store could not be read") }
+    let stands: bool = !is_thread_settled(conn, thread_id) && still_stopped(conn, thread_id, run_id)
+    let dir: str = ""
+    let held_open: bool = false
+    let stmt: i64 = HqShim.prepare(conn.handle, "select json_extract(payload_json, '$.worktreePath'), json_extract(payload_json, '$.pinnedAt') is not null or coalesce(json_extract(payload_json, '$.settledOverride'), '') = 'active' from orchestration_v2_projection_threads where thread_id = ?1")
+    if stmt != 0 {
+        let _ = HqShim.bind_text(stmt, 1, thread_id)
+        if HqShim.step(stmt) == 1 {
+            dir = stmt_col_text(stmt, 0) ?? ""
+            held_open = HqShim.col_i64(stmt, 1) == 1
+        }
+        HqShim.finalize(stmt)
+    }
+    db_close(conn)
+    if !stands { return .Some(RAN_AGAIN) }
+    if held_open { return .Some("it is pinned or was un-settled by hand") }
+    if dir.len() > 0 && file_exists(join_path(dir, ".git")) {
+        let work: str = work_held(git_cache(), dir, run_id ?? "")
+        if work.len() > 0 { return .Some("its checkout holds ${work}") }
+    }
+    .None
+}
+
+/// Settle a finished chat on whichever machine it runs, which checks its own checkout first.
+pub fn settle_thread(db_path: str, w: Worker) -> Result<str, str> needs { HqShim, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random } {
+    if w.server is .Some(r) { return settle_on_server(r.host, w.id, w.run_id) }
+    if settle_block(db_path, w.id, w.run_id) is .Some(why) { return .Err(why) }
+    settle_t3_thread(w.id, w.run_id)
+}
+
+/// Settle what can be, note each in `settled.log`, and return their ids. With `dry_run`, the ids that would be tried.
+pub fn settle_finished(db_path: str, hq_root: str, state_file: str, cwd: str, dry_run: bool) -> Vec<str> needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, HqShim } {
+    let now_val: i64 = now_ms()
+    let state: AlertState = read_alert_state(state_file)
+    let jobs_dir: str = door_jobs_dir()
+    let waiting: Set<str> = threads_waiting_on_door(jobs_dir, now_val)
+    let .Some(conn) = db_open_ro(db_path) else { return [] }
+    let board: Board = read_everyone(conn, hq_root, now_val, cwd)
+    let .Some(hq) = hq_seat(board.seats) else { db_close(conn); return [] }
+    let open: Vec<Worker> = []
+    for w in board.workers { if w.id != hq.id { open.push(w.clone()) } }
+    mark_stuck(conn, mut open, now_val)
+    let busy: Set<str> = Set.new()
+    for id in waiting.items_view() { let _ = busy.insert(id.clone()) }
+    for t in rig_waits(conn, open, state.troubles, "", now_val) { if t.worker is .Some(w) { let _ = busy.insert(w.id.clone()) } }
+    let texts: Map<str, str> = Map.new()
+    for w in open {
+        if w.state != "ended" { continue }
+        texts.insert(w.id.clone(), match w.server { .Some(r) => "${r.final_text}\n\n${r.handoff}".trim(), .None => read_final_assistant_text(conn, w.id) })
+    }
+    db_close(conn)
+
+    let rc: RegexCache = RegexCache.new()
+    let facts: SettleFacts = SettleFacts { hq_id: hq.id, workers: open, texts, busy, state, book: read_score_book(score_book_file()), scorers: read_scorers(hq_root), inbox: read_inbox(inbox_file()) }
+    let out: Vec<str> = []
+    let held: Vec<str> = []
+    let tried: u64 = 0
+    let there: bool = false
+    for w in settle_candidates(mut rc, facts, jobs_dir) {
+        let last: i64 = parse_iso_ms(facts.state.troubles.lookup("held ${w.id}") ?? "") ?? 0
+        if now_val - last < HELD_RETRY_MS { continue }
+        if dry_run { out.push(w.id.clone()); continue }
+        if tried == MAX_PER_FLUSH { break }
+        tried += 1
+        match settle_thread(db_path, w) {
+            .Ok(_) => {
+                out.push(w.id.clone())
+                if w.server.is_some() { there = true }
+                let log: str = join_path(path_parent(state_file) ?? ".", "settled.log")
+                let line: str = "${read_text_opt(log) ?? ""}${now_iso()} ${w.id} ${w.title}\n"
+                let _: bool = try { std.sys.write_text(log, line)?; true } catch { std.sys.IoError { .. } => false }
+            },
+            .Err(_) => held.push(w.id.clone()),
+        }
+    }
+    if held.len() > 0 {
+        let now_state: AlertState = read_alert_state(state_file)
+        for id in held { now_state.troubles.insert("held ${id}", format_iso_ms(now_val)) }
+        write_alert_state(state_file, now_state)
+    }
+    // A server's list still shows what was just settled there.
+    if there { let _ = refresh_servers() }
+    out
+}
+
+pub fn cmd_t3_settle(args: Vec<str>) -> u8 needs { HqShim, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    if args.len() < 1 || has_flag(args, "--help") {
+        out_line("t3-settle: settle a finished chat on this machine, unless it ran again or its checkout holds work.")
+        out_line("  hq t3-settle <threadId> [--after-run <runId>]")
+        return 0
+    }
+    let thread_id: str = args[0].clone()
+    let run_id: Option<str> = get_flag(args, "--after-run")
+    if settle_block(default_db_path(), thread_id, run_id.clone()) is .Some(why) { err_line("t3-settle: not settled, ${why}"); return 1 }
+    match settle_t3_thread(thread_id, run_id) {
+        .Ok(via) => { out_line("settled via ${via}"); 0 },
+        .Err(e) => { err_line("t3-settle failed: ${e}"); 1 },
+    }
+}

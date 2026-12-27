@@ -1,0 +1,345 @@
+/// ledger: checks ASKS.md and NEEDS-JON.md; `close "<why>" <n>...` closes asks.
+namespace hq
+
+pub struct Ask {
+    pub n: str,
+    pub words: str,
+    pub owner: str,
+    pub status: str,
+    pub proof: str,
+}
+
+pub fn is_valid_ask_status(s: str) -> bool {
+    s == "out" || s == "done-unproven" || s == "proven" || s == "closed" || s == "needs-jon" || s == "parked"
+}
+
+priv fn is_ask_row_line(line: str) -> bool {
+    let i: u64 = 0
+    let n: u64 = line.len()
+    if n == 0 || line.byte(0) != '|' { return false }
+    i = 1
+    while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    let d_start: u64 = i
+    while i < n && is_ascii_digit(line.byte(i)) { i += 1 }
+    if i == d_start { return false }
+    while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    i < n && line.byte(i) == '|'
+}
+
+priv fn parse_ask_row(line: str) -> Ask {
+    let trimmed: str = line.trim()
+    let inner: str = if trimmed.len() >= 2 { trimmed[1..trimmed.len() - 1].clone() } else { "" }
+    let cells: Vec<str> = []
+    let depth: u64 = 0
+    let cur: std.bytes.Bytes = std.bytes.Bytes.new()
+    let prev: u8 = 0u8
+    for i in 0..inner.len() {
+        let ch: u8 = inner.byte(i)
+        if ch == '[' || (ch == '(' && prev == ']') {
+            depth += 1
+        } else if (ch == ']' || ch == ')') && depth > 0 {
+            depth -= 1
+        }
+        prev = ch
+        if ch == '|' && depth == 0 {
+            let cell: str = std.text.from_utf8_lossy(cur.view_of())
+            cells.push(cell.trim())
+            cur.clear()
+        } else {
+            cur.push_byte(ch)
+        }
+    }
+    let last: str = std.text.from_utf8_lossy(cur.view_of())
+    cells.push(last.trim())
+    let n_val: str = if cells.len() > 0 { cells[0].clone() } else { "" }
+    let words: str = if cells.len() > 1 { cells[1].clone() } else { "" }
+    let owner: str = if cells.len() > 2 { cells[2].clone() } else { "" }
+    let status: str = if cells.len() > 3 { cells[3].clone() } else { "" }
+    let proof: str = if cells.len() > 4 { cells[4].clone() } else { "" }
+    Ask { n: n_val, words, owner, status, proof }
+}
+
+pub fn parse_asks(md: str) -> Vec<Ask> {
+    let out: Vec<Ask> = []
+    for line in md.split("\n") {
+        let clean: str = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
+        if is_ask_row_line(clean) {
+            out.push(parse_ask_row(clean))
+        }
+    }
+    out
+}
+
+priv fn has_proof_link(s: str) -> bool {
+    let t: str = s.trim()
+    if t.len() == 0 { return false }
+    if t.starts_with("/") { return true }
+    if t.len() >= 3 && is_ascii_alpha(t.byte(0)) && t.byte(1) == ':' && (t.byte(2) == '/' || t.byte(2) == '\\') {
+        return true
+    }
+    if t.contains("http://") || t.contains("https://") || t.contains("t3-thread://") {
+        return true
+    }
+    // Markdown link `](...)` with non-empty target
+    let at: u64 = 0
+    while at < t.len() {
+        let found: Option<u64> = try { .Some(t.find_from("](", at)?) } catch { NotFound {} => .None }
+        let .Some(pos) = found else { break }
+        let close: Option<u64> = try { .Some(t.find_from(")", pos + 2)?) } catch { NotFound {} => .None }
+        match close {
+            .Some(cpos) => if cpos > pos + 2 { return true },
+            .None => break,
+        }
+        at = pos + 2
+    }
+    false
+}
+
+priv fn parse_headline_counts(md: str) -> Option<(u64, u64)> {
+    let marker: str = "Jon's asks proven done "
+    let found: Option<u64> = try { .Some(md.find(marker)?) } catch { NotFound {} => .None }
+    let .Some(pos) = found else { return .None }
+    let i: u64 = pos + marker.len()
+    let n: u64 = md.len()
+    let a_start: u64 = i
+    while i < n && is_ascii_digit(md.byte(i)) { i += 1 }
+    if i == a_start || i >= n || md.byte(i) != '/' { return .None }
+    let a_str: str = md[a_start..i].clone()
+    i += 1
+    let b_start: u64 = i
+    while i < n && is_ascii_digit(md.byte(i)) { i += 1 }
+    if i == b_start { return .None }
+    let b_str: str = md[b_start..i].clone()
+    let a: u64 = try { std.num.parse_u64(a_str)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let b: u64 = try { std.num.parse_u64(b_str)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    .Some((a, b))
+}
+
+pub fn check_asks(md: str) -> Vec<str> {
+    let problems: Vec<str> = []
+    let asks: Vec<Ask> = parse_asks(md)
+    if asks.len() == 0 {
+        problems.push("ASKS.md has no ask rows")
+    }
+    let seen: Set<str> = Set.new()
+    let proven: u64 = 0
+    for a in asks {
+        if seen.contains(a.n) {
+            problems.push("ask ${a.n}: number used twice")
+        }
+        let _ = seen.insert(a.n.clone())
+        if a.words.len() == 0 {
+            problems.push("ask ${a.n}: no words")
+        }
+        if a.owner.len() == 0 {
+            problems.push("ask ${a.n}: no owner")
+        }
+        if !is_valid_ask_status(a.status) {
+            problems.push("ask ${a.n}: status \"${a.status}\" is not one of out, done-unproven, proven, closed, needs-jon, parked")
+        }
+        if a.status == "proven" {
+            proven += 1
+            if !has_proof_link(a.proof) {
+                problems.push("ask ${a.n}: proven with no proof link")
+            }
+        }
+        if a.status == "closed" && a.proof.len() == 0 {
+            problems.push("ask ${a.n}: closed with no reason")
+        }
+    }
+    match parse_headline_counts(md) {
+        .None => problems.push("ASKS.md is missing the \"Jon's asks proven done X/Y\" line"),
+        .Some((h_proven, h_total)) => {
+            if h_proven != proven || h_total != asks.len() {
+                problems.push("headline says ${h_proven}/${h_total} but the table has ${proven}/${asks.len()}")
+            }
+        },
+    }
+    problems
+}
+
+pub fn close_asks(md: str, numbers: Vec<str>, why: str) -> Result<str, str> {
+    let why_t: str = why.trim()
+    if why_t.len() == 0 || why.contains("|") || why.contains("\n") {
+        return .Err("close needs a one-line reason without |")
+    }
+    let left: Set<str> = Set.new()
+    let left_order: Vec<str> = []
+    for num in numbers {
+        if !left.contains(num) {
+            let _ = left.insert(num.clone())
+            left_order.push(num.clone())
+        }
+    }
+    let lines: Vec<str> = md.split("\n")
+    let out_lines: Vec<str> = Vec.with_capacity(lines.len())
+    for raw_line in lines {
+        let cr: bool = raw_line.ends_with("\r")
+        let l: str = if cr { raw_line[0..raw_line.len() - 1].clone() } else { raw_line.clone() }
+        if !is_ask_row_line(l) {
+            out_lines.push(raw_line.clone())
+            continue
+        }
+        let ask: Ask = parse_ask_row(l)
+        if !left.contains(ask.n) {
+            out_lines.push(raw_line.clone())
+            continue
+        }
+        if ask.status == "proven" {
+            return .Err("ask ${ask.n} is already proven")
+        }
+        let _ = left.remove(ask.n)
+        let rebuilt: str = collapse_ws("| ${ask.n} | ${ask.words} | ${ask.owner} | ${ask.status} | ${ask.proof} |")
+        let orig: str = collapse_ws(l.trim())
+        if rebuilt != orig {
+            return .Err("ask ${ask.n}: its row doesn't have 5 clean cells, edit it by hand")
+        }
+        let proof: str = if ask.proof.len() > 0 { "${why_t}. Earlier: ${ask.proof}" } else { "${why_t}" }
+        let new_line: str = "| ${ask.n} | ${ask.words} | ${ask.owner} | closed | ${proof} |"
+        out_lines.push(if cr { "${new_line}\r" } else { new_line })
+    }
+    if left.len() > 0 {
+        let missing: Vec<str> = []
+        for num in left_order {
+            if left.contains(num) { missing.push(num.clone()) }
+        }
+        return .Err("no such ask: ${std.text.join(missing, ", ")}")
+    }
+    .Ok(std.text.join(out_lines, "\n"))
+}
+
+priv fn needs_key(s: str) -> str {
+    let low: str = to_ascii_lower(s)
+    // Remove `(ask...)` spans
+    let cleaned: std.bytes.Bytes = std.bytes.Bytes.with_capacity(low.len())
+    let i: u64 = 0
+    let n: u64 = low.len()
+    while i < n {
+        if i + 4 <= n && low.byte(i) == '(' && low.byte(i + 1) == 'a' && low.byte(i + 2) == 's' && low.byte(i + 3) == 'k' {
+            let j: u64 = i + 4
+            while j < n && low.byte(j) != ')' { j += 1 }
+            if j < n && low.byte(j) == ')' {
+                i = j + 1
+                continue
+            }
+        }
+        cleaned.push_byte(low.byte(i))
+        i += 1
+    }
+    let step1: str = std.text.from_utf8_lossy(cleaned.view_of())
+    // Replace runs of non-alnum with single space
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(step1.len())
+    let prev_space: bool = true
+    for k in 0..step1.len() {
+        let b: u8 = step1.byte(k)
+        if is_ascii_alnum(b) {
+            out.push_byte(b)
+            prev_space = false
+        } else if !prev_space {
+            out.push_byte(' ')
+            prev_space = true
+        }
+    }
+    let res: str = std.text.from_utf8_lossy(out.view_of())
+    res.trim()
+}
+
+priv fn strip_bullet_prefix(line: str) -> Option<str> {
+    let i: u64 = 0
+    let n: u64 = line.len()
+    while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    if i >= n || (line.byte(i) != '-' && line.byte(i) != '*') { return .None }
+    i += 1
+    let ws_start: u64 = i
+    while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    if i == ws_start || i >= n { return .None }
+    .Some(line[i..n].clone())
+}
+
+pub fn check_needs(md: str) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let problems: Vec<str> = []
+    for raw_line in md.split("\n") {
+        let line: str = if raw_line.ends_with("\r") { raw_line[0..raw_line.len() - 1].clone() } else { raw_line.clone() }
+        match strip_bullet_prefix(line) {
+            .Some(rest) => {
+                let k: str = needs_key(rest)
+                if seen.contains(k) {
+                    problems.push("NEEDS-JON.md lists the same decision twice: \"${line.trim()}\"")
+                }
+                let _ = seen.insert(k)
+            },
+            .None => (),
+        }
+    }
+    problems
+}
+
+pub fn cmd_ledger(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let root: str = get_flag(args, "--root") ?? default_hq_root()
+    // Strip `--root <val>` from positional args
+    let pos: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--root" {
+            i += 2
+            continue
+        }
+        pos.push(args[i].clone())
+        i += 1
+    }
+    let asks_path: str = join_path(root, "ASKS.md")
+    let needs_path: str = join_path(root, "NEEDS-JON.md")
+    if pos.len() > 0 && pos[0] == "close" {
+        if pos.len() < 3 {
+            err_line("usage: hq ledger close \"<why>\" <n>...")
+            return 1
+        }
+        let why: str = pos[1].clone()
+        let nums: Vec<str> = []
+        for k in 2..pos.len() { nums.push(pos[k].clone()) }
+        let .Some(md) = read_text_opt(asks_path) else {
+            err_line("cannot read ${asks_path}")
+            return 1
+        }
+        match close_asks(md, nums, why) {
+            .Ok(updated) => {
+                let wrote: bool = try { std.sys.write_text(asks_path, updated)?; true } catch { std.sys.IoError { .. } => false }
+                if !wrote {
+                    err_line("failed to write ${asks_path}")
+                    return 1
+                }
+                out_line("closed ${std.text.join(nums, ", ")}")
+            },
+            .Err(msg) => {
+                err_line(msg)
+                return 1
+            },
+        }
+    }
+    let .Some(asks_md) = read_text_opt(asks_path) else {
+        err_line("cannot read ${asks_path}")
+        return 1
+    }
+    let .Some(needs_md) = read_text_opt(needs_path) else {
+        err_line("cannot read ${needs_path}")
+        return 1
+    }
+    let problems: Vec<str> = check_asks(asks_md)
+    for p in check_needs(needs_md) { problems.push(p.clone()) }
+    for p in problems { err_line(p) }
+    if problems.len() > 0 { return 1 }
+    let asks: Vec<Ask> = parse_asks(asks_md)
+    let statuses: [str; 6] = ["out", "done-unproven", "proven", "closed", "needs-jon", "parked"]
+    let parts: Vec<str> = []
+    for k in 0..6 {
+        let st: str = statuses[k]
+        let cnt: u64 = 0
+        for a in asks {
+            if a.status == st { cnt += 1 }
+        }
+        parts.push("${cnt} ${st}")
+    }
+    out_line("ledger ok: ${std.text.join(parts, ", ")}")
+    0
+}

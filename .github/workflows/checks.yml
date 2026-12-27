@@ -21,6 +21,38 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-ci-deps # vp and the pnpm store come from GitHub's cache
       - name: Tests
-        run: node --test $(git grep -lE "^(import|const) .*['\"]node:test['\"]" -- ':!.repos' '*.test.*js' '*.test.ts')
+        run: node --test $(git grep -lE "^(import|const) .*['\"]node:test['\"]" -- ':!.repos' ':!hq' '*.test.*js' '*.test.ts')
       - name: Lint and types of what changed
         run: node scripts/check-changed.ts origin/feat/workspace-tabs --compact --budget 240 --only 'check,unused patches,graphql,astro check'
+      # HQ (hq/) is its own program: these run only when it, or this file, changed.
+      - name: Did hq change
+        id: hq
+        run: |
+          base=$(git merge-base HEAD origin/feat/workspace-tabs)
+          if [ "$base" = "$(git rev-parse HEAD)" ]; then base=${{ github.event.before }}; fi
+          git diff --quiet "$base" HEAD -- hq .github/workflows/checks.yml || echo changed=1 >> "$GITHUB_OUTPUT"
+      - name: Date each hq file by its content
+        if: steps.hq.outputs.changed
+        # Blood keeps a test's result while the files it was built from keep their dates, and a checkout dates every file today.
+        run: |
+          git ls-files -sz hq | perl -0ne 'chomp; utime hex $1, hex $1, $2 if /^\d+ (\w{7})\w* 0\t(.*)/s'
+      - uses: actions/cache@v4
+        if: steps.hq.outputs.changed
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+            hq/blood-hq/.blood
+          key: blood-${{ hashFiles('hq/blood-hq/**') }}
+          restore-keys: blood-
+      - name: HQ tests
+        if: steps.hq.outputs.changed
+        run: |
+          node --test hq/tools/*.test.mjs
+          command -v ld.lld || sudo ln -s "$(ls /usr/bin/ld.lld-* | tail -1)" /usr/local/bin/ld.lld
+          version=$(sed -nE 's/^ *toolchain: *"([^"]+)".*/\1/p' hq/blood-hq/package.blood)
+          if [ ! -x ~/.blood/bin/blood ] || ! ~/.blood/bin/blood --version | grep -qw "$version"; then
+            curl -fsSL --retry 6 --retry-all-errors "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" -o "$RUNNER_TEMP/blood.sh"
+            sh "$RUNNER_TEMP/blood.sh" --version "$version"
+          fi
+          cd hq/blood-hq && ~/.blood/bin/blood pkg fetch && ~/.blood/bin/blood test

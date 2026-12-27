@@ -1,0 +1,82 @@
+/// Read-only (and test fixture RW) SQLite3 WAL + OS primitives via c/hq_shim.c.
+namespace hq
+
+pub extern service HqShim {
+    fn open_ro(path: [u8]) -> i64 = "hq_sql_open_ro";
+    fn open_rw(path: [u8]) -> i64 = "hq_sql_open_rw";
+    fn exec(db: i64, sql: [u8]) -> i32 = "hq_sql_exec";
+    fn close(db: i64) = "hq_sql_close";
+    fn prepare(db: i64, sql: [u8]) -> i64 = "hq_sql_prepare";
+    fn bind_text(stmt: i64, idx: i32, val: [u8]) -> i32 = "hq_sql_bind_text";
+    fn bind_i64(stmt: i64, idx: i32, val: i64) -> i32 = "hq_sql_bind_i64";
+    fn step(stmt: i64) -> i32 = "hq_sql_step";
+    fn reset(stmt: i64) -> i32 = "hq_sql_reset";
+    fn col_is_null(stmt: i64, col: i32) -> i32 = "hq_sql_col_is_null";
+    fn col_i64(stmt: i64, col: i32) -> i64 = "hq_sql_col_i64";
+    fn col_text(stmt: i64, col: i32, mut out: [u8]) -> i64 = "hq_sql_col_text";
+    fn finalize(stmt: i64) = "hq_sql_finalize";
+    fn current_pid() -> i64 = "hq_current_pid";
+    fn pid_alive(pid: i64) -> i32 = "hq_pid_alive";
+    fn file_mtime_ms(path: [u8]) -> i64 = "hq_file_mtime_ms";
+    fn create_lock_excl(path: [u8], body: [u8]) -> i32 = "hq_create_lock_excl";
+    fn stdin_is_tty() -> i32 = "hq_stdin_is_tty";
+    fn hostname(mut out: [u8]) -> i64 = "hq_hostname";
+}
+
+@derive(Copy)
+pub struct DbConn {
+    pub handle: i64,
+    pub opened_at: i64 = 0,   // T3's own store only: how long it was open goes to the hook log
+}
+
+/// Read what the command needs and close, before anything slow: T3 cannot tidy its store while another program has it open.
+pub fn db_open_ro(path: str) -> Option<DbConn> needs { HqShim, std.sys.Env, std.sys.Clock } {
+    let at: i64 = if path == default_db_path() { now_ms() } else { 0 }
+    let h: i64 = HqShim.open_ro(path)
+    if h == 0 { .None } else { .Some(DbConn { handle: h, opened_at: at }) }
+}
+
+/// `hq hook-log` shows how long each command had T3's store open.
+pub fn db_close(conn: DbConn) needs { HqShim, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if conn.handle == 0 { return }
+    HqShim.close(conn.handle)
+    if conn.opened_at == 0 { return }
+    let args: Vec<str> = std.os.args()
+    log_hook_call("store", if args.len() > 0 { args[0].clone() } else { "hq" }, "closed", now_ms() - conn.opened_at, .None, .None)
+}
+
+pub fn stmt_col_text(stmt: i64, col: i32) -> Option<str> needs { HqShim } {
+    if HqShim.col_is_null(stmt, col) != 0 { return .None }
+    let buf_vec: Vec<u8> = Vec.with_capacity(512)
+    for _i in 0..512 { buf_vec.push(0u8) }
+    let n: i64 = HqShim.col_text(stmt, col, mut buf_vec.items.slice_mut(0, 512))
+    if n < 0 { return .None }
+    let need: u64 = n.to_u64()
+    if need == 0 { return .Some("") }
+    if need > 512 {
+        buf_vec.clear()
+        for _i in 0..need { buf_vec.push(0u8) }
+        let n2: i64 = HqShim.col_text(stmt, col, mut buf_vec.items.slice_mut(0, need))
+        if n2 < 0 { return .None }
+    }
+    let slice: [u8] = buf_vec.view_of()[0..need]
+    try { .Some(std.text.from_utf8_slice(slice)?) } catch { std.Malformed { .. } => .Some(std.text.from_utf8_lossy(slice)) }
+}
+
+pub fn stmt_col_i64_opt(stmt: i64, col: i32) -> Option<i64> needs { HqShim } {
+    if HqShim.col_is_null(stmt, col) != 0 { return .None }
+    .Some(HqShim.col_i64(stmt, col))
+}
+
+pub fn os_hostname() -> str needs { HqShim } {
+    let buf_vec: Vec<u8> = Vec.with_capacity(256)
+    for _i in 0..256 { buf_vec.push(0u8) }
+    let n: i64 = HqShim.hostname(mut buf_vec.items.slice_mut(0, 256))
+    if n <= 0 { return "localhost" }
+    let slice: [u8] = buf_vec.view_of()[0..n.to_u64()]
+    try { std.text.from_utf8_slice(slice)? } catch { std.Malformed { .. } => "localhost" }
+}
+
+pub fn os_is_pid_alive(pid: i64) -> bool needs { HqShim } {
+    pid > 0 && HqShim.pid_alive(pid) != 0
+}

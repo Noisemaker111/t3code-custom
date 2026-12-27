@@ -1,0 +1,1047 @@
+/// scores: what each product's locked scorer prints, which failing family each worker owns, and what a worker's stop means.
+/// `scorers.json` on HQ's trunk names each product's scorer; `run: null` is a product that has none yet.
+/// A scorer prints the JSON line door's truth-pack gate reads: {"matched":47,"total":300,"features":[{"id":"taming.knockout","pass":true}]}.
+/// A feature's family is its "family", else its id up to the last dot. Ready-made "families" counts work too.
+namespace hq
+
+/// Automatic continues in a row without a gain on the owned family before HQ is told the worker is stuck.
+pub const MAX_STALLED: i64 = 3
+priv const GIT_TIMEOUT_NS: u64 = 15_000_000_000u64
+priv const SCORER_TIMEOUT_NS: u64 = 300_000_000_000u64
+
+/// A product this close to the top of its pack (percent) has outgrown it: PLAN.md point 6.
+priv const GROW_AT_PERCENT: i64 = 95
+/// The job a product near the top of its pack raises. Its recorder owns it like a family: `--family "<product>/grow pack"`.
+pub const GROW_JOB: str = "grow pack"
+
+pub struct Count {
+    pub matched: i64,
+    pub total: i64,
+    pub pack: str,            // the recordings and scorer it was counted with (Score.pack)
+}
+
+pub struct FamilyScore {
+    pub name: str,
+    pub matched: i64,
+    pub total: i64,
+}
+
+pub struct Score {
+    pub at: str,
+    pub matched: i64,
+    pub total: i64,
+    pub families: Vec<FamilyScore>,
+    pub pack: str,            // git's content ids of the scorer's `pack` paths on trunk; "" when it names none
+}
+
+pub struct Scorer {
+    pub product: str,
+    pub projects: Vec<str>,
+    pub cwd: str,
+    pub run: Vec<str>,        // empty: no scorer yet
+    pub pack: Vec<str>,       // the recordings and the scorer, as paths in its checkout
+    pub recorder: str,        // the thread that records this pack, "" when unknown
+    pub audit: Option<Audit>,
+    pub goal: bool = false,   // one of PLAN.md's goals, which must always have an owner
+}
+
+/// One independent check of a pack. It counts only for the exact pack it looked at.
+pub struct Audit {
+    pub by: str,
+    pub at: str,
+    pub pack: str,
+}
+
+/// A family a worker owns: its best count so far on that pack, and the worker's continues in a row without a gain.
+pub struct FamilyClaim {
+    pub product: str,
+    pub family: str,
+    pub matched: i64,
+    pub total: i64,           // 0 in a claim saved before totals were kept
+    pub pack: str,
+    pub stalled: i64,
+    pub moved_at: str = "",   // when that count last went up or its recordings changed; the assignment to begin with
+}
+
+/// Progress marker for an open multi-step worker (without a failing-family scorer claim) so it keeps rolling
+/// across waves without bouncing through HQ, while still stopping if it stalls without advancing.
+pub struct OpenProgress {
+    pub last_marker: str,
+    pub stalled: i64,
+}
+
+/// A stop that asked for a reading of its own. `held`: nothing is said about it until that exists. Otherwise the worker was
+/// sent back on the last reading, and the new one only counts whether it has gained.
+pub struct Awaiting {
+    pub stop: str,            // the run that stopped
+    pub products: Vec<str>,
+    pub since: i64,           // a run of the scorer that began after this answers it
+    pub held: bool,
+    pub failed: i64,          // readings asked for in a row that gave no score
+}
+
+pub struct ScoreBook {
+    pub products: Map<str, Score>,     // newest score read per product
+    pub told: Map<str, Count>,         // product -> the score in the last digest HQ was sent
+    pub claims: Map<str, Vec<FamilyClaim>>, // worker -> the families it owns
+    pub carried_on: Vec<str>,          // workers sent back to work since that digest
+    pub open_progress: Map<str, OpenProgress>, // worker -> last progress marker for open multi-step auto-continue
+    pub awaiting: Map<str, Awaiting>,  // worker -> the reading its stop waits for
+    pub errors: Map<str, str> = Map.new(), // product -> why the latest refresh failed (cleared on next good score)
+}
+
+pub fn empty_score_book() -> ScoreBook {
+    ScoreBook { products: Map.new(), told: Map.new(), claims: Map.new(), carried_on: [], open_progress: Map.new(), awaiting: Map.new(), errors: Map.new() }
+}
+
+pub fn score_book_file() -> str needs { std.sys.Env } {
+    env_non_empty("HQ_SCORES_FILE") ?? join_path(hq_cache_dir(), "scores.json")
+}
+
+priv fn parse_json_opt(raw: str) -> Option<std.json.Value> {
+    try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn json_strs(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in json_list(v) {
+        match item.as_str() { .Some(s) => out.push(s), .None => () }
+    }
+    out
+}
+
+// ---- scorers ----
+
+pub fn parse_scorers(raw: str, home: str) -> Vec<Scorer> {
+    let .Some(v) = parse_json_opt(raw) else { return [] }
+    let out: Vec<Scorer> = []
+    for s in json_list(json_get(v, "scorers")) {
+        let cwd: str = json_get(s, "cwd").as_str() ?? ""
+        out.push(Scorer {
+            product: json_get(s, "product").as_str() ?? "",
+            projects: json_strs(json_get(s, "projects")),
+            cwd: if cwd.starts_with("~/") { join_path(home, cwd[2..cwd.len()].clone()) } else { cwd },
+            run: json_strs(json_get(s, "run")),
+            pack: json_strs(json_get(s, "pack")),
+            recorder: json_get(s, "recorder").as_str() ?? "",
+            audit: read_audit(json_get(s, "audit")),
+            goal: match json_get(s, "goal") { .Bool { value } => value, _ => false },
+        })
+    }
+    out
+}
+
+/// An audit that doesn't say who, when and which pack is no audit.
+priv fn read_audit(v: std.json.Value) -> Option<Audit> {
+    let a: Audit = Audit { by: json_get(v, "by").as_str() ?? "", at: json_get(v, "at").as_str() ?? "", pack: json_get(v, "pack").as_str() ?? "" }
+    if a.by.len() == 0 || a.at.len() == 0 || a.pack.len() == 0 { return .None }
+    .Some(a)
+}
+
+/// "verified" only while the pack is the one an independent worker audited; "scored" otherwise.
+pub fn score_word(s: Scorer, pack: str) -> str {
+    let .Some(a) = s.audit else { return "scored" }
+    if a.pack == pack && a.by != s.recorder { "verified" } else { "scored" }
+}
+
+pub fn needs_growth(matched: i64, total: i64) -> bool {
+    total > 0 && matched * 100 >= total * GROW_AT_PERCENT
+}
+
+/// The recordings or the scorer changed between two counts, so their difference is not the product's doing.
+pub fn pack_changed(before: Count, after: Count) -> bool {
+    if before.total != after.total { return true }
+    before.pack.len() > 0 && after.pack.len() > 0 && before.pack != after.pack
+}
+
+pub fn score_count(s: Score) -> Count {
+    Count { matched: s.matched, total: s.total, pack: s.pack.clone() }
+}
+
+/// For the HQ project's own root this is trunk's scorers.json, whatever that checkout has out.
+pub fn read_scorers(hq_root: str) -> Vec<Scorer> needs { std.sys.Env, std.sys.Fs } {
+    let root: str = if hq_root == live_hq_root() { trunk_hq_root() } else { hq_root.clone() }
+    parse_scorers(read_text_opt(join_path(root, "scorers.json")) ?? "", home_dir())
+}
+
+priv fn read_count(v: std.json.Value) -> Option<Count> {
+    let .Some(matched) = json_get(v, "matched").as_i64() else { return .None }
+    let .Some(total) = json_get(v, "total").as_i64() else { return .None }
+    if matched < 0 || total <= 0 || matched > total { return .None }
+    .Some(Count { matched, total, pack: json_get(v, "pack").as_str() ?? "" })
+}
+
+/// Pass and total per family, from a list of single features.
+priv fn group_features(features: Vec<std.json.Value>) -> Result<Vec<FamilyScore>, str> {
+    let order: Vec<str> = []
+    let by_name: Map<str, Count> = Map.new()
+    for f in features {
+        let id: str = json_get(f, "id").as_str() ?? ""
+        if id.len() == 0 { return .Err("listed a feature with no id") }
+        let pass: bool = match json_get(f, "pass") { .Bool { value } => value, _ => return .Err("feature ${id} has no pass true/false") }
+        let name: str = json_get(f, "family").as_str() ?? (match rsplit_once_byte(id, '.') { .Some((head, _)) => head, .None => id })
+        let c: Count = by_name.lookup(name) ?? Count { matched: 0, total: 0, pack: "" }
+        if c.total == 0 { order.push(name.clone()) }
+        by_name.insert(name, Count { matched: c.matched + (if pass { 1 } else { 0 }), total: c.total + 1, pack: "" })
+    }
+    let out: Vec<FamilyScore> = []
+    for name in order {
+        match by_name.lookup(name) { .Some(c) => out.push(FamilyScore { name: name.clone(), matched: c.matched, total: c.total }), .None => () }
+    }
+    .Ok(out)
+}
+
+/// The scorer's last JSON line. Families must add up to the whole, so none can be left out of the count.
+pub fn parse_score(stdout: str, at: str) -> Result<Score, str> {
+    let found: Option<std.json.Value> = .None
+    for line in stdout.lines() {
+        let t: str = line.trim()
+        if t.starts_with("{") {
+            match parse_json_opt(t) { .Some(v) => { found = .Some(v) }, .None => () }
+        }
+    }
+    let .Some(v) = found else { return .Err("printed no JSON score line") }
+    let .Some(whole) = read_count(v) else { return .Err("printed no usable matched/total") }
+    let families: Vec<FamilyScore> = match group_features(json_list(json_get(v, "features"))) {
+        .Ok(fs) => fs,
+        .Err(e) => return .Err(e),
+    }
+    let grouped: bool = families.len() > 0
+    let sum_m: i64 = 0
+    let sum_t: i64 = 0
+    for f in families {
+        sum_m += f.matched
+        sum_t += f.total
+    }
+    for f in json_list(json_get(v, "families")) {
+        if grouped { break }
+        let name: str = json_get(f, "name").as_str() ?? ""
+        let .Some(c) = read_count(f) else { return .Err("family \"${name}\" has no usable matched/total") }
+        if name.len() == 0 { return .Err("a family has no name") }
+        sum_m += c.matched
+        sum_t += c.total
+        families.push(FamilyScore { name, matched: c.matched, total: c.total })
+    }
+    if sum_m != whole.matched || sum_t != whole.total {
+        return .Err("families add up to ${sum_m} of ${sum_t}, not ${whole.matched} of ${whole.total}")
+    }
+    .Ok(Score { at: at.clone(), matched: whole.matched, total: whole.total, families, pack: "" })
+}
+
+pub fn git_in(dir: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    // The `git` on Windows' PATH is a wrapper that starts a second program; fetch and merge need what it sets up.
+    let direct: str = "C:/Program Files/Git/mingw64/bin/git.exe"
+    let plain: bool = args[0] != "fetch" && args[0] != "merge" && std.os.windows() && file_exists(direct)
+    let cmd: std.sys.Command = std.sys.command(if plain { direct } else { "git" })
+    for a in ["-C", dir.clone()] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    std.sys.timeout(mut cmd, GIT_TIMEOUT_NS)
+    let res: Option<std.sys.BytesOutput> = try { .Some(std.sys.run_bytes(cmd, 1048576u64)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(out) = res else { return .Err("git ${args[0]} did not finish in 15 s") }
+    let ok_exit: std.sys.Exit = std.sys.Exit.Code { code: 0u8 }
+    if out.status == ok_exit { return .Ok(std.text.from_utf8_lossy(out.stdout.view_of()).trim()) }
+    .Err("git ${args[0]}: ${take_chars(collapse_ws(std.text.from_utf8_lossy(out.stderr.view_of())), 160)}")
+}
+
+/// Bring a scorer's checkout to its trunk: work lands from other worktrees and machines, and an older checkout would score
+/// it as missing. Only ever a fast-forward, which git refuses rather than overwrite a local edit. A folder outside git is left as it is.
+priv fn bring_to_trunk(dir: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process } {
+    if git_dirs(dir).is_none() { return .Ok(false) }
+    let why: str = ""
+    // door may be moving the same checkout at this moment; the second try finds it done.
+    for _try in 0..2 {
+        match git_in(dir, ["fetch", "--quiet"]) { .Ok(_) => (), .Err(e) => { why = e; continue } }
+        match git_in(dir, ["merge", "--quiet", "--ff-only", "@{upstream}"]) { .Ok(_) => return .Ok(true), .Err(e) => { why = e } }
+    }
+    .Err(why)
+}
+
+/// What the scorer counts with, as git's content ids on trunk: any change to a recording or the scorer changes it.
+priv fn read_pack_id(s: Scorer) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let at: str = head_id(s.cwd) ?? "HEAD"
+    let ids: Vec<str> = []
+    for p in s.pack {
+        match git_by_ids(git_cache(), s.cwd, ["rev-parse", "--short=10", "${at}:${p}"], [at.clone()]) { .Ok(id) => ids.push(id), .Err(e) => return .Err(e) }
+    }
+    .Ok(std.text.join(ids, "+"))
+}
+
+/// Everything a reading depends on: the commit, the scorer's command and its pack. Empty when the checkout holds anything
+/// git does not (an edit, a new file), for then the commit does not name what is scored.
+pub fn reading_key(s: Scorer, pack: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Ok(edits) = git_in(s.cwd, ["status", "--porcelain"]) else { return "" }
+    if edits.len() > 0 { return "" }
+    let .Some(commit) = head_id(s.cwd) else { return "" }
+    "${commit} ${pack} ${std.text.join(s.run, " ")}"
+}
+
+pub fn reading_file(s: Scorer) -> str needs { std.sys.Env } {
+    join_path(hq_cache_dir(), "readings/${to_ascii_lower(s.product).replace(" ", "-")}")
+}
+
+/// The reading already taken of this very commit: the same sources, scorer and pack give the same score, and a replay
+/// takes half a minute on a busy machine.
+priv fn kept_reading(s: Scorer, key: str) -> Option<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    if key.len() == 0 { return .None }
+    let .Some(raw) = read_text_opt(reading_file(s)) else { return .None }
+    let lines: Vec<str> = []
+    for line in raw.lines() { lines.push(line.clone()) }
+    if lines.len() < 3 || lines[0] != key { return .None }
+    .Some((lines[1].clone(), lines[2].clone()))
+}
+
+pub fn run_scorer(s: Scorer) -> Result<Score, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if s.run.len() == 0 { return .Err("no scorer") }
+    match bring_to_trunk(s.cwd) {
+        .Ok(_) => (),
+        .Err(e) => return .Err("scorer not run: its checkout could not be brought to trunk (${e})"),
+    }
+    let pack: str = match read_pack_id(s) {
+        .Ok(id) => id,
+        .Err(e) => return .Err("scorer not run: its pack is not on trunk (${e})"),
+    }
+    let key: str = reading_key(s, pack)
+    if kept_reading(s, key) is .Some((at, line)) {
+        if parse_score(line, at) is .Ok(v) { return .Ok(on_pack_id(v, pack)) }
+    }
+    let cmd: std.sys.Command = std.sys.command(s.run[0])
+    for i in 1..s.run.len() { std.sys.arg(mut cmd, s.run[i]) }
+    cmd.cwd = s.cwd.clone()
+    std.sys.timeout(mut cmd, SCORER_TIMEOUT_NS)
+    let res: Option<std.sys.BytesOutput> = try {
+        .Some(std.sys.run_bytes(cmd, 1048576u64)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(out) = res else { return .Err("scorer failed: it did not start, or ran past 5 minutes") }
+    let said: str = std.text.from_utf8_lossy(out.stdout.view_of())
+    match parse_score(said, now_iso()) {
+        .Ok(v) => {
+            if key.len() > 0 {
+                let last: str = ""
+                for line in said.lines() { if line.trim().starts_with("{") { last = line.trim() } }
+                // Without the file the next look runs the scorer again.
+                let _: bool = try { write_text_atomic(reading_file(s), "${key}\n${v.at}\n${last}\n")?; true } catch { std.sys.IoError { .. } => false }
+            }
+            .Ok(on_pack_id(v, pack))
+        },
+        .Err(e) => {
+            let exit_desc: str = match out.status {
+                .Code { code } => "exit ${code.to_u64()}",
+                .Signal { number } => "signal ${number.to_u64()}",
+                .Unknown => "unknown exit",
+            }
+            let err_txt: str = take_chars(collapse_ws(std.text.from_utf8_lossy(out.stderr.view_of())), 240)
+            let detail: str = if err_txt.len() > 0 { "${exit_desc}: ${err_txt}" } else { exit_desc }
+            .Err("scorer failed: it ${e}; ${detail}")
+        },
+    }
+}
+
+priv fn on_pack_id(v: Score, pack: str) -> Score {
+    Score { at: v.at.clone(), matched: v.matched, total: v.total, families: v.families.clone(), pack: pack.clone() }
+}
+
+pub fn find_scorer(scorers: Vec<Scorer>, product: str) -> Option<Scorer> {
+    for s in scorers {
+        if eq_ascii_icase(s.product, product) { return .Some(s.clone()) }
+    }
+    .None
+}
+
+/// The products a worker's stop is scored on: the one it owns families of, else every one of its project's.
+pub fn scorers_for(scorers: Vec<Scorer>, owned: Option<Vec<FamilyClaim>>, project: str) -> Vec<Scorer> {
+    let out: Vec<Scorer> = []
+    for s in scorers {
+        let hit: bool = match owned.clone() {
+            .Some(cs) => {
+                let mine: bool = false
+                for c in cs { if eq_ascii_icase(c.product, s.product) { mine = true } }
+                mine
+            },
+            .None => {
+                let any: bool = false
+                for p in s.projects { if eq_ascii_icase(p, project) { any = true } }
+                any
+            },
+        }
+        if hit { out.push(s.clone()) }
+    }
+    out
+}
+
+pub fn find_family(score: Score, family: str) -> Option<FamilyScore> {
+    for f in score.families {
+        if eq_ascii_icase(f.name, family) { return .Some(f.clone()) }
+    }
+    .None
+}
+
+/// A product whose scorer was added after the last stop has no reading yet: take it now, so its families show.
+pub fn read_missing_scores(scorers: Vec<Scorer>, book: ScoreBook) -> ScoreBook needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let fresh: ScoreBook = empty_score_book()
+    for s in scorers {
+        if s.run.len() == 0 || book.products.contains(s.product) { continue }
+        match run_scorer(s) { .Ok(v) => fresh.products.insert(s.product.clone(), v), .Err(e) => err_line("${s.product}: ${e}") }
+    }
+    if fresh.products.len() == 0 { return book.clone() }
+    let file: str = score_book_file()
+    let now: ScoreBook = read_score_book(file)
+    let ks: [str] = fresh.products.keys_view()
+    for i in 0..ks.len {
+        match fresh.products.lookup(ks[i]) { .Some(v) => now.products.insert(ks[i].clone(), v), .None => () }
+    }
+    let _ = write_score_book(file, now)
+    now
+}
+
+// ---- before and after ----
+
+/// One product's score, with how far it moved when the last one HQ was sent was counted on the same recordings.
+pub fn score_line(s: Scorer, before: Option<Count>, after: Result<Score, str>) -> str {
+    let now: Score = match after {
+        .Ok(v) => v,
+        // What follows the bracket in `scorer not run:` is git's own wording; `scorer failed:` keeps exit code + stderr.
+        .Err(e) => {
+            let why: str = if e.starts_with("scorer not run:") { e.split(" (")[0].clone() } else { e.clone() }
+            return "${s.product}: no score (${why})."
+        },
+    }
+    let change: str = match before {
+        .None => "",
+        .Some(b) => if pack_changed(b, score_count(now)) || b.matched == now.matched { "" }
+            else if now.matched > b.matched { ", up ${now.matched - b.matched}" }
+            else { ", down ${b.matched - now.matched}" },
+    }
+    "${s.product}: ${score_word(s, now.pack)} ${now.matched} of ${now.total}${change}."
+}
+
+pub struct StopVerdict {
+    pub kind: str,       // "none" | "unscored" | "passing" | "continue" | "stuck"
+    pub claims: Vec<FamilyClaim>,
+    pub families: str,   // the owned families that fail or moved, as one sentence; "" when none
+    pub failing: Vec<str>,
+}
+
+/// What a worker's stop means, judged only by the scores of the families it owns: it is done when all pass, and a gain on any
+/// is a gain. Counts from two packs are never compared. A crash, an interrupt or an open question is HQ's to handle.
+pub fn judge_stop(w: Worker, claims_opt: Option<Vec<FamilyClaim>>, after: Option<Score>, has_question: bool) -> StopVerdict {
+    let owned: Vec<FamilyClaim> = claims_opt ?? []
+    if owned.len() == 0 { return StopVerdict { kind: "none", claims: [], families: "", failing: [] } }
+    let .Some(score) = after else {
+        return StopVerdict { kind: "unscored", claims: owned.clone(), families: "", failing: [] }
+    }
+    let judged: Vec<FamilyClaim> = []
+    let parts: Vec<str> = []
+    let failing: Vec<str> = []
+    let unlisted: u64 = 0
+    let gained: bool = false
+    let moved: bool = false
+    let stalled: i64 = 0
+    for c in owned {
+        if c.stalled > stalled { stalled = c.stalled }
+        let grow: bool = c.family == GROW_JOB
+        let found: Option<FamilyScore> = if grow { .Some(FamilyScore { name: GROW_JOB, matched: score.matched, total: score.total }) } else { find_family(score, c.family) }
+        let .Some(f) = found else {
+            unlisted += 1
+            parts.push("${c.family} no longer in the score")
+            judged.push(c.clone())
+            continue
+        }
+        let was: Count = Count { matched: c.matched, total: if c.total > 0 { c.total } else { f.total }, pack: c.pack.clone() }
+        let other_pack: bool = pack_changed(was, Count { matched: f.matched, total: f.total, pack: score.pack.clone() })
+        // A recorder's gain is a bigger pack; a builder's is more matches on the same one.
+        let up: bool = if grow { f.total > was.total } else { !other_pack && f.matched > was.matched }
+        let done: bool = if grow { !needs_growth(f.matched, f.total) } else { f.matched == f.total }
+        if up { gained = true }
+        if other_pack && !grow { moved = true }
+        if !done { failing.push("${c.family} at ${f.matched} of ${f.total}") }
+        // One that passes and did not move is no news.
+        if grow {
+            if up { parts.push("the pack from ${was.total} to ${f.total} features") } else if !done { parts.push("the pack at ${f.total} features") }
+        } else if !other_pack && f.matched != was.matched {
+            parts.push("${c.family} from ${was.matched} to ${f.matched} of ${f.total}")
+        } else if !done {
+            parts.push("${c.family} at ${f.matched} of ${f.total}")
+        }
+        judged.push(FamilyClaim {
+            product: c.product.clone(),
+            family: c.family.clone(),
+            matched: if grow || other_pack || up { f.matched } else { c.matched },
+            total: f.total,
+            pack: score.pack.clone(),
+            stalled: 0,
+            moved_at: if up || other_pack { score.at.clone() } else { c.moved_at.clone() },
+        })
+    }
+    let families: str = if parts.len() == 0 { "" } else { "Its famil${if parts.len() == 1 { "y" } else { "ies" }}: ${std.text.join(parts, ", ")}." }
+    if failing.len() == 0 && unlisted == 0 { return StopVerdict { kind: "passing", claims: judged, families, failing } }
+    let fit: bool = failing.len() > 0 && w.state == "ended" && w.status == "completed" && !has_question
+    if gained { stalled = 0 }
+    let stuck: bool = fit && stalled >= MAX_STALLED
+    if fit && !stuck && !gained && !moved { stalled += 1 }
+    let kept: Vec<FamilyClaim> = []
+    for c in judged {
+        kept.push(FamilyClaim { product: c.product.clone(), family: c.family.clone(), matched: c.matched, total: c.total, pack: c.pack.clone(), stalled, moved_at: c.moved_at.clone() })
+    }
+    StopVerdict { kind: if stuck { "stuck" } else if fit { "continue" } else { "none" }, claims: kept, families, failing }
+}
+
+pub fn claims_stalled(claims: Vec<FamilyClaim>) -> i64 {
+    let stalled: i64 = 0
+    for c in claims { if c.stalled > stalled { stalled = c.stalled } }
+    stalled
+}
+
+/// Apply a fresh background reading to claims whose send-back strike was already counted: a gain resets `stalled` to 0
+/// and advances the baseline; no gain leaves `stalled` unchanged instead of counting the same send-back twice.
+pub fn apply_reading(owned: Vec<FamilyClaim>, score: Score) -> Vec<FamilyClaim> {
+    if owned.len() == 0 { return [] }
+    let judged: Vec<FamilyClaim> = []
+    let gained: bool = false
+    let stalled: i64 = claims_stalled(owned)
+    for c in owned {
+        let grow: bool = c.family == GROW_JOB
+        let found: Option<FamilyScore> = if grow { .Some(FamilyScore { name: GROW_JOB, matched: score.matched, total: score.total }) } else { find_family(score, c.family) }
+        let .Some(f) = found else {
+            judged.push(c.clone())
+            continue
+        }
+        let was: Count = Count { matched: c.matched, total: if c.total > 0 { c.total } else { f.total }, pack: c.pack.clone() }
+        let other_pack: bool = pack_changed(was, Count { matched: f.matched, total: f.total, pack: score.pack.clone() })
+        let up: bool = if grow { f.total > was.total } else { !other_pack && f.matched > was.matched }
+        if up { gained = true }
+        judged.push(FamilyClaim {
+            product: c.product.clone(),
+            family: c.family.clone(),
+            matched: if grow || other_pack || up { f.matched } else { c.matched },
+            total: f.total,
+            pack: score.pack.clone(),
+            stalled: 0,
+            moved_at: if up || other_pack { score.at.clone() } else { c.moved_at.clone() },
+        })
+    }
+    if gained { stalled = 0 }
+    let out: Vec<FamilyClaim> = []
+    for c in judged {
+        out.push(FamilyClaim { product: c.product.clone(), family: c.family.clone(), matched: c.matched, total: c.total, pack: c.pack.clone(), stalled, moved_at: c.moved_at.clone() })
+    }
+    out
+}
+
+pub fn family_names(owned: Vec<FamilyClaim>) -> str {
+    let names: Vec<str> = []
+    for c in owned { names.push(c.family.clone()) }
+    std.text.join(names, ", ")
+}
+
+/// What a worker is sent back to work with: which of its families still fail, and by how much.
+/// `fresh`: the reading was taken after this stop; otherwise the words say it is the last one.
+pub fn continue_message(v: StopVerdict, fresh: bool) -> str {
+    let c: FamilyClaim = v.claims[0].clone()
+    let when: str = if fresh { "" } else { " at the last score" }
+    if c.family == GROW_JOB { return "The recordings for ${c.product} are still too few${when}: ${c.matched} of ${c.total} already match, and it has to be under ${GROW_AT_PERCENT}%." }
+    "Still failing in ${c.product}${when}: ${and_list(v.failing)}. ${ONE_PULL_REQUEST}"
+}
+
+// ---- open multi-step worker auto-continue (no failing-family scorer claim) ----
+
+pub struct OpenWaveVerdict {
+    pub kind: str,       // "none" | "continue" | "stuck"
+    pub progress: Option<OpenProgress>,
+}
+
+priv const OPEN_STOP_BLOCKER_PAT: str = r"(?i)\b(?:blocked|blocker|waiting (?:on|for)\b|paused (?:by|per|until|while|pending|for)|(?:worker|thread|work|build|client|server) (?:is )?paused|halted|stopped per|cannot proceed|can't proceed|unable to proceed|stuck|jon'?s call|needs? jon|your call|need(?:s)? (?:your )?(?:approval|decision|permission|confirmation)|please confirm|open question)\b"
+priv const OPEN_STOP_DONE_PAT: str = r"(?i)\b(?:all done|fully complete|task complete|job complete|goal complete|work complete|nothing left|no remaining|0 remaining|0 failing|exit check(?:s)? (?:met|pass|passed)|ready to close|settled|complete and landed|done and landed)\b"
+priv const OPEN_WAVE_LANDED_PAT: str = r"(?i)\b(?:(?:waves?|parts?|phases?|slices?|batch(?:es)?|steps?)\s+\d+(?:\s*[-–—]\s*\d+)?[^.\n]{0,120}\b(?:landed|committed|done|complete|passed|merged)|(?:landed|committed|completed|merged)\s+(?:waves?|parts?|phases?|slices?|batch(?:es)?|steps?)\s+\d+(?:\s*[-–—]\s*\d+)?)\b"
+priv const OPEN_NEXT_WORK_PAT: str = r"(?i)\b(?:next wave|next step|next slice|next phase|up next|moving on to|continuing (?:to|with|into)|remaining gaps?:|still remaining|remaining work|left to (?:do|port|fix|build|wire|implement))\b"
+priv const SCORE_LINE_PAT: str = r"(?i)\b(?:scor|match|features?\b|recorded\b|parity\b|famil)"
+priv const SCORE_PAT: str = r"\b(\d{1,6})\s*(?:of|/)\s*(\d{1,6})\b"
+priv const WAVE_NUM_PAT: str = r"(?i)\b((?:waves?|parts?|phases?|slices?|batch(?:es)?|steps?)\s+\d+(?:\s*[-–—]\s*\d+)?)\b"
+
+priv fn looks_open_wave(mut rc: RegexCache, text: str) -> bool {
+    re_is_match(mut rc, OPEN_WAVE_LANDED_PAT, text) || re_is_match(mut rc, OPEN_NEXT_WORK_PAT, text)
+}
+
+/// Each "151 of 169" or "26/30" short of its whole, on a line that talks about a score.
+pub fn open_scores(mut rc: RegexCache, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        if !re_is_match(mut rc, SCORE_LINE_PAT, line) { continue }
+        for caps in re_captures_all(mut rc, SCORE_PAT, line) {
+            let .Some((a, b)) = caps.group(1) else { continue }
+            let .Some((c, d)) = caps.group(2) else { continue }
+            let matched: i64 = try { std.num.parse_i64(line[a..b])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+            let total: i64 = try { std.num.parse_i64(line[c..d])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+            if total >= 10 && matched < total { out.push("${matched}/${total}") }
+        }
+    }
+    out
+}
+
+/// A report with work still open: a blocker, a next wave, or in a goal's project a score short of the whole.
+pub fn reports_open_work(mut rc: RegexCache, text: str, goal_project: bool) -> bool {
+    if re_is_match(mut rc, OPEN_STOP_BLOCKER_PAT, text) { return true }
+    if goal_project && open_scores(mut rc, text).len() > 0 { return true }
+    !re_is_match(mut rc, OPEN_STOP_DONE_PAT, text) && looks_open_wave(mut rc, text)
+}
+
+priv fn extract_open_marker(mut rc: RegexCache, text: str, git_head: Option<str>, otherwise: str) -> str {
+    let waves: Vec<str> = []
+    for caps in re_captures_all(mut rc, WAVE_NUM_PAT, text) {
+        match caps.group(1) {
+            .Some((lo, hi)) => if hi > lo && hi <= text.len() { waves.push(to_ascii_lower(text[lo..hi].clone())) },
+            .None => (),
+        }
+    }
+    let parts: Vec<str> = []
+    if waves.len() > 0 { parts.push(waves[waves.len() - 1].clone()) }
+    match git_head {
+        .Some(h) => if h.len() > 0 { parts.push(take_chars(h, 12)) },
+        .None => (),
+    }
+    if parts.len() > 0 { return std.text.join(parts, "@") }
+    otherwise.clone()
+}
+
+/// For a worker with no failing-family scorer verdict: if it owns an open family, reports an open score in a goal's
+/// project, or finished a wave/step with work still open
+/// (and is NOT blocked, paused, finished, asking a question, or marked done/broken in the inbox),
+/// continue it directly without waking HQ. Stalls after `MAX_STALLED` continues without a new git HEAD, wave, or score.
+pub fn judge_open_wave(
+    mut rc: RegexCache,
+    w: Worker,
+    final_text: str,
+    inbox_terminal: bool,
+    has_question: bool,
+    owns_open: bool,
+    goal_project: bool,
+    prev: Option<OpenProgress>,
+    git_head: Option<str> = .None,
+) -> OpenWaveVerdict {
+    if w.state != "ended" || w.status != "completed" || has_question || inbox_terminal {
+        return OpenWaveVerdict { kind: "none", progress: .None }
+    }
+    let trimmed: str = final_text.trim()
+    if trimmed.len() == 0 {
+        return OpenWaveVerdict { kind: "none", progress: .None }
+    }
+    if re_is_match(mut rc, OPEN_STOP_BLOCKER_PAT, trimmed) {
+        return OpenWaveVerdict { kind: "none", progress: .None }
+    }
+    // A family it owns, or a score it reports short of the whole, is open work whatever else the report says.
+    let scores: Vec<str> = if owns_open || goal_project { open_scores(mut rc, trimmed) } else { [] }
+    let says_done: bool = re_is_match(mut rc, OPEN_STOP_DONE_PAT, trimmed)
+    let goal_open: bool = scores.len() > 0 || (owns_open && !says_done)
+    if !goal_open && (says_done || !looks_open_wave(mut rc, trimmed)) {
+        return OpenWaveVerdict { kind: "none", progress: .None }
+    }
+    // With an open goal only a new git HEAD, wave, or score is progress; rewording the report or repeating a path hex suffix is not.
+    // The leading word keeps the marker non-empty: the score book drops an empty one, and the stall count with it.
+    let marker: str = if goal_open { "open ${extract_open_marker(mut rc, trimmed, git_head, "")} ${std.text.join(scores, " ")}".trim() } else { extract_open_marker(mut rc, trimmed, git_head, take_chars(collapse_ws(trimmed), 80)) }
+    let stalled: i64 = match prev {
+        .Some(p) => if p.last_marker == marker { p.stalled + 1 } else { 0 },
+        .None => 0,
+    }
+    let next_prog: OpenProgress = OpenProgress { last_marker: marker.clone(), stalled }
+    OpenWaveVerdict { kind: if stalled >= MAX_STALLED { "stuck" } else { "continue" }, progress: .Some(next_prog) }
+}
+
+/// Said in every push, at the moment a worker chooses what to do next: 342 pull requests merged in one day, 107 of them
+/// under 40 lines, each a stop, a run of the checks and a wake-up.
+pub const ONE_PULL_REQUEST: str = "Land a stretch of work as one pull request, not one per fix."
+pub const OPEN_WAVE_MESSAGE: str = "Your goal still has work open, so carry on with the next part. Land a stretch of work as one pull request, not one per fix."
+
+// ---- the board: who owns which failing family ----
+
+pub struct FamilyBoard {
+    pub by_worker: Map<str, str>,
+    pub text: str,
+}
+
+pub fn empty_family_board() -> FamilyBoard {
+    FamilyBoard { by_worker: Map.new(), text: "" }
+}
+
+/// An owner that stopped this long ago and was not sent back is not working on its families: they count as having no owner.
+/// A stop is normally followed within seconds by the push that continues it, so this long means the push gave up or never came.
+priv const OWNER_GONE_MS: i64 = 30 * 60_000
+
+/// Every failing family with its owner, and those with none. `short` (a turn's context) lists only the ones with none.
+/// A family whose only owners stopped over half an hour before `now_val` is one with none, and says who stopped and when.
+pub fn family_board(workers: Vec<Worker>, scorers: Vec<Scorer>, book: ScoreBook, short: bool, now_val: i64) -> FamilyBoard {
+    let by_worker: Map<str, str> = Map.new()
+    let owners: Map<str, str> = Map.new()
+    let gone: Map<str, str> = Map.new()
+    for w in workers {
+        let .Some(cs) = book.claims.lookup(w.id) else { continue }
+        if cs.len() == 0 { continue }
+        let state: str = if w.parked.is_some() { "parked" } else if is_idle(w) { "${w.status}, not running" } else { w.state.clone() }
+        let who: str = "${take_chars(w.title, 48)} [${state}]"
+        let mine: Vec<str> = []
+        for c in cs {
+            let count: str = match book.products.lookup(c.product) {
+                .Some(p) => if c.family == GROW_JOB { " ${p.matched}/${p.total}" } else {
+                    match find_family(p, c.family) {
+                        .Some(f) => " ${f.matched}/${f.total}",
+                        .None => " (not in the score)",
+                    }
+                },
+                .None => " (not scored)",
+            }
+            mine.push("${c.family}${count}")
+            let key: str = to_ascii_lower("${c.product}|${c.family}")
+            let stopped_for: i64 = now_val - (parse_iso_ms(w.since) ?? now_val)
+            if c.family != GROW_JOB && is_idle(w) && w.parked.is_none() && stopped_for >= OWNER_GONE_MS {
+                gone.insert(key, "its owner ${take_chars(w.title, 48)} stopped ${how_long(stopped_for)} ago")
+                continue
+            }
+            match owners.lookup(key) {
+                .Some(prev) => owners.insert(key, "${prev} + ${who}"),
+                .None => owners.insert(key, who.clone()),
+            }
+        }
+        by_worker.insert(w.id.clone(), "${cs[0].product}: ${std.text.join(mine, ", ")}")
+    }
+    let lines: Vec<str> = []
+    let unscored: Vec<str> = []
+    for s in scorers {
+        if s.run.len() == 0 { unscored.push(s.product.clone()); continue }
+        let err_note: str = match book.errors.lookup(s.product) { .Some(e) => if e.len() > 0 { "; last refresh failed: ${e}" } else { "" }, .None => "" }
+        let .Some(p) = book.products.lookup(s.product) else { unscored.push("${s.product} (never read${err_note})"); continue }
+        let unowned: Vec<str> = []
+        let owned: Vec<str> = []
+        // Who stopped and when is said once per owner; its other families say "same owner".
+        let said: Map<str, str> = Map.new()
+        for f in p.families {
+            if f.matched == f.total { continue }
+            let key: str = to_ascii_lower("${s.product}|${f.name}")
+            match owners.lookup(key) {
+                .Some(who) => owned.push("  ${f.name} ${f.matched}/${f.total}: ${who}"),
+                .None => unowned.push(match gone.lookup(key) {
+                    .Some(why) => if said.lookup(why).is_some() { "${f.name} ${f.matched}/${f.total} (same owner)" } else {
+                        said.insert(why.clone(), why.clone())
+                        "${f.name} ${f.matched}/${f.total} (${why})"
+                    },
+                    .None => "${f.name} ${f.matched}/${f.total}",
+                }),
+            }
+        }
+        let pack: str = if p.pack.len() > 0 && !short { ", pack ${p.pack}" } else { "" }
+        let head: str = "${s.product} ${score_word(s, p.pack)} ${p.matched} of ${p.total} (read ${p.at}${pack}${err_note})"
+        if !short { lines.push(head.clone()) }
+        if needs_growth(p.matched, p.total) {
+            let job: str = match owners.lookup(to_ascii_lower("${s.product}|${GROW_JOB}")) {
+                .Some(who) => "GROW PACK: ${who}",
+                .None => "GROW PACK, NO OWNER: record more real play${if s.recorder.len() > 0 { "; its recorder is ${s.recorder}" } else { "" }}",
+            }
+            lines.push(if short { "${s.product} ${p.matched} of ${p.total}: ${job}" } else { "  ${job}" })
+        }
+        if !short {
+            for o in owned { lines.push(o.clone()) }
+        }
+        if unowned.len() == 0 {
+            if !short { lines.push("  every failing family has an owner") }
+            continue
+        }
+        let shown: Vec<str> = []
+        for i in 0..unowned.len() {
+            if short && i == 8 { shown.push("+${unowned.len() - 8} more"); break }
+            shown.push(unowned[i].clone())
+        }
+        let list: str = std.text.join(shown, ", ")
+        lines.push(if short { "${head}, failing with NO OWNER: ${list}" } else { "  NO OWNER: ${list}" })
+    }
+    if unscored.len() > 0 { lines.push("No scorer: ${std.text.join(unscored, ", ")}") }
+    FamilyBoard { by_worker, text: std.text.join(lines, "\n") }
+}
+
+// ---- the saved book ----
+
+priv fn read_claim(v: std.json.Value) -> FamilyClaim {
+    FamilyClaim {
+        product: json_get(v, "product").as_str() ?? "",
+        family: json_get(v, "family").as_str() ?? "",
+        matched: json_get(v, "matched").as_i64() ?? 0,
+        total: json_get(v, "total").as_i64() ?? 0,
+        pack: json_get(v, "pack").as_str() ?? "",
+        stalled: json_get(v, "stalled").as_i64() ?? 0,
+        moved_at: json_get(v, "movedAt").as_str() ?? "",
+    }
+}
+
+priv fn count_json(matched: i64, total: i64, pack: str) -> std.json.ObjectBuilder {
+    let ob: std.json.ObjectBuilder = std.json.object()
+    if pack.len() > 0 { ob.push("pack", json_str_val(pack)) }
+    ob.push("matched", json_i64_val(matched))
+    ob.push("total", json_i64_val(total))
+    ob
+}
+
+pub fn read_score_book(file: str) -> ScoreBook needs { std.sys.Fs } {
+    parse_score_book(read_text_opt(file) ?? "")
+}
+
+pub fn parse_score_book(raw: str) -> ScoreBook {
+    let book: ScoreBook = empty_score_book()
+    let .Some(v) = parse_json_opt(raw) else { return book }
+    match json_get(v, "products") {
+        .Object { keys, values } => for i in 0..keys.len() {
+            let pv: std.json.Value = values.get(i)
+            match read_count(pv) {
+                .Some(c) => {
+                    let fams: Vec<FamilyScore> = []
+                    for f in json_list(json_get(pv, "families")) {
+                        match read_count(f) {
+                            .Some(fc) => fams.push(FamilyScore { name: json_get(f, "name").as_str() ?? "", matched: fc.matched, total: fc.total }),
+                            .None => (),
+                        }
+                    }
+                    book.products.insert(keys.get(i).clone(), Score { at: json_get(pv, "at").as_str() ?? "", matched: c.matched, total: c.total, families: fams, pack: c.pack })
+                },
+                .None => (),
+            }
+        },
+        _ => (),
+    }
+    match json_get(v, "told") {
+        .Object { keys, values } => for i in 0..keys.len() {
+            match read_count(values.get(i)) { .Some(c) => book.told.insert(keys.get(i).clone(), c), .None => () }
+        },
+        _ => (),
+    }
+    match json_get(v, "claims") {
+        .Object { keys, values } => for i in 0..keys.len() {
+            let cs: Vec<FamilyClaim> = []
+            match values.get(i) {
+                // One family per worker, as saved before a worker could own several.
+                .Object { .. } => cs.push(read_claim(values.get(i))),
+                _ => for cv in json_list(values.get(i)) { cs.push(read_claim(cv)) },
+            }
+            book.claims.insert(keys.get(i).clone(), cs)
+        },
+        _ => (),
+    }
+    book.carried_on = json_strs(json_get(v, "carriedOn"))
+    match json_get(v, "openProgress") {
+        .Object { keys, values } => for i in 0..keys.len() {
+            let ov: std.json.Value = values.get(i)
+            let lm: str = json_get(ov, "lastMarker").as_str() ?? ""
+            let st: i64 = json_get(ov, "stalled").as_i64() ?? 0
+            if lm.len() > 0 { book.open_progress.insert(keys.get(i).clone(), OpenProgress { last_marker: lm, stalled: st }) }
+        },
+        _ => (),
+    }
+    match json_get(v, "awaiting") {
+        .Object { keys, values } => for i in 0..keys.len() {
+            let av: std.json.Value = values.get(i)
+            book.awaiting.insert(keys.get(i).clone(), Awaiting {
+                stop: json_get(av, "stop").as_str() ?? "",
+                products: json_strs(json_get(av, "products")),
+                since: json_get(av, "since").as_i64() ?? 0,
+                held: match json_get(av, "held") { .Bool { value } => value, _ => false },
+                failed: json_get(av, "failed").as_i64() ?? 0,
+            })
+        },
+        _ => (),
+    }
+    match json_get(v, "errors") {
+        .Object { keys, values } => for i in 0..keys.len() {
+            match values.get(i).as_str() { .Some(e) => if e.len() > 0 { book.errors.insert(keys.get(i).clone(), e) }, .None => () }
+        },
+        _ => (),
+    }
+    book
+}
+
+pub fn write_score_book(file: str, book: ScoreBook) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    try { write_text_atomic(file, score_book_json(book))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn score_book_json(book: ScoreBook) -> str needs { std.sys.Clock } {
+    let products: std.json.ObjectBuilder = std.json.object()
+    let pks: [str] = book.products.keys_view()
+    for i in 0..pks.len {
+        let .Some(p) = book.products.lookup(pks[i]) else { continue }
+        let fams: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        for f in p.families {
+            let fo: std.json.ObjectBuilder = count_json(f.matched, f.total, "")
+            fo.push("name", json_str_val(f.name))
+            fams.push(fo.finish())
+        }
+        let po: std.json.ObjectBuilder = count_json(p.matched, p.total, p.pack)
+        po.push("at", json_str_val(p.at))
+        po.push("families", std.json.Value.List { items: fams })
+        products.push(pks[i].clone(), po.finish())
+    }
+    let told: std.json.ObjectBuilder = std.json.object()
+    let sks: [str] = book.told.keys_view()
+    for i in 0..sks.len {
+        let .Some(c) = book.told.lookup(sks[i]) else { continue }
+        told.push(sks[i].clone(), count_json(c.matched, c.total, c.pack).finish())
+    }
+    let claims_ob: std.json.ObjectBuilder = std.json.object()
+    let cks: [str] = book.claims.keys_view()
+    for i in 0..cks.len {
+        let .Some(cs) = book.claims.lookup(cks[i]) else { continue }
+        let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        for c in cs {
+            let co: std.json.ObjectBuilder = count_json(c.matched, c.total, c.pack)
+            co.push("product", json_str_val(c.product))
+            co.push("family", json_str_val(c.family))
+            co.push("stalled", json_i64_val(c.stalled))
+            co.push("movedAt", json_str_val(if c.moved_at.len() > 0 { c.moved_at.clone() } else { now_iso() }))
+            items.push(co.finish())
+        }
+        claims_ob.push(cks[i].clone(), std.json.Value.List { items })
+    }
+    let op_ob: std.json.ObjectBuilder = std.json.object()
+    let oks: [str] = book.open_progress.keys_view()
+    for i in 0..oks.len {
+        let .Some(op) = book.open_progress.lookup(oks[i]) else { continue }
+        let oo: std.json.ObjectBuilder = std.json.object()
+        oo.push("lastMarker", json_str_val(op.last_marker))
+        oo.push("stalled", json_i64_val(op.stalled))
+        op_ob.push(oks[i].clone(), oo.finish())
+    }
+    let await_ob: std.json.ObjectBuilder = std.json.object()
+    let aks: [str] = book.awaiting.keys_view()
+    for i in 0..aks.len {
+        let .Some(a) = book.awaiting.lookup(aks[i]) else { continue }
+        let ao: std.json.ObjectBuilder = std.json.object()
+        ao.push("stop", json_str_val(a.stop))
+        ao.push("products", json_list_from_strs(a.products))
+        ao.push("since", json_i64_val(a.since))
+        ao.push("held", std.json.Value.Bool { value: a.held })
+        ao.push("failed", json_i64_val(a.failed))
+        await_ob.push(aks[i].clone(), ao.finish())
+    }
+    let err_ob: std.json.ObjectBuilder = std.json.object()
+    let eks: [str] = book.errors.keys_view()
+    for i in 0..eks.len {
+        let .Some(e) = book.errors.lookup(eks[i]) else { continue }
+        if e.len() > 0 { err_ob.push(eks[i].clone(), json_str_val(e)) }
+    }
+    let root: std.json.ObjectBuilder = std.json.object()
+    root.push("awaiting", await_ob.finish())
+    root.push("products", products.finish())
+    root.push("errors", err_ob.finish())
+    root.push("told", told.finish())
+    root.push("claims", claims_ob.finish())
+    root.push("carriedOn", json_list_from_strs(book.carried_on))
+    root.push("openProgress", op_ob.finish())
+    json_pretty(root.finish())
+}
+
+priv fn same_families(a: Vec<FamilyClaim>, b: Vec<FamilyClaim>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].product != b[i].product || a[i].family != b[i].family { return false } }
+    true
+}
+
+/// Save what a flush learned over the newest book on disk, so a family assigned while the scorers ran is never undone.
+/// Workers no longer on the board (settled) give up their family.
+pub fn save_flush(file: str, learned: ScoreBook, open_workers: Vec<Worker>) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let disk: ScoreBook = read_score_book(file)
+    let open: Set<str> = Set.new()
+    for w in open_workers { let _ = open.insert(w.id.clone()) }
+    let out: ScoreBook = empty_score_book()
+    out.carried_on = learned.carried_on.clone()
+    out.told = learned.told.clone()
+    out.errors = learned.errors.clone()
+    // Only a flush queues a reading, one flush at a time.
+    let waits: [str] = learned.awaiting.keys_view()
+    for i in 0..waits.len {
+        if !open.contains(waits[i]) { continue }
+        match learned.awaiting.lookup(waits[i]) { .Some(a) => out.awaiting.insert(waits[i].clone(), a), .None => () }
+    }
+    for src in [disk.clone(), learned.clone()] {
+        let pks: [str] = src.products.keys_view()
+        for i in 0..pks.len {
+            let .Some(p) = src.products.lookup(pks[i]) else { continue }
+            let newer: bool = match out.products.lookup(pks[i]) { .Some(o) => o.at <= p.at, .None => true }
+            if newer { out.products.insert(pks[i].clone(), p) }
+        }
+    }
+    let cks: [str] = disk.claims.keys_view()
+    for i in 0..cks.len {
+        if !open.contains(cks[i]) { continue }
+        let .Some(d) = disk.claims.lookup(cks[i]) else { continue }
+        let mine: Vec<FamilyClaim> = match learned.claims.lookup(cks[i]) {
+            .Some(l) => if same_families(l, d) { l } else { d },
+            .None => d,
+        }
+        out.claims.insert(cks[i].clone(), mine)
+    }
+    for src in [disk.clone(), learned.clone()] {
+        let oks: [str] = src.open_progress.keys_view()
+        for i in 0..oks.len {
+            if !open.contains(oks[i]) { continue }
+            match src.open_progress.lookup(oks[i]) { .Some(op) => out.open_progress.insert(oks[i].clone(), op), .None => () }
+        }
+    }
+    write_score_book(file, out)
+}
+
+/// Give a worker its failing families ("<product>/<family>,<family>"), replacing any it had, and record the score it starts from.
+/// All or none: one bad name refuses the lot. Returns what to print, or why it was refused.
+pub fn assign_family(hq_root: str, w: Worker, spec: str, book_file: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let at: u64 = try { spec.find("/")? } catch { std.NotFound { .. } => spec.len() }
+    if at == 0 || at + 1 >= spec.len() { return .Err("write it as --family \"<product>/<family>[,<family>]\"") }
+    let want: str = spec[0..at].trim()
+    let wanted: Vec<str> = []
+    let names: str = spec[at + 1..spec.len()].clone()
+    for part in names.split(",") {
+        let t: str = part.trim()
+        if t.len() > 0 && !wanted.contains(t) { wanted.push(t) }
+    }
+    if wanted.len() == 0 { return .Err("name at least one family") }
+    let .Some(s) = find_scorer(read_scorers(hq_root), want) else { return .Err("no product \"${want}\" in scorers.json") }
+    if s.run.len() == 0 {
+        // Nothing counts it yet, but the goal still has an owner.
+        let unscored: ScoreBook = read_score_book(book_file)
+        let work: Vec<FamilyClaim> = []
+        for name in wanted { work.push(FamilyClaim { product: s.product.clone(), family: name.clone(), matched: 0, total: 0, pack: "", stalled: 0 }) }
+        unscored.claims.insert(w.id.clone(), work)
+        if !write_score_book(book_file, unscored) { return .Err("could not save ${book_file}") }
+        return .Ok("${w.title} now owns ${s.product}: ${std.text.join(wanted, ", ")} (it has no scorer yet)")
+    }
+    let score: Score = match run_scorer(s) {
+        .Ok(v) => v,
+        .Err(e) => return .Err("${s.product}: ${e}"),
+    }
+    let failing: Vec<str> = []
+    for f in score.families { if f.matched < f.total { failing.push(f.name.clone()) } }
+    let taken: Vec<FamilyClaim> = []
+    let said: Vec<str> = []
+    for family in wanted {
+        let f: FamilyScore = FamilyScore { name: GROW_JOB, matched: score.matched, total: score.total }
+        if eq_ascii_icase(family, GROW_JOB) {
+            // Whoever records a pack never builds the product it judges.
+            if wanted.len() > 1 { return .Err("\"${GROW_JOB}\" is the recorder's job: give it alone, never with a family to build") }
+            if !needs_growth(score.matched, score.total) { return .Err("${s.product} is at ${score.matched} of ${score.total}: its pack is big enough until ${GROW_AT_PERCENT}%") }
+        } else {
+            let hit: Option<FamilyScore> = find_family(score, family)
+            let .Some(h) = hit else { return .Err("${s.product} has no family \"${family}\"; failing: ${std.text.join(failing, ", ")}") }
+            if h.matched == h.total { return .Err("${h.name} already passes; failing: ${std.text.join(failing, ", ")}") }
+            f = h
+        }
+        said.push("${f.name} ${f.matched} of ${f.total}")
+        taken.push(FamilyClaim { product: s.product.clone(), family: f.name.clone(), matched: f.matched, total: f.total, pack: score.pack.clone(), stalled: 0 })
+    }
+    let book: ScoreBook = read_score_book(book_file)
+    book.products.insert(s.product.clone(), score.clone())
+    // A worker given more families mid-job keeps the counts it started from, so what it already gained still shows.
+    let had: Vec<FamilyClaim> = book.claims.lookup(w.id) ?? []
+    let owned: Vec<FamilyClaim> = []
+    for t in taken {
+        let keep: FamilyClaim = t.clone()
+        for h in had {
+            if h.product == t.product && h.family == t.family { keep = FamilyClaim { product: h.product.clone(), family: h.family.clone(), matched: h.matched, total: h.total, pack: h.pack.clone(), stalled: 0, moved_at: h.moved_at.clone() } }
+        }
+        owned.push(keep)
+    }
+    book.claims.insert(w.id.clone(), owned)
+    if !write_score_book(book_file, book) { return .Err("could not save ${book_file}") }
+    .Ok("${w.title} now owns ${s.product}: ${std.text.join(said, ", ")} (product ${score_word(s, score.pack)} ${score.matched} of ${score.total})")
+}

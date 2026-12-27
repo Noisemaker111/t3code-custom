@@ -1,0 +1,164 @@
+/// plain: a worker's own words as whole sentences a person can read. Markdown, links, paths and commit ids come out; a
+/// sentence is never cut short.
+namespace hq
+
+priv const OPENING_CHARS: u64 = 300
+priv const LINK_PAT: str = r"\[([^\]]*)\]\([^)]*\)"
+priv const UUID_PAT: str = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+priv const LIST_MARK_PAT: str = r"^(?:[-*+>]|\d+[.)])\s+"
+
+/// Someone else has to act before this worker can go on. Waiting for its own build, test or landing is not in here: those
+/// are read from the jobs themselves.
+priv const NEED_PAT: str = r"(?i)(?:^\W*blocked (?:on|by|from)\b|\b(?:is|are|am|still|now|remains?) blocked\b|\bnot free\b|\bstopp(?:ing|ed) here\b|\bwakes? this (?:chat|thread)\b|\b(?:waiting (?:on|for)|awaiting|needs?) (?:the )?(?:jon|hq|you\b|your|recorder|recordings|scorer thread|rig)|\b(?:until|unless) (?:jon|hq) |\bonce the [^.]{1,40} (?:releases|frees|is free)\b|\buntil you (?:answer|approve|say|decide|confirm|wake|free|give|allow)\b|\b(?:your|jon'?s) call\b|\bhq (?:can|must|has to|needs to)\b)"
+priv const BLOCKED_PAT: str = r"(?i)\b(?:blocked|blocker|blocks|cannot|can't|unable to|waiting (?:on|for)|stuck)\b"
+priv const NO_NEED_PAT: str = r"(?i)\b(?:no longer|not|nothing(?: is)?|never|isn't|aren't|doesn't|don't) (?:blocked|waiting|needs?)\b"
+
+priv fn is_commit_id(t: str) -> bool {
+    if t.len() < 7 || t.len() > 40 { return false }
+    let digit: bool = false
+    let letter: bool = false
+    for i in 0..t.len() {
+        let b: u8 = t.byte(i)
+        if is_ascii_digit(b) { digit = true } else if b >= 'a' && b <= 'f' { letter = true } else { return false }
+    }
+    digit && letter
+}
+
+priv fn is_id(mut rc: RegexCache, t: str) -> bool {
+    is_commit_id(t) || t.starts_with("mcp:") || t.starts_with("t3/") || t.starts_with("t3-thread:") || re_is_match(mut rc, UUID_PAT, t)
+}
+
+/// A path reads as its file's name; anything else is left as it is.
+priv fn without_folders(t: str) -> str {
+    let p: str = t.replace("\\", "/")
+    let from: u64 = 0
+    let slashes: u64 = 0
+    for i in 0..p.len() { if p.byte(i) == '/' { from = i + 1; slashes += 1 } }
+    if slashes == 0 || from >= p.len() { return t.clone() }
+    let name: str = p[from..p.len()].clone()
+    let rooted: bool = (is_abs_path(p) && slashes > 1) || p.starts_with("~/") || p.starts_with("file:")
+    if rooted || (name.contains(".") && !p.starts_with("http")) { name } else { t.clone() }
+}
+
+priv fn is_edge(b: u8) -> bool {
+    b == '"' || b == '\'' || b == '(' || b == ')' || b == ',' || b == '.' || b == ';' || b == ':' || b == '!' || b == '?'
+}
+
+priv fn plain_words(mut rc: RegexCache, line: str) -> str {
+    let s: str = line.clone()
+    for caps in re_captures_all(mut rc, LINK_PAT, line) {
+        match (cap_str(caps, line, 0), cap_str(caps, line, 1)) { (.Some(whole), .Some(label)) => { s = s.replace(whole, label) }, _ => () }
+    }
+    s = s.replace("**", "").replace("`", "")
+    // An aside that carries an id is there for the id.
+    for sp in re_find_all(mut rc, r"\s*\([^()]*\)", s.clone()) {
+        let aside: str = s[sp.lo..sp.hi].clone()
+        for w in split_whitespace(aside.replace("(", " ").replace(")", " ").replace(",", " ").replace(";", " ")) {
+            if is_id(mut rc, w) { return plain_words(mut rc, s.replace(aside, "")) }
+        }
+    }
+    let out: Vec<str> = []
+    for w in split_whitespace(s) {
+        let lo: u64 = 0
+        let hi: u64 = w.len()
+        while lo < hi && is_edge(w.byte(lo)) { lo += 1 }
+        while hi > lo && is_edge(w.byte(hi - 1)) { hi -= 1 }
+        let core: str = w[lo..hi].clone()
+        if core.len() == 0 || !is_id(mut rc, core) {
+            out.push("${w[0..lo]}${without_folders(core)}${w[hi..w.len()]}")
+            continue
+        }
+        // "landed at 1a2b3c4d." reads "landed."
+        if out.len() > 0 {
+            let before: str = to_ascii_lower(out[out.len() - 1])
+            let joins: Vec<str> = ["at", "as", "in", "on", "commit", "is"]
+            if joins.contains(before) { let _ = try { out.pop()? } catch { NotFound {} => "" } }
+        }
+        if out.len() > 0 && hi < w.len() {
+            let last: str = try { out.pop()? } catch { NotFound {} => "" }
+            out.push("${last}${w[hi..w.len()]}")
+        }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn push_sentences(mut out: Vec<str>, block: str) {
+    let from: u64 = 0
+    let n: u64 = block.len()
+    for i in 0..n {
+        let b: u8 = block.byte(i)
+        if i < from || (b != '.' && b != '!' && b != '?') { continue }
+        let end: u64 = i + 1
+        while end < n && (block.byte(end) == ')' || block.byte(end) == '"' || block.byte(end) == '\'') { end += 1 }
+        if end + 1 >= n || block.byte(end) != ' ' { continue }
+        let next: u8 = block.byte(end + 1)
+        if next >= 'a' && next <= 'z' { continue }
+        if b == '.' && (i == from || is_abbreviation(block, i) || is_all_digits(block[from..i].trim())) { continue }
+        out.push(block[from..end].trim())
+        from = end
+    }
+    let rest: str = block[from..n].trim()
+    while rest.ends_with(":") || rest.ends_with(",") || rest.ends_with(";") { rest = rest[0..rest.len() - 1].trim() }
+    if rest.len() == 0 { return }
+    let closed: bool = rest.ends_with(".") || rest.ends_with("!") || rest.ends_with("?") || rest.ends_with(".)") || rest.ends_with(".\"")
+    out.push(if closed { rest } else { "${rest}." })
+}
+
+/// Every sentence of the prose; headings, tables and code blocks are not prose.
+pub fn plain_sentences(mut rc: RegexCache, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let code: bool = false
+    for line in text.split("\n") {
+        let t: str = line.trim()
+        if t.starts_with("```") { code = !code; continue }
+        if code || t.len() == 0 || t.starts_with("#") || t.starts_with("|") || t.starts_with("---") { continue }
+        push_sentences(mut out, plain_words(mut rc, re_replace_all(mut rc, LIST_MARK_PAT, t, "")))
+    }
+    out
+}
+
+/// How a report opens: its first sentence, and up to two more while they stay short.
+pub fn opening(mut rc: RegexCache, text: str) -> str {
+    let said: str = ""
+    let taken: u64 = 0
+    for s in plain_sentences(mut rc, text) {
+        if taken == 3 || (taken > 0 && char_count(said) + char_count(s) > OPENING_CHARS) { break }
+        said = if taken == 0 { s.clone() } else { "${said} ${s}" }
+        taken += 1
+    }
+    said
+}
+
+/// What a worker says it needs from someone else, in its own sentences; "" when it says no such thing.
+pub fn stated_need(mut rc: RegexCache, text: str) -> str {
+    let hits: Vec<str> = []
+    for s in plain_sentences(mut rc, text) {
+        if hits.len() == 2 { break }
+        if re_is_match(mut rc, NEED_PAT, s) && !re_is_match(mut rc, NO_NEED_PAT, s) { hits.push(s.clone()) }
+    }
+    std.text.join(hits, " ")
+}
+
+/// The one sentence in which a report says what stops it: what it needs from someone, else what it calls blocked, else
+/// how it opens.
+pub fn blocker(mut rc: RegexCache, text: str, otherwise: str) -> str {
+    let sentences: Vec<str> = plain_sentences(mut rc, text)
+    for s in sentences { if re_is_match(mut rc, NEED_PAT, s) && !re_is_match(mut rc, NO_NEED_PAT, s) { return s.clone() } }
+    for s in sentences { if re_is_match(mut rc, BLOCKED_PAT, s) && !re_is_match(mut rc, NO_NEED_PAT, s) { return s.clone() } }
+    if sentences.len() > 0 { sentences[0].clone() } else { otherwise.clone() }
+}
+
+/// A worker's title as a link, without its asides: "(4/39)" in a title was true the day it was launched.
+pub fn worker_link(mut rc: RegexCache, w: Worker, env_id: str) -> str {
+    thread_link(mut rc, w.title, worker_env(w, env_id), w.id)
+}
+
+pub fn thread_link(mut rc: RegexCache, title: str, env_id: str, id: str) -> str {
+    let short: str = collapse_ws(re_replace_all(mut rc, r"\s*\([^()]*\)", title, ""))
+    "[${if short.len() > 0 { short } else { title.clone() }}](t3-thread://v2/${env_id}/${id})"
+}
+
+pub fn and_list(xs: Vec<str>) -> str {
+    if xs.len() < 2 { return std.text.join(xs, "") }
+    "${std.text.join(xs.slice(0, xs.len() - 1), ", ")} and ${xs[xs.len() - 1]}"
+}

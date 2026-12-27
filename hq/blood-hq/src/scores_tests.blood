@@ -1,0 +1,691 @@
+/// The finish alert and the board judged by score: a real store, a real scorer process, and a stand-in T3 command that
+/// records what HQ and the workers are actually sent.
+namespace hq
+
+const SCHEMA: str = "create table projection_projects(project_id text, title text, workspace_root text, deleted_at text); create table orchestration_v2_projection_threads(thread_id text, project_id text, title text, archived_at text, created_at text, updated_at text, deleted_at text, payload_json text, settled integer); create table orchestration_v2_projection_messages(message_id text, run_id text, thread_id text, role text, created_at text, payload_json text); create table orchestration_v2_projection_runs(run_id text, thread_id text, ordinal integer, status text, requested_at text, completed_at text); create table orchestration_v2_projection_runtime_requests(thread_id text, runtime_request_id text, status text, created_at text); create table orchestration_v2_projection_provider_threads(thread_id text, updated_at text, payload_json text); create table orchestration_v2_projection_turn_items(thread_id text, type text, status text, updated_at text, payload_json text); create index orchestration_v2_projection_turn_items_thread_type_idx on orchestration_v2_projection_turn_items(thread_id, type, status); create table scheduled_tasks(thread_id text, enabled integer, gate_script text);"
+
+fn sql(db: str, text: str) needs { HqShim } { let h: i64 = HqShim.open_rw(db); assert h != 0; assert HqShim.exec(h, text) == 0; HqShim.close(h) }
+fn put(file: str, text: str) needs { std.sys.Fs, std.sys.Clock } { assert try { write_text_atomic(file, text)?; true } catch { std.sys.IoError { .. } => false } }
+fn worker_stops(db: str, id: str, n: i64, status: str, at: str, said: str) needs { HqShim } { sql(db, "insert into orchestration_v2_projection_runs values ('run:${id}:${n}','${id}',${n},'${status}','${at}','${at}'); insert into orchestration_v2_projection_messages(thread_id, role, created_at, payload_json) values ('${id}','assistant','${at}','{\"text\":\"${said}\"}');") }
+fn add_worker(db: str, id: str, title: str) needs { HqShim } { sql(db, "insert into orchestration_v2_projection_threads values ('${id}','p-ark','${title}',null,'2026-12-25T08:00:00.000Z','2026-12-25T08:00:00.000Z',null,'{\"createdBy\":\"agent\"}',0); insert into orchestration_v2_projection_messages(thread_id, role, created_at, payload_json) values ('${id}','user','2026-12-25T08:00:01.000Z','{\"senderThreadId\":\"hq-1\",\"text\":\"go\"}');") }
+priv fn score_json(taming: i64, breeding: i64) -> str { "building...\n{\"matched\":${taming + breeding},\"total\":20,\"families\":[{\"name\":\"taming\",\"matched\":${taming},\"total\":12},{\"name\":\"breeding\",\"matched\":${breeding},\"total\":8}]}\n" }
+
+/// A store with HQ in it, one product whose scorer prints `<dir>/score.txt`, and a T3 command that appends to `<dir>/sent.txt`.
+fn fixture(dir: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env.TestControl, HqShim } {
+    use_fixture_env(dir)
+    let db: str = join_path(dir, "statev2.sqlite")
+    let root: str = join_path(dir, "hq")
+    sql(db, SCHEMA)
+    sql(db, "insert into projection_projects values ('p-hq','HQ','${root}',null); insert into projection_projects values ('p-ark','OpenARK','/tmp/ark',null); insert into orchestration_v2_projection_threads values ('hq-1','p-hq','HQ Main',null,'2026-12-25T07:00:00.000Z','2026-12-25T07:00:00.000Z',null,'{\"createdBy\":\"user\"}',0); insert into orchestration_v2_projection_messages(thread_id, role, created_at, payload_json) values ('hq-1','user','2026-12-25T07:00:01.000Z','{\"createdBy\":\"user\",\"text\":\"go\"}');")
+    put(join_path(root, "scorers.json"), "{\"scorers\":[{\"product\":\"OpenARK server\",\"projects\":[\"OpenARK\"],\"cwd\":\"${dir}\",\"run\":[\"cat\",\"score.txt\"]},{\"product\":\"OpenARK client\",\"projects\":[],\"cwd\":\"\",\"run\":null}]}")
+    put(join_path(dir, "t3.sh"), "printf 'TO %s\\n%s\\nEND\\n' \"$4\" \"$5\" >> '${dir}/sent.txt'\n")
+    put(join_path(dir, "score.txt"), score_json(3, 0))
+    db
+}
+
+priv fn use_fixture_env(dir: str) needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("HOME", dir)
+    std.sys.Env.Test.set("USERPROFILE", dir)
+    // The suite runs on whichever machine has room, this PC included.
+    std.sys.Env.Test.set("T3_ACP_MCP_NODE", if std.os.windows() { "C:/Program Files/Git/usr/bin/sh.exe" } else { "/bin/sh" })
+    std.sys.Env.Test.set("T3_ACP_MCP_ENTRYPOINT", join_path(dir, "t3.sh"))
+}
+
+fn push_event(dir: str, db: str) -> FlushResult needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, HqShim } { flush_once(db, join_path(dir, "hq"), "env-1", join_path(dir, "alerts.json"), join_path(dir, "told.json"), false, .None, dir) }
+
+/// A stop with everything it starts: the push, the readings it asks for, and the flush those readings start.
+fn stop_event(dir: str, db: str) -> FlushResult needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, HqShim } {
+    let first: FlushResult = push_event(dir, db)
+    if first.to_score.len() == 0 { return first }
+    for p in first.to_score {
+        match find_scorer(read_scorers(join_path(dir, "hq")), p) { .Some(s) => score_product(s), .None => assert false }
+    }
+    let second: FlushResult = push_event(dir, db)
+    FlushResult { sent: first.sent || second.sent, count: first.count + second.count, still_running: false, message: second.message.clone(), hq_id: second.hq_id.clone() }
+}
+fn take_sent(dir: str) -> str needs { std.sys.Fs, std.sys.Clock } { let f: str = join_path(dir, "sent.txt"); let s: str = read_text_opt(f) ?? ""; put(f, ""); s }
+
+test "a worker that says done with no score change reaches HQ in its own words without the score HQ was already told, even when T3 already announced it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-claim-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = fixture(dir)
+            // A settled worker is neither continued nor reported.
+            add_worker(db, "w-0", "Settled")
+            assert assign_family(join_path(dir, "hq"), mk_test_worker("w-0", "Settled", "working", "running"), "OpenARK server/taming", score_book_file()).is_ok()
+            worker_stops(db, "w-0", 1, "completed", "2026-12-25T08:30:00.000Z", "Done.")
+            sql(db, "update orchestration_v2_projection_threads set settled = 1 where thread_id = 'w-0';")
+            assert !stop_event(dir, db).sent && take_sent(dir) == ""
+            // The last digest said 3 of 20.
+            let book: ScoreBook = empty_score_book()
+            book.told.insert("OpenARK server", score_count(on_pack(3, 0, "")))
+            assert write_score_book(score_book_file(), book)
+            add_worker(db, "w-1", "Fix taming")
+            worker_stops(db, "w-1", 1, "completed", "2026-12-25T09:00:00.000Z", "Done. Taming now matches the real game. No further action needed.")
+            sql(db, "insert into orchestration_v2_projection_messages(message_id, thread_id, role, created_at, payload_json) values ('message:launch-notice:here:w-1:run:w-1:1','hq-1','user','2026-12-25T09:00:01.000Z','{}');")
+            assert stop_event(dir, db).sent
+            let sent: str = take_sent(dir)
+            assert sent.contains("TO hq-1\nFinished, in their own words (1):\n- [Fix taming](t3-thread://v2/env-1/w-1): Done. Taming now matches the real game. No further action needed.\nEND")
+            assert !sent.contains("TO w-1")
+            // Once per finish.
+            assert !stop_event(dir, db).sent && take_sent(dir) == ""
+        }
+    }
+}
+
+test "a stop continues a worker while a family it owns fails, at most three times without a gain, and a full pack is grown" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-continue-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = fixture(dir)
+            let root: str = join_path(dir, "hq")
+            let score_file: str = join_path(dir, "score.txt")
+            add_worker(db, "w-1", "Fix taming")
+            let w: Worker = mk_test_worker("w-1", "Fix taming", "working", "running")
+            assert assign_family(root, w, "OpenARK server/flying", score_book_file()).is_err()
+            assert assign_family(root, w, "OpenARK client/taming", score_book_file()).is_ok()
+            assert assign_family(root, w, "openark server/Taming", score_book_file()).is_ok()
+
+            // It gained one feature and says it is finished: the family still fails, so the same event sends it back
+            // WITHOUT waking HQ — its progress rides along on the next real alert.
+            put(score_file, score_json(4, 0))
+            worker_stops(db, "w-1", 1, "completed", "2026-12-25T09:00:00.000Z", "All done, waiting on the recorder for the rest.")
+            assert !stop_event(dir, db).sent
+            let s1: str = take_sent(dir)
+            assert s1 == "TO w-1\nStill failing in OpenARK server at the last score: taming at 3 of 12. ${ONE_PULL_REQUEST}\nEND\n"
+
+            // Three stops with no gain are each continued without waking HQ. The fourth is HQ's to handle, at once,
+            // and names the worker once.
+            for n in 2..5 {
+                worker_stops(db, "w-1", n.to_i64(), "completed", "2026-12-25T09:0${n}:00.000Z", "Done again.")
+                assert !stop_event(dir, db).sent
+                let s: str = take_sent(dir)
+                assert s.contains("TO w-1\n") && !s.contains("TO hq-1")
+            }
+            worker_stops(db, "w-1", 5, "completed", "2026-12-25T09:05:00.000Z", "Done again.")
+            assert stop_event(dir, db).sent
+            let s5: str = take_sent(dir)
+            assert !s5.contains("TO w-1\n")
+            assert s5.contains("TO hq-1\nNeeds HQ (1):") && !s5.contains("Carried on")
+            assert s5.contains("3 sends back gained nothing on taming at 4 of 12. Done again.\n")
+            assert s5.contains("- OpenARK server: scored 4 of 20.\n")
+
+            // Passing ends it: no continue.
+            put(score_file, score_json(12, 0))
+            worker_stops(db, "w-1", 6, "completed", "2026-12-25T09:06:00.000Z", "Taming passes.")
+            let _ = stop_event(dir, db)
+            assert !take_sent(dir).contains("TO w-1\n")
+
+            // One worker, two families: a bad name refuses both, neither shows as unowned, and one passing is not enough. Given the
+            // second after a gain, it still counts from where it started.
+            put(score_file, score_json(3, 0))
+            add_worker(db, "w-2", "Fix both")
+            let w2: Worker = mk_test_worker("w-2", "Fix both", "working", "running")
+            assert assign_family(root, w2, "OpenARK server/taming,flying", score_book_file()).is_err()
+            assert assign_family(root, w2, "OpenARK server/taming", score_book_file()).is_ok()
+            put(score_file, score_json(5, 0))
+            assert assign_family(root, w2, "OpenARK server/taming, breeding", score_book_file()).is_ok()
+            let board: FamilyBoard = family_board([w2.clone()], [mk_scorer(.None)], read_score_book(score_book_file()), false, 0)
+            assert !board.text.contains("NO OWNER") && !board.text.contains("GROW PACK")
+            assert (board.by_worker.lookup("w-2") ?? "") == "OpenARK server: taming 5/12, breeding 0/8"
+            let rec: Worker = mk_test_worker("rec-1", "Record ARK", "ended", "completed")
+            assert assign_family(root, rec, "OpenARK server/grow pack", score_book_file()).is_err()
+            put(score_file, score_json(12, 7))
+            worker_stops(db, "w-2", 1, "failed", "2026-12-25T09:07:00.000Z", "Milestone reached.")
+            assert stop_event(dir, db).sent
+            let s7: str = take_sent(dir)
+            assert s7.contains("It failed before it finished. The last thing it said: Milestone reached. Its families: taming from 3 to 12 of 12, breeding from 0 to 7 of 8.")
+            assert s7.contains("OpenARK server: scored 19 of 20, up 7.\n")
+
+            // Growing the pack is its recorder's job, never together with a family to build.
+            assert assign_family(root, rec, "OpenARK server/grow pack,breeding", score_book_file()).is_err()
+            assert assign_family(root, rec, "OpenARK server/Grow Pack", score_book_file()).is_ok()
+            assert family_board([rec.clone()], [mk_scorer(.None)], read_score_book(score_book_file()), true, 0).text.contains("GROW PACK: Record ARK [completed, not running]")
+        }
+    }
+}
+
+test "a stopped worker is sent back before its scorer runs, and every send-back counts against the limit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-atonce-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = fixture(dir)
+            let score_file: str = join_path(dir, "score.txt")
+            add_worker(db, "w-1", "Fix taming")
+            assert assign_family(join_path(dir, "hq"), mk_test_worker("w-1", "Fix taming", "working", "running"), "OpenARK server/taming", score_book_file()).is_ok()
+            // Even when no new reading arrives yet, each send-back counts immediately so a stuck scorer cannot loop forever.
+            put(score_file, "crashed\n")
+            for n in 1..3 {
+                worker_stops(db, "w-1", n.to_i64(), "completed", "2026-12-25T09:0${n}:00.000Z", "Done again.")
+                let r: FlushResult = push_event(dir, db)
+                assert take_sent(dir) == "TO w-1\nStill failing in OpenARK server at the last score: taming at 3 of 12. ${ONE_PULL_REQUEST}\nEND\n"
+                assert r.to_score.len() == 1
+                assert (read_score_book(score_book_file()).claims.lookup("w-1") ?? [])[0].stalled == n.to_i64()
+            }
+            // A no-gain reading arriving afterwards does not double-count the send-backs already recorded.
+            put(score_file, score_json(3, 0))
+            let server: Scorer = match find_scorer(read_scorers(join_path(dir, "hq")), "OpenARK server") { .Some(s) => s, .None => { assert false; return } }
+            score_product(server)
+            assert !push_event(dir, db).sent && take_sent(dir) == ""
+            assert (read_score_book(score_book_file()).claims.lookup("w-1") ?? [])[0].stalled == 2
+            // The same reading seen by a later flush counts nothing more.
+            let _ = push_event(dir, db)
+            assert (read_score_book(score_book_file()).claims.lookup("w-1") ?? [])[0].stalled == 2
+            // A reading already on disk that passes is what the next stop is judged by.
+            write_after("OpenARK server", now_ms(), parse_score(score_json(12, 0), now_iso()))
+            worker_stops(db, "w-1", 3, "completed", "2026-12-25T09:03:00.000Z", "Taming passes.")
+            let _ = push_event(dir, db)
+            assert !take_sent(dir).contains("TO w-1")
+        }
+    }
+}
+
+test "crashed, interrupted, asking and questioning workers are never continued" {
+    let claim: FamilyClaim = mk_claim("P", "taming", 3, 12)
+    let score: Option<Score> = .Some(on_pack(3, 0, ""))
+    assert stop_kind(claim, score, "ended", "completed", false) == "continue"
+    assert stop_kind(claim, score, "ended", "failed", false) == "none"
+    assert stop_kind(claim, score, "ended", "interrupted", false) == "none"
+    assert stop_kind(claim, score, "asking", "completed", false) == "none"
+    assert stop_kind(claim, score, "ended", "completed", true) == "none"
+    // No score to judge by is never read as failing or passing.
+    assert judge_stop(mk_test_worker("w", "t", "ended", "completed"), .Some([claim.clone()]), .None, false).kind == "unscored"
+    assert judge_stop(mk_test_worker("w", "t", "ended", "completed"), .None, score, false).kind == "none"
+}
+
+test "the board names each worker's failing family, the families nobody owns, and products with no scorer" {
+    let scorers: Vec<Scorer> = parse_scorers("{\"scorers\":[{\"product\":\"OpenARK server\",\"projects\":[\"OpenARK\"],\"cwd\":\"~/x\",\"run\":[\"cat\"]},{\"product\":\"Block Game client\",\"projects\":[],\"run\":null}]}", "/home/u")
+    assert scorers.len() == 2
+    assert scorers[0].cwd == "/home/u/x"
+    let book: ScoreBook = empty_score_book()
+    book.products.insert("OpenARK server", on_pack(3, 2, ""))
+    book.claims.insert("w-1", [mk_claim("OpenARK server", "taming", 3, 12)])
+    let workers: Vec<Worker> = [mk_test_worker("w-1", "Fix taming", "working", "running"), mk_test_worker("w-2", "Docs", "working", "running")]
+    let rc: RegexCache = RegexCache.new()
+    let full: str = render_workers(mut rc, workers, empty_told(), "env-1", 0, [], empty_registry(), false, family_board(workers, scorers, book, false, 0))
+    assert full.contains("threadId w-1 | owns OpenARK server: taming 3/12")
+    assert full.contains("threadId w-2 | owns no family")
+    assert full.contains("taming 3/12: Fix taming [working]")
+    assert full.contains("NO OWNER: breeding 2/8")
+    assert full.contains("No scorer: Block Game client")
+    // A turn's context carries the unowned ones only; a settled worker owns nothing.
+    let short: str = family_board(workers, scorers, book, true, 0).text
+    assert short.contains("failing with NO OWNER: breeding 2/8")
+    assert family_board([workers[1].clone()], scorers, book, true, 0).text.contains("taming 3/12, breeding 2/8")
+    // An owner that stopped and was not sent back is no owner: its family is listed with none, saying who stopped and when.
+    let stopped: Worker = mk_test_worker("w-1", "Fix taming", "ended", "completed")
+    let at: i64 = parse_iso_ms(stopped.since) ?? 0
+    assert !family_board([stopped.clone()], scorers, book, true, at + 29 * 60_000).text.contains("taming")
+    let late: str = family_board([stopped.clone()], scorers, book, true, at + 4 * 3_600_000).text
+    assert late.contains("NO OWNER: taming 3/12 (its owner Fix taming stopped 4 hours ago), breeding 2/8")
+    // One it was stopped on purpose keeps it.
+    let held: Worker = stopped.clone()
+    held.parked = .Some(Parked { by: "Jon", reason: "", at: stopped.since.clone() })
+    assert !family_board([held], scorers, book, true, at + 4 * 3_600_000).text.contains("taming")
+    // A stopped owner of several families is named once.
+    book.claims.insert("w-1", [mk_claim("OpenARK server", "taming", 3, 12), mk_claim("OpenARK server", "breeding", 2, 8)])
+    assert family_board([stopped], scorers, book, true, at + 4 * 3_600_000).text.contains("NO OWNER: taming 3/12 (its owner Fix taming stopped 4 hours ago), breeding 2/8 (same owner)")
+}
+
+fn item(db: str, kind: str, status: str, at: i64, body: str) needs { HqShim } { sql(db, "insert into orchestration_v2_projection_turn_items values ('w-1','${kind}','${status}','${format_iso_ms(at)}','${body}');") }
+
+test "a worker killed twice on one command reaches HQ while it runs, once until somebody writes to it, a stopped one is parked, and one back at work is left alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-trouble-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = fixture(dir)
+            let now: i64 = now_ms()
+            let kill: str = "{\"input\":\"bun  capture\",\"exitCode\":124,\"output\":\"[wall] killed at 5 minutes\"}"
+            add_worker(db, "w-1", "Capture")
+            worker_stops(db, "w-1", 1, "running", format_iso_ms(now - 3_000_000), "Waiting for the rig")
+            // A command that ran and exited gave its answer, however often.
+            let red: str = "{\"input\":\"bun truth/score.ts\",\"exitCode\":1,\"output\":\"2 still fail\"}"
+            item(db, "command_execution", "failed", now - 1_900_000, red)
+            item(db, "command_execution", "failed", now - 1_800_000, red)
+            assert !stop_event(dir, db).sent
+            item(db, "command_execution", "failed", now - 1_500_000, kill)
+            assert !stop_event(dir, db).sent
+            item(db, "command_execution", "failed", now - 600_000, kill.replace("bun  capture", "git add x && bun capture 2>&1 | tail -5"))
+            assert stop_event(dir, db).sent
+            assert take_sent(dir) == "TO hq-1\nNeeds HQ (1):\n- [Capture](t3-thread://v2/env-1/w-1): The same command was killed at the time limit twice in the last 25 minutes, most recently 10 minutes ago: `bun capture`.\nEND\n"
+            // Anything run since and it has moved on.
+            let .Some(seen) = db_open_ro(db) else { assert false; return }
+            defer db_close(seen)
+            assert read_stuck(seen, "w-1", now).is_some()
+            item(db, "command_execution", "completed", now - 500, "{\"input\":\"git status\"}")
+            assert read_stuck(seen, "w-1", now).is_none()
+            item(db, "command_execution", "failed", now - 1_000, kill)
+            assert !stop_event(dir, db).sent
+            item(db, "user_message", "completed", now + 60_000, "{\"text\":\"Split it\"}")
+            for n in 2..4 { assert !stop_event(dir, db).sent; item(db, "command_execution", "failed", now + n.to_i64() * 60_000, kill) }
+            assert stop_event(dir, db).sent
+            // It worked at last, and then an agent stopped it.
+            item(db, "command_execution", "completed", now + 300_000, "{\"input\":\"bun  capture\"}")
+            item(db, "run_interrupt_request", "completed", now, "{\"message\":\"Stopped by an agent: the pack is not real\"}")
+            sql(db, "update orchestration_v2_projection_runs set status = 'interrupted';")
+            let _ = take_sent(dir)
+            assert stop_event(dir, db).sent
+            assert take_sent(dir).contains("Needs HQ (1):\n- [Capture](t3-thread://v2/env-1/w-1): Stopped by an agent less than a minute ago: the pack is not real.\n")
+            // Its note about that stop goes out while it is the last run, and never once a newer one runs or waits.
+            let .Some(ro) = db_open_ro(db) else { assert false; return }
+            defer db_close(ro)
+            assert still_stopped(ro, "w-1", .Some("run:w-1:1")) && !still_stopped(ro, "w-1", .Some("run:w-1:0"))
+            worker_stops(db, "w-1", 2, "running", format_iso_ms(now), "Back at it")
+            worker_stops(db, "w-1", 3, "queued", format_iso_ms(now - 4_200_000), "")
+            assert !still_stopped(ro, "w-1", .Some("run:w-1:1"))
+            assert send_to_worker(db, mk_test_worker("w-1", "Capture", "ended", "completed"), "Still failing").err() == .Some(RAN_AGAIN)
+            assert stop_event(dir, db).sent
+            assert take_sent(dir) == "TO hq-1\nNeeds HQ (1):\n- [Capture](t3-thread://v2/env-1/w-1): A message sent to it has been unread for 70 minutes.\nEND\n"
+            assert !stop_event(dir, db).sent
+            // The oldest is read and a newer one waits: the chat was already said.
+            sql(db, "update orchestration_v2_projection_runs set status = 'completed' where status = 'queued';")
+            worker_stops(db, "w-1", 4, "queued", format_iso_ms(now + 60_000), "")
+            assert !stop_event(dir, db).sent
+            // T3's own pull request updates waiting behind a turn are not messages.
+            sql(db, "update orchestration_v2_projection_runs set status = 'completed' where status = 'queued';")
+            assert !stop_event(dir, db).sent
+            worker_stops(db, "w-1", 5, "queued", format_iso_ms(now - 1_200_000), "")
+            sql(db, "insert into orchestration_v2_projection_messages(run_id, thread_id, role, created_at, payload_json) values ('run:w-1:5','w-1','user','${format_iso_ms(now)}','{\"notification\":{}}');")
+            assert !stop_event(dir, db).sent
+        }
+    }
+}
+
+test "door's truth-pack score line gives the families by feature id" {
+    let line: str = "{\"client\":\"OpenARK client\",\"matched\":2,\"total\":4,\"features\":[{\"id\":\"pose.beach.fog\",\"pass\":true,\"detail\":\"\"},{\"id\":\"pose.beach.fps\",\"pass\":false},{\"id\":\"pose.ocean.water\",\"pass\":true},{\"id\":\"x\",\"family\":\"menus\",\"pass\":false}]}"
+    let s: Score = match parse_score(line, "") { .Ok(v) => v, .Err(_) => { assert false; return } }
+    assert s.families.len() == 3
+    let beach: FamilyScore = match find_family(s, "pose.beach") { .Some(f) => f, .None => { assert false; return } }
+    assert beach.matched == 1 && beach.total == 2
+    assert find_family(s, "menus").is_some()
+    // A feature dropped from the list no longer adds up, and neither do families; text alone is no score.
+    assert parse_score(line.replace(",{\"id\":\"x\",\"family\":\"menus\",\"pass\":false}", ""), "").is_err()
+    assert parse_score("47 of 300 recorded features match\n", "").is_err()
+    assert parse_score("{\"matched\":5,\"total\":10,\"families\":[{\"name\":\"a\",\"matched\":5,\"total\":8}]}", "").is_err()
+    assert parse_score("{\"matched\":5,\"total\":0,\"families\":[]}", "").is_err()
+    assert parse_score(score_json(12, 8), "").is_ok()
+}
+
+priv fn mk_test_worker(id: str, title: str, state: str, status: str) -> Worker { Worker { id: id.clone(), title: title.clone(), project: "OpenARK", state: state.clone(), status: status.clone(), since: "2026-12-25T09:00:00.000Z", last_line: "", waiting_on: .None, news: .None, sender: .Some("hq-1"), run_id: .None, run_ordinal: .None } }
+priv fn stop_kind(claim: FamilyClaim, score: Option<Score>, state: str, status: str, asked: bool) -> str { judge_stop(mk_test_worker("w", "t", state, status), .Some([claim.clone()]), score.clone(), asked).kind }
+priv fn mk_claim(product: str, family: str, matched: i64, total: i64) -> FamilyClaim { FamilyClaim { product: product.clone(), family: family.clone(), matched, total, pack: "", stalled: 0 } }
+
+test "a worker on a server owns a family, is scored here, and its stop continues it over there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-server-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = fixture(dir)
+            // The server's own store: no HQ project, and a thread launched from the PC, which carries no sender.
+            let there: str = join_path(dir, "there.sqlite")
+            sql(there, SCHEMA)
+            sql(there, "insert into projection_projects values ('p-ark','OpenARK','/data/ark',null);")
+            add_worker(there, "r-1", "Fix taming there")
+            sql(there, "update orchestration_v2_projection_messages set payload_json = '{\"text\":\"go\"}' where role = 'user';")
+            add_worker(there, "local-child", "Another thread")
+            put(join_path(dir, "hosts.json"), "{\"hosts\":[{\"name\":\"pc\",\"platform\":\"win32\"},{\"name\":\"box\",\"platform\":\"linux\",\"user\":\"t3\",\"ssh\":\"box-ssh\"}]}")
+            std.sys.Env.Test.set("HQ_HOSTS_FILE", join_path(dir, "hosts.json"))
+            put(join_path(dir, ".t3/userdata/environment-id"), "env-box")
+            worker_stops(there, "r-1", 1, "completed", "2026-12-25T09:00:00.000Z", "All done over there.")
+            assert publish_stop(there, "local-child") == 0
+            assert read_text_opt(stops_file()).is_none()
+            assert publish_stop(there, "r-1") == 0
+            let line: str = (read_text_opt(stops_file()) ?? "").trim()
+            assert line.contains("\"stopped\":\"r-1\"")
+            assert !line.contains("local-child")
+
+            assert store_server_board("box", line)
+            let known: Vec<Worker> = known_server_workers(.Some("hq-1"))
+            assert known.len() == 1
+            assert worker_env(known[0], "env-1") == "env-box"
+            // An older list never replaces a newer one.
+            assert store_server_board("box", "{\"at\":\"2020-01-01T00:00:00.000Z\",\"env\":\"env-box\",\"stopped\":\"\",\"workers\":[]}")
+            assert known_server_workers(.Some("hq-1")).len() == 1
+
+            assert assign_family(join_path(dir, "hq"), known[0], "OpenARK server/taming", score_book_file()).is_ok()
+            put(join_path(dir, "score.txt"), score_json(4, 0))
+            // A server command runs as the account T3 runs under.
+            assert server_line(ServerHost { name: "box", ssh: "box-ssh", user: "agent" }, "hq workers --server").contains("sudo -n -u agent -H")
+            // No ssh here: the stop is scored and reported, and HQ hears that the continue did not get through.
+            std.sys.Env.Test.set("HQ_SSH", join_path(dir, "no-such-ssh"))
+            assert stop_event(dir, db).sent
+            let sent: str = take_sent(dir)
+            assert sent.contains("TO hq-1\n")
+            assert sent.contains("t3-thread://v2/env-box/r-1")
+            assert sent.contains("could not be sent back to it (box did not answer") && sent.contains("At the last score, its family: taming at 3 of 12")
+            assert sent.contains("All done over there.")
+        }
+    }
+}
+
+fn git_ok(dir: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
+    let full: Vec<str> = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false"]
+    for a in args { full.push(a.clone()) }
+    match git_in(dir, full) { .Ok(_) => (), .Err(e) => assert e == "" }
+}
+
+test "work landed from another checkout is scored on the trunk it landed on, and local edits are never overwritten" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-trunk-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        let live: str = join_path(dir, "live")
+        let worktree: str = join_path(dir, "worktree")
+        git_ok(dir, ["init", "--quiet", "--bare", "-b", "main", "origin.git"])
+        git_ok(dir, ["clone", "--quiet", "origin.git", "worktree"])
+        git_ok(worktree, ["checkout", "--quiet", "-B", "main"])
+        put(join_path(worktree, "score.txt"), score_json(3, 0))
+        put(join_path(worktree, "pack/rec.txt"), "one")
+        git_ok(worktree, ["add", "."])
+        git_ok(worktree, ["commit", "--quiet", "-m", "one"])
+        git_ok(worktree, ["push", "--quiet", "-u", "origin", "main"])
+        git_ok(dir, ["clone", "--quiet", "origin.git", "live"])
+        let s: Scorer = Scorer { product: "P", projects: [], cwd: live.clone(), run: ["git", "show", "HEAD:score.txt"], pack: ["pack"], recorder: "rec", audit: .None }
+        let first: Score = run_scorer(s).ok().unwrap_or(empty_score())
+        assert first.matched == 3 && first.pack.len() > 0
+        // The same commit is not scored twice, unless the checkout holds something the commit does not.
+        put(reading_file(s), "${reading_key(s, first.pack)}\n${first.at}\n${score_json(7, 0).replace("building...\n", "")}")
+        assert run_scorer(s).ok().unwrap_or(empty_score()).matched == 7
+        put(join_path(live, "notes.txt"), "mine")
+        assert run_scorer(s).ok().unwrap_or(empty_score()).matched == 3
+        assert try { std.sys.Fs.remove(reading_file(s))?; true } catch { std.sys.IoError { .. } => false }
+        // A worker lands; the scorer's own checkout still sits on the commit before. An unrelated local file is no obstacle.
+        put(join_path(worktree, "score.txt"), score_json(12, 8))
+        git_ok(worktree, ["commit", "--quiet", "-am", "two"])
+        git_ok(worktree, ["push", "--quiet"])
+        let second: Score = run_scorer(s).ok().unwrap_or(empty_score())
+        assert second.matched == 20 && second.pack == first.pack
+        assert score_line(s, .Some(score_count(first)), .Ok(second.clone())).contains("up 17")
+        // The same counts on an edited recording are another pack.
+        put(join_path(worktree, "pack/rec.txt"), "two")
+        git_ok(worktree, ["commit", "--quiet", "-am", "pack"])
+        git_ok(worktree, ["push", "--quiet"])
+        let third: Score = run_scorer(s).ok().unwrap_or(empty_score())
+        assert work_held(join_path(dir, "git-cache"), worktree, "") == ""
+        put(join_path(worktree, "score.txt"), "changed")
+        assert work_held(join_path(dir, "git-cache"), worktree, "") == "1 changed file"
+        git_ok(worktree, ["commit", "--quiet", "-am", "unlanded"])
+        assert work_held(join_path(dir, "git-cache"), worktree, "") == "1 commit not on trunk"
+        git_ok(worktree, ["reset", "--quiet", "--hard", "HEAD~1"])
+        assert third.matched == 20 && third.pack != second.pack
+        assert score_line(s, .Some(score_count(first)), .Ok(third)) == "P: scored 20 of 20."
+        // A pack path that is not on trunk is a failure, never a reading without a pack.
+        assert run_scorer(Scorer { product: "P", projects: [], cwd: live.clone(), run: ["git", "show", "HEAD:score.txt"], pack: ["gone"], recorder: "", audit: .None }).is_err()
+        assert read_text_opt(join_path(live, "notes.txt")) == .Some("mine")
+
+        // An edit the update would overwrite stays, and there is no reading instead of a stale one.
+        put(join_path(worktree, "score.txt"), score_json(11, 8))
+        git_ok(worktree, ["commit", "--quiet", "-am", "three"])
+        git_ok(worktree, ["push", "--quiet"])
+        put(join_path(live, "score.txt"), "my edit")
+        assert (run_scorer(s).err() ?? "").contains("could not be brought to trunk")
+        assert read_text_opt(join_path(live, "score.txt")) == .Some("my edit")
+    }
+}
+
+priv fn empty_score() -> Score { Score { at: "", matched: 0, total: 0, families: [], pack: "" } }
+priv fn on_pack(taming: i64, breeding: i64, pack: str) -> Score { let s: Score = parse_score(score_json(taming, breeding), "2026-12-25T08:00:00.000Z").ok().unwrap_or(empty_score()); Score { at: s.at.clone(), matched: s.matched, total: s.total, families: s.families.clone(), pack: pack.clone() } }
+priv fn mk_scorer(audit: Option<Audit>) -> Scorer { Scorer { product: "OpenARK server", projects: ["OpenARK"], cwd: "", run: ["cat"], pack: ["truth"], recorder: "rec-1", audit: audit.clone() } }
+
+test "open multi-step worker continues across waves without waking HQ, stops on blocker or done, and stale inbox questions do not block" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-open-wave-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = fixture(dir)
+            sql(db, "insert into projection_projects values ('p-mc','Block Client','/tmp/block',null); insert into orchestration_v2_projection_threads values ('mc-1','p-mc','Block Waves',null,'2026-12-25T08:00:00.000Z','2026-12-25T08:00:00.000Z',null,'{\"createdBy\":\"agent\"}',0); insert into orchestration_v2_projection_messages(thread_id, role, created_at, payload_json) values ('mc-1','user','2026-12-25T08:00:01.000Z','{\"senderThreadId\":\"hq-1\",\"text\":\"port client\"}');")
+            worker_stops(db, "mc-1", 1, "completed", "2026-12-25T09:00:00.000Z", "Wave 7 landed on main (abc123abc). Next wave: port chunk meshing.")
+            assert !stop_event(dir, db).sent
+            let s1: str = take_sent(dir)
+            assert s1 == "TO mc-1\n${OPEN_WAVE_MESSAGE}\nEND\n"
+            worker_stops(db, "mc-1", 2, "completed", "2026-12-25T09:05:00.000Z", "Waves 15-18 all landed cleanly on main (def456def). Next wave: entity rendering.")
+            assert !stop_event(dir, db).sent
+            assert !take_sent(dir).contains("TO hq-1")
+            // A long job of its own is still running: that is its own work, and nobody hears of the stop until it ends.
+            let job: str = "{\"name\":\"capture --seed 42\",\"thread\":\"mc-1\",\"startedAt\":${now_ms()},\"pid\":${HqShim.current_pid()}"
+            put(join_path(dir, ".cache/long-jobs/j1/job.json"), "$job}")
+            worker_stops(db, "mc-1", 3, "completed", "2026-12-25T09:10:00.000Z", "Blocked on landing Wave 9: waiting on recorder to land the new pack.")
+            assert !stop_event(dir, db).sent && take_sent(dir) == ""
+            put(join_path(dir, ".cache/long-jobs/j1/job.json"), "$job,\"exit\":0}")
+            assert stop_event(dir, db).sent
+            let s3: str = take_sent(dir)
+            assert !s3.contains("TO mc-1\n") && s3.contains("TO hq-1\nNeeds HQ (1):\n") && s3.contains("Blocked on landing Wave 9")
+            assert read_registry(registry_file()).owners.contains("hq-1")
+            let ib: Inbox = empty_inbox()
+            ib.items.insert("old-q", InboxItem { ask: "old-q", state: "question", priority: "wake", summary: "old", question: .Some("old q?"), why: .None, proof: .None, from: .Some("mc-1"), at: "2026-12-25T08:30:00.000Z", read_at: .None, woke_at: .None })
+            let w_new: Worker = Worker { id: "mc-1", title: "MC", project: "Block Client", state: "ended", status: "completed", since: "2026-12-25T09:25:00.000Z", last_line: "", waiting_on: .None, news: .Some("4:completed"), sender: .Some("hq-1"), run_id: .Some("run:mc-1:4"), run_ordinal: .Some(4), run_requested_at: .Some("2026-12-25T09:20:00.000Z") }
+            assert !active_asking_threads(ib, [w_new.clone()]).contains("mc-1")
+            ib.items.insert("new-q", InboxItem { ask: "new-q", state: "question", priority: "wake", summary: "new", question: .Some("new q?"), why: .None, proof: .None, from: .Some("mc-1"), at: "2026-12-25T09:22:00.000Z", read_at: .None, woke_at: .None })
+            assert active_asking_threads(ib, [w_new]).contains("mc-1")
+            sql(db, "insert into orchestration_v2_projection_messages(message_id, thread_id, role, created_at, payload_json) values ('message:launch-notice:here:mc-1:run:mc-1:3','hq-1','user','2026-12-25T09:10:01.000Z','{\"createdBy\":\"agent\",\"text\":\"The thread you launched ended\"}'); insert into orchestration_v2_projection_messages(message_id, thread_id, role, created_at, payload_json) values ('message:hq-alert:1','hq-1','user','2026-12-25T09:10:15.000Z','{\"createdBy\":\"system\",\"text\":\"Worker done (1):\\n- [STOPPED] [MC](t3-thread://v2/env-1/mc-1)\"}');")
+            let .Some(ro) = db_open_ro(db) else { assert false; return }
+            defer db_close(ro)
+            let st: AlertStats = compute_alert_stats(ro, "hq-1", "2026-12-25T09:00:00.000Z")
+            assert st.launch_notices == 1 && st.hq_alerts == 1 && st.duplicate_pairs == 1
+        }
+    }
+}
+
+test "needs HQ deduplicates identical stuck alerts within cooldown and re-alerts after cooldown or change" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-needs-dedup-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = fixture(dir)
+            let root: str = join_path(dir, "hq")
+            let score_file: str = join_path(dir, "score.txt")
+            let state_file: str = join_path(dir, "alerts.json")
+            add_worker(db, "w-1", "Fix taming")
+            assert assign_family(root, mk_test_worker("w-1", "Fix taming", "working", "running"), "OpenARK server/taming", score_book_file()).is_ok()
+            put(score_file, score_json(4, 0))
+
+            // Initial gain + 3 stalled stops -> 5th stop alerts HQ once.
+            for n in 1..5 {
+                worker_stops(db, "w-1", n.to_i64(), "completed", "2026-12-25T09:0${n}:00.000Z", "Pushed commit ${n}.")
+                assert !stop_event(dir, db).sent
+                let _ = take_sent(dir)
+            }
+            worker_stops(db, "w-1", 5, "completed", "2026-12-25T09:05:00.000Z", "Waiting on PR #259 (commit aaa1111).")
+            assert stop_event(dir, db).sent
+            let s5: str = take_sent(dir)
+            assert s5.contains("TO hq-1\nNeeds HQ (1):") && s5.contains("3 sends back gained nothing on taming at 4 of 12.")
+
+            // Subsequent stops with a new run ordinal and different summary text for the exact same stall are suppressed.
+            worker_stops(db, "w-1", 6, "completed", "2026-12-25T09:08:00.000Z", "All 4 PR checks passed on bbb2222; waiting for the merge queue.")
+            assert !stop_event(dir, db).sent
+            assert take_sent(dir) == ""
+            worker_stops(db, "w-1", 7, "completed", "2026-12-25T09:11:00.000Z", "Still waiting on PR #259 (commit ccc3333).")
+            assert !stop_event(dir, db).sent
+            assert take_sent(dir) == ""
+
+            // Once the 2h cooldown expires, a new stop for the same stall alerts HQ again.
+            let st: AlertState = read_alert_state(state_file)
+            match st.needs_hq.lookup("w-1") {
+                .Some(prev) => {
+                    st.needs_hq.insert("w-1", NeedsHqSent { key: prev.key.clone(), at: "2020-01-01T00:00:00.000Z" })
+                    write_alert_state(state_file, st)
+                },
+                .None => assert false,
+            }
+            worker_stops(db, "w-1", 8, "completed", "2026-12-25T11:30:00.000Z", "Still stuck after 2h.")
+            assert stop_event(dir, db).sent
+            let s8: str = take_sent(dir)
+            assert s8.contains("TO hq-1\nNeeds HQ (1):") && s8.contains("3 sends back gained nothing on taming at 4 of 12.")
+        }
+    }
+}
+
+test "open green or pending PR marks a worker as waiting so it is not bounced or spammed as stuck" {
+    let now_val: i64 = parse_iso_ms("2026-12-26T22:40:00.000Z") ?? 0
+    // Watched pending/passing PR -> waiting.
+    let watched_pending: str = "[{\"number\":259,\"linkedAt\":\"2026-12-26T22:11:31.791Z\",\"snapshot\":{\"state\":\"open\",\"isDraft\":false,\"checksState\":\"pending\",\"mergeability\":\"mergeable\",\"updatedAt\":\"2026-12-26T22:37:08Z\"},\"watch\":{\"failedChecks\":[],\"awaitingApproval\":[],\"conflicting\":false,\"checksPending\":true,\"passed\":false}}]"
+    assert open_pr_wait(.Some(watched_pending.clone()), now_val) == .Some("PR #259")
+    // Failing checks, conflicting, awaiting approval, draft, or merged -> NOT waiting.
+    let watched_failing: str = "[{\"number\":128,\"snapshot\":{\"state\":\"open\",\"isDraft\":false,\"checksState\":\"failing\",\"mergeability\":\"mergeable\"},\"watch\":{\"failedChecks\":[\"score\"],\"awaitingApproval\":[],\"conflicting\":false,\"checksPending\":false,\"passed\":false}}]"
+    assert open_pr_wait(.Some(watched_failing), now_val).is_none()
+    let watched_conflict: str = "[{\"number\":409,\"snapshot\":{\"state\":\"open\",\"isDraft\":false,\"checksState\":\"passing\",\"mergeability\":\"conflicting\"},\"watch\":{\"failedChecks\":[],\"awaitingApproval\":[],\"conflicting\":true,\"checksPending\":false,\"passed\":true}}]"
+    assert open_pr_wait(.Some(watched_conflict), now_val).is_none()
+    let watched_approval: str = "[{\"number\":300,\"snapshot\":{\"state\":\"open\",\"isDraft\":false,\"checksState\":\"passing\",\"mergeability\":\"mergeable\"},\"watch\":{\"failedChecks\":[],\"awaitingApproval\":[\"review\"],\"conflicting\":false,\"checksPending\":false,\"passed\":true}}]"
+    assert open_pr_wait(.Some(watched_approval), now_val).is_none()
+    let draft_pr: str = "[{\"number\":218,\"snapshot\":{\"state\":\"open\",\"isDraft\":true,\"checksState\":\"passing\",\"mergeability\":\"mergeable\"}}]"
+    assert open_pr_wait(.Some(draft_pr), now_val).is_none()
+    let merged_pr: str = "[{\"number\":123,\"snapshot\":{\"state\":\"merged\",\"isDraft\":false,\"checksState\":\"passing\",\"mergeability\":\"mergeable\"}}]"
+    assert open_pr_wait(.Some(merged_pr.clone()), now_val).is_none()
+    // Unwatched recent pending PR -> waiting; unwatched stale (>2h) PR -> NOT waiting.
+    let unwatched_fresh: str = "[{\"number\":124,\"linkedAt\":\"2026-12-26T22:10:00Z\",\"snapshot\":{\"state\":\"open\",\"isDraft\":false,\"checksState\":\"pending\",\"mergeability\":\"mergeable\",\"updatedAt\":\"2026-12-26T22:20:00Z\"}}]"
+    assert open_pr_wait(.Some(unwatched_fresh), now_val) == .Some("PR #124")
+    let unwatched_stale: str = "[{\"number\":125,\"linkedAt\":\"2026-12-26T18:00:00Z\",\"snapshot\":{\"state\":\"open\",\"isDraft\":false,\"checksState\":\"passing\",\"mergeability\":\"mergeable\",\"updatedAt\":\"2026-12-26T19:00:00Z\"}}]"
+    assert open_pr_wait(.Some(unwatched_stale), now_val).is_none()
+
+    // End-to-end: a worker waiting on an open green/queued PR is never bounced back or counted as stalled.
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-pr-wait-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = fixture(dir)
+            let root: str = join_path(dir, "hq")
+            add_worker(db, "w-pr", "OpenARK Server Family")
+            assert assign_family(root, mk_test_worker("w-pr", "OpenARK Server Family", "working", "running"), "OpenARK server/taming", score_book_file()).is_ok()
+            let payload_open: str = "{\"createdBy\":\"agent\",\"pullRequests\":${watched_pending}}"
+            sql(db, "update orchestration_v2_projection_threads set payload_json = '${payload_open}' where thread_id = 'w-pr';")
+
+            for n in 1..5 {
+                worker_stops(db, "w-pr", n.to_i64(), "completed", "2026-12-26T22:3${n}:00.000Z", "All 4 PR checks passed for PR #259; waiting for the merge queue.")
+                assert !stop_event(dir, db).sent
+                assert take_sent(dir) == ""
+            }
+            // Stall count stayed 0 while waiting on the PR.
+            let book: ScoreBook = read_score_book(score_book_file())
+            match book.claims.lookup("w-pr") {
+                .Some(cs) => assert cs.len() == 1 && cs[0].stalled == 0,
+                .None => assert false,
+            }
+
+            // Once the PR merges, the next stop is handled normally (continued since taming still fails).
+            let payload_merged: str = "{\"createdBy\":\"agent\",\"pullRequests\":${merged_pr}}"
+            sql(db, "update orchestration_v2_projection_threads set payload_json = '${payload_merged}' where thread_id = 'w-pr';")
+            worker_stops(db, "w-pr", 5, "completed", "2026-12-26T22:42:00.000Z", "PR #259 merged.")
+            assert !stop_event(dir, db).sent
+            let s5: str = take_sent(dir)
+            assert s5.contains("TO w-pr\nStill failing in OpenARK server") && !s5.contains("TO hq-1")
+        }
+    }
+}
+
+test "three send-backs with a stale or failing scorer trip the 3-strikes limit and escalate to HQ" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-stale-strikes-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = fixture(dir)
+            let root: str = join_path(dir, "hq")
+            let score_file: str = join_path(dir, "score.txt")
+            add_worker(db, "w-1", "Fix taming")
+            assert assign_family(root, mk_test_worker("w-1", "Fix taming", "working", "running"), "OpenARK server/taming", score_book_file()).is_ok()
+
+            // Scorer fails every time; the worker stops 3 times without any new score arriving.
+            put(score_file, "crashed\n")
+            for n in 1..4 {
+                worker_stops(db, "w-1", n.to_i64(), "completed", "2026-12-25T09:0${n}:00.000Z", "Still blocked on recordings.")
+                assert !stop_event(dir, db).sent
+                let s: str = take_sent(dir)
+                assert s.contains("TO w-1\nStill failing in OpenARK server") && !s.contains("TO hq-1")
+                assert (read_score_book(score_book_file()).claims.lookup("w-1") ?? [])[0].stalled == n.to_i64()
+            }
+
+            // On the 4th stop, the 3-strikes limit trips and escalates to HQ instead of sending a 4th nudge.
+            worker_stops(db, "w-1", 4, "completed", "2026-12-25T09:04:00.000Z", "Still blocked on recordings.")
+            assert stop_event(dir, db).sent
+            let s4: str = take_sent(dir)
+            assert !s4.contains("TO w-1\n")
+            assert s4.contains("TO hq-1\nNeeds HQ (1):")
+            assert s4.contains("3 sends back gained nothing on taming, and OpenARK server gave no score.")
+        }
+    }
+}
+
+test "a failing scorer captures stderr and exit status, and stale boards show why refresh failed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-scorer-stderr-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            use_fixture_env(dir)
+            let sh: str = if std.os.windows() { "C:/Program Files/Git/usr/bin/sh.exe" } else { "/bin/sh" }
+            let script: str = join_path(dir, "fail_scorer.sh")
+            put(script, "echo 'missing recording pack.bin' >&2\nexit 42\n")
+            let s: Scorer = Scorer { product: "OpenARK server", projects: ["OpenARK"], cwd: dir.clone(), run: [sh, script], pack: [], recorder: "", audit: .None }
+            let err: str = run_scorer(s).err() ?? ""
+            assert err.contains("printed no JSON score line")
+            assert err.contains("exit 42")
+            assert err.contains("missing recording pack.bin")
+
+            // score_line keeps exit status and stderr intact for scorer failures.
+            let line: str = score_line(s, .None, .Err(err.clone()))
+            assert line.contains("exit 42") && line.contains("missing recording pack.bin")
+
+            // family_board surfaces the refresh error alongside the stale score so HQ sees why it is stale.
+            let book: ScoreBook = empty_score_book()
+            book.products.insert("OpenARK server", on_pack(3, 2, "p1"))
+            book.errors.insert("OpenARK server", err.clone())
+            let board: str = family_board([], [s.clone()], book, false, 0).text
+            assert board.contains("last refresh failed:") && board.contains("exit 42") && board.contains("missing recording pack.bin")
+        }
+    }
+}
+
+test "open-wave progress tracks real git HEAD instead of hex directory suffixes in prose" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-open-head-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = fixture(dir)
+            let wk: str = join_path(dir, "openark-36abc289dc")
+            put(join_path(wk, "a.txt"), "v0")
+            git_ok(wk, ["init", "-q"])
+            git_ok(wk, ["add", "."])
+            git_ok(wk, ["commit", "-qm", "init"])
+
+            add_worker(db, "client-1", "OpenARK Client")
+            sql(db, "update orchestration_v2_projection_threads set payload_json = '{\"createdBy\":\"agent\",\"worktreePath\":\"${wk}\"}' where thread_id = 'client-1';")
+            assert assign_family(join_path(dir, "hq"), mk_test_worker("client-1", "OpenARK Client", "working", "running"), "OpenARK client/menus", score_book_file()).is_ok()
+
+            // Four consecutive stops that each advance git HEAD while mentioning the same checkout suffix `36abc289dc`:
+            // progress is tracked by real git HEAD, so the worker is NEVER falsely stopped after 3 turns.
+            for n in 1..5 {
+                put(join_path(wk, "a.txt"), "v${n}")
+                git_ok(wk, ["commit", "-qam", "step ${n}"])
+                worker_stops(db, "client-1", n.to_i64(), "completed", "2026-12-25T09:0${n}:00.000Z", "Updated HUD in C:/wt/openark-36abc289dc/src/hud.blood.")
+                assert !stop_event(dir, db).sent
+                let s: str = take_sent(dir)
+                assert s.contains("TO client-1\n${OPEN_WAVE_MESSAGE}") && !s.contains("TO hq-1")
+            }
+
+            // Repeated stops with NO new git commit (HEAD unchanged) trip the 3-strikes limit and escalate to HQ,
+            // even if prose mentions different hex tokens.
+            for n in 5..7 {
+                worker_stops(db, "client-1", n.to_i64(), "completed", "2026-12-25T09:0${n}:00.000Z", "Still checking C:/wt/openark-36abc289dc/src/hud.blood (ref ${n}abcdef12).")
+                assert !stop_event(dir, db).sent
+                let _ = take_sent(dir)
+            }
+            worker_stops(db, "client-1", 7, "completed", "2026-12-25T09:07:00.000Z", "Still checking C:/wt/openark-36abc289dc/src/hud.blood (ref 9999aaaa1).")
+            assert stop_event(dir, db).sent
+            let s7: str = take_sent(dir)
+            assert !s7.contains("TO client-1\n") && s7.contains("TO hq-1\nNeeds HQ (1):")
+        }
+    }
+}

@@ -1,0 +1,164 @@
+/// gitfiles: what git keeps in plain files (where a checkout's git folder is, HEAD, refs, the index) is read from disk, and
+/// what git has to work out is asked once and kept, so a digest does not start git for every checkout it looks at.
+namespace hq
+
+pub struct GitDirs {
+    pub own: str,    // the checkout's git folder: HEAD, index, logs
+    pub common: str, // its repository's, shared by every worktree: refs, packed-refs
+}
+
+/// Like git, looks in `dir` and then every folder above it.
+pub fn git_dirs(dir: str) -> Option<GitDirs> needs { std.sys.Fs } {
+    let at: str = norm_slashes(dir)
+    while true {
+        let dot: str = join_path(at, ".git")
+        if file_exists(dot) {
+            // A worktree's `.git` is a file naming its folder; a clone's is the folder.
+            let own: str = match read_text_opt(dot) {
+                .Some(raw) => if raw.starts_with("gitdir:") { under(at, raw[7..raw.len()].trim()) } else { dot.clone() },
+                .None => dot.clone(),
+            }
+            let common: str = match read_text_opt(join_path(own, "commondir")) { .Some(c) => under(own, c.trim()), .None => own.clone() }
+            return .Some(GitDirs { own, common })
+        }
+        let .Some(above) = path_parent(at) else { return .None }
+        if above == at { return .None }
+        at = above
+    }
+    .None
+}
+
+priv fn under(base: str, p: str) -> str { resolve_path_with_cwd(p, base) }
+
+priv fn is_full_id(s: str) -> bool {
+    if s.len() < 40 { return false }
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if !(is_ascii_digit(b) || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn resolve_ref(d: GitDirs, name: str) -> Option<str> needs { std.sys.Fs } {
+    let at: str = name.clone()
+    for _hop in 0..5 {
+        let loose: Option<str> = match read_text_opt(join_path(d.own, at)) {
+            .Some(s) => .Some(s),
+            .None => read_text_opt(join_path(d.common, at)),
+        }
+        match loose {
+            .Some(raw) => {
+                let said: str = raw.trim()
+                if said.starts_with("ref: ") { at = said[5..said.len()].trim(); continue }
+                return if is_full_id(said) { .Some(said) } else { .None }
+            },
+            .None => {
+                for line in (read_text_opt(join_path(d.common, "packed-refs")) ?? "").lines() {
+                    let parts: Vec<str> = split_whitespace(line)
+                    if parts.len() == 2 && parts[1] == at && is_full_id(parts[0]) { return .Some(parts[0].clone()) }
+                }
+                return .None
+            },
+        }
+    }
+    .None
+}
+
+/// The commit a checkout is on.
+pub fn head_id(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(d) = git_dirs(dir) else { return .None }
+    resolve_ref(d, "HEAD")
+}
+
+/// The commit of a name like `origin/main`.
+pub fn ref_id(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(d) = git_dirs(dir) else { return .None }
+    match resolve_ref(d, "refs/remotes/${name}") {
+        .Some(id) => .Some(id),
+        .None => resolve_ref(d, "refs/heads/${name}"),
+    }
+}
+
+/// What `origin/HEAD` points at, as `origin/main`.
+pub fn origin_head(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(d) = git_dirs(dir) else { return .None }
+    let .Some(raw) = read_text_opt(join_path(d.common, "refs/remotes/origin/HEAD")) else { return .None }
+    let said: str = raw.trim()
+    if said.starts_with("ref: refs/remotes/") { .Some(said[18..said.len()].clone()) } else { .None }
+}
+
+/// The checkout's HEAD history, as (commit, what was done).
+pub fn head_log(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let .Some(d) = git_dirs(dir) else { return out }
+    for line in (read_text_opt(join_path(d.own, "logs/HEAD")) ?? "").lines() {
+        let halves: Vec<str> = line.split("\t")
+        if halves.len() < 2 { continue }
+        let ids: Vec<str> = split_whitespace(halves[0])
+        if ids.len() > 1 { out.push((ids[1].clone(), halves[1].trim())) }
+    }
+    out
+}
+
+/// What changes when the checkout is committed to, moved or staged; "" when it can't be read from files. The index ends
+/// with a checksum of itself, which says more than its time does.
+pub fn checkout_stamp(dir: str) -> str needs { std.sys.Fs } {
+    let .Some(d) = git_dirs(dir) else { return "" }
+    let .Some(head) = resolve_ref(d, "HEAD") else { return "" }
+    let index: Vec<u8> = try { std.sys.Fs.read(join_path(d.own, "index"))? } catch { std.sys.IoError { .. } => [] }
+    let n: u64 = index.len()
+    let sum: u64 = 0
+    for i in (if n > 20 { n - 20 } else { 0 })..n { sum = (sum * 131 + index[i].to_u64()) % 1_000_000_000_000_037 }
+    "${head} ${n} ${sum}"
+}
+
+/// Where git's answers are kept. Looked up by the caller: the looks at many checkouts run side by side, without the environment.
+pub fn git_cache() -> str needs { std.sys.Env } { join_path(hq_cache_dir(), "git") }
+
+priv fn kept_file(cache: str, name: str) -> str {
+    let h: u64 = 0
+    for i in 0..name.len() { h = (h * 131 + name.byte(i).to_u64()) % 1_000_000_000_000_037 }
+    join_path(cache, "${h}-${name.len()}")
+}
+
+/// The closing mark keeps a half-written answer from being read as a whole one.
+priv const KEPT_END: str = "\n."
+
+priv fn read_kept(file: str, key: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(raw) = read_text_opt(file) else { return .None }
+    let head: str = "${key}\n"
+    if !raw.starts_with(head) || !raw.ends_with(KEPT_END) || raw.len() < head.len() + KEPT_END.len() { return .None }
+    .Some(raw[head.len()..raw.len() - KEPT_END.len()].clone())
+}
+
+/// Without the file the next look asks git again.
+priv fn keep(file: str, key: str, said: str) needs { std.sys.Fs } {
+    ensure_parent_dir(file)
+    let _: bool = try { std.sys.write_text(file, "${key}\n${said}${KEPT_END}")?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// A question only about commits, named by their ids: the answer never changes, and every worktree of a repository shares it.
+pub fn git_by_ids(cache: str, dir: str, args: Vec<str>, ids: Vec<str>) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(d) = git_dirs(dir) else { return git_in(dir, args) }
+    for id in ids { if !is_full_id(id) { return git_in(dir, args) } }
+    let name: str = "${d.common} ${std.text.join(args, " ")}"
+    let file: str = kept_file(cache, name)
+    if read_kept(file, name) is .Some(said) { return .Ok(said) }
+    let said: str = match git_in(dir, args) { .Ok(s) => s, .Err(e) => return .Err(e) }
+    keep(file, name, said)
+    .Ok(said)
+}
+
+/// `git status`, asked again only when the checkout's HEAD or index changed, or `seen` (when its chat last ran) did.
+pub fn git_status(cache: str, dir: str, seen: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let args: Vec<str> = ["status", "--porcelain"]
+    if seen.len() == 0 { return git_in(dir, args) }
+    let file: str = kept_file(cache, "status ${norm_slashes(dir)} ${seen}")
+    let before: str = checkout_stamp(dir)
+    if before.len() > 0 { if read_kept(file, before) is .Some(said) { return .Ok(said) } }
+    let said: str = match git_in(dir, args) { .Ok(s) => s, .Err(e) => return .Err(e) }
+    // Stamped afterwards: status itself may rewrite the index.
+    let after: str = checkout_stamp(dir)
+    if after.len() > 0 { keep(file, after, said) }
+    .Ok(said)
+}

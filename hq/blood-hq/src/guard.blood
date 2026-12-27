@@ -1,0 +1,864 @@
+/// guard: keeps HQ's mutations and execution inside its own folder while allowing reads and searches anywhere (except secrets).
+namespace hq
+
+priv const GUARD_WHY: str = "HQ may read and search any repo or cache folder (except secrets), but edits, mutating commands and other programs stay in HQ's own folder (or go to a worker thread). Here you may run read-only lookups anywhere, and HQ's own `hq ...`, `memo`, git and `door` in your own folder."
+
+priv fn guard_ops_of(root: str, cwd: str) -> str {
+    "${resolve_path_with_cwd(root, cwd)}-ops"
+}
+
+priv fn guard_home(p: str, root: str, cwd: str) -> bool {
+    path_inside(p, root, cwd) || path_inside(p, guard_ops_of(root, cwd), cwd)
+}
+
+pub fn is_secret_path(p: str) -> bool {
+    let norm: str = norm_slashes(p)
+    let end: u64 = norm.len()
+    while end > 0 && norm.byte(end - 1) == '/' { end -= 1 }
+    let s: str = to_ascii_lower(norm[0..end].clone())
+    if s.len() == 0 { return false }
+    if s.ends_with("/.aws/credentials") || s == ".aws/credentials" { return true }
+    let base: str = match rsplit_once_byte(s, '/') {
+        .Some((_, b)) => b,
+        .None => s.clone(),
+    }
+    if base == ".env" { return true }
+    if base.starts_with(".env.") {
+        let suffix: str = base[5..base.len()].clone()
+        if suffix == "example" || suffix == "sample" || suffix == "template" { return false }
+        // Check all chars in [a-z0-9_.-]
+        if suffix.len() > 0 {
+            let ok: bool = true
+            for i in 0..suffix.len() {
+                let c: u8 = suffix.byte(i)
+                if !is_ascii_alnum(c) && c != '_' && c != '.' && c != '-' { ok = false; break }
+            }
+            if ok { return true }
+        }
+    }
+    if base == "id_rsa" || base.starts_with("id_rsa.")
+        || base == "id_ed25519" || base.starts_with("id_ed25519.")
+        || base == "id_ecdsa" || base.starts_with("id_ecdsa.")
+        || base == "id_dsa" || base.starts_with("id_dsa.")
+    {
+        return true
+    }
+    if base == "credentials.json" || (base.starts_with("credentials.") && base.ends_with(".json")) { return true }
+    if base == "secret.json" || base == "secrets.json"
+        || (base.starts_with("secret.") && base.ends_with(".json"))
+        || (base.starts_with("secrets.") && base.ends_with(".json"))
+    {
+        return true
+    }
+    if base == ".npmrc" || base == ".netrc" || base == ".pypirc" || base == ".pgpass" || base == ".ssh" {
+        return true
+    }
+    if base.len() > 4 && (base.ends_with(".pem") || base.ends_with(".key") || base.ends_with(".pfx") || base.ends_with(".p12")) {
+        return true
+    }
+    false
+}
+
+pub fn to_windows_path(p: str, home: str) -> str {
+    let s: str = p.clone()
+    // `/c:/...` -> `c:/...`
+    if s.len() >= 4 && s.byte(0) == '/' && is_ascii_alpha(s.byte(1)) && s.byte(2) == ':' && (s.byte(3) == '/' || s.byte(3) == '\\') {
+        s = s[1..s.len()].clone()
+    } else if s.len() >= 3 && s.byte(0) == '/' && is_ascii_alpha(s.byte(1)) && s.byte(2) == '/' {
+        // `/c/...` -> `c:/...`
+        let drv: str = s[1..2].clone()
+        s = "${drv}:/${s[3..s.len()]}"
+    }
+    if s.len() >= 2 && s.byte(0) == '~' && (s.byte(1) == '/' || s.byte(1) == '\\') {
+        s = "${home}${s[1..s.len()]}"
+    }
+    s
+}
+
+priv fn strip_urls(mut rc: RegexCache, s: str) -> str {
+    re_replace_all(mut rc, r#"(?i)\b[a-z][a-z0-9+.-]*://[^\s"'`;|&)]*"#, s, "")
+}
+
+priv fn strip_quoted_text(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let n: u64 = s.len()
+    while i < n {
+        let c: u8 = s.byte(i)
+        if c == '\'' {
+            let j: u64 = i + 1
+            while j < n && s.byte(j) != '\'' { j += 1 }
+            if j < n {
+                out.push_str("''")
+                i = j + 1
+                continue
+            }
+        } else if c == '"' {
+            let j: u64 = i + 1
+            while j < n && s.byte(j) != '"' {
+                if s.byte(j) == '\\' && j + 1 < n { j += 2 } else { j += 1 }
+            }
+            if j < n {
+                out.push_str("''")
+                i = j + 1
+                continue
+            }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn is_path_delim(b: u8) -> bool {
+    is_ascii_ws(b) || b == '"' || b == '\'' || b == '`' || b == ';' || b == '|' || b == '&' || b == ')'
+}
+
+/// Extract path-looking tokens matching `PATH_TOKEN` without needing regex lookbehind.
+pub fn extract_path_tokens(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        let prev_ident: bool = i > 0 && (is_ascii_alnum(s.byte(i - 1)) || s.byte(i - 1) == '_')
+        let prev_colon: bool = i > 0 && s.byte(i - 1) == ':'
+        let matched: bool = false
+        // 1. `/?[a-z]:[\\/]` when not preceded by [A-Za-z0-9_]
+        if !prev_ident {
+            if i + 3 <= n && is_ascii_alpha(s.byte(i)) && s.byte(i + 1) == ':' && (s.byte(i + 2) == '/' || s.byte(i + 2) == '\\') {
+                matched = true
+            } else if i + 4 <= n && s.byte(i) == '/' && is_ascii_alpha(s.byte(i + 1)) && s.byte(i + 2) == ':' && (s.byte(i + 3) == '/' || s.byte(i + 3) == '\\') {
+                matched = true
+            }
+        }
+        // 2. `/[a-z]/` when not preceded by [A-Za-z0-9_:]
+        if !matched && !prev_ident && !prev_colon {
+            if i + 3 <= n && s.byte(i) == '/' && is_ascii_alpha(s.byte(i + 1)) && s.byte(i + 2) == '/' {
+                matched = true
+            }
+        }
+        // 3. `~[\\/]`
+        if !matched && i + 2 <= n && s.byte(i) == '~' && (s.byte(i + 1) == '/' || s.byte(i + 1) == '\\') {
+            matched = true
+        }
+        // 4. `..[\\/]`
+        if !matched && i + 3 <= n && s.byte(i) == '.' && s.byte(i + 1) == '.' && (s.byte(i + 2) == '/' || s.byte(i + 2) == '\\') {
+            matched = true
+        }
+        if matched {
+            let j: u64 = i
+            while j < n && !is_path_delim(s.byte(j)) { j += 1 }
+            out.push(s[i..j].clone())
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn strip_sed_script(words: Vec<str>) -> str {
+    let i: u64 = 1
+    let script_seen: bool = false
+    let keep: Vec<str> = []
+    if words.len() > 0 { keep.push(words[0].clone()) }
+    while i < words.len() {
+        let w: str = words[i].clone()
+        if w == "-e" || w == "--expression" {
+            script_seen = true
+            i += 2
+            continue
+        }
+        if w.starts_with("-e") || w.starts_with("--expression=") {
+            script_seen = true
+            i += 1
+            continue
+        }
+        if w == "-f" || w == "--file" {
+            if i + 1 < words.len() { keep.push(words[i + 1].clone()) }
+            script_seen = true
+            i += 2
+            continue
+        }
+        if w.starts_with("-") {
+            keep.push(w)
+            i += 1
+            continue
+        }
+        if !script_seen {
+            script_seen = true
+            if w.len() > 0 && (w.byte(0) == '\'' || w.byte(0) == '"') {
+                let q: u8 = w.byte(0)
+                let closes_here: bool = w.len() > 1 && w.byte(w.len() - 1) == q
+                if !closes_here {
+                    i += 1
+                    while i < words.len() && !(words[i].len() > 0 && words[i].byte(words[i].len() - 1) == q) {
+                        i += 1
+                    }
+                }
+            }
+            i += 1
+            continue
+        }
+        keep.push(w)
+        i += 1
+    }
+    std.text.join(keep, " ")
+}
+
+priv fn is_read_filter(p: str) -> bool {
+    p == "cat" || p == "head" || p == "tail" || p == "grep" || p == "rg" || p == "wc"
+        || p == "cut" || p == "sort" || p == "uniq" || p == "tr" || p == "awk"
+        || p == "ls" || p == "jq" || p == "stat" || p == "file" || p == "diff" || p == "find"
+}
+
+priv fn is_git_read_subcmd(s: str) -> bool {
+    s == "log" || s == "show" || s == "status" || s == "diff" || s == "ls-remote"
+        || s == "ls-files" || s == "rev-parse" || s == "rev-list" || s == "grep"
+        || s == "blame" || s == "branch" || s == "tag" || s == "cat-file"
+        || s == "describe" || s == "shortlog" || s == "merge-base"
+}
+
+priv fn is_safe_cmd(p: str) -> bool {
+    p == "memo" || p == "git" || p == "door" || p == "echo" || p == "printf" || p == "date" || p == "true" || p == "sed" || is_read_filter(p)
+}
+
+/// Files a command's unquoted `>`, `>>` and `&>` write. `2>&1` names no file.
+priv fn redirect_targets(cmd: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: u64 = cmd.len()
+    let i: u64 = 0
+    let quote: u8 = 0u8
+    while i < n {
+        let c: u8 = cmd.byte(i)
+        if quote != 0u8 {
+            if c == '\\' && quote == '"' { i += 1 } else if c == quote { quote = 0u8 }
+            i += 1
+            continue
+        }
+        if c == '\'' || c == '"' { quote = c }
+        if c == '\\' { i += 1 }
+        i += 1
+        if c != '>' { continue }
+        while i < n && (cmd.byte(i) == '>' || cmd.byte(i) == '|') { i += 1 }
+        if i < n && cmd.byte(i) == '&' {
+            i += 1
+            if i < n && (cmd.byte(i) == '-' || (cmd.byte(i) >= '0' && cmd.byte(i) <= '9')) { continue }
+        }
+        while i < n && is_ascii_ws(cmd.byte(i)) { i += 1 }
+        let word: std.bytes.Bytes = std.bytes.Bytes.new()
+        while i < n {
+            let w: u8 = cmd.byte(i)
+            if quote != 0u8 {
+                if w == quote { quote = 0u8 } else { word.push_byte(w) }
+            } else if w == '\'' || w == '"' {
+                quote = w
+            } else if is_ascii_ws(w) || w == ';' || w == '&' || w == '|' || w == '<' || w == '>' {
+                break
+            } else {
+                word.push_byte(w)
+            }
+            i += 1
+        }
+        out.push(std.text.from_utf8_lossy(word.view_of()))
+    }
+    out
+}
+
+/// A file HQ's shell may write: its own folder, /tmp, or a device that keeps nothing. A target held in a variable can't be judged here.
+priv fn may_write(target: str, root: str, home: str, cwd: str, outside_cwd: bool) -> bool {
+    if target == "/dev/null" || target == "/dev/stdout" || target == "/dev/stderr" || target == "NUL" { return true }
+    if target.starts_with("$") || (target.starts_with("/tmp/") && !target.contains("..")) { return true }
+    let win: str = to_windows_path(target, home)
+    if target.starts_with("..") || is_secret_path(win) { return false }
+    if outside_cwd && !is_abs_path(win) { return false }
+    guard_home(win, root, cwd)
+}
+
+priv fn is_listing_flag(sub: str, w: str) -> bool {
+    w == "-l" || w == "--list" || w == "-r" || w == "-n" || w == "--all" || w == "--remotes" || w == "--show-current"
+        || w == "--column" || w == "--no-column" || w == "--color" || w == "--no-color"
+        || w.starts_with("--contains") || w.starts_with("--no-contains") || w.starts_with("--merged") || w.starts_with("--no-merged")
+        || w.starts_with("--points-at") || w.starts_with("--sort") || w.starts_with("--format")
+        || (sub == "branch" && (w == "-a" || w == "-v" || w == "-vv" || w == "-av" || w == "-avv" || w == "-rv" || w == "-vva"))
+}
+
+/// `print > file` or a command started from awk; `$3 > 5 {print}` is a comparison.
+priv fn awk_writes(body: str) -> bool {
+    if body.contains("system(") || body.contains("| \"") || body.contains("|\"") || body.contains("|&") { return true }
+    let printing: bool = false
+    for i in 0..body.len() {
+        let c: u8 = body.byte(i)
+        if c == ';' || c == '}' || c == '\'' { printing = false }
+        if c == 'p' && body[i..body.len()].starts_with("print") { printing = true }
+        if c == '>' && printing { return true }
+    }
+    false
+}
+
+/// A program that normally only reads, called in a way that deletes, writes or runs something.
+priv fn read_program_writes(program: str, git_sub: str, words: Vec<str>, body: str) -> bool {
+    if program == "awk" { return awk_writes(body) }
+    let listing: bool = false
+    let names: bool = false
+    let after_sub: bool = false
+    for i in 1..words.len() {
+        let w: str = words[i].clone()
+        if program == "find" {
+            if w == "-delete" || w.starts_with("-fprint") || w == "-fls" { return true }
+            if w == "-exec" || w == "-execdir" || w == "-ok" || w == "-okdir" {
+                let run: str = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+                if run == "find" || run == "awk" || run == "sort" || !is_read_filter(run) { return true }
+            }
+        } else if program == "sort" {
+            if w.starts_with("-o") || w.starts_with("--output") { return true }
+        } else if program == "git" {
+            if !after_sub {
+                after_sub = w == git_sub
+                continue
+            }
+            if w.starts_with("--output") { return true }
+            if git_sub != "branch" && git_sub != "tag" { continue }
+            if !w.starts_with("-") { names = true } else if is_listing_flag(git_sub, w) { listing = true } else { return true }
+        }
+    }
+    names && !listing
+}
+
+/// `cat .env` after a `cd`: a bare name no path token covers. A search pattern is not a file.
+priv fn reads_bare_secret(program: str, words: Vec<str>) -> bool {
+    let reads: bool = program == "git" || program == "sed" || is_read_filter(program)
+    if !reads || program == "find" || program == "ls" || program == "stat" || program == "file" { return false }
+    let pattern_next: bool = program == "grep" || program == "rg" || program == "jq" || program == "awk"
+    for i in 1..words.len() {
+        let w: str = words[i].replace("'", "").replace("\"", "")
+        while w.starts_with("<") { w = w[1..w.len()].clone() }
+        if w.starts_with("-") || w.len() == 0 { continue }
+        if pattern_next {
+            pattern_next = false
+            continue
+        }
+        if program == "git" {
+            match rsplit_once_byte(w, ':') {
+                .Some((_, f)) => { w = f },
+                .None => (),
+            }
+        }
+        if w.contains("*") || w.contains("!") { continue }
+        if is_secret_path(w) { return true }
+    }
+    false
+}
+
+priv fn git_subcommand(words: Vec<str>) -> Option<str> {
+    let i: u64 = 1
+    while i < words.len() {
+        let w: str = words[i].clone()
+        if w == "-C" || w == "-c" || w == "--git-dir" || w == "--work-tree" {
+            i += 2
+            continue
+        }
+        if w.starts_with("-") {
+            i += 1
+            continue
+        }
+        return .Some(w)
+    }
+    .None
+}
+
+priv fn heredoc_marker(mut rc: RegexCache, line: str) -> Option<str> {
+    match re_captures(mut rc, r#"<<-?\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z0-9_]+))"#, line) {
+        .Some(caps) => match cap_str(caps, line, 1) {
+            .Some(v) => .Some(v),
+            .None => match cap_str(caps, line, 2) {
+                .Some(v) => .Some(v),
+                .None => cap_str(caps, line, 3),
+            },
+        },
+        .None => .None,
+    }
+}
+
+priv fn strip_heredoc_bodies(mut rc: RegexCache, command: str) -> str {
+    let lines: Vec<str> = command.split("\n")
+    let out: Vec<str> = []
+    let marker: Option<str> = .None
+    for line in lines {
+        match marker.clone() {
+            .Some(m) => {
+                if line.trim() == m { marker = .None }
+                continue
+            },
+            .None => (),
+        }
+        match heredoc_marker(mut rc, line) {
+            .Some(m) => { marker = .Some(m) },
+            .None => (),
+        }
+        out.push(line.clone())
+    }
+    std.text.join(out, "\n")
+}
+
+pub fn split_commands(command: str) -> Option<Vec<str>> {
+    let parts: Vec<str> = []
+    let quote: u8 = 0u8
+    let cur: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n: u64 = command.len()
+    while i < n {
+        let c: u8 = command.byte(i)
+        if quote != 0u8 {
+            if quote == '"' && (c == '`' || (c == '$' && i + 1 < n && command.byte(i + 1) == '(')) {
+                return .None
+            }
+            cur.push_byte(c)
+            if c == '\\' && quote == '"' {
+                if i + 1 < n {
+                    i += 1
+                    cur.push_byte(command.byte(i))
+                }
+            } else if c == quote {
+                quote = 0u8
+            }
+            i += 1
+            continue
+        }
+        if c == '`' || (c == '$' && i + 1 < n && command.byte(i + 1) == '(') {
+            return .None
+        }
+        if c == '\'' || c == '"' {
+            quote = c
+        }
+        if c == ';' || c == '|' || c == '\n' || (c == '&' && !(i > 0 && command.byte(i - 1) == '>') && !(i + 1 < n && command.byte(i + 1) == '>')) {
+            if i + 1 < n && command.byte(i + 1) == c { i += 1 }
+            let s: str = std.text.from_utf8_lossy(cur.view_of())
+            let t: str = s.trim()
+            if t.len() > 0 { parts.push(t) }
+            cur.clear()
+            i += 1
+            continue
+        }
+        if c == '\\' {
+            cur.push_byte(c)
+            if i + 1 < n {
+                i += 1
+                cur.push_byte(command.byte(i))
+            }
+        } else {
+            cur.push_byte(c)
+        }
+        i += 1
+    }
+    let tail: str = std.text.from_utf8_lossy(cur.view_of())
+    let ttail: str = tail.trim()
+    if ttail.len() > 0 { parts.push(ttail) }
+    .Some(parts)
+}
+
+pub fn allowed_command(mut rc: RegexCache, command: str, root: str, home: str, cwd: str) -> bool {
+    let stripped: str = strip_heredoc_bodies(mut rc, command)
+    let .Some(parts) = split_commands(stripped) else { return false }
+    let body_tokens: Vec<str> = extract_path_tokens(strip_urls(mut rc, command))
+    let has_heredoc: bool = heredoc_marker(mut rc, command).is_some()
+    if has_heredoc {
+        for t in body_tokens {
+            if is_secret_path(to_windows_path(t, home)) { return false }
+        }
+    }
+    let in_for: u64 = 0
+    let outside_cwd: bool = false
+    for raw_part in parts {
+        let part: str = raw_part.trim()
+        if re_is_match(mut rc, r"^for\s+[A-Za-z_]\w*\s+in\b", part) {
+            in_for += 1
+            if part.contains("`") || part.contains("$(") { return false }
+            let ftoks: Vec<str> = extract_path_tokens(strip_urls(mut rc, strip_quoted_text(part)))
+            for t in ftoks {
+                if t.starts_with("..") || !guard_home(to_windows_path(t, home), root, cwd) { return false }
+            }
+            continue
+        }
+        if part == "done" && in_for > 0 {
+            in_for -= 1
+            continue
+        }
+        if in_for > 0 && re_is_match(mut rc, r"^do\s+", part) {
+            part = re_replace_all(mut rc, r"^do\s+", part, "").trim()
+        }
+        let body: str = re_replace_all(mut rc, r"^(?:\w+=\S*\s+)+", part, "")
+        body = re_replace_all(mut rc, r"^timeout\s+(?:-\S+\s+)*\d+[smh]?\s+", body, "")
+        let words: Vec<str> = split_whitespace(body)
+        if words.len() == 0 { continue }
+        let prog_raw: str = words[0].clone()
+        let prog_len: u64 = prog_raw.len()
+        let is_exe: bool = prog_len >= 4
+            && prog_raw.byte(prog_len - 4) == '.'
+            && (prog_raw.byte(prog_len - 3) == 'e' || prog_raw.byte(prog_len - 3) == 'E')
+            && (prog_raw.byte(prog_len - 2) == 'x' || prog_raw.byte(prog_len - 2) == 'X')
+            && (prog_raw.byte(prog_len - 1) == 'e' || prog_raw.byte(prog_len - 1) == 'E')
+        let program: str = if is_exe {
+            prog_raw[0..prog_len - 4].clone()
+        } else {
+            prog_raw
+        }
+        for t in redirect_targets(body) {
+            if !may_write(t, root, home, cwd, outside_cwd) { return false }
+        }
+        let git_sub: Option<str> = if program == "git" { git_subcommand(words) } else { .None }
+        let is_git_read: bool = match git_sub.clone() { .Some(gs) => is_git_read_subcmd(gs), .None => false }
+        let sed_in_place: bool = if program == "sed" {
+            let ip: bool = false
+            for w in words {
+                if w.starts_with("-i") || w.starts_with("--in-place") { ip = true; break }
+            }
+            ip
+        } else {
+            false
+        }
+        let is_read_only: bool = (is_read_filter(program) || is_git_read || (program == "sed" && !sed_in_place))
+            && !read_program_writes(program, git_sub.clone() ?? "", words, body)
+        let is_hq_msg_tool: bool = (program == "bun" && words.len() > 1 && re_is_match(mut rc, r"^(?:\./)?tools/(?:sweep|inbox|handoff)\.ts$", words[1]))
+            || (program == "hq" && words.len() > 1 && (words[1] == "inbox" || words[1] == "handoff"))
+        let path_source: str = if program == "memo" || program == "echo" || program == "printf" || is_hq_msg_tool {
+            strip_urls(mut rc, strip_quoted_text(body))
+        } else if program == "sed" {
+            strip_urls(mut rc, strip_sed_script(words))
+        } else if program == "git" && (match git_sub { .Some(gs) => gs == "commit", .None => false }) {
+            let stripped_m: str = re_replace_all(mut rc, r#"\s-m\s+(?:'[^']*'|"(?:\\.|[^"\\])*")"#, body, " -m ''")
+            strip_urls(mut rc, stripped_m)
+        } else {
+            strip_urls(mut rc, body)
+        }
+        if program == "cd" {
+            let raw_t: str = if words.len() > 1 { words[1].clone() } else { "" }
+            let target: str = if raw_t.len() >= 2 && ((raw_t.byte(0) == '\'' && raw_t.byte(raw_t.len() - 1) == '\'') || (raw_t.byte(0) == '"' && raw_t.byte(raw_t.len() - 1) == '"')) {
+                raw_t[1..raw_t.len() - 1].clone()
+            } else {
+                raw_t
+            }
+            if target.len() == 0 {
+                outside_cwd = true
+                continue
+            }
+            let win: str = to_windows_path(target, home)
+            outside_cwd = target.starts_with("..") || !guard_home(win, root, cwd)
+            continue
+        }
+        if reads_bare_secret(program, split_whitespace(path_source)) { return false }
+        let tokens: Vec<str> = extract_path_tokens(path_source)
+        for token in tokens {
+            let win: str = to_windows_path(token, home)
+            if is_secret_path(win) { return false }
+            if is_read_only { continue }
+            if token.starts_with("..") || !guard_home(win, root, cwd) { return false }
+        }
+        if outside_cwd {
+            if !(is_read_only || program == "echo" || program == "printf" || program == "date" || program == "true") {
+                return false
+            }
+            continue
+        }
+        if program == "bun" {
+            let sub: str = if words.len() > 1 { words[1].clone() } else { "" }
+            let sub2: str = if words.len() > 2 { words[2].clone() } else { "" }
+            let ok: bool = sub == "test"
+                || (sub == "run" && sub2 == "check")
+                || sub.starts_with("tools/")
+                || sub.starts_with("./tools/")
+                || path_inside(to_windows_path(sub, home), join_path(root, "tools"), cwd)
+            if !ok { return false }
+            continue
+        }
+        if program == "hq" {
+            // Native Blood HQ control-plane binary
+            continue
+        }
+        if (eq_ascii_icase(program, "python") || eq_ascii_icase(program, "python3"))
+            && words.len() > 1 && words[1] == "-" && heredoc_marker(mut rc, body).is_some()
+        {
+            for t in body_tokens {
+                if t.starts_with("..") || !guard_home(to_windows_path(t, home), root, cwd) { return false }
+            }
+            continue
+        }
+        if program == "compute" {
+            let sub: str = if words.len() > 1 { words[1].clone() } else { "" }
+            if !(sub == "status" || sub == "ps" || sub == "top") { return false }
+            continue
+        }
+        if program == "check-yourself" {
+            continue
+        }
+        if program == "sed" {
+            if sed_in_place {
+                for t in tokens {
+                    if t.starts_with("..") || !guard_home(to_windows_path(t, home), root, cwd) { return false }
+                }
+            }
+            continue
+        }
+        if !is_safe_cmd(program) { return false }
+    }
+    true
+}
+
+pub fn guards_cwd(cwd_opt: Option<str>, root: str, base_cwd: str) -> bool {
+    match cwd_opt {
+        .None => true,
+        .Some(c) => c.len() == 0 || guard_home(c, root, base_cwd),
+    }
+}
+
+// ---- Brief rules ----
+
+priv fn strip_quotes_for_brief(msg: str) -> str {
+    // Strip ASCII `"..."` and UTF-8 curly quotes `“...”` (within a line)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(msg.len())
+    let i: u64 = 0
+    let n: u64 = msg.len()
+    while i < n {
+        let b: u8 = msg.byte(i)
+        if b == '"' {
+            let j: u64 = i + 1
+            while j < n && msg.byte(j) != '"' && msg.byte(j) != '\n' { j += 1 }
+            if j < n && msg.byte(j) == '"' {
+                out.push_str("\"\"")
+                i = j + 1
+                continue
+            }
+        } else if i + 3 <= n && b == 0xe2u8 && msg.byte(i + 1) == 0x80u8 && msg.byte(i + 2) == 0x9cu8 {
+            // U+201C “
+            let j: u64 = i + 3
+            let found: bool = false
+            while j < n && msg.byte(j) != '\n' {
+                if j + 3 <= n && msg.byte(j) == 0xe2u8 && msg.byte(j + 1) == 0x80u8 && msg.byte(j + 2) == 0x9du8 {
+                    out.push_str("\"\"")
+                    i = j + 3
+                    found = true
+                    break
+                }
+                j += 1
+            }
+            if found { continue }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => msg.clone() }
+}
+
+priv fn split_sentences(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    let n: u64 = s.len()
+    while i < n {
+        let c: u8 = s.byte(i)
+        if c == '\n' {
+            out.push(s[start..i].clone())
+            while i < n && s.byte(i) == '\n' { i += 1 }
+            start = i
+            continue
+        }
+        if (c == '.' || c == '!' || c == '?' || c == ':') && i + 1 < n && is_ascii_ws(s.byte(i + 1)) {
+            out.push(s[start..i + 1].clone())
+            i += 1
+            while i < n && is_ascii_ws(s.byte(i)) { i += 1 }
+            start = i
+            continue
+        }
+        i += 1
+    }
+    if start <= n {
+        out.push(s[start..n].clone())
+    }
+    out
+}
+
+priv const FORBIDS_PAT: str = r"(?i)\b(?:don't|do not|never|no longer|not|without|instead of|withdrawn|wrong|remove|skip|stop)\b"
+priv const RULED_OUT_1_BASE: str = r"(?i)\b(?:(?:until|once|after)\b[^.\n]{0,60}\b(?:servers?|maps?|everyone|everybody|players?|nobody|no one|jon|you|they|he)\b[^.\n]{0,40}\b(?:empty|offline|logged? off|(?:is|are|'re|'s) off|done playing|stops? playing|is playing)|(?:when|while)\b[^.\n]{0,40}\b(?:servers?|maps?|everyone|everybody|players?|nobody|no one)\b[^.\n]{0,30}\b(?:empty|offline|logged? off|done playing|stops? playing|is playing)|(?:servers?|maps?) (?:is|are) empty|empty servers?|between play sessions|(?:quiet|low[- ]population|off[- ]peak) hours?)"
+priv const RULED_OUT_1_LEAVES: str = r"(?i)\b(?:until|once|after)\b[^.\n]{0,60}\b(?:servers?|maps?|everyone|everybody|players?|nobody|no one|jon|you|they|he)\b[^.\n]{0,40}\bleaves?\b"
+priv const RULED_OUT_1_LEAVES_OBJ: str = r"(?i)\bleaves? (?:it|them|that|this|those|these)\b"
+priv const RULED_OUT_2_PAT: str = r"(?i)\b(?:real|live|isolated|booted|running|\d+-mod)\b[^.\n]{0,30}\btest (?:servers?|maps?)\b"
+priv const UI_CONTEXT_PAT: str = r"(?i)\b(?:ui\b|ux\b|page|pages|dashboard|telemetry|analytics|settings|redesign|screen|interface|view)\b"
+priv const SPARSE_UI_PAT: str = r"(?i)\b(?:fewer (?:numbers|boxes|metrics|cards|fields|signals)|hide (?:the )?(?:details|numbers|metrics) (?:a click|one click|behind|deeper)|strip (?:out )?(?:the )?(?:details|numbers|metrics)|minimal (?:numbers|details|metrics))\b"
+priv const SCOPE_CORRECTION_PAT: str = r"(?i)\b(?:correction|withdrawn|was wrong|changed the outcome|new outcome|aren't limited to|not limited to|fork (?:it|or)|build (?:a smaller one of )?our own|stop polishing)\b"
+priv const EXPAND_BUILD_OWN_PAT: str = r"(?i)\b(?:aren't limited to|not limited to|fork it|build (?:a smaller one of )?our own)\b"
+priv const WITHDRAWS_EARLY_STOP_PAT: str = r"(?i)\b(?:don't stop|do not stop|withdrawn|proceed straight|continue straight|keep going|not done (?:if|when|at)|even if [^\n.]{0,40} fails)\b"
+
+pub fn ruled_out(mut rc: RegexCache, message: str) -> Option<str> {
+    let own: str = strip_quotes_for_brief(message)
+    for sentence in split_sentences(own) {
+        if re_is_match(mut rc, FORBIDS_PAT, sentence) { continue }
+        let hit1: bool = re_is_match(mut rc, RULED_OUT_1_BASE, sentence)
+            || (re_is_match(mut rc, RULED_OUT_1_LEAVES, sentence) && !re_is_match(mut rc, RULED_OUT_1_LEAVES_OBJ, sentence))
+        if hit1 {
+            let clip: str = take_chars(sentence.trim(), 160)
+            return .Some("Not sent. This asks for something Jon has ruled out: \"${clip}\". Updates go on while people play (ruled 2026-12-22). Ask for a live swap: one map first, watched, with automatic undo.")
+        }
+        if re_is_match(mut rc, RULED_OUT_2_PAT, sentence) {
+            let clip: str = take_chars(sentence.trim(), 160)
+            return .Some("Not sent. This asks for something Jon has ruled out: \"${clip}\". ARK work is proven in code or the simulator, in seconds, not on a booted test server (ruled 2026-12-21).")
+        }
+    }
+    .None
+}
+
+pub fn brief_check(mut rc: RegexCache, tool: str, input: std.json.Value, message: str) -> Option<str> {
+    match ruled_out(mut rc, message) {
+        .Some(r) => return .Some(r),
+        .None => (),
+    }
+    let own: str = strip_quotes_for_brief(message)
+    let sentences: Vec<str> = split_sentences(own)
+
+    if re_is_match(mut rc, UI_CONTEXT_PAT, own) {
+        for s in sentences {
+            if re_is_match(mut rc, FORBIDS_PAT, s) { continue }
+            if re_is_match(mut rc, SPARSE_UI_PAT, s) {
+                let clip: str = take_chars(s.trim(), 140)
+                return .Some("Not sent. This brief asks for fewer numbers or hidden details on a UI/data page (\"${clip}\"), which produces empty screens (Ask 91). Specify the full density and every real signal that must be visible on first open (models/GUIDE.md#design).")
+            }
+        }
+    }
+
+    if to_ascii_lower(tool).ends_with("t3_thread_send") {
+        let is_corr: bool = false
+        let expands: bool = false
+        for s in sentences {
+            if re_is_match(mut rc, FORBIDS_PAT, s) { continue }
+            if re_is_match(mut rc, SCOPE_CORRECTION_PAT, s) { is_corr = true }
+            if re_is_match(mut rc, EXPAND_BUILD_OWN_PAT, s) { expands = true }
+        }
+        let mode_low: str = to_ascii_lower(json_get(input, "mode").as_str() ?? "")
+        if mode_low == "queue" && is_corr {
+            return .Some("Not sent. Queuing a correction or scope change behind a running turn lets it sit 1-2 h and arrive after the worker already stopped (Ask 92). Resend with mode: \"steer\" (or launch a fresh thread for independent scope) (models/GUIDE.md#steer).")
+        }
+        if expands && !re_is_match(mut rc, WITHDRAWS_EARLY_STOP_PAT, own) {
+            return .Some("Not sent. Expanding scope to fork/build our own without explicitly withdrawing the old stop/no exit lets the worker stop as soon as the off-the-shelf tool fails (Ask 92). Explicitly add: \"Do not stop if the off-the-shelf tool fails — proceed straight to forking/building our own\" (models/GUIDE.md#steer).")
+        }
+    }
+    .None
+}
+
+pub fn is_sends_tool(tool: str) -> bool {
+    tool == "mcp__t3-code__t3_thread_launch"
+        || tool == "mcp__t3-code__t3_thread_send"
+        || tool == "mcp__t3-code__delegate_task"
+        || tool == "mcp__t3-code__delegate_batch"
+        || tool == "mcp__t3-code__create_threads"
+        || tool == "mcp__t3-code__schedule_task"
+}
+
+priv fn collect_json_strings(v: std.json.Value, mut out: Vec<str>) {
+    match v {
+        .Str { value } => out.push(value.clone()),
+        .List { items } => {
+            for i in 0..items.len() { collect_json_strings(items.get(i), mut out) }
+        },
+        .Object { keys: _, values } => {
+            for i in 0..values.len() { collect_json_strings(values.get(i), mut out) }
+        },
+        _ => (),
+    }
+}
+
+pub struct GuardDecision {
+    pub reason: str,
+    pub rule: str,
+}
+
+pub fn decide_with_rule(mut rc: RegexCache, tool: str, input: std.json.Value, root: str, home: str, cwd: str) -> Option<GuardDecision> {
+    if is_sends_tool(tool) {
+        let texts: Vec<str> = []
+        collect_json_strings(input, mut texts)
+        for t in texts {
+            match brief_check(mut rc, tool, input, t) {
+                .Some(r) => {
+                    let rule: str = if r.contains("Jon has ruled out") { "ruled-out" }
+                        else if r.contains("empty screens") { "brief-sparse-ui" }
+                        else if r.contains("mode: \"steer\"") || r.contains("old stop/no exit") { "brief-queue-scope" }
+                        else { "brief-check" }
+                    return .Some(GuardDecision { reason: r, rule })
+                },
+                .None => (),
+            }
+        }
+        return .None
+    }
+    if tool == "Bash" {
+        let cmd: str = json_get(input, "command").as_str() ?? ""
+        return if allowed_command(mut rc, cmd, root, home, cwd) {
+            .None
+        } else {
+            .Some(GuardDecision { reason: GUARD_WHY, rule: "bash-scope" })
+        }
+    }
+    if tool == "Agent" || tool == "Task" {
+        let model: str = json_get(input, "model").as_str() ?? ""
+        let stype: str = json_get(input, "subagent_type").as_str() ?? ""
+        if (model == "sonnet" || model == "haiku") && stype != "fork" {
+            return .None
+        }
+        return .Some(GuardDecision {
+            reason: "HQ's own subagents run on a cheaper model: set model to \"sonnet\" or \"haiku\" (a fork runs on HQ's model), for checking threads and research. Repo work goes to a worker thread in the owning project with t3_thread_launch.",
+            rule: "agent-model",
+        })
+    }
+    let target_opt: Option<str> = match json_get(input, "file_path").as_str() {
+        .Some(v) => .Some(v),
+        .None => match json_get(input, "path").as_str() {
+            .Some(v) => .Some(v),
+            .None => json_get(input, "notebook_path").as_str(),
+        },
+    }
+    let .Some(target) = target_opt else { return .None }
+    let file: str = to_windows_path(target, home)
+    if is_secret_path(file) {
+        return .Some(GuardDecision { reason: "Blocked touching a secret file (.env, keys, credentials).", rule: "secret-path" })
+    }
+    if tool == "Read" || tool == "Grep" || tool == "Glob" { return .None }
+    if guard_home(file, root, cwd) { return .None }
+    .Some(GuardDecision { reason: GUARD_WHY, rule: "path-outside" })
+}
+
+pub fn cmd_guard(args: Vec<str>, start_ms: i64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let root: str = get_flag(args, "--root") ?? default_hq_root()
+    let home: str = home_dir()
+    let base_cwd: str = current_cwd()
+    let raw: str = read_all_stdin()
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(call) = parsed else { return 0 }
+    let tool_name: str = json_get(call, "tool_name").as_str() ?? ""
+    let tool_input: std.json.Value = json_get(call, "tool_input")
+    let call_cwd: Option<str> = json_get(call, "cwd").as_str()
+    let proof_reading: bool = tool_name == "Read" && match call_cwd.clone() {
+        .Some(c) => path_inside(c, guard_ops_of(root, base_cwd), base_cwd),
+        .None => false,
+    }
+    let rc: RegexCache = RegexCache.new()
+    let hit: Option<GuardDecision> = if guards_cwd(call_cwd.clone(), root, base_cwd) && !proof_reading {
+        decide_with_rule(mut rc, tool_name, tool_input, root, home, base_cwd)
+    } else {
+        .None
+    }
+    let lyr: str = layer_of(call_cwd, root)
+    match hit {
+        .Some(d) => {
+            let hso: std.json.ObjectBuilder = std.json.object()
+            hso.push("hookEventName", json_str_val("PreToolUse"))
+            hso.push("permissionDecision", json_str_val("deny"))
+            hso.push("permissionDecisionReason", json_str_val(d.reason))
+            let resp: std.json.ObjectBuilder = std.json.object()
+            resp.push("hookSpecificOutput", hso.finish())
+            out_line(std.json.encode(resp.finish()))
+            log_hook_call("guard", lyr, "deny", now_ms() - start_ms, .None, .Some(d.rule))
+            return 0
+        },
+        .None => (),
+    }
+    log_hook_call("guard", lyr, "allow", now_ms() - start_ms, .None, .None)
+    0
+}

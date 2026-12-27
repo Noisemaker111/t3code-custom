@@ -1,0 +1,45 @@
+Package {
+    name: "hq"
+    version: "0.1.0"
+    entry: "hq.main"
+    deps: [
+        Dep { name: "regex", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "hq_sql_open_ro",
+            "hq_sql_open_rw",
+            "hq_sql_exec",
+            "hq_sql_close",
+            "hq_sql_prepare",
+            "hq_sql_bind_text",
+            "hq_sql_bind_i64",
+            "hq_sql_step",
+            "hq_sql_reset",
+            "hq_sql_col_is_null",
+            "hq_sql_col_i64",
+            "hq_sql_col_text",
+            "hq_sql_finalize",
+            "hq_current_pid",
+            "hq_pid_alive",
+            "hq_file_mtime_ms",
+            "hq_create_lock_excl",
+            "hq_stdin_is_tty",
+            "hq_hostname",
+        ]
+        linux: Link {
+            c_sources: ["c/hq_shim.c"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra"]
+            libs: ["dl"]
+        }
+        macos: Link {
+            c_sources: ["c/hq_shim.c"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra"]
+        }
+        windows: Link {
+            c_sources: ["c/hq_shim.c"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra"]
+        }
+    }
+    toolchain: "0.0.21"
+}

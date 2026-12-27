@@ -1,0 +1,121 @@
+/// hq: unified native Blood HQ Control-Plane binary.
+/// Subcommands: status, tools, refresh, owners, inbox, handoff, alert, score, guard, workers, ledger, store, hook-log, t3-send.
+namespace hq
+
+pub const HQ_VERSION: str = "0.1.0"
+
+priv fn print_help() needs { std.sys.Stdio } {
+    out_line("hq ${HQ_VERSION} — native Blood HQ control-plane binary")
+    out_line("")
+    out_line("Usage: hq <subcommand> [args...]")
+    out_line("")
+    out_line("Subcommands:")
+    out_line("  status    every machine live: load, unsettled threads' latest progress, slow commands (<text> for one thread)")
+    out_line("  tools     every tool we own, read from disk (<word> to search before saying we lack one)")
+    out_line("  why-stopped  what each ended worker turn was doing and what started it again ([hours])")
+    out_line("  strays    threads started or typed in outside HQ, and whether ownership is whole")
+    out_line("  jon-words the words typed for one ask, word for word (sync | show <n> | replay <n> | link)")
+    out_line("  hooks-check  the installed hooks give the same answer on every rerun, within their CPU budget (this PC)")
+    out_line("  refresh   look at the servers, processes and checkouts again for status and workers (they start it themselves)")
+    out_line("  owners    HQ worker ownership (--list | --me | --assign <id> | --rebalance | --check)")
+    out_line("  inbox     quiet ask-keyed mailbox (digest | list | drain | post | resolve | clear)")
+    out_line("  handoff   durable per-thread handoff.md store (path | write | read | list)")
+    out_line("  alert     event-driven finish alerts (--thread <id> | --seed | --dry-run)")
+    out_line("  score     read one product's scorer for the stops waiting on it (a stop starts it)")
+    out_line("  guard     HQ PreToolUse hook guard (reads JSON from stdin)")
+    out_line("  workers   open workers board , who owns which failing family, and which have no owner (--gate | --hint | --json)")
+    out_line("  ledger    verify ASKS.md and NEEDS-JON.md (or `close \"<why>\" <n>...`)")
+    out_line("  store     search T3 SQLite projection tables (--where <text>)")
+    out_line("  hook-log  summarize ~/.cache/hq/hooks.jsonl latency and verdicts")
+    out_line("  t3-send   send a message directly to a T3 thread over loopback HTTP/WS")
+    out_line("  t3-settle settle a finished chat whose checkout holds no work")
+}
+
+pub struct ToolSaid {
+    pub code: u8,
+    pub text: str,
+    pub errors: str,
+}
+
+/// status, tools and the reports are Bun scripts beside this program (the status probe also runs on servers with no hq binary).
+pub fn run_bun(path: str, args: Vec<str>) -> ToolSaid needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("bun")
+    std.sys.arg(mut cmd, path)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 30_000_000_000u64)
+    let res: Option<std.sys.BytesOutput> = try {
+        .Some(std.sys.run_bytes(cmd, 262144u64)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(out) = res else {
+        return ToolSaid { code: 1, text: "", errors: "hq: could not run bun ${path} (bun missing from PATH, or no answer in 30 s)" }
+    }
+    let ok_exit: std.sys.Exit = std.sys.Exit.Code { code: 0u8 }
+    ToolSaid {
+        code: if out.status == ok_exit { 0 } else { 1 },
+        text: std.text.from_utf8_lossy(out.stdout.view_of()).trim(),
+        errors: std.text.from_utf8_lossy(out.stderr.view_of()).trim(),
+    }
+}
+
+/// From trunk, not the caller's folder: an older HQ worktree or a branch may have no such script.
+pub fn tool_path(script: str) -> str needs { std.sys.Env, std.sys.Fs } { join_path(join_path(program_root(), "tools"), script) }
+
+priv fn show(said: ToolSaid) -> u8 needs { std.sys.Stdio } {
+    if said.text.len() > 0 { out_line(said.text) }
+    if said.errors.len() > 0 { err_line(said.errors) }
+    said.code
+}
+
+pub fn dispatch(args: Vec<str>, start_ms: i64) -> u8 needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, HqShim } {
+    if args.len() == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+        print_help()
+        return 0
+    }
+    if args[0] == "--version" || args[0] == "-V" {
+        out_line("hq ${HQ_VERSION}")
+        return 0
+    }
+    let sub: str = args[0].clone()
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    if sub == "status" {
+        start_refresh(LOOK_AGAIN_MS)
+        let script: str = tool_path("status.ts")
+        if rest.len() > 0 { return show(run_bun(script, rest)) }
+        let code: u8 = 0
+        scope {
+            let machines = fork { run_bun(script, []) }
+            let needs_hq: str = needs_hq_text()
+            code = show(std.tasks.Task.join_ok(move machines))
+            out_line(needs_hq)
+        }
+        return code
+    }
+    if sub == "tools" { start_refresh(LOOK_AGAIN_MS); return show(run_bun(tool_path("tools.ts"), rest)) }
+    if sub == "why-stopped" || sub == "strays" || sub == "jon-words" || sub == "hooks-check" { return show(run_bun(tool_path("${sub}.ts"), rest)) }
+    if sub == "refresh" { return cmd_refresh() }
+    if sub == "owners" { return cmd_owners(rest) }
+    if sub == "inbox" { return cmd_inbox(rest) }
+    if sub == "handoff" { return cmd_handoff(rest) }
+    if sub == "alert" { return cmd_alert(rest) }
+    if sub == "score" { return cmd_score(rest) }
+    if sub == "guard" { return cmd_guard(rest, start_ms) }
+    if sub == "workers" { return cmd_workers(rest, start_ms) }
+    if sub == "ledger" { return cmd_ledger(rest) }
+    if sub == "store" { return cmd_store(rest) }
+    if sub == "hook-log" { return cmd_hook_log(rest) }
+    if sub == "t3-send" { return cmd_t3_send(rest) }
+    if sub == "t3-settle" { return cmd_t3_settle(rest) }
+    err_line("hq: unknown subcommand \"${sub}\" (run `hq --help`)")
+    2
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let start_ms: i64 = now_ms()
+        let args: Vec<str> = std.os.args()
+        dispatch(args, start_ms)
+    }
+}

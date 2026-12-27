@@ -1,0 +1,105 @@
+/// situational: pure, zero-cost situational micro-hints for HQ turns (<= 2 lines / <= 450 bytes).
+namespace hq
+
+pub const MAX_HINT_LINES: u64 = 2
+pub const MAX_HINT_BYTES: u64 = 450
+
+priv const WAITING_TAIL_PAT: str = r"(?i)\b(?:waiting (?:for|on)|still waiting|standing by|will (?:continue|proceed|resume|finish|check|report) once|i(?:'ll| will) (?:inspect|check|continue|proceed|report) (?:as soon as|once)|once (?:it|that|the build|the test|the run|task-\d+) (?:finishes|completes|returns))\b"
+priv const FINISHED_TAIL_PAT: str = r"(?i)\b(?:done\s*[—:-]|landed\s+[0-9a-f]{7}|final verdict|proven|settled|closed)\b"
+priv const DESIGN_PAT: str = r"(?i)\b(?:redesign|ui\b|ux\b|looks?\s+(?:a|b|c|\d)|(?:three|3|four|4|\d+)\s+(?:looks?|directions?|designs?|redesigns?|options?)|screenshots?|mockups?|layout|visual|design options?|vibecoded|look the same)\b|_proof/[^\s]+\.png"
+priv const CORRECTION_PAT: str = r"(?i)\b(?:wtf|what the fuck|that was wrong|not capable|should be shot|ruled out|4\+ times|told you|stop (?:doing|using|asking)|look the same|too scoped|reward hack|against everything|how many times|why (?:did|are) you still)\b"
+priv const NO_VERDICT_PAT: str = r"(?i)\b(?:verdict:\s*(?:clear,?\s*measured\s*)?no\b|measured no\b|off-the-shelf|stock [a-z0-9_.-]+ failed|missed the \d+% bar)\b"
+priv const CONTEXT_MOVE_PAT: str = r"(?i)\b(?:compact(?:ing|ion)?|long thread|old chat|cold wake|wake (?:up|that) (?:chat|thread)|fresh thread|context limit|450k)\b"
+
+/// One stopped on purpose is parked, not dead: whatever it last said it waits for, nobody is to restart it over that.
+pub fn is_dead_waiting(mut rc: RegexCache, w: Worker) -> bool {
+    if !is_idle(w) || w.parked.is_some() { return false }
+    let line: str = w.last_line.trim()
+    if line.len() == 0 || re_is_match(mut rc, FINISHED_TAIL_PAT, line) { return false }
+    re_is_match(mut rc, WAITING_TAIL_PAT, line)
+}
+
+pub fn situational_hints(
+    mut rc: RegexCache,
+    prompt_opt: Option<str>,
+    workers: Vec<Worker>,
+    new_worker_ids: Set<str>,
+    role: Option<str>,
+    agent_turn: bool,
+) -> str {
+    let .Some(r) = role else { return "" }
+    if r != "hq" && r != "helper" { return "" }
+    let lines: Vec<str> = []
+
+    // 1. Dead waiting-turn worker (state=ended, 0 pending bg jobs, lastLine says waiting)
+    let dead: Vec<Worker> = []
+    for w in workers {
+        if is_dead_waiting(mut rc, w) {
+            dead.push(w.clone())
+        }
+    }
+    if dead.len() > 0 {
+        let names_list: Vec<str> = []
+        let lim: u64 = if dead.len() < 2 { dead.len() } else { 2 }
+        for i in 0..lim {
+            let clip: str = take_chars(dead[i].title, 48)
+            names_list.push("\"${clip}\"")
+        }
+        let names: str = std.text.join(names_list, ", ")
+        let extra: str = if dead.len() > 2 { " (+${dead.len() - 2})" } else { "" }
+        lines.push("- [stuck-wait] ${names}${extra} ended turn saying it's waiting with 0 live jobs — kick it now, don't let it sit dead (models/GUIDE.md#stuck).")
+    }
+
+    if r == "hq" {
+        let prompt: str = prompt_opt ?? ""
+        let new_workers: Vec<Worker> = []
+        let new_text_parts: Vec<str> = []
+        for w in workers {
+            if new_worker_ids.contains(w.id) {
+                new_text_parts.push("${w.title} ${w.last_line}")
+                new_workers.push(w.clone())
+            }
+        }
+        let new_text: str = std.text.join(new_text_parts, "\n")
+
+        // 2. Jon corrected HQ
+        if !agent_turn && re_is_match(mut rc, CORRECTION_PAT, prompt) {
+            lines.push("- [correction] Look at your own brief first. Fix the thing itself, or the tool that let it through, and rewrite the line that covers it; don't stack a new rule on top (models/GUIDE.md#correction).")
+        }
+
+        // 3. Design / UI work
+        if re_is_match(mut rc, DESIGN_PAT, prompt) || re_is_match(mut rc, DESIGN_PAT, new_text) {
+            lines.push("- [design] Open every cited image yourself first; require 1 separate full-size shot per look + structural layout diffs (not color swaps); never brief \"fewer numbers/hidden details\" on dense pages (models/GUIDE.md#design).")
+        }
+
+        // 4. Worker ended with a "no" verdict
+        let any_no: bool = false
+        for w in new_workers {
+            if w.state == "ended" && re_is_match(mut rc, NO_VERDICT_PAT, w.last_line) {
+                any_no = true
+                break
+            }
+        }
+        if any_no {
+            lines.push("- [verify-scope] Before accepting a \"no\", check if a queued/steered message expanded scope (e.g. fork/build our own) and wasn't acted on (models/GUIDE.md#done).")
+        }
+
+        // 5. Long thread / compaction / cold-wake
+        if !agent_turn && re_is_match(mut rc, CONTEXT_MOVE_PAT, prompt) {
+            lines.push("- [context] Never raw-wake a cold chat; same problem warm (<450K) = continue, near limit = memory pass + compact, cold = freshContext + memory pass, new problem = new thread (models/GUIDE.md#long-thread).")
+        }
+    }
+
+    if lines.len() == 0 { return "" }
+    let kept: Vec<str> = []
+    let used: u64 = 0
+    let max_n: u64 = if lines.len() < MAX_HINT_LINES { lines.len() } else { MAX_HINT_LINES }
+    for i in 0..max_n {
+        let l: str = lines[i].clone()
+        let b: u64 = l.len() + 1
+        if kept.len() > 0 && used + b > MAX_HINT_BYTES { break }
+        kept.push(move l)
+        used += b
+    }
+    std.text.join(kept, "\n")
+}
