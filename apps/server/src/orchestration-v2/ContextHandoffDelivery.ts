@@ -1,7 +1,10 @@
-import type {
-  OrchestrationV2ContextHandoff,
-  OrchestrationV2ProviderThread,
-  RunId,
+import {
+  isDeliveredProviderTurn,
+  type OrchestrationV2ContextHandoff,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2RunAttempt,
+  type RunId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ContextHandoffBudgetError } from "@t3tools/provider-core/server/failure";
@@ -28,6 +31,40 @@ export const isSlashCommandMessage = (message: {
 /** The provider prompt for a turn that carries inline context ahead of the user's text. */
 export const withInlineContext = (context: string, userText: string): string =>
   context === "" ? userText : `${context}\n\nUser message:\n${userText}`;
+
+/**
+ * Whether the session may hold history marked as being sent, so only a fresh one (which cannot
+ * resume subagents) is safe. Without native injection the history travels in the prompt, so a run
+ * with no provider turn (no box, or a restart while waiting for one) sent nothing.
+ */
+export function contextDeliveryUncertain(input: {
+  readonly handoffs: ReadonlyArray<
+    Pick<OrchestrationV2ContextHandoff, "toProviderThreadId" | "delivery">
+  >;
+  readonly providerThread: Pick<OrchestrationV2ProviderThread, "id" | "nativeThreadRef">;
+  readonly attempts: ReadonlyArray<Pick<OrchestrationV2RunAttempt, "id" | "runId">>;
+  readonly providerTurns: ReadonlyArray<
+    Pick<OrchestrationV2ProviderTurn, "runAttemptId" | "promptDropped">
+  >;
+  readonly injectsHistory: boolean;
+}): boolean {
+  return input.handoffs.some(({ toProviderThreadId, delivery }) => {
+    if (
+      toProviderThreadId !== input.providerThread.id ||
+      delivery?.status !== "pending" ||
+      delivery.nativeThreadId !== input.providerThread.nativeThreadRef?.nativeId
+    )
+      return false;
+    if (input.injectsHistory || delivery.runId === undefined) return true;
+    return input.providerTurns.some(
+      (turn) =>
+        isDeliveredProviderTurn(turn) &&
+        input.attempts.some(
+          (attempt) => attempt.id === turn.runAttemptId && attempt.runId === delivery.runId,
+        ),
+    );
+  });
+}
 
 /** Persist around injection; ambiguous delivery requires a fresh native thread. Call unsent if refused before prompt consumption. */
 export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextHandoffs")(
