@@ -333,6 +333,11 @@ export interface Whiteboard {
   readonly updatedAt: string;
   /** Excalidraw's own elements. */
   readonly elements: ReadonlyArray<Record<string, unknown>>;
-  /** Raised by each save, so one made from an older copy is refused instead of undoing the newer. */
+  /** Changes with each save, so one made from an older copy is refused instead of undoing the newer. */
   readonly revision: string;
 }
+
+/** `revision` is the copy the edit started from; null makes a new board. */
+export type WhiteboardSave = Pick<Whiteboard, "title" | "elements"> & {
+  readonly revision: string | null;
+};
