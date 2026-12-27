@@ -26,31 +26,20 @@ jobs:
       - uses: ./.github/actions/setup-ci-deps
         with:
           install: "false"
-      - name: Which packages this change needs
+      - name: What this change needs
         id: need
         run: |
           base=$(git merge-base HEAD origin/feat/workspace-tabs)
           if [ "$base" = "$(git rev-parse HEAD)" ]; then base=${{ github.event.before || 'HEAD~1' }}; fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
-          args=$(node scripts/ci-install-args.mjs "$base")
-          echo "args=$args" >> "$GITHUB_OUTPUT"
-          echo "set=$(printf %s "$args" | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      # The installed tree itself is cached, not pnpm's store: a store has to be unpacked and then linked again.
-      - uses: actions/cache@v4
-        id: modules
-        with:
-          path: |
-            node_modules
-            */node_modules
-            */*/node_modules
-          key: modules-${{ steps.need.outputs.set }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'patches/**') }}
+          node scripts/ci-plan.mjs "$base" | tee -a "$GITHUB_OUTPUT"
+      # No package cache: unpacking a saved copy takes longer than downloading what is needed.
       - name: Install dependencies
-        if: steps.modules.outputs.cache-hit != 'true'
-        run: vp install ${{ steps.need.outputs.args }}
+        run: vp install ${{ steps.need.outputs.install }}
       - name: Tests, with lint and types of what changed
         run: |
           node scripts/check-changed.ts origin/feat/workspace-tabs --compact --budget 200 --only 'check,unused patches,graphql,astro check' > "$RUNNER_TEMP/lint.log" 2>&1 & lint=$!
-          node --test $(git grep -lE "^(import|const) .*['\"]node:test['\"]" -- ':!.repos' ':!hq' '*.test.*js' '*.test.ts'); tests=$?
+          node --test ${{ steps.need.outputs.tests }}; tests=$?
           wait $lint; lint=$?
           cat "$RUNNER_TEMP/lint.log"
           exit $((tests | lint))

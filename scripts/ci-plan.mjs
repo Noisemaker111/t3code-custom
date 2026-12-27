@@ -1,6 +1,7 @@
-// Prints the `vp install` filters checks.yml needs. The phone, docs and relay apps hold most of the
-// workspace's packages, so each is installed only when check-changed will look inside it.
-//   node scripts/ci-install-args.mjs <base ref>
+// What checks.yml installs and tests for one change, as GitHub step outputs.
+// The phone, docs and relay apps hold most of the workspace's packages, so each is installed only when
+// check-changed will look inside it. A `node --test` file runs when its package is affected.
+//   node scripts/ci-plan.mjs <base ref>
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
@@ -37,6 +38,13 @@ export function installArgs(changed, packages, importing) {
   ].map(([, name]) => `--filter=!${name}`);
 }
 
+/** Every test file of an affected package, and those in no package. */
+export function testsToRun(changed, packages, tests) {
+  const { affected } = decide(changed, packages, false);
+  const skipped = packages.filter((pkg) => !affected.includes(pkg.name));
+  return tests.filter((file) => !skipped.some((pkg) => file.startsWith(`${pkg.dir}/`)));
+}
+
 if (import.meta.url === NodeURL.pathToFileURL(process.argv[1]).href) {
   const git = (...args) =>
     NodeChildProcess.execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 28 });
@@ -54,5 +62,11 @@ if (import.meta.url === NodeURL.pathToFileURL(process.argv[1]).href) {
       throw error;
     }
   };
-  console.log(installArgs(changed, readWorkspace(), importing).join(" "));
+  const packages = readWorkspace();
+  const nodeTest = `^(import|const) .*['"]node:test['"]`;
+  const tests = lines(
+    git("grep", "-lE", nodeTest, "--", ":!.repos", ":!hq", "*.test.*js", "*.test.ts"),
+  );
+  console.log(`install=${installArgs(changed, packages, importing).join(" ")}`);
+  console.log(`tests=${testsToRun(changed, packages, tests).join(" ")}`);
 }

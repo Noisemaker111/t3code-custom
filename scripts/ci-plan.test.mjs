@@ -2,7 +2,7 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 
 import { readWorkspace } from "../.github/scripts/ci-changes.cjs";
-import { installArgs } from "./ci-install-args.mjs";
+import { installArgs, testsToRun } from "./ci-plan.mjs";
 
 const packages = readWorkspace();
 const skipped = (changed, importers = []) =>
@@ -22,4 +22,13 @@ NodeTest.test("an app is installed when it changed or imports what changed", () 
 NodeTest.test("a change that runs everything installs everything", () => {
   NodeAssert.deepEqual(skipped(["pnpm-lock.yaml"]), []);
   NodeAssert.deepEqual(skipped([".github/workflows/checks.yml"]), []);
+});
+NodeTest.test("tests run for the packages a change reaches", () => {
+  const tests = [
+    "apps/server/src/a.test.ts",
+    "apps/web/src/b.test.ts",
+    ".github/scripts/c.test.cjs",
+  ];
+  NodeAssert.deepEqual(testsToRun(["apps/web/src/a.tsx"], packages, tests), tests.slice(1));
+  NodeAssert.deepEqual(testsToRun(["packages/shared/src/a.ts"], packages, tests), tests);
 });
