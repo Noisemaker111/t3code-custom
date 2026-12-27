@@ -209,14 +209,21 @@ export class CheckStore {
       for (const r of old) this.putScores(String(r["id"]));
       this.setMark("scores-kept", String(Date.now()));
     }
-    return this.db
-      .prepare(
-        `SELECT score FROM (SELECT score, repo, name,
+    return (
+      this.db
+        .prepare(
+          `SELECT score FROM (SELECT score, repo, name,
             row_number() OVER (PARTITION BY repo, name ORDER BY whole DESC, at DESC) AS place
           FROM scores) WHERE place = 1 ORDER BY repo, name`,
-      )
-      .all()
-      .map((r) => JSON.parse(String(r["score"])) as Score);
+        )
+        .all()
+        .map((r) => JSON.parse(String(r["score"])) as Score)
+        // A trial prints the same scorer's line behind words of its own.
+        .filter(
+          (s, _, all) =>
+            !all.some((o) => o.repo === s.repo && o.name !== s.name && s.name.endsWith(o.name)),
+        )
+    );
   }
 
   waiting(limit: number): CheckRun[] {

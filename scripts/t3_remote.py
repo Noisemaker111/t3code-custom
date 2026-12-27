@@ -377,6 +377,17 @@ def activate():
     for unit in legacy:
         (units / unit).unlink()
     systemctl("daemon-reload")
+    prune()
+
+
+def prune():
+    """Keep this release and the one it replaced, which a rollback goes back to."""
+    backup = dest / "previous-launcher"
+    before = backup.read_text() if backup.exists() else ""
+    for release in root.iterdir():
+        if (release / "release.json").is_file() and release != dest and f"/{release.name}/" not in before:
+            shutil.rmtree(release)
+            print("Removed old release", release.name, flush=True)
 
 
 def remove_service():
