@@ -95,6 +95,9 @@ const POOL_SIZE = 2;
 /** Each box holds 20 GB of the plan's disk, so an idle thread's box is saved and deleted. */
 const KEEP_IDLE_BOX_MS = 3 * 24 * 3_600_000;
 const START_WAITS = 180;
+const ROOM_WAITS = 30;
+/** An agent that stays on this server and ran no command for this long does not need its box awake. */
+const SHELL_IDLE_MS = 2 * 60_000;
 const WARM_SCRIPT = `export PATH="/srv/t3/.local/bin:$PATH"
 for program in claude codex opencode node git rsync; do "$program" --version; done
 node -e 1; find /srv/t3 -maxdepth 6 -not -path "*/node_modules/*" >/dev/null 2>&1 || true`;
@@ -252,7 +255,9 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   let recentFolders = persisted.recentFolders ?? [];
 
   const isWorking = (threadId: string, box: ThreadBox) =>
-    box.units.size > 0 || [...shells.keys()].some((unit) => unitThreads.get(unit) === threadId);
+    box.units.size > 0 ||
+    (nowMs() - (wantedAt.get(threadId) ?? 0) < SHELL_IDLE_MS &&
+      [...shells.keys()].some((unit) => unitThreads.get(unit) === threadId));
 
   const persist = () => {
     NodeFS.mkdirSync(stateDir, { recursive: true });
@@ -332,42 +337,61 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     return yield* new BoxError({ step: "starting", detail: "it did not start in three minutes" });
   });
 
-  /** Deletes the box used longest ago whose work is saved; its thread gets a new one when it returns. */
-  const makeRoom = Effect.gen(function* () {
-    for (let waited = 0; waited < START_WAITS; waited += 1) {
-      const saved = [...records.values()]
-        .filter((record) => record.machineId && record.image && record.saved)
-        .toSorted((a, b) => a.lastUsedAt.localeCompare(b.lastUsedAt));
-      for (const { threadId } of saved.filter((record) => !boxes.has(record.threadId))) {
-        const gone = yield* locked(
-          threadId,
-          Effect.gen(function* () {
+  /**
+   * Deletes the box used longest ago that is not working, saving it first when it holds anything new. Its
+   * thread gets another when it returns. False when none could go.
+   */
+  const evictOne = Effect.gen(function* () {
+    const oldestFirst = [...records.values()]
+      .filter(({ machineId, image }) => machineId && image)
+      .toSorted(
+        (a, b) =>
+          Number(b.saved === true) - Number(a.saved === true) ||
+          a.lastUsedAt.localeCompare(b.lastUsedAt),
+      );
+    for (const { threadId, machineId } of oldestFirst) {
+      const box = boxes.get(threadId);
+      if (box !== undefined && isWorking(threadId, box)) continue;
+      // Deleting one that is already gone would free nothing.
+      if ((yield* client.getMachine(machineId!)) === null) continue;
+      const gone = yield* locked(
+        threadId,
+        Effect.gen(function* () {
+          const current = boxes.get(threadId);
+          if (current !== undefined) {
             // It may have started again while this waited.
-            if (boxes.has(threadId) || records.get(threadId)?.saved !== true) return false;
-            yield* discard(threadId);
-            return true;
-          }),
-        );
-        if (gone) return;
-      }
-      // None is paused, so one that only lingers after its turn is paused early.
-      const idle = saved.find(({ threadId }) => {
-        const box = boxes.get(threadId);
-        return box !== undefined && !isWorking(threadId, box);
-      });
-      if (idle !== undefined) {
-        yield* locked(
-          idle.threadId,
-          Effect.suspend(() => {
-            const box = boxes.get(idle.threadId);
-            return box === undefined || isWorking(idle.threadId, box)
-              ? Effect.void
-              : pause(idle.threadId, box);
-          }),
-        );
-      }
-      yield* Effect.sleep("1 second");
+            if (isWorking(threadId, current)) return false;
+            yield* pause(threadId, current);
+          }
+          if (records.get(threadId)?.machineId !== machineId) return false;
+          yield* discard(threadId);
+          return true;
+        }),
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("A box is kept although its room is needed", {
+            threadId,
+            detail: error.message,
+          }).pipe(Effect.as(false)),
+        ),
+      );
+      if (gone) return true;
     }
+    return false;
+  });
+
+  /** Waits for room on the plan's disk, making some where it can. */
+  const makeRoom = Effect.gen(function* () {
+    let over = yield* budget.boxesOver;
+    for (let waited = 0; over > 0 && waited < ROOM_WAITS; waited += 1) {
+      // The account's own figure may lag behind a deletion, which must not cost another box.
+      if (yield* evictOne) over -= 1;
+      else {
+        yield* Effect.sleep("2 seconds");
+        over = yield* budget.boxesOver;
+      }
+    }
+    if (over <= 0) return;
     return yield* new BoxError({
       step: "starting",
       detail: "every box this plan has room for is busy; send the message again in a few minutes",
@@ -379,12 +403,9 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     onAccepted: (box: PoolBox) => void,
   ) {
     yield* budget.allowStart(reason);
-    // Counted once: the account's own figure may lag behind a deletion, which must not cost another box.
-    for (let over = yield* budget.boxesOver; over > 0; over -= 1) {
-      if (reason === "extra") {
-        return yield* new BoxError({ step: "starting", detail: "no disk is free for a box ahead" });
-      }
-      yield* makeRoom;
+    if (reason === "needed") yield* makeRoom;
+    else if ((yield* budget.boxesOver) > 0) {
+      return yield* new BoxError({ step: "starting", detail: "no disk is free for a box ahead" });
     }
     const image = yield* client.resolveBaseImage();
     const machineName = `t3-${NodeCrypto.randomUUID().slice(0, 13)}`;
@@ -650,15 +671,15 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           const readyMs = Math.round(performance.now() - from);
           const unit = `${UNIT_PREFIX}${hashOf(threadId)}:${NodeCrypto.randomUUID().slice(0, 8)}`;
           return yield* Effect.gen(function* () {
-            update(threadId, {
-              saved: false,
-              retired: undefined,
-              folders: [...new Set([...(records.get(threadId)?.folders ?? []), cwd])],
-            });
+            update(threadId, { retired: undefined });
             yield* report(
               threadId,
               yield* attempt("bringing its folder over", () => box.save(cwd)),
             );
+            update(threadId, {
+              saved: false,
+              folders: [...new Set([...(records.get(threadId)?.folders ?? []), cwd])],
+            });
             recentFolders = [cwd, ...recentFolders.filter((folder) => folder !== cwd)].slice(0, 10);
             if (listenPort !== undefined) {
               yield* attempt("opening its port", () => box.forward(listenPort));
