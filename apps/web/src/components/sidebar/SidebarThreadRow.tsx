@@ -112,6 +112,7 @@ import {
   resolveThreadListRowStatus,
   shouldRecedeThreadListRow,
   type ThreadListStatus,
+  workingHelperCount,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
   animateSidebarLayoutChanges,
@@ -726,6 +727,8 @@ export function resolveThreadStatusPresentation(
     readonly goal: boolean;
     readonly woke: boolean;
     readonly unread: boolean;
+    /** Helpers doing the work while the chat's own turn is idle. */
+    readonly helpers?: number;
   },
 ) {
   return input.status === "preparing" || input.status === "working"
@@ -733,9 +736,11 @@ export function resolveThreadStatusPresentation(
         label:
           input.status === "preparing"
             ? gt`Setting up`
-            : input.goal
-              ? gt({ context: "thread status: working on a goal" })`Goal`
-              : gt({ context: "thread status" })`Working`,
+            : input.helpers
+              ? gt`${{ count: input.helpers }} working`
+              : input.goal
+                ? gt({ context: "thread status: working on a goal" })`Goal`
+                : gt({ context: "thread status" })`Working`,
         icon: "working" as const,
         className: "text-info-foreground",
       }
@@ -831,6 +836,7 @@ export function resolveSidebarThreadStatus(
           goal: thread.goal?.status === "active",
           woke: isWoke,
           unread: isUnread,
+          helpers: workingHelperCount(thread),
         });
   return { status, topStatus, isWoke, isUnread };
 }

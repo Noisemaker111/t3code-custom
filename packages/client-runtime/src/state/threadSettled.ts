@@ -505,10 +505,16 @@ export function isThreadWokeUnseen(input: {
 export function hasUnseenRunFailure(
   thread: Pick<EnvironmentThreadShell, "latestRun"> & {
     readonly lastVisitedAt?: string | null | undefined;
+    readonly settledOverride?: EnvironmentThreadShell["settledOverride"] | undefined;
+    readonly lineage?: EnvironmentThreadShell["lineage"] | undefined;
   },
 ): boolean {
   const run = thread.latestRun;
   if (run?.status !== "failed") return false;
+  // A helper chat settles once its lead has the result, so its failure is no longer news.
+  if (thread.lineage?.relationshipToParent === "subagent" && thread.settledOverride === "settled") {
+    return false;
+  }
   if (!thread.lastVisitedAt) return true;
   const failedAtMs = Date.parse(run.completedAt ?? run.startedAt ?? run.requestedAt ?? "");
   const lastVisitedAtMs = Date.parse(thread.lastVisitedAt);

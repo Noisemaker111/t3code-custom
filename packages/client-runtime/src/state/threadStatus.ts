@@ -26,6 +26,7 @@ export type ThreadListStatusInput = Pick<
   | "blockedOnThreadWait"
   | "connectionPhase"
   | "remoteWorking"
+  | "runningSubagentCount"
 > & {
   readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
   readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> | undefined;
@@ -82,11 +83,27 @@ export function resolveThreadRequest(thread: ThreadListStatusInput) {
   return null;
 }
 
+/**
+ * Helpers still at work while the chat's own turn has ended, or does nothing but wait on them. Such
+ * a chat is busy, not stuck, so lists read it as working.
+ */
+export function workingHelperCount(thread: {
+  readonly runtime: ThreadListStatusInput["runtime"];
+  readonly blockedOnThreadWait?: boolean | undefined;
+  readonly runningSubagentCount?: number | undefined;
+}): number {
+  const status = thread.runtime?.status;
+  const ownTurnIdle =
+    status === "idle" || (status === "running" && thread.blockedOnThreadWait === true);
+  return ownTurnIdle ? (thread.runningSubagentCount ?? 0) : 0;
+}
+
 export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadListStatus {
   const request = resolveThreadRequest(thread);
   if (request) return request;
   const connectionStatus = resolveThreadConnectionStatus(thread);
   if (connectionStatus !== null) return connectionStatus;
+  if (workingHelperCount(thread) > 0) return "working";
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) {
     return "waiting";
   }
