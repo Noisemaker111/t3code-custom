@@ -26,18 +26,19 @@ jobs:
         run: node scripts/check-changed.ts origin/feat/workspace-tabs --compact --budget 240 --only 'check,unused patches,graphql,astro check'
       # HQ (hq/) is its own program: these run only when it, or this file, changed.
       - name: Did hq change
+        if: ${{ !cancelled() }}
         id: hq
         run: |
           base=$(git merge-base HEAD origin/feat/workspace-tabs)
           if [ "$base" = "$(git rev-parse HEAD)" ]; then base=${{ github.event.before }}; fi
           git diff --quiet "$base" HEAD -- hq .github/workflows/checks.yml || echo changed=1 >> "$GITHUB_OUTPUT"
       - name: Date each hq file by its content
-        if: steps.hq.outputs.changed
+        if: ${{ !cancelled() && steps.hq.outputs.changed }}
         # Blood keeps a test's result while the files it was built from keep their dates, and a checkout dates every file today.
         run: |
           git ls-files -sz hq | perl -0ne 'chomp; utime hex $1, hex $1, $2 if /^\d+ (\w{7})\w* 0\t(.*)/s'
       - uses: actions/cache@v4
-        if: steps.hq.outputs.changed
+        if: ${{ !cancelled() && steps.hq.outputs.changed }}
         with:
           path: |
             ~/.blood
@@ -46,7 +47,7 @@ jobs:
           key: blood-${{ hashFiles('hq/blood-hq/**') }}
           restore-keys: blood-
       - name: HQ tests
-        if: steps.hq.outputs.changed
+        if: ${{ !cancelled() && steps.hq.outputs.changed }}
         run: |
           node --test hq/tools/*.test.mjs
           command -v ld.lld || sudo ln -s "$(ls /usr/bin/ld.lld-* | tail -1)" /usr/local/bin/ld.lld
