@@ -78,7 +78,18 @@ interface PoolBox {
   readonly machineName: string;
   readonly image: string;
   readonly ready: boolean;
+  /** The one project it holds, which alone may use it; null when it is blank, for any thread. One
+   * without this is from before, may hold several projects, and goes to nobody. */
+  readonly project?: string | null;
 }
+
+/** One being made. It is blank until its project is brought over. */
+interface MakingBox {
+  readonly project: string | null;
+  blank: boolean;
+}
+const fits = (box: { readonly project?: string | null }, project: string | undefined) =>
+  box.project === null || (project !== undefined && box.project === project);
 
 export class BoxError extends Schema.TaggedError<BoxError>()("BoxError", {
   step: Schema.String,
@@ -93,8 +104,8 @@ const STATE_FILE_NAME = "instabox-threads.json";
 const UNIT_PREFIX = "instabox:";
 const SAVE_INTERVAL = "30 seconds";
 const TICK = "15 seconds";
-/** Follow-ups within this time after a turn, or after opening the thread, find the box awake. */
-const FOLDERS_AHEAD = 3;
+/** Waiting boxes with one of the projects used last in each; the others are blank. */
+const PROJECTS_AHEAD = 2;
 /** T3 keeps an idle agent for two minutes first, so a box pauses about three minutes after a turn. */
 const LINGER_SECONDS = 60;
 /** The service's own limit is a week. */
@@ -164,7 +175,7 @@ export interface InstaBoxThreadManagerShape {
   /** Something in a box opened a project of its thread's folder that is only on this server so far. */
   readonly openProject: (machineId: string, root: string) => Effect.Effect<void, BoxError>;
   /** A run of this thread is being prepared, by an agent or by someone who typed. */
-  readonly preparing: (threadId: string, byAgent: boolean) => Effect.Effect<void>;
+  readonly preparing: (threadId: string, folder: string, byAgent: boolean) => Effect.Effect<void>;
   /** Saves and deletes an archived or deleted thread's box. */
   readonly retire: (threadId: string, reason: "archived" | "deleted") => Effect.Effect<void>;
 }
@@ -418,9 +429,29 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     return false;
   });
 
+  const setPool = (next: ReadonlyArray<PoolBox>) => {
+    pool = next;
+    persist();
+  };
+  /** Deletes a waiting box. No thread ever used it, so there is nothing in it to save. */
+  const dropWaiting = Effect.fn("InstaBoxThreadManager.dropWaiting")(function* (entry: PoolBox) {
+    setPool(pool.filter(({ machineId }) => machineId !== entry.machineId));
+    if ((yield* client.getMachine(entry.machineId)) !== null) {
+      yield* client.deleteMachine(entry.machineId);
+    }
+    yield* budget.stopped(entry.machineId);
+  });
+
   /** Waits for room on the plan's disk, making some where it can. */
   const makeRoom = Effect.gen(function* () {
     let over = yield* budget.boxesOver;
+    // Waiting boxes, which here are all of other projects, go before any that a thread used.
+    for (const entry of pool.filter(({ ready }) => ready)) {
+      if (over <= 0) break;
+      if (awake?.entry.machineId === entry.machineId) continue;
+      yield* dropWaiting(entry);
+      over -= 1;
+    }
     for (let waited = 0; over > 0 && waited < ROOM_WAITS; waited += 1) {
       // The account's own figure may lag behind a deletion, which must not cost another box.
       if (yield* evictOne(false)) over -= 1;
@@ -482,58 +513,63 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     }).pipe(Effect.ensuring(release));
   });
 
-  const setPool = (next: ReadonlyArray<PoolBox>) => {
-    pool = next;
-    persist();
-  };
   const poolLock = Semaphore.makeUnsafe(1);
   const awakeLock = Semaphore.makeUnsafe(1);
 
   const notFull = (error: Error) =>
     Effect.logWarning("The pool of ready boxes is not full", { detail: error.message });
   /** Boxes being made for the pool that no thread has got yet. */
-  let making = 0;
+  const making: Array<MakingBox> = [];
   /** Those of them the account has accepted, which are in the pool but not to be touched. */
   const inHand = new Set<string>();
+  /** The project a folder is of. Every worktree of a repository is of one project. */
+  const projectOf = (folder: string) => Effect.promise(() => BoxCheckoutSync.projectOf(folder));
   /** Threads that found no box ready, oldest first; the next one made goes straight to them. */
-  const waiting: Array<Deferred.Deferred<{ entry: PoolBox; box: ThreadBox } | null>> = [];
+  const waiting: Array<{
+    readonly project: string | undefined;
+    readonly given: Deferred.Deferred<{ entry: PoolBox; box: ThreadBox } | null>;
+  }> = [];
+  const mayGet = (one: MakingBox, project: string | undefined) => one.blank || fits(one, project);
 
   /** Makes one box, connects it and sets it up, then pauses it, or hands it to a waiting thread. */
-  const makeAhead = Effect.gen(function* () {
+  const makeAhead = Effect.fn("InstaBoxThreadManager.makeAhead")(function* (one: MakingBox) {
     let made: PoolBox | undefined;
     let given = false;
+    const done = () => {
+      const at = making.indexOf(one);
+      if (at !== -1) making.splice(at, 1);
+    };
     const give = (box: ThreadBox) =>
       Effect.suspend(() => {
-        const thread = waiting.shift();
-        if (thread === undefined || made === undefined) return Effect.succeed(false);
+        const at = waiting.findIndex(({ project }) => mayGet(one, project));
+        if (at === -1 || made === undefined) return Effect.succeed(false);
+        const [thread] = waiting.splice(at, 1);
         given = true;
-        making -= 1;
-        return Deferred.succeed(thread, { entry: made, box });
+        done();
+        return Deferred.succeed(thread!.given, { entry: made, box });
       });
     yield* Effect.gen(function* () {
       yield* create("extra", (entry) => {
-        made = entry;
+        made = { ...entry, project: one.project };
         inHand.add(entry.machineId);
-        setPool([...pool, entry]);
+        setPool([...pool, made]);
       });
       if (made === undefined) return;
       const { machineId, image } = made;
       const box = yield* connect({ machineId, image, saved: false });
       yield* Effect.gen(function* () {
         if (yield* give(box)) return;
-        const present = recentFolders.filter((folder) => NodeFS.existsSync(folder));
-        for (const folder of present.slice(0, FOLDERS_AHEAD)) {
-          const kept = yield* attempt("bringing a project over", () => box.save(folder)).pipe(
-            Effect.as(true),
-            Effect.catch((error) =>
-              Effect.logWarning("Leaving a folder out of boxes made ahead", {
-                folder,
-                detail: error.message,
-              }).pipe(Effect.as(false)),
+        const { project } = one;
+        if (project !== null) {
+          one.blank = false;
+          yield* attempt("bringing a project over", () => box.save(project)).pipe(
+            // One bad folder must not cost every later box its project.
+            Effect.tapError(() =>
+              Effect.sync(() => {
+                recentFolders = recentFolders.filter((folder) => folder !== project);
+              }),
             ),
           );
-          // One bad folder must not cost every thread its waiting box.
-          if (!kept) recentFolders = recentFolders.filter((other) => other !== folder);
           if (yield* give(box)) return;
         }
         yield* attempt("bringing settings over", () => box.homeReady);
@@ -548,11 +584,14 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     }).pipe(
       Effect.ensuring(
         Effect.suspend(() => {
-          if (!given) making -= 1;
+          if (!given) done();
           if (made !== undefined) inHand.delete(made.machineId);
-          // It is ready or it failed; a thread nobody is making one for any more looks again.
-          const left = waiting.splice(making);
-          return Effect.forEach(left, (thread) => Deferred.succeed(thread, null), {
+          // It is ready or it failed; a thread that no other one being made is for looks again.
+          const left = waiting.filter(
+            ({ project }) => !making.some((other) => mayGet(other, project)),
+          );
+          for (const thread of left) waiting.splice(waiting.indexOf(thread), 1);
+          return Effect.forEach(left, ({ given }) => Deferred.succeed(given, null), {
             discard: true,
           });
         }),
@@ -568,41 +607,79 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         const image = yield* client.resolveBaseImage();
         for (const entry of pool) {
           if (inHand.has(entry.machineId)) continue;
-          if (entry.ready && entry.image === image.snapshotName) continue;
+          if (entry.ready && entry.image === image.snapshotName && entry.project !== undefined)
+            continue;
           if (awake?.entry.machineId === entry.machineId) continue;
-          // No thread ever used it, so there is nothing in it to save.
-          setPool(pool.filter((other) => other !== entry));
-          if ((yield* client.getMachine(entry.machineId)) !== null) {
-            yield* client.deleteMachine(entry.machineId);
-          }
-          yield* budget.stopped(entry.machineId);
+          yield* dropWaiting(entry);
         }
         // Side by side, and without holding up the next look: chats may take several in a row.
-        const missing = poolSize - making - pool.filter(({ ready }) => ready).length;
-        for (let left = missing; left > 0; left -= 1) {
-          making += 1;
-          yield* makeAhead.pipe(Effect.catch(notFull), Effect.forkIn(layerScope));
+        const present = recentFolders.filter((folder) => NodeFS.existsSync(folder));
+        const recent = new Set(yield* Effect.forEach(present, projectOf));
+        const wanted: Array<string | null> = [...recent].slice(
+          0,
+          Math.min(PROJECTS_AHEAD, poolSize - 1),
+        );
+        while (wanted.length < poolSize) wanted.push(null);
+        const have = [
+          ...pool.filter((entry) => entry.ready && !inHand.has(entry.machineId)),
+          ...making,
+        ];
+        const extra = have.filter((one) => {
+          const at = one.project === undefined ? -1 : wanted.indexOf(one.project);
+          if (at === -1) return true;
+          wanted.splice(at, 1);
+          return false;
+        });
+        for (const project of wanted) {
+          // One of a project not used lately makes way. No thread ever used it.
+          const old = extra.pop();
+          if (old !== undefined) {
+            if (!("machineId" in old) || awake?.entry.machineId === old.machineId) continue;
+            yield* dropWaiting(old);
+          }
+          const one: MakingBox = { project, blank: true };
+          making.push(one);
+          yield* makeAhead(one).pipe(Effect.catch(notFull), Effect.forkIn(layerScope));
         }
       }),
     )
     .pipe(Effect.catch(notFull));
 
-  /** Wakes a pool box for a thread that is about to be sent, with the folder already in it. */
-  const wake = (cwd?: string) =>
+  /** The waiting box to give a thread of this project: its own before a blank one. */
+  const waitingFor = (project: string | undefined) => {
+    const able = pool.filter((entry) => entry.ready && fits(entry, project));
+    return able.find((entry) => entry.project !== null) ?? able[0];
+  };
+  const putAwakeToSleep = Effect.gen(function* () {
+    if (awake === null) return;
+    const { entry, box } = awake;
+    awake = null;
+    box.close();
+    yield* suspend(entry.machineId);
+  });
+
+  /** Wakes a pool box for a thread that is about to be sent; with `bring`, puts the folder in it. */
+  const wake = (cwd: string, bring: boolean) =>
     awakeLock
       .withPermits(1)(
         Effect.gen(function* () {
+          const project = yield* projectOf(cwd);
           if (awake !== null && !awake.box.alive) awake = null;
+          if (awake !== null && !fits(awake.entry, project)) yield* putAwakeToSleep;
           if (awake === null) {
-            const entry = pool.find(({ ready }) => ready);
+            const entry = waitingFor(project);
             if (entry === undefined) return;
             // Nothing has ever run in it.
             const box = yield* start({ ...entry, saved: true }, "extra");
             awake = { entry, box, at: nowMs() };
           }
           awake.at = nowMs();
-          const { box, entry: woken } = awake;
-          if (cwd !== undefined && !box.folders.has(cwd)) {
+          const { box } = awake;
+          if (bring && !box.folders.has(cwd)) {
+            // From here on it is this project's, even if only half of it arrives.
+            const woken = { ...awake.entry, project };
+            awake = { ...awake, entry: woken };
+            setPool(pool.map((entry) => (entry.machineId === woken.machineId ? woken : entry)));
             yield* attempt("bringing its folder over", () => box.save(cwd)).pipe(
               Effect.tapError(() =>
                 Effect.sync(() => {
@@ -628,15 +705,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         ),
       );
 
-  const sleepAwake = awakeLock.withPermits(1)(
-    Effect.gen(function* () {
-      if (awake === null) return;
-      const { entry, box } = awake;
-      awake = null;
-      box.close();
-      yield* suspend(entry.machineId);
-    }),
-  );
+  const sleepAwake = awakeLock.withPermits(1)(putAwakeToSleep);
 
   const assign = (threadId: string, entry: PoolBox) => {
     pool = pool.filter(({ machineId }) => machineId !== entry.machineId);
@@ -653,6 +722,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   const ready = Effect.fn("InstaBoxThreadManager.ready")(function* (
     threadId: string,
     reason: StartReason = "needed",
+    folder?: string,
   ) {
     const open = boxes.get(threadId);
     if (open?.alive) return open;
@@ -680,12 +750,14 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     }
     if (machineId === undefined) machine = null;
     let box: ThreadBox | null = null;
+    const at = folder ?? existing?.folders?.[0];
+    const project = at === undefined ? undefined : yield* projectOf(at);
     while (box === null && machine === null) {
       // One being woken is closer to ready than any other, so this waits for it.
       const claimed = yield* awakeLock.withPermits(1)(
         Effect.sync(() => {
-          const live = awake?.box.alive ? awake : null;
-          const entry = live?.entry ?? pool.find((candidate) => candidate.ready);
+          const live = awake?.box.alive && fits(awake.entry, project) ? awake : null;
+          const entry = live?.entry ?? waitingFor(project);
           if (live !== null) awake = null;
           if (entry === undefined) return null;
           assign(threadId, entry);
@@ -695,9 +767,10 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       yield* fillPool.pipe(Effect.forkIn(layerScope));
       if (claimed === null) {
         // One already on its way is always closer than one from nothing.
-        if (waiting.length < making) {
+        const able = making.filter((one) => mayGet(one, project)).length;
+        if (waiting.filter((other) => other.project === project).length < able) {
           const next = yield* Deferred.make<{ entry: PoolBox; box: ThreadBox } | null>();
-          waiting.push(next);
+          waiting.push({ project, given: next });
           const given = yield* Deferred.await(next);
           if (given === null) continue;
           assign(threadId, given.entry);
@@ -807,7 +880,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
               detail: `${cwd} holds this server's own sign-ins, which never go into a box. Start the thread in a folder inside it`,
             });
           }
-          const box = yield* ready(threadId);
+          const box = yield* ready(threadId, "needed", cwd);
           const readyMs = Math.round(performance.now() - from);
           const unit = `${UNIT_PREFIX}${hashOf(threadId)}:${NodeCrypto.randomUUID().slice(0, 8)}`;
           return yield* Effect.gen(function* () {
@@ -902,7 +975,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const box = yield* locked(
       threadId,
       Effect.gen(function* () {
-        const opened = yield* ready(threadId);
+        const opened = yield* ready(threadId, "needed", folder);
         // The agent edits files here itself, so the box needs those first.
         settled.delete(threadId);
         yield* bring(threadId, opened, folder);
@@ -1244,14 +1317,15 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       if (!defaultEnabled) return;
       const viewed = [...viewers.keys()].filter((id) => records.get(id)?.folders?.includes(cwd));
       // A message for the thread on screen, else the first one of a new thread.
-      const work = viewed.length > 0 ? Effect.forEach(viewed, rouse, { discard: true }) : wake(cwd);
+      const work =
+        viewed.length > 0 ? Effect.forEach(viewed, rouse, { discard: true }) : wake(cwd, true);
       yield* work.pipe(Effect.forkIn(layerScope));
     }),
-    preparing: Effect.fn("InstaBoxThreadManager.preparing")(function* (threadId, byAgent) {
+    preparing: Effect.fn("InstaBoxThreadManager.preparing")(function* (threadId, folder, byAgent) {
       const host = records.get(threadId)?.executionHost;
       if (host === undefined ? !defaultEnabled : host !== "instabox") return;
       // Its worktree is made meanwhile. A failure shows when its agent starts, which tries again.
-      yield* locked(threadId, ready(threadId)).pipe(
+      yield* locked(threadId, ready(threadId, "needed", folder)).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Could not get a box while a run was prepared", {
             threadId,
@@ -1262,7 +1336,10 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       );
       if (!byAgent) return;
       // Nobody types before an agent's threads, so the next one finds a box awake because of this one.
-      yield* Effect.sleep(NEXT_AFTER).pipe(Effect.andThen(wake()), Effect.forkIn(layerScope));
+      yield* Effect.sleep(NEXT_AFTER).pipe(
+        Effect.andThen(wake(folder, false)),
+        Effect.forkIn(layerScope),
+      );
     }),
     retire,
   } satisfies InstaBoxThreadManagerShape;

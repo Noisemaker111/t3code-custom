@@ -410,6 +410,17 @@ export class BoxCheckoutSync {
     );
   }
 
+  /** The folder of the repository a folder belongs to, the same for all its worktrees; else itself. */
+  static async projectOf(folder: string): Promise<string> {
+    const args = ["-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"];
+    const common = await runProcess("git", args).then(
+      (out) => out.toString("utf8").trim(),
+      () => null,
+    );
+    if (common === null) return folder;
+    return NodePath.basename(common) === ".git" ? NodePath.dirname(common) : folder;
+  }
+
   /**
    * Two boxes on one checkout take turns, so neither compares against a half-applied change.
    * `boxUntouched`: nothing has run in the box since its last sync, so only this side can differ.
@@ -452,7 +463,7 @@ export class BoxCheckoutSync {
    * Starts a public project from GitHub, which a box reaches a hundred times faster than this server, so
    * that only what GitHub lacks has to come from here. A private one says no at once and comes from here.
    */
-  async seed(root: string): Promise<void> {
+  private async seed(root: string): Promise<Record<string, string>> {
     const origin = await runProcess("git", ["-C", root, "remote", "get-url", "origin"]).then(
       (out) => out.toString("utf8").trim(),
       () => "",
@@ -460,18 +471,17 @@ export class BoxCheckoutSync {
     const path = /^https:\/\/(?:[^/@]*@)?github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
       origin,
     )?.[1];
-    if (path === undefined) return;
-    const [, boxState] = this.places(root);
-    const layout = await this.server<Layout>("layout", { root });
-    const box = await this.box<ScanResult>("scan", { root, state: boxState, layout });
-    if (!box.missing) return;
+    if (path === undefined) return {};
     const from = quote(`https://github.com/${path}.git`);
     const git = `GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null git -c credential.helper= -c gc.auto=0 -c maintenance.auto=false`;
-    await this.link
+    return this.link
       .run(
         `${this.plainView} env ${git} -C ${quote(root)} fetch -q --no-tags ${from} '+refs/heads/*:refs/remotes/origin/*'`,
       )
-      .catch(() => {});
+      .then(
+        () => this.box<Record<string, string>>("refs", { root }),
+        () => ({}),
+      );
   }
 
   /** Makes a checkout the agent created in the box exist here, as far as git history goes. */
@@ -668,7 +678,8 @@ export class BoxCheckoutSync {
           `${root} was removed inside the box. Nothing was changed on the server, and the box was kept.`,
         );
       }
-      box = await this.lay("toBox", root, boxState, server, box.refs);
+      const there = Object.keys(box.refs).length > 0 ? box.refs : await this.seed(root);
+      box = await this.lay("toBox", root, boxState, server, there);
       const clean = new Set(server.clean);
       server = {
         ...server,

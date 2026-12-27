@@ -1494,7 +1494,13 @@ const make = Effect.gen(function* () {
     // Hold before forking, so a message sent once the launch returns sees the pending worktree.
     const holdsWorkspace =
       input.workspaceStrategy.type === "worktree" || input.reusedWorktree !== undefined;
-    if (runId !== null) yield* boxes.preparing(threadId, input.askedByAgent !== undefined);
+    if (runId !== null) {
+      const project = yield* projects.getById(input.projectId).pipe(Effect.option);
+      const folder = Option.getOrUndefined(Option.flatten(project))?.workspaceRoot;
+      if (folder !== undefined) {
+        yield* boxes.preparing(threadId, folder, input.askedByAgent !== undefined);
+      }
+    }
     const releaseWorkspace = holdsWorkspace
       ? yield* setupTracker.holdWorkspace(threadId)
       : Effect.void;

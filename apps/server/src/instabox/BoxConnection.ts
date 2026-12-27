@@ -532,7 +532,6 @@ export class BoxConnection {
           `it needs ${gb(needs)}, and this thread's box has ${gb(free)} free. Start a thread in that project instead.`,
         );
       }
-      await this.sync.seed(root);
     }
     await this.sync.sync(root);
     await this.allowRepositories([root]);

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Refreshes the warm image every thread's box starts from. Run on the T3 server: `node scripts/box-snapshot.mjs`.
-// Starts a box from the newest image, brings the server's CLIs, toolchains, settings and project git data up to date
+// Starts a box from the newest image, brings the server's CLIs, toolchains and settings up to date
 // at the same absolute paths, saves it as `t3os-base-<time>`, then removes the images it replaces except the previous
-// one. No login, key, chat history or working copy goes into the image; it is not saved if one is found.
+// one. No login, key, chat history or project goes into the image; it is not saved if one is found.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -100,8 +100,8 @@ const LIST_PROJECTS = `
   console.log(JSON.stringify(rows.map((row) => row.root)));
 `;
 
-/** The shared git folder of every project T3 knows, so a box fetches only what is newer. */
-function repositories() {
+/** The folder of every project T3 knows. A box gets its own project only when its thread has it. */
+function projects() {
   const quiet = { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] };
   const database = NodePath.join(HOME, ".t3/userdata/statev2.sqlite");
   const roots = JSON.parse(
@@ -116,17 +116,8 @@ function repositories() {
   }
   return [...found]
     .filter((dir) => dir.startsWith(`${HOME}/`))
-    .map((dir) => NodePath.relative(HOME, dir));
+    .map((dir) => (NodePath.basename(dir) === ".git" ? NodePath.dirname(dir) : dir));
 }
-
-const REPOSITORY_ARGS = [
-  "--exclude=/worktrees",
-  "--exclude=/refs/t3*",
-  "--exclude=/logs",
-  "--exclude=*.lock",
-  "--exclude=/index",
-  "--exclude=/config*",
-];
 
 const PREPARE = `set -e
 if ! command -v rsync >/dev/null || ! command -v sqlite3 >/dev/null; then
@@ -180,7 +171,6 @@ try {
       rel,
       args: ["--delete", ...SERVER_ONLY.map((file) => `--exclude=/${file}`)],
     })),
-    ...repositories().map((rel) => ({ rel, args: REPOSITORY_ARGS })),
   ];
   log(`bringing ${jobs.length} folders up to date`);
   const copy = ({ rel, args }) =>
@@ -227,17 +217,24 @@ try {
   }
   log(there);
 
+  const quote = (path) => `'${path.replaceAll("'", `'\\''`)}'`;
+  const places = [...projects(), `${HOME}/Projects`, `${HOME}/.t3/worktrees`].map(quote).join(" ");
+  remote(`rm -rf ${places}`);
+  const leftover = remote(
+    `find ${HOME} -xdev -name .git -not -path "*/node_modules/*" -not -path "${HOME}/.local/*" -not -path "${HOME}/.blood/*" 2>/dev/null | head -20`,
+  ).trim();
+  if (leftover !== "") throw new Error(`Not saved: the image still holds projects.\n${leftover}`);
   remote(`rm -rf ~/.t3box ${SERVER_ONLY.map((rel) => `${HOME}/${rel}`).join(" ")}`);
   log("looking for logins in the image");
   const scanner = NodeFS.readFileSync(new URL("./box-image-scan.mjs", import.meta.url));
-  const places = [HOME, "/home", "/data/home", "/root", "/tmp", "/var/tmp", "/etc/environment"];
+  const scanned = [HOME, "/home", "/data/home", "/root", "/tmp", "/var/tmp", "/etc/environment"];
   const found = JSON.parse(
     NodeChildProcess.execFileSync(
       ssh[0],
       [
         ...ssh.slice(1),
         host,
-        `d=$(mktemp -d /dev/shm/scan.XXXX); echo ${scanner.toString("base64")} | base64 -d > $d/scan.mjs; node $d/scan.mjs scan ${places.join(" ")}; rm -rf $d`,
+        `d=$(mktemp -d /dev/shm/scan.XXXX); echo ${scanner.toString("base64")} | base64 -d > $d/scan.mjs; node $d/scan.mjs scan ${scanned.join(" ")}; rm -rf $d`,
       ],
       {
         encoding: "utf8",
