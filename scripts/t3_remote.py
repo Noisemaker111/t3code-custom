@@ -55,6 +55,8 @@ Environment=TOOL_OUTPUT_MASK_OFF=1
 ExecStart=%h/.local/bin/t3 serve --host 127.0.0.1 --port 3773 --base-dir %h/.t3
 Restart=always
 RestartSec=5
+# A box being made holds the old server open for minutes; every chat waits meanwhile.
+TimeoutStopSec=25
 
 [Install]
 WantedBy=default.target
