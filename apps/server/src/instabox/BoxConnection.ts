@@ -11,6 +11,7 @@ import * as NodePath from "node:path";
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
 import { SERVER_ONLY, SETTINGS } from "./boxHome.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
+import { type BoxRepositories, repositoriesOf } from "./BoxGitHub.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
 import { PLAIN_VIEW, projectsIn, showProjects } from "./BoxProjects.ts";
 import { BoxCheckoutSync, type BoxLink, runProcess } from "./BoxSync.ts";
@@ -141,6 +142,8 @@ export class BoxConnection {
   private readonly seen: Map<string, string>;
   /** The projects each folder shows in the box. */
   private readonly shown = new Map<string, string>();
+  /** The GitHub repositories of each checkout the thread works in. */
+  private readonly repositories = new Map<string, BoxRepositories>();
   private readonly prepare: string;
   private readonly version: string;
   private master: NodeChildProcess.ChildProcess | null = null;
@@ -483,10 +486,25 @@ export class BoxConnection {
       this.timed("sessions", this.syncSessions(cwd, boxUntouched)),
       this.homeReady.then(() => this.timed("settings", this.bringHome("settings"))),
       this.bringAttachments(),
+      this.allowRepositories([cwd, ...projectsIn(cwd).filter((root) => this.sync.has(root))]),
     ]);
     this.folders.add(cwd);
     this.untouched = wasUntouched && this.units.size === 0;
     return notes;
+  }
+
+  /** Lets the box use GitHub for these checkouts, besides those it could already. */
+  private async allowRepositories(roots: ReadonlyArray<string>): Promise<void> {
+    const fresh = this.owner === null ? [] : roots.filter((root) => !this.repositories.has(root));
+    if (fresh.length === 0) return;
+    await Promise.all(
+      fresh.map(async (root) => this.repositories.set(root, await repositoriesOf(root))),
+    );
+    const all = [...this.repositories.values()];
+    this.input.gateway.allow(this.input.address.machineId, {
+      own: new Set(all.flatMap(({ own }) => [...own])),
+      read: new Set(all.flatMap(({ read }) => [...read])),
+    });
   }
 
   /** Every project of a folder opens on first use. One the agent made in the box is there already. */
@@ -517,6 +535,7 @@ export class BoxConnection {
       await this.sync.seed(root);
     }
     await this.sync.sync(root);
+    await this.allowRepositories([root]);
   }
 
   private async bringAttachments(): Promise<void> {

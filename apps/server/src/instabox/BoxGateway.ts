@@ -14,6 +14,7 @@ import * as NodePath from "node:path";
 import type * as NodeStream from "node:stream";
 
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
+import { type BoxRepositories, gitHubAccess } from "./BoxGitHub.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -82,6 +83,8 @@ export interface BoxGateway {
   readonly placeholder: (machineId: string, key: "github" | { readonly file: string }) => string;
   /** A deleted box's placeholders open nothing any more. */
   readonly revoke: (machineId: string) => void;
+  /** The repositories a box may use this server's GitHub sign-in for; none until it is told. */
+  readonly allow: (machineId: string, repositories: BoxRepositories) => void;
   /** What to do when something in a box opens a project that is only here. A failure says why. */
   readonly onProject: (open: (machineId: string, root: string) => Promise<void>) => void;
   readonly close: () => void;
@@ -127,6 +130,7 @@ export async function startBoxGateway(input: {
     NodeCrypto.createHmac("sha256", master).update(machineId).digest("hex");
   /** The box each secret belongs to. */
   const issued = new Map<string, string>();
+  const repositories = new Map<string, BoxRepositories>();
   let openProject: (machineId: string, root: string) => Promise<void> = async () => {
     throw new Error("the server is still starting; try again");
   };
@@ -237,6 +241,11 @@ export async function startBoxGateway(input: {
     });
   };
 
+  /** The password in a Basic header. */
+  const secretIn = (header = "") => {
+    const login = /^Basic (.+)$/i.exec(header)?.[1] ?? "";
+    return Buffer.from(login, "base64").toString("utf8").split(":")[1] ?? "";
+  };
   const swapAll = (from: NodeHttp.IncomingHttpHeaders, host: string) => {
     const headers: NodeHttp.OutgoingHttpHeaders = {};
     for (const [name, value] of Object.entries(from)) {
@@ -247,6 +256,48 @@ export async function startBoxGateway(input: {
     }
     return headers;
   };
+  /** What GitHub says about a repository, by its name or number. Null when it shows none. */
+  const looked = new Map<string, { readonly at: number; readonly found: Promise<Json | null> }>();
+  const lookUp = (path: string): Promise<Json | null> => {
+    const kept = looked.get(path);
+    if (kept !== undefined && Date.now() - kept.at < 600_000) return kept.found;
+    const found = new Promise<Json | null>((resolve, reject) => {
+      const headers = { authorization: `Bearer ${githubToken()}`, "user-agent": "t3-box-gateway" };
+      const request = NodeHttps.get({ host: "api.github.com", path, headers }, (answer) => {
+        const parts: Array<Buffer> = [];
+        answer.on("data", (part: Buffer) => parts.push(part));
+        answer.on("error", reject);
+        answer.on("end", () => {
+          const body = decodeLenient(Buffer.concat(parts).toString("utf8"));
+          resolve(answer.statusCode === 200 ? record(Option.getOrUndefined(body)) : null);
+        });
+      });
+      request.on("error", reject);
+    });
+    looked.set(path, { at: Date.now(), found });
+    found.catch(() => looked.delete(path));
+    return found;
+  };
+  /** Throws why a request may not go to GitHub; otherwise says whether it goes signed in. */
+  const signedInAtGitHub = async (
+    request: { readonly host: string; readonly method: string; readonly url: string },
+    machineId: string | undefined,
+  ): Promise<boolean> => {
+    const allowed = repositories.get(machineId ?? "");
+    let answer = gitHubAccess(request, allowed);
+    if (answer.as === "byNumber") {
+      const name = (await lookUp(`/repositories/${answer.number}`))?.full_name;
+      if (typeof name !== "string") throw new Error("GitHub knows no such repository");
+      answer = gitHubAccess({ ...request, url: `/repos/${name}${answer.rest}` }, allowed);
+    }
+    if (answer.as === "refused") throw new Error(answer.reason);
+    if (answer.as === "ifPublic") {
+      if ((await lookUp(`/repos/${answer.repository}`))?.private === false) return true;
+      throw new Error(`this thread's box may not read ${answer.repository}, or it does not exist`);
+    }
+    return answer.as === "signedIn";
+  };
+
   const refusal = (response: NodeHttp.ServerResponse) => (status: number, text: string) => {
     response.writeHead(status, { "content-type": "text/plain" });
     response.end(`T3 box gateway: ${text}\n`);
@@ -315,27 +366,35 @@ export async function startBoxGateway(input: {
   });
 
   const sites = NodeHttps.createServer({ ...certificate(), ALPNProtocols: ["http/1.1"] });
-  sites.on("request", (request, response) => {
+  sites.on("request", async (request, response) => {
     const host = String(request.headers.host ?? "").replace(/:443$/, "");
     const refuse = refusal(response);
     if (!siteHosts().includes(host)) return refuse(403, `${host} is not one of its sites`);
+    const { method = "GET", url: path = "/" } = request;
     let headers: NodeHttp.OutgoingHttpHeaders;
     try {
       headers = swapAll(request.headers, host);
+      if (GITHUB_HOSTS.includes(host) && headers.authorization !== request.headers.authorization) {
+        const { authorization = "" } = request.headers;
+        const shown = secretIn(authorization) || authorization;
+        const secret = /t3box_([0-9a-f]{64})_/.exec(shown)?.[1] ?? "";
+        if (!(await signedInAtGitHub({ host, method, url: path }, issued.get(secret)))) {
+          delete headers.authorization;
+        }
+      }
     } catch (cause) {
-      return refuse(403, cause instanceof Error ? cause.message : String(cause));
+      const reason = cause instanceof Error ? cause.message : String(cause);
+      if (host !== "api.github.com") return refuse(403, reason);
+      // gh shows only what GitHub's own errors look like.
+      response.writeHead(403, { "content-type": "application/json" });
+      return void response.end(JSON.stringify({ message: `T3 box gateway: ${reason}` }));
     }
-    const { method, url: path } = request;
     return pass(request, response, (answered) =>
       NodeHttps.request({ host, port: 443, method, path, headers }, answered),
     );
   });
   sites.on("tlsClientError", () => {});
 
-  const secretIn = (header = "") => {
-    const login = /^Basic (.+)$/i.exec(header)?.[1] ?? "";
-    return Buffer.from(login, "base64").toString("utf8").split(":")[1] ?? "";
-  };
   const proxy = NodeHttp.createServer(async (request, response) => {
     const refuse = refusal(response);
     if (request.method !== "POST" || request.url !== "/project") return refuse(405, "HTTPS only");
@@ -402,10 +461,14 @@ export async function startBoxGateway(input: {
       issued.set(secret, machineId);
       return `t3box_${secret}_${key === "github" ? "github" : idOf(key.file)}`;
     },
+    allow: (machineId, allowed) => void repositories.set(machineId, allowed),
     onProject: (open) => {
       openProject = open;
     },
-    revoke: (machineId) => void issued.delete(secretFor(machineId)),
+    revoke: (machineId) => {
+      issued.delete(secretFor(machineId));
+      repositories.delete(machineId);
+    },
     close: () => {
       hub.close();
       hub.closeAllConnections();
