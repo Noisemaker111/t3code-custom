@@ -1,0 +1,578 @@
+/// inbox: one quiet current-state mailbox keyed by ask (~/.cache/hq/inbox.json).
+/// `list` and `drain` are aliases of `digest`.
+namespace hq
+
+pub struct InboxItem {
+    pub ask: str,
+    pub state: str,
+    pub priority: str,
+    pub summary: str,
+    pub from: Option<str>,
+    pub at: str,
+    pub proof: Option<str>,
+    pub question: Option<str>,
+    pub why: Option<str>,
+    pub read_at: Option<str>,
+    pub woke_at: Option<str>,
+}
+
+pub struct Inbox {
+    pub items: Map<str, InboxItem>,
+}
+
+pub fn empty_inbox() -> Inbox {
+    Inbox { items: Map.new() }
+}
+
+pub fn inbox_file() -> str needs { std.sys.Env } {
+    env_non_empty("HQ_INBOX_FILE") ?? join_path(hq_cache_dir(), "inbox.json")
+}
+
+pub fn is_valid_inbox_state(s: str) -> bool {
+    s == "live" || s == "done" || s == "broken" || s == "question" || s == "info"
+}
+
+pub fn is_valid_inbox_priority(s: str) -> bool {
+    s == "wake" || s == "digest"
+}
+
+pub fn is_valid_wake_reason(s: str) -> bool {
+    s == "deadline" || s == "prod-broken" || s == "money"
+}
+
+pub fn normalize_ask(raw: str) -> str {
+    let t: str = raw.trim()
+    if t.starts_with("#") {
+        return t[1..t.len()].trim()
+    }
+    if t.len() >= 3
+        && (t.byte(0) == 'a' || t.byte(0) == 'A')
+        && (t.byte(1) == 's' || t.byte(1) == 'S')
+        && (t.byte(2) == 'k' || t.byte(2) == 'K')
+    {
+        if t.len() == 3 { return "" }
+        let rest: str = t[3..t.len()].clone()
+        return rest.trim()
+    }
+    t
+}
+
+pub struct PostInput {
+    pub ask: str,
+    pub state: str,
+    pub priority: str,
+    pub summary: str,
+    pub from: Option<str>,
+    pub at: Option<str>,
+    pub proof: Option<str>,
+    pub question: Option<str>,
+    pub why: Option<str>,
+}
+
+pub struct PostResult {
+    pub item: InboxItem,
+    pub replaced: bool,
+    pub changed: bool,
+    pub should_wake: bool,
+    pub stale: bool,
+}
+
+pub fn post_item(mut inbox: Inbox, input: PostInput, now_iso_str: str) -> Result<PostResult, str> {
+    let id: str = normalize_ask(input.ask)
+    if id.len() == 0 {
+        return .Err("inbox post requires --ask <id>")
+    }
+    let ask: str = if input.state == "live" && !id.starts_with("live-") {
+        "live-${id}"
+    } else {
+        id
+    }
+    if !is_valid_inbox_state(input.state) {
+        return .Err("invalid --state \"${input.state}\": use live | done | broken | question | info")
+    }
+    if !is_valid_inbox_priority(input.priority) {
+        return .Err("invalid --priority \"${input.priority}\": use wake | digest")
+    }
+    let summary: str = collapse_ws(input.summary)
+    if summary.len() == 0 {
+        return .Err("inbox post requires non-empty --summary")
+    }
+    let why: Option<str> = .None
+    if input.priority == "wake" {
+        match input.why {
+            .Some(w) => {
+                if !is_valid_wake_reason(w) {
+                    return .Err("--priority wake requires --why <deadline|prod-broken|money> (only wake HQ when Jon's go has a deadline, prod is broken, or money is draining)")
+                }
+                why = .Some(w.clone())
+            },
+            .None => return .Err("--priority wake requires --why <deadline|prod-broken|money> (only wake HQ when Jon's go has a deadline, prod is broken, or money is draining)"),
+        }
+    }
+    let at: str = match input.at {
+        .Some(a) => a.clone(),
+        .None => now_iso_str.clone(),
+    }
+    let prev_opt: Option<InboxItem> = inbox.items.lookup(ask)
+    match prev_opt {
+        .Some(prev) => {
+            let prev_ms: i64 = parse_iso_ms(prev.at) ?? 0
+            let at_ms: i64 = parse_iso_ms(at) ?? 0
+            if prev_ms > at_ms {
+                return .Ok(PostResult { item: prev, replaced: false, changed: false, should_wake: false, stale: true })
+            }
+            let proof: Option<str> = match input.proof {
+                .Some(p) => { let pt: str = p.trim(); if pt.len() > 0 { .Some(pt) } else { .None } },
+                .None => .None,
+            }
+            let question: Option<str> = match input.question {
+                .Some(q) => { let qt: str = collapse_ws(q); if qt.len() > 0 { .Some(qt) } else { .None } },
+                .None => .None,
+            }
+            let same: bool = prev.state == input.state
+                && prev.priority == input.priority
+                && prev.summary == summary
+                && prev.proof == proof
+                && prev.question == question
+                && prev.why == why
+            if same {
+                return .Ok(PostResult { item: prev, replaced: false, changed: false, should_wake: false, stale: false })
+            }
+            let should_wake: bool = input.priority == "wake"
+            let item: InboxItem = InboxItem {
+                ask: ask.clone(),
+                state: input.state.clone(),
+                priority: input.priority.clone(),
+                summary,
+                from: input.from.clone(),
+                at: at.clone(),
+                proof,
+                question,
+                why,
+                read_at: .None,
+                woke_at: if should_wake { .Some(at) } else { .None },
+            }
+            inbox.items.insert(ask, item.clone())
+            return .Ok(PostResult { item, replaced: true, changed: true, should_wake, stale: false })
+        },
+        .None => (),
+    }
+    let proof: Option<str> = match input.proof {
+        .Some(p) => { let pt: str = p.trim(); if pt.len() > 0 { .Some(pt) } else { .None } },
+        .None => .None,
+    }
+    let question: Option<str> = match input.question {
+        .Some(q) => { let qt: str = collapse_ws(q); if qt.len() > 0 { .Some(qt) } else { .None } },
+        .None => .None,
+    }
+    let should_wake: bool = input.priority == "wake"
+    let item: InboxItem = InboxItem {
+        ask: ask.clone(),
+        state: input.state.clone(),
+        priority: input.priority.clone(),
+        summary,
+        from: input.from.clone(),
+        at: at.clone(),
+        proof,
+        question,
+        why,
+        read_at: .None,
+        woke_at: if should_wake { .Some(at) } else { .None },
+    }
+    inbox.items.insert(ask, item.clone())
+    .Ok(PostResult { item, replaced: false, changed: true, should_wake, stale: false })
+}
+
+pub fn resolve_item(mut inbox: Inbox, raw_ask: str) -> bool {
+    let ask: str = normalize_ask(raw_ask)
+    inbox.items.remove(ask).is_some()
+}
+
+pub fn clear_read(mut inbox: Inbox) -> u64 {
+    let to_drop: Vec<str> = []
+    let keys: [str] = inbox.items.keys_view()
+    for i in 0..keys.len {
+        let k: str = keys[i].clone()
+        match inbox.items.get_view(k) {
+            .Some(it) => {
+                if it.read_at.is_some() && it.state != "question" {
+                    to_drop.push(k)
+                }
+            },
+            .None => (),
+        }
+    }
+    let removed: u64 = 0
+    for k in to_drop {
+        if inbox.items.remove(k).is_some() { removed += 1 }
+    }
+    removed
+}
+
+pub struct SelectedInbox {
+    pub live: Vec<InboxItem>,
+    pub broken: Vec<InboxItem>,
+    pub questions: Vec<InboxItem>,
+    pub done: Vec<InboxItem>,
+    pub info: Vec<InboxItem>,
+    pub total: u64,
+}
+
+pub fn sort_inbox_items_desc(mut items: Vec<InboxItem>) {
+    items.sort_by { a, b =>
+        let ta: i64 = parse_iso_ms(a.at) ?? 0
+        let tb: i64 = parse_iso_ms(b.at) ?? 0
+        if tb < ta { Ordering.Less }
+        else if tb > ta { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+}
+
+pub fn select_for_hq(inbox: Inbox, unread_only: bool) -> SelectedInbox {
+    let all: Vec<InboxItem> = []
+    let keys: [str] = inbox.items.keys_view()
+    for i in 0..keys.len {
+        match inbox.items.lookup(keys[i]) {
+            .Some(it) => all.push(move it),
+            .None => (),
+        }
+    }
+    sort_inbox_items_desc(mut all)
+    let live: Vec<InboxItem> = []
+    let broken: Vec<InboxItem> = []
+    let questions: Vec<InboxItem> = []
+    let done: Vec<InboxItem> = []
+    let info: Vec<InboxItem> = []
+    for it in all {
+        if it.state == "question" {
+            questions.push(it.clone())
+        } else if !unread_only || it.read_at.is_none() {
+            if it.state == "live" { live.push(it.clone()) }
+            else if it.state == "broken" { broken.push(it.clone()) }
+            else if it.state == "done" { done.push(it.clone()) }
+            else if it.state == "info" { info.push(it.clone()) }
+        }
+    }
+    let total: u64 = live.len() + broken.len() + questions.len() + done.len() + info.len()
+    SelectedInbox { live, broken, questions, done, info, total }
+}
+
+pub fn mark_read(mut inbox: Inbox, shown: Vec<InboxItem>, stamp: str) -> u64 {
+    let n: u64 = 0
+    for it in shown {
+        match inbox.items.lookup(it.ask) {
+            .Some(cur) => {
+                if cur.read_at.is_none() {
+                    cur.read_at = .Some(stamp.clone())
+                    inbox.items.insert(it.ask.clone(), move cur)
+                    n += 1
+                }
+            },
+            .None => (),
+        }
+    }
+    n
+}
+
+priv fn fmt_inbox_line(it: InboxItem) -> str {
+    let head: str = if is_digits_or_dash(it.ask) { "ask ${it.ask}" } else { it.ask.clone() }
+    let tag: str = if it.priority == "wake" {
+        let w: str = it.why ?? ""
+        " [WAKE:${w}]"
+    } else {
+        ""
+    }
+    let text: str = if it.state == "question" {
+        it.question ?? it.summary.clone()
+    } else {
+        it.summary.clone()
+    }
+    let proof: str = match it.proof {
+        .Some(p) => " (${p})",
+        .None => "",
+    }
+    let already: str = match it.read_at {
+        .Some(ra) => if it.state == "question" && ra.len() >= 16 && ra.is_char_boundary(11) && ra.is_char_boundary(16) {
+            let hhmm: str = ra[11..16].clone()
+            " (already shown ${hhmm}Z — do not repeat unless asked)"
+        } else {
+            ""
+        },
+        .None => "",
+    }
+    "- ${head}${tag}: ${text}${proof}${already}"
+}
+
+pub fn render_digest(inbox: Inbox, unread_only: bool, heading: bool) -> str {
+    let s: SelectedInbox = select_for_hq(inbox, unread_only)
+    if s.total == 0 {
+        return if unread_only { "Inbox: nothing new." } else { "Nothing new in the inbox." }
+    }
+    let sections: Vec<str> = []
+    if heading {
+        let q_pl: str = if s.questions.len() == 1 { "" } else { "s" }
+        sections.push("What's new (${s.done.len()} finished, ${s.broken.len()} broken, ${s.questions.len()} open question${q_pl}):")
+    }
+    if s.live.len() > 0 {
+        let lines: Vec<str> = []
+        for it in s.live { lines.push(fmt_inbox_line(it)) }
+        sections.push("Went live since Jon last wrote (tell him first):\n${std.text.join(lines, "\n")}")
+    }
+    if s.broken.len() > 0 {
+        let lines: Vec<str> = []
+        for it in s.broken { lines.push(fmt_inbox_line(it)) }
+        sections.push("Broken:\n${std.text.join(lines, "\n")}")
+    }
+    if s.questions.len() > 0 {
+        let lines: Vec<str> = []
+        for it in s.questions { lines.push(fmt_inbox_line(it)) }
+        sections.push("Open questions:\n${std.text.join(lines, "\n")}")
+    }
+    if s.done.len() > 0 {
+        let lines: Vec<str> = []
+        for it in s.done { lines.push(fmt_inbox_line(it)) }
+        sections.push("Finished:\n${std.text.join(lines, "\n")}")
+    }
+    if s.info.len() > 0 {
+        let lines: Vec<str> = []
+        for it in s.info { lines.push(fmt_inbox_line(it)) }
+        sections.push("Notes:\n${std.text.join(lines, "\n")}")
+    }
+    std.text.join(sections, "\n")
+}
+
+pub fn unread_wakes(inbox: Inbox) -> Vec<InboxItem> {
+    let out: Vec<InboxItem> = []
+    let keys: [str] = inbox.items.keys_view()
+    for i in 0..keys.len {
+        match inbox.items.lookup(keys[i]) {
+            .Some(it) => {
+                if it.priority == "wake" && it.read_at.is_none() {
+                    out.push(move it)
+                }
+            },
+            .None => (),
+        }
+    }
+    sort_inbox_items_desc(mut out)
+    out
+}
+
+// ---------- JSON serialization (100% compatible with ~/.cache/hq/inbox.json) ----------
+
+pub fn inbox_item_to_json(it: InboxItem) -> std.json.Value {
+    let ob: std.json.ObjectBuilder = std.json.object()
+    ob.push("ask", json_str_val(it.ask))
+    ob.push("state", json_str_val(it.state))
+    ob.push("priority", json_str_val(it.priority))
+    ob.push("summary", json_str_val(it.summary))
+    ob.push("from", json_opt_str_val(it.from))
+    ob.push("at", json_str_val(it.at))
+    match it.proof {
+        .Some(p) => ob.push("proof", json_str_val(p)),
+        .None => (),
+    }
+    match it.question {
+        .Some(q) => ob.push("question", json_str_val(q)),
+        .None => (),
+    }
+    match it.why {
+        .Some(w) => ob.push("why", json_str_val(w)),
+        .None => (),
+    }
+    ob.push("readAt", json_opt_str_val(it.read_at))
+    match it.woke_at {
+        .Some(wa) => ob.push("wokeAt", json_str_val(wa)),
+        .None => (),
+    }
+    ob.finish()
+}
+
+pub fn inbox_item_from_json(key: str, v: std.json.Value) -> InboxItem {
+    let ask: str = json_get(v, "ask").as_str() ?? key.clone()
+    let state: str = json_get(v, "state").as_str() ?? "info"
+    let priority: str = json_get(v, "priority").as_str() ?? "digest"
+    let summary: str = json_get(v, "summary").as_str() ?? ""
+    let from: Option<str> = json_get(v, "from").as_str()
+    let at: str = json_get(v, "at").as_str() ?? ""
+    let proof: Option<str> = json_get(v, "proof").as_str()
+    let question: Option<str> = json_get(v, "question").as_str()
+    let why: Option<str> = json_get(v, "why").as_str()
+    let read_at: Option<str> = json_get(v, "readAt").as_str()
+    let woke_at: Option<str> = json_get(v, "wokeAt").as_str()
+    InboxItem { ask, state, priority, summary, from, at, proof, question, why, read_at, woke_at }
+}
+
+pub fn inbox_to_json(inbox: Inbox) -> std.json.Value {
+    let items_ob: std.json.ObjectBuilder = std.json.object()
+    let keys: [str] = inbox.items.keys_view()
+    for i in 0..keys.len {
+        let k: str = keys[i].clone()
+        match inbox.items.lookup(k) {
+            .Some(it) => items_ob.push(k, inbox_item_to_json(it)),
+            .None => (),
+        }
+    }
+    let root: std.json.ObjectBuilder = std.json.object()
+    root.push("items", items_ob.finish())
+    root.finish()
+}
+
+pub fn read_inbox(file: str) -> Inbox needs { std.sys.Fs } {
+    let .Some(raw) = read_text_opt(file) else { return empty_inbox() }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = parsed else { return empty_inbox() }
+    let items_val: std.json.Value = json_get(v, "items")
+    let out: Inbox = empty_inbox()
+    match items_val {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                let k: str = keys.get(i).clone()
+                let item: InboxItem = inbox_item_from_json(k, values.get(i))
+                out.items.insert(k, move item)
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+pub fn write_inbox(file: str, inbox: Inbox) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    write_text_atomic(file, json_pretty(inbox_to_json(inbox)))?
+}
+
+priv fn inbox_items_to_json_list(xs: Vec<InboxItem>) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for x in xs { items.push(inbox_item_to_json(x)) }
+    std.json.Value.List { items }
+}
+
+priv fn selected_to_json(s: SelectedInbox) -> std.json.Value {
+    let ob: std.json.ObjectBuilder = std.json.object()
+    ob.push("live", inbox_items_to_json_list(s.live))
+    ob.push("broken", inbox_items_to_json_list(s.broken))
+    ob.push("questions", inbox_items_to_json_list(s.questions))
+    ob.push("done", inbox_items_to_json_list(s.done))
+    ob.push("info", inbox_items_to_json_list(s.info))
+    ob.push("total", json_i64_val(s.total.to_i64()))
+    ob.finish()
+}
+
+pub fn cmd_inbox(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let cmd: str = if args.len() > 0 && !args[0].starts_with("--") { args[0].clone() } else { "digest" }
+    if has_flag(args, "--help") || cmd == "help" {
+        out_line("inbox: one quiet current-state mailbox keyed by ask, so workers and helpers report without waking HQ.")
+        out_line("  hq inbox                                         show the current \"what's new\" digest (finished, broken, open questions)")
+        out_line("  hq inbox digest|list [--unread] [--mark-read] [--json]")
+        out_line("  hq inbox drain [--json]                          show unread items and mark them read")
+        out_line("  hq inbox post --ask <id> --state <live|done|broken|question|info> --priority <wake|digest> --summary \"<text>\"")
+        out_line("                [--proof <path|url>] [--question \"<text>\"] [--why <deadline|prod-broken|money>] [--from <threadId>] [--at <ISO>]")
+        out_line("  hq inbox resolve --ask <id>                      remove a resolved ask or answered question")
+        out_line("  hq inbox clear --read                            drop already-read non-question entries")
+        return 0
+    }
+    let file: str = get_flag(args, "--file") ?? inbox_file()
+    if cmd == "post" {
+        let ask: str = get_flag(args, "--ask") ?? ""
+        let state: str = get_flag(args, "--state") ?? "done"
+        let priority: str = get_flag(args, "--priority") ?? "digest"
+        let summary: str = get_flag(args, "--summary") ?? ""
+        let from: Option<str> = match get_flag(args, "--from") {
+            .Some(f) => .Some(f),
+            .None => env_non_empty("T3CODE_THREAD_ID"),
+        }
+        let inbox: Inbox = read_inbox(file)
+        let input: PostInput = PostInput {
+            ask,
+            state,
+            priority,
+            summary,
+            from,
+            at: get_flag(args, "--at"),
+            proof: get_flag(args, "--proof"),
+            question: get_flag(args, "--question"),
+            why: get_flag(args, "--why"),
+        }
+        match post_item(mut inbox, input, now_iso()) {
+            .Err(msg) => {
+                err_line(msg)
+                return 1
+            },
+            .Ok(res) => {
+                let wrote: bool = try { write_inbox(file, inbox)?; true } catch { std.sys.IoError { .. } => false }
+                if !wrote {
+                    err_line("failed to write ${file}")
+                    return 1
+                }
+                if has_flag(args, "--json") {
+                    let ob: std.json.ObjectBuilder = std.json.object()
+                    ob.push("item", inbox_item_to_json(res.item))
+                    ob.push("replaced", json_bool_val(res.replaced))
+                    ob.push("changed", json_bool_val(res.changed))
+                    ob.push("shouldWake", json_bool_val(res.should_wake))
+                    ob.push("stale", json_bool_val(res.stale))
+                    out_line(json_pretty(ob.finish()))
+                } else if res.stale {
+                    out_line("ignored stale post for ask ${res.item.ask} (current entry is newer: ${res.item.at})")
+                } else if !res.changed {
+                    out_line("duplicate post for ask ${res.item.ask} — unchanged, do NOT send a thread message.")
+                } else if res.should_wake {
+                    let w: str = res.item.why ?? ""
+                    out_line("saved to inbox (WAKE:${w}) for ask ${res.item.ask} — send ONE short wake line to HQ now.")
+                } else {
+                    out_line("saved to inbox (digest) for ask ${res.item.ask} — do NOT send a thread message to HQ.")
+                }
+                return 0
+            },
+        }
+    }
+    if cmd == "resolve" {
+        let ask: str = get_flag(args, "--ask") ?? ""
+        if ask.len() == 0 {
+            err_line("usage: hq inbox resolve --ask <id>")
+            return 1
+        }
+        let inbox: Inbox = read_inbox(file)
+        let ok: bool = resolve_item(mut inbox, ask)
+        let _: bool = try { write_inbox(file, inbox)?; true } catch { std.sys.IoError { .. } => false }
+        let norm: str = normalize_ask(ask)
+        out_line(if ok { "resolved ask ${norm}" } else { "ask ${norm} was not in inbox" })
+        return 0
+    }
+    if cmd == "clear" {
+        let inbox: Inbox = read_inbox(file)
+        let n: u64 = clear_read(mut inbox)
+        let _: bool = try { write_inbox(file, inbox)?; true } catch { std.sys.IoError { .. } => false }
+        out_line("cleared ${n} read item(s)")
+        return 0
+    }
+    if cmd == "digest" || cmd == "list" || cmd == "drain" {
+        let unread_only: bool = has_flag(args, "--unread") || cmd == "drain"
+        let do_mark_read: bool = has_flag(args, "--mark-read") || cmd == "drain"
+        let inbox: Inbox = read_inbox(file)
+        let sel: SelectedInbox = select_for_hq(inbox, unread_only)
+        let out_str: str = if has_flag(args, "--json") {
+            json_pretty(selected_to_json(sel))
+        } else {
+            render_digest(inbox, unread_only, true)
+        }
+        if do_mark_read {
+            let shown: Vec<InboxItem> = []
+            for it in sel.live { shown.push(it.clone()) }
+            for it in sel.broken { shown.push(it.clone()) }
+            for it in sel.questions { shown.push(it.clone()) }
+            for it in sel.done { shown.push(it.clone()) }
+            for it in sel.info { shown.push(it.clone()) }
+            let cur: Inbox = read_inbox(file)
+            let changed: u64 = mark_read(mut cur, shown, now_iso())
+            if changed > 0 {
+                let _: bool = try { write_inbox(file, cur)?; true } catch { std.sys.IoError { .. } => false }
+            }
+        }
+        out_line(out_str)
+        return 0
+    }
+    err_line("unknown command \"${cmd}\" (use digest, list, drain, post, resolve, clear)")
+    1
+}

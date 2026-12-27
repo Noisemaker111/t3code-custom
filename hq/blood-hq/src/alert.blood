@@ -1,0 +1,1770 @@
+/// alert: event-driven digest to the current HQ thread. Invoked detached by harness Stop / idle hooks.
+/// It answers one question, what needs HQ now: workers that need something, then workers that finished, then the names of those
+/// that carried on by themselves (sent back at once on the last reading; `rescore.blood` takes the new one afterwards), then each product's score once (scores.blood). With neither of the first two, nothing is sent.
+namespace hq
+
+pub const COALESCE_MS: i64 = 4_000
+pub const ROUTINE_BATCH_MS: i64 = 30 * 60_000
+pub const NEEDS_HQ_COOLDOWN_MS: i64 = 2 * 3_600_000
+pub const STALE_LOCK_MS: i64 = 30_000
+pub const HARD_STALE_LOCK_MS: i64 = 240_000
+pub const DOOR_FRESH_MS: i64 = 15_000
+/// How many times one Stop event re-reads T3's store while the stopped run is not committed there yet.
+priv const STOP_COMMIT_TRIES: u64 = 5
+priv const MAX_NOT_TRIED_CHARS: u64 = 240
+
+pub struct AlertedRun {
+    pub run_id: Option<str>,
+    pub run_ordinal: Option<i64>,
+    pub news: str,
+}
+
+pub struct NeedsHqSent {
+    pub key: str,
+    pub at: str,
+}
+
+pub struct AlertState {
+    pub alerted: Map<str, str>,
+    pub alerted_runs: Map<str, AlertedRun>,
+    pub last_digest_at: Option<str>,
+    pub troubles: Map<str, str>, // "<kind> <worker>": when HQ was told; "goal <product>": when it was first seen with no owner
+    pub needs_hq: Map<str, NeedsHqSent> = Map.new(), // worker_id -> last Needs HQ fingerprint and timestamp sent to HQ
+}
+
+pub fn empty_alert_state() -> AlertState {
+    AlertState { alerted: Map.new(), alerted_runs: Map.new(), last_digest_at: .None, troubles: Map.new(), needs_hq: Map.new() }
+}
+
+pub struct DoorJobInfo {
+    pub id: str,
+    pub state: str,
+    pub note: Option<str>,
+}
+
+pub struct AlertEntry {
+    pub worker: Worker,
+    pub ask: Option<str>,
+    pub summary: str,
+    pub not_tried: Option<str>,
+    pub proof: Option<str>,
+    pub state: str,           // "live" | "done" | "broken" | "asking" | "stuck" | "needs"
+    pub door_job: Option<DoorJobInfo>,
+    pub why: str,              // what happened to it, when its own words don't say
+    pub families: str,         // the families it owns, before and after
+}
+
+pub fn door_jobs_dir() -> str needs { std.sys.Env } {
+    env_non_empty("HQ_DOOR_JOBS_DIR") ?? join_path(join_path(home_dir(), ".door"), "jobs")
+}
+
+pub fn alert_state_file() -> str needs { std.sys.Env } {
+    env_non_empty("HQ_ALERTS_FILE") ?? join_path(hq_cache_dir(), "alerts.json")
+}
+
+pub fn alert_lock_file(state_file: str) -> str {
+    join_path(path_parent(state_file) ?? ".", "alert-flush.lock")
+}
+
+pub fn alert_dirty_file(state_file: str) -> str {
+    join_path(path_parent(state_file) ?? ".", "alert-dirty")
+}
+
+pub fn alert_error_log(state_file: str) -> str {
+    join_path(path_parent(state_file) ?? ".", "alert-error.log")
+}
+
+pub fn is_alert_prompt(mut rc: RegexCache, prompt_opt: Option<str>) -> bool {
+    let .Some(prompt) = prompt_opt else { return false }
+    let s1: str = re_replace_all(mut rc, r"(?i)^\s*<user_request>\s*", prompt, "")
+    let s2: str = re_replace_all(mut rc, r"(?i)^\[T3 Code:[^\]]*\]\s*", s1, "")
+    re_is_match(mut rc, r"(?i)^(?:(?:Needs HQ|Finished, in their own words|Worker done|Worker alert) \(\d+\):|The thread you launched,)", s2)
+}
+
+pub fn threads_waiting_on_door(jobs_dir: str, now_ms_val: i64) -> Set<str> needs { std.sys.Fs, HqShim } {
+    let waiting: Set<str> = Set.new()
+    if !file_exists(jobs_dir) { return waiting }
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(jobs_dir)? } catch { std.sys.IoError { .. } => [] }
+    for ent in entries {
+        if !ent.name.ends_with(".json") { continue }
+        let .Some(raw) = read_text_opt(join_path(jobs_dir, ent.name)) else { continue }
+        let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(job) = parsed else { continue }
+        let held: bool = match json_get(job, "held") { .Bool { value } => value, _ => false }
+        let state: str = to_ascii_lower(json_get(job, "state").as_str() ?? "")
+        if held || state == "held" { continue }
+        if state != "queued" && state != "running" { continue }
+        let tid: str = (json_get(job, "threadId").as_str() ?? "").trim()
+        if tid.len() == 0 { continue }
+        let pid: i64 = json_get(job, "workerPid").as_i64() ?? 0
+        let pid_alive: bool = pid > 0 && os_is_pid_alive(pid)
+        let ts_str: str = json_get(job, "updatedAt").as_str() ?? (json_get(job, "at").as_str() ?? "")
+        let fresh: bool = match parse_iso_ms(ts_str) {
+            .Some(ts) => (now_ms_val - ts) >= -60_000 && (now_ms_val - ts) < DOOR_FRESH_MS,
+            .None => false,
+        }
+        if pid_alive || fresh {
+            let _ = waiting.insert(tid)
+        }
+    }
+    waiting
+}
+
+pub fn parse_news_ordinal(news: str) -> Option<i64> {
+    let i: u64 = 0
+    while i < news.len() && is_ascii_digit(news.byte(i)) { i += 1 }
+    if i == 0 || i >= news.len() || news.byte(i) != ':' { return .None }
+    try { .Some(std.num.parse_i64(news[0..i])?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+/// Idempotent guard: once a run (by exact run_id, news token, or monotonic run_ordinal) has alerted, it can never fire a second alert.
+pub fn is_already_alerted(w: Worker, state: AlertState) -> bool {
+    let .Some(news) = w.news.clone() else { return true }
+    match state.alerted.lookup(w.id) {
+        .Some(prev) => if prev == news { return true },
+        .None => (),
+    }
+    if w.state != "asking" {
+        let prev_run: Option<AlertedRun> = state.alerted_runs.lookup(w.id)
+        match (w.run_id.clone(), prev_run.clone()) {
+            (.Some(rid), .Some(pr)) => {
+                match pr.run_id {
+                    .Some(prid) => if rid.len() > 0 && rid == prid { return true },
+                    .None => (),
+                }
+            },
+            _ => (),
+        }
+        let cur_ord: Option<i64> = match w.run_ordinal {
+            .Some(o) => .Some(o),
+            .None => parse_news_ordinal(news),
+        }
+        let prev_ord: Option<i64> = match prev_run {
+            .Some(pr) => match pr.run_ordinal {
+                .Some(o) => .Some(o),
+                .None => parse_news_ordinal(pr.news),
+            },
+            .None => match state.alerted.lookup(w.id) {
+                .Some(pn) => parse_news_ordinal(pn),
+                .None => .None,
+            },
+        }
+        match (cur_ord, prev_ord) {
+            (.Some(co), .Some(po)) => if co <= po { return true },
+            _ => (),
+        }
+    }
+    false
+}
+
+pub fn record_alerted(mut state: AlertState, w: Worker) {
+    let .Some(news) = w.news.clone() else { return }
+    state.alerted.insert(w.id.clone(), news.clone())
+    if w.state == "asking" { return }
+    let cur_ord: Option<i64> = match w.run_ordinal {
+        .Some(o) => .Some(o),
+        .None => parse_news_ordinal(news),
+    }
+    let keep_prev: bool = match state.alerted_runs.lookup(w.id) {
+        .Some(prev) => match (cur_ord, prev.run_ordinal) {
+            (.Some(co), .Some(po)) => po > co,
+            _ => false,
+        },
+        .None => false,
+    }
+    if !keep_prev {
+        state.alerted_runs.insert(
+            w.id.clone(),
+            AlertedRun { run_id: w.run_id.clone(), run_ordinal: cur_ord, news },
+        )
+    }
+}
+
+priv fn threads_table_has_settled_col(conn: DbConn) -> bool needs { HqShim } {
+    let stmt: i64 = HqShim.prepare(conn.handle, "pragma table_info(orchestration_v2_projection_threads)")
+    if stmt == 0 { return false }
+    defer HqShim.finalize(stmt)
+    while HqShim.step(stmt) == 1 {
+        let cname: str = to_ascii_lower(stmt_col_text(stmt, 1) ?? "")
+        if cname == "settled" { return true }
+    }
+    false
+}
+
+/// Direct SQLite check: true when the thread is missing, deleted, archived, or settled (column `settled = 1` or payload `settledAt`/`settledOverride`/`settled`).
+pub fn is_thread_settled(conn: DbConn, thread_id: str) -> bool needs { HqShim } {
+    let has_col: bool = threads_table_has_settled_col(conn)
+    let sql: str = if has_col {
+        "select deleted_at, archived_at, json_extract(payload_json, '$.settledAt'), json_extract(payload_json, '$.settledOverride'), json_extract(payload_json, '$.settled'), settled from orchestration_v2_projection_threads where thread_id = ?1 limit 1"
+    } else {
+        "select deleted_at, archived_at, json_extract(payload_json, '$.settledAt'), json_extract(payload_json, '$.settledOverride'), json_extract(payload_json, '$.settled') from orchestration_v2_projection_threads where thread_id = ?1 limit 1"
+    }
+    let stmt: i64 = HqShim.prepare(conn.handle, sql)
+    if stmt == 0 { return false }
+    defer HqShim.finalize(stmt)
+    if HqShim.bind_text(stmt, 1, thread_id) != 0 { return false }
+    if HqShim.step(stmt) != 1 { return true }
+    if stmt_col_text(stmt, 0).is_some() { return true }
+    if stmt_col_text(stmt, 1).is_some() { return true }
+    if stmt_col_text(stmt, 2).is_some() { return true }
+    match stmt_col_text(stmt, 3) {
+        .Some(v) => if v == "settled" { return true },
+        .None => (),
+    }
+    if is_json_settled_flag(stmt_col_text(stmt, 4)) { return true }
+    if has_col {
+        if is_json_settled_flag(stmt_col_text(stmt, 5)) { return true }
+    }
+    false
+}
+
+/// True when T3 itself already told HQ this run ended: a `notifyOnCompletion` launch posts its notice into the launcher thread
+/// with the id `message:launch-notice:here:<workerId>:<firstRunId>`. A notice sent at or after the worker's latest run ended
+/// covers it; a later follow-up run is news again. Questions are never covered.
+pub fn has_native_notice(conn: DbConn, hq_id: str, w: Worker) -> bool needs { HqShim } {
+    if w.state != "ended" { return false }
+    let .Some(since_ms) = parse_iso_ms(w.since) else { return false }
+    let stmt: i64 = HqShim.prepare(conn.handle, "select max(created_at) from orchestration_v2_projection_messages where message_id >= ?1 and message_id < ?2 and thread_id = ?3")
+    if stmt == 0 { return false }
+    defer HqShim.finalize(stmt)
+    let from: str = match w.server { .Some(r) => r.env.clone(), .None => "here" }
+    let prefix: str = "message:launch-notice:${from}:${w.id}:run"
+    if HqShim.bind_text(stmt, 1, "${prefix}:") != 0 { return false }
+    if HqShim.bind_text(stmt, 2, "${prefix};") != 0 { return false }
+    if HqShim.bind_text(stmt, 3, hq_id) != 0 { return false }
+    if HqShim.step(stmt) != 1 { return false }
+    let .Some(at) = stmt_col_text(stmt, 0) else { return false }
+    match parse_iso_ms(at) { .Some(at_ms) => at_ms >= since_ms, .None => false }
+}
+
+/// Threads with a question still open in the inbox.
+pub fn asking_threads(inbox: Inbox) -> Set<str> {
+    let asked: Set<str> = Set.new()
+    let ks: [str] = inbox.items.keys_view()
+    for i in 0..ks.len {
+        match inbox.items.lookup(ks[i]) {
+            .Some(it) => if it.state == "question" {
+                match it.from { .Some(f) => { let _ = asked.insert(f) }, .None => () }
+            },
+            .None => (),
+        }
+    }
+    asked
+}
+
+/// Only questions posted during a worker's current run (or within 15 min when `run_requested_at` is absent)
+/// block auto-continue. A stale question from an earlier already-answered run never pins a worker down.
+pub fn active_asking_threads(inbox: Inbox, workers: Vec<Worker>) -> Set<str> {
+    let by_id: Map<str, Worker> = Map.new()
+    for w in workers { by_id.insert(w.id.clone(), w.clone()) }
+    let asked: Set<str> = Set.new()
+    for w in workers {
+        if w.state == "asking" { let _ = asked.insert(w.id.clone()) }
+    }
+    let ks: [str] = inbox.items.keys_view()
+    for i in 0..ks.len {
+        let .Some(it) = inbox.items.lookup(ks[i]) else { continue }
+        if it.state != "question" { continue }
+        let .Some(f) = it.from.clone() else { continue }
+        let .Some(w) = by_id.lookup(f) else { continue }
+        let active: bool = match w.run_requested_at.clone() {
+            .Some(req) => if req.len() > 0 { it.at >= req } else { false },
+            .None => match (parse_iso_ms(w.since), parse_iso_ms(it.at)) {
+                (.Some(ws), .Some(ims)) => ws - ims <= 15 * 60_000,
+                _ => true,
+            },
+        }
+        if active { let _ = asked.insert(f) }
+    }
+    asked
+}
+
+/// True when the worker explicitly posted a terminal inbox state (`done`, `live`, `broken`, `question`) during this run.
+pub fn worker_posted_terminal_this_run(inbox: Inbox, w: Worker) -> bool {
+    let ks: [str] = inbox.items.keys_view()
+    for i in 0..ks.len {
+        let .Some(it) = inbox.items.lookup(ks[i]) else { continue }
+        if it.state != "done" && it.state != "live" && it.state != "broken" && it.state != "question" { continue }
+        let from_match: bool = match it.from.clone() { .Some(f) => f == w.id, .None => false }
+        if !from_match { continue }
+        let fresh: bool = match w.run_requested_at.clone() {
+            .Some(req) => if req.len() > 0 { it.at >= req } else { false },
+            .None => match (parse_iso_ms(w.since), parse_iso_ms(it.at)) {
+                (.Some(ws), .Some(ims)) => ws - ims <= 10 * 60_000,
+                _ => false,
+            },
+        }
+        if fresh { return true }
+    }
+    false
+}
+
+pub fn unalerted_workers(workers: Vec<Worker>, state: AlertState, hq_id: Option<str>, waiting_on_door: Set<str>) -> Vec<Worker> {
+    let out: Vec<Worker> = []
+    for w in workers {
+        if hq_id is .Some(hid) {
+            if w.id == hid { continue }
+        }
+        if w.news.is_none() { continue }
+        if w.state == "working" || w.waiting_on.is_some() { continue }
+        if waiting_on_door.contains(w.id) { continue }
+        if !is_already_alerted(w, state) { out.push(w.clone()) }
+    }
+    out
+}
+
+pub fn clean_one_line(text: str, max_chars: u64) -> str {
+    clean_summary_line(text, max_chars)
+}
+
+priv const NOT_TRIED_PAT: str = r"(?i)\b(?:not (?:yet )?(?:tested|tried|verified|checked|run|restarted|swapped|proven)|untested|wasn'?t (?:tested|tried)|caveat|remaining gap|gaps?:|left:)\b"
+
+pub fn extract_not_tried(mut rc: RegexCache, text: str) -> Option<str> {
+    let hits: Vec<str> = []
+    for line in text.split("\n") {
+        let t: str = line.trim()
+        if t.len() == 0 { continue }
+        if re_is_match(mut rc, NOT_TRIED_PAT, t) {
+            hits.push(t)
+            if hits.len() == 2 { break }
+        }
+    }
+    if hits.len() == 0 { return .None }
+    .Some(clean_one_line(std.text.join(hits, " "), MAX_NOT_TRIED_CHARS))
+}
+
+pub struct MatchedInbox {
+    pub item: Option<InboxItem>,
+    pub live_item: Option<InboxItem>,
+    pub ask: Option<str>,
+}
+
+priv fn check_recent_ask_item(opt: Option<InboxItem>, worker_id: str, w_ms: Option<i64>) -> Option<InboxItem> {
+    let .Some(it) = opt else { return .None }
+    if it.state == "question" { return .None }
+    match it.from.clone() {
+        .Some(f) => if f != worker_id { return .None },
+        .None => (),
+    }
+    match (w_ms, parse_iso_ms(it.at)) {
+        (.Some(ws), .Some(ims)) => if ws - ims <= 10 * 60_000 { .Some(it.clone()) } else { .None },
+        _ => .None,
+    }
+}
+
+pub fn matching_inbox_item(mut rc: RegexCache, inbox: Inbox, worker: Worker) -> MatchedInbox {
+    let ask: Option<str> = extract_ask_num(mut rc, worker.title)
+    let w_ms: Option<i64> = parse_iso_ms(worker.since)
+    let live_by_from: Option<InboxItem> = .None
+    let main_by_from: Option<InboxItem> = .None
+    let keys: [str] = inbox.items.keys_view()
+    for i in 0..keys.len {
+        match inbox.items.lookup(keys[i]) {
+            .Some(it) => {
+                if it.state == "question" { continue }
+                let from_match: bool = match it.from.clone() { .Some(f) => f == worker.id, .None => false }
+                if !from_match || check_recent_ask_item(.Some(it.clone()), worker.id, w_ms).is_none() { continue }
+                if it.state == "live" {
+                    if live_by_from.is_none() { live_by_from = .Some(it) }
+                } else {
+                    if main_by_from.is_none() { main_by_from = .Some(it) }
+                }
+            },
+            .None => (),
+        }
+    }
+    if main_by_from.is_some() || live_by_from.is_some() {
+        let chosen: Option<InboxItem> = match main_by_from {
+            .Some(m) => .Some(m),
+            .None => live_by_from.clone(),
+        }
+        return MatchedInbox { item: chosen, live_item: live_by_from, ask }
+    }
+    match ask.clone() {
+        .Some(a) => {
+            let picked_live: Option<InboxItem> = check_recent_ask_item(inbox.items.lookup("live-${a}"), worker.id, w_ms)
+            let picked_main: Option<InboxItem> = check_recent_ask_item(inbox.items.lookup(a), worker.id, w_ms)
+            let chosen: Option<InboxItem> = match picked_main {
+                .Some(m) => .Some(m),
+                .None => picked_live.clone(),
+            }
+            MatchedInbox { item: chosen, live_item: picked_live, ask }
+        },
+        .None => MatchedInbox { item: .None, live_item: .None, ask },
+    }
+}
+
+priv const DOOR_JOB_PAT: str = r#"(?i)\bjob\s+[`'"]?([a-z0-9]{6,12}-[a-z0-9]{4,8})[`'"]?|\bdoor\b[^.\n]{0,40}?\b([a-z0-9]{6,12}-[a-z0-9]{4,8})\b"#
+priv const HIST_PREFIX_PAT: str = r"(?i)\b(?:replacing|replaced|superseding|superseded|old|older|historical|previous|prior|earlier|stale)\b"
+priv const HIST_SPLIT_PAT: str = r"(?i)[.;:,\n(]|\b(?:with|via|by|in|for|from|into|instead|then|now)\b|->|→|[a-z0-9]{6,12}-[a-z0-9]{4,8}"
+priv const HIST_SUFFIX_PAT: str = r#"(?i)^\s*[`'"]?\s*\(\s*(?:superseded|replaced|old|historical|previous|stale)\s*(?:[;,][^)]{0,24})?\)"#
+
+priv struct TimedDoorJob {
+    pub info: DoorJobInfo,
+    pub ts: i64,
+}
+
+priv fn is_historical_job_ref(mut rc: RegexCache, text: str, id_start: u64, match_end: u64) -> bool {
+    let lo: u64 = if id_start > 64 { text.floor_char_boundary(id_start - 64) } else { 0 }
+    let raw_prefix: str = text[lo..id_start].clone()
+    let split_spans: Vec<regex.Span> = re_find_all(mut rc, HIST_SPLIT_PAT, raw_prefix)
+    let clause_start: u64 = if split_spans.len() > 0 { split_spans[split_spans.len() - 1].hi } else { 0 }
+    let clause_prefix: str = raw_prefix[clause_start..raw_prefix.len()].clone()
+    if re_is_match(mut rc, HIST_PREFIX_PAT, clause_prefix) { return true }
+    let hi: u64 = if match_end + 24 < text.len() { text.floor_char_boundary(match_end + 24) } else { text.len() }
+    let suffix: str = text[match_end..hi].clone()
+    re_is_match(mut rc, HIST_SUFFIX_PAT, suffix)
+}
+
+priv fn read_door_job_with_time(mut rc: RegexCache, text: str, jobs_dir: str) -> Option<TimedDoorJob> needs { std.sys.Fs } {
+    if text.len() == 0 { return .None }
+    let ids: Vec<str> = []
+    for caps in re_captures_all(mut rc, DOOR_JOB_PAT, text) {
+        let .Some((m_lo, m_hi)) = caps.group(0) else { continue }
+        let span_opt: Option<(u64, u64)> = match caps.group(1) {
+            .Some(s) => .Some(s),
+            .None => caps.group(2),
+        }
+        let .Some((id_lo, id_hi)) = span_opt else { continue }
+        if id_lo >= id_hi || id_hi > text.len() { continue }
+        let id: str = to_ascii_lower(text[id_lo..id_hi].clone())
+        if id.len() == 0 { continue }
+        let _ = m_lo
+        if is_historical_job_ref(mut rc, text, id_lo, m_hi) { continue }
+        ids.push(id)
+    }
+    let best: Option<TimedDoorJob> = .None
+    let idx: u64 = ids.len()
+    while idx > 0 {
+        idx -= 1
+        let id: str = ids[idx].clone()
+        let file: str = join_path(jobs_dir, "${id}.json")
+        let .Some(raw) = read_text_opt(file) else { continue }
+        let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(v) = parsed else { continue }
+        let st: str = to_ascii_lower(json_get(v, "state").as_str() ?? "")
+        if st.len() == 0 { continue }
+        let raw_note: str = (json_get(v, "note").as_str() ?? (json_get(v, "verdict").as_str() ?? "")).trim()
+        let note: Option<str> = if raw_note.len() > 0 { .Some(raw_note) } else { .None }
+        let ts_str: str = json_get(v, "updatedAt").as_str() ?? (json_get(v, "at").as_str() ?? "")
+        let ts: i64 = parse_iso_ms(ts_str) ?? 0
+        let cand: TimedDoorJob = TimedDoorJob { info: DoorJobInfo { id, state: st, note }, ts }
+        match best.clone() {
+            .None => { best = .Some(cand) },
+            .Some(b) => if cand.ts > b.ts { best = .Some(cand) },
+        }
+    }
+    best
+}
+
+pub fn read_door_job_for_text(mut rc: RegexCache, text: str, jobs_dir: str) -> Option<DoorJobInfo> needs { std.sys.Fs } {
+    match read_door_job_with_time(mut rc, text, jobs_dir) {
+        .Some(t) => .Some(t.info),
+        .None => .None,
+    }
+}
+
+priv fn pick_door_job(mut rc: RegexCache, texts: Vec<str>, jobs_dir: str) -> Option<DoorJobInfo> needs { std.sys.Fs } {
+    let best: Option<TimedDoorJob> = .None
+    for txt in texts {
+        match read_door_job_with_time(mut rc, txt, jobs_dir) {
+            .Some(cand) => match best.clone() {
+                .None => { best = .Some(cand) },
+                .Some(b) => if cand.ts > b.ts { best = .Some(cand) },
+            },
+            .None => (),
+        }
+    }
+    match best { .Some(b) => .Some(b.info), .None => .None }
+}
+
+pub fn build_alert_entry(mut rc: RegexCache, worker: Worker, inbox: Inbox, final_assistant_text: str, jobs_dir: str) -> AlertEntry needs { std.sys.Fs } {
+    let mi: MatchedInbox = matching_inbox_item(mut rc, inbox, worker)
+    let item_summary: str = match mi.item.clone() { .Some(it) => it.summary, .None => "" }
+    let door_job: Option<DoorJobInfo> = if worker.state == "asking" {
+        .None
+    } else {
+        let srcs: Vec<str> = []
+        srcs.push(final_assistant_text.clone())
+        srcs.push(item_summary.clone())
+        srcs.push(worker.last_line.clone())
+        pick_door_job(mut rc, srcs, jobs_dir)
+    }
+    let door_failed: bool = match door_job.clone() {
+        .Some(dj) => dj.state == "failed" || dj.state == "conflict",
+        .None => false,
+    }
+    let item_broken: bool = match mi.item.clone() { .Some(it) => it.state == "broken", .None => false }
+    let state: str = if worker.state == "asking" {
+        "asking"
+    } else if worker.parked.is_some() {
+        "parked"
+    } else if worker.status != "completed" || item_broken || door_failed {
+        "broken"
+    } else if stated_need(mut rc, final_assistant_text).len() > 0 {
+        "needs"
+    } else if mi.live_item.is_some() {
+        "live"
+    } else {
+        "done"
+    }
+
+    if worker.state == "asking" {
+        let base_note: str = if final_assistant_text.len() > 0 { final_assistant_text }
+            else if worker.last_line.len() > 0 { worker.last_line.clone() }
+            else { "Waiting for an answer or approval." }
+        let proof: Option<str> = match mi.item { .Some(it) => it.proof, .None => .None }
+        return AlertEntry {
+            worker: worker.clone(),
+            ask: mi.ask,
+            summary: opening(mut rc, strip_trailing_handoff_note(mut rc, base_note)),
+            not_tried: .None,
+            proof,
+            state,
+            door_job: .None,
+            why: "",
+            families: "",
+        }
+    }
+
+    // The stop record says it all, and flush_once adds that line with the rest of what is true of this worker.
+    if worker.parked.is_some() {
+        return AlertEntry { worker: worker.clone(), ask: mi.ask, summary: "", not_tried: .None, proof: .None, state, door_job: .None, why: "", families: "" }
+    }
+
+    let raw_text: str = if item_summary.trim().len() > 0 { item_summary.trim() }
+        else if final_assistant_text.trim().len() > 0 { final_assistant_text.trim() }
+        else if worker.last_line.trim().len() > 0 { worker.last_line.trim() }
+        else { "Turn ended (${worker.status})." }
+    let summary_src: str = strip_trailing_handoff_note(mut rc, raw_text)
+    let opened: str = opening(mut rc, if summary_src.len() > 0 { summary_src } else { raw_text.clone() })
+    let summary: str = if state == "needs" { stated_need(mut rc, final_assistant_text) } else if opened.len() > 0 { opened } else { "It left no report." }
+    let why: str = if door_failed {
+        let note: str = match door_job.clone() { .Some(dj) => dj.note ?? "", .None => "" }
+        "Its landing failed. ${opening(mut rc, note)}".trim()
+    } else if worker.status == "completed" {
+        ""
+    } else {
+        "It ${if worker.status == "failed" { "failed" } else { "was ${worker.status}" }} before it finished. The last thing it said:"
+    }
+
+    let primary_src: str = match mi.item.clone() { .Some(it) => it.summary, .None => final_assistant_text.clone() }
+    let not_tried: Option<str> = extract_not_tried(mut rc, primary_src)
+    if not_tried.is_none() && final_assistant_text.trim().len() > 0 && final_assistant_text != item_summary {
+        not_tried = extract_not_tried(mut rc, final_assistant_text)
+    }
+    let proof: Option<str> = match mi.live_item {
+        .Some(li) => match li.proof { .Some(p) => .Some(p), .None => match mi.item { .Some(it) => it.proof, .None => .None } },
+        .None => match mi.item { .Some(it) => it.proof, .None => .None },
+    }
+    AlertEntry { worker: worker.clone(), ask: mi.ask, summary, not_tried, proof, state, door_job, why, families: "" }
+}
+
+/// Only a real queued or running door job defers a stop. What the worker says about waiting never does.
+pub fn is_interim_door_wait(entry: AlertEntry) -> bool {
+    if entry.state == "broken" || entry.state == "asking" { return false }
+    match entry.door_job {
+        .Some(dj) => dj.state == "queued" || dj.state == "running",
+        .None => false,
+    }
+}
+
+pub fn is_urgent(e: AlertEntry) -> bool {
+    e.state == "parked" || e.state == "broken" || e.state == "asking" || e.state == "stuck" || e.state == "needs"
+}
+
+/// Stable fingerprint of why a worker is in "Needs HQ". For stalled/stuck workers, `why` carries the exact failing
+/// families/counts (or stall reason), so reworded summaries or new commit SHAs for the same stall deduplicate cleanly.
+pub fn needs_hq_key(e: AlertEntry) -> str {
+    if e.state == "stuck" && e.why.len() > 0 {
+        return "${e.state}|${e.why}"
+    }
+    "${e.state}|${e.why}|${e.summary}"
+}
+
+/// True when HQ was already sent this exact Needs HQ item for this worker within `NEEDS_HQ_COOLDOWN_MS`.
+pub fn is_duplicate_needs_hq(e: AlertEntry, state: AlertState, now_ms_val: i64) -> bool {
+    if !is_urgent(e) { return false }
+    let .Some(prev) = state.needs_hq.lookup(e.worker.id) else { return false }
+    if prev.key != needs_hq_key(e) { return false }
+    match parse_iso_ms(prev.at) {
+        .Some(prev_ms) => (now_ms_val - prev_ms) < NEEDS_HQ_COOLDOWN_MS,
+        .None => false,
+    }
+}
+
+pub fn should_hold_routine_batch(entries: Vec<AlertEntry>, state: AlertState, still_working_count: u64, now_ms_val: i64, batch_ms: i64) -> bool {
+    // Workers that carried on never wake HQ on their own; they ride along on the next real alert.
+    if entries.len() == 0 { return true }
+    for e in entries {
+        if is_urgent(e) { return false }
+    }
+    if still_working_count == 0 { return false }
+    match state.last_digest_at {
+        .Some(ts) => match parse_iso_ms(ts) {
+            .Some(last_ms) => (now_ms_val - last_ms) < batch_ms,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+pub fn format_entry(mut rc: RegexCache, e: AlertEntry, env_id: str) -> str {
+    let parts: Vec<str> = ["- ${worker_link(mut rc, e.worker, env_id)}:"]
+    if e.why.len() > 0 { parts.push(e.why.clone()) }
+    parts.push(e.summary.clone())
+    if e.families.len() > 0 && e.state != "asking" && e.state != "needs" { parts.push(e.families.clone()) }
+    std.text.join(parts, " ")
+}
+
+/// `wrong`: ready lines about what HQ has not been told is going wrong (trouble_lines). `carried_on`: links to the workers sent back to work.
+/// `scores`: one line per product.
+pub fn format_alert(mut rc: RegexCache, entries: Vec<AlertEntry>, wrong: Vec<str>, carried_on: Vec<str>, scores: Vec<str>, env_id: str) -> str {
+    let needs: Vec<str> = []
+    let finished: Vec<str> = []
+    for e in entries {
+        let line: str = format_entry(mut rc, e, env_id)
+        if is_urgent(e) { needs.push(line) } else { finished.push(line) }
+    }
+    for l in wrong { needs.push(l.clone()) }
+    let blocks: Vec<str> = []
+    if needs.len() > 0 { blocks.push("Needs HQ (${needs.len()}):\n${std.text.join(needs, "\n")}") }
+    if finished.len() > 0 { blocks.push("Finished, in their own words (${finished.len()}):\n${std.text.join(finished, "\n")}") }
+    if carried_on.len() > 0 { blocks.push("Carried on by themselves: ${and_list(carried_on)}.") }
+    if scores.len() > 0 { blocks.push("Scores:\n- ${std.text.join(scores, "\n- ")}") }
+    std.text.join(blocks, "\n\n")
+}
+
+// ---- Alert state & lock I/O ----
+
+pub fn read_alert_state(file: str) -> AlertState needs { std.sys.Fs } {
+    let .Some(raw) = read_text_opt(file) else { return empty_alert_state() }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = parsed else { return empty_alert_state() }
+    let state: AlertState = empty_alert_state()
+    match json_get(v, "alerted") {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                match values.get(i).as_str() { .Some(s) => state.alerted.insert(keys.get(i).clone(), s), .None => () }
+            }
+        },
+        _ => (),
+    }
+    match json_get(v, "alertedRuns") {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                let obj: std.json.Value = values.get(i)
+                let rid: Option<str> = match json_get(obj, "runId").as_str() {
+                    .Some(s) => .Some(s),
+                    .None => json_get(obj, "last_alerted_run_id").as_str(),
+                }
+                let ord: Option<i64> = match json_get(obj, "runOrdinal").as_i64() {
+                    .Some(o) => .Some(o),
+                    .None => json_get(obj, "run_ordinal").as_i64(),
+                }
+                let news: str = json_get(obj, "news").as_str() ?? ""
+                state.alerted_runs.insert(keys.get(i).clone(), AlertedRun { run_id: rid, run_ordinal: ord, news })
+            }
+        },
+        _ => (),
+    }
+    state.last_digest_at = json_get(v, "lastDigestAt").as_str()
+    match json_get(v, "troubles") {
+        .Object { keys, values } => for i in 0..keys.len() {
+            match values.get(i).as_str() { .Some(s) => state.troubles.insert(keys.get(i).clone(), s), .None => () }
+        },
+        _ => (),
+    }
+    match json_get(v, "needsHq") {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                let obj: std.json.Value = values.get(i)
+                let key: str = json_get(obj, "key").as_str() ?? ""
+                let at: str = json_get(obj, "at").as_str() ?? ""
+                if key.len() > 0 && at.len() > 0 {
+                    state.needs_hq.insert(keys.get(i).clone(), NeedsHqSent { key, at })
+                }
+            }
+        },
+        _ => (),
+    }
+    state
+}
+
+pub fn write_alert_state(file: str, state: AlertState) needs { std.sys.Fs, std.sys.Clock } {
+    let al_ob: std.json.ObjectBuilder = std.json.object()
+    let ks: [str] = state.alerted.keys_view()
+    for i in 0..ks.len {
+        let k: str = ks[i].clone()
+        al_ob.push(k, json_str_val(state.alerted.lookup(k) ?? ""))
+    }
+    let ar_ob: std.json.ObjectBuilder = std.json.object()
+    let rks: [str] = state.alerted_runs.keys_view()
+    for i in 0..rks.len {
+        let k: str = rks[i].clone()
+        match state.alerted_runs.lookup(k) {
+            .Some(ar) => {
+                let item_ob: std.json.ObjectBuilder = std.json.object()
+                item_ob.push("runId", json_opt_str_val(ar.run_id))
+                match ar.run_ordinal {
+                    .Some(o) => item_ob.push("runOrdinal", json_i64_val(o)),
+                    .None => item_ob.push("runOrdinal", std.json.Value.Null),
+                }
+                item_ob.push("news", json_str_val(ar.news))
+                ar_ob.push(k, item_ob.finish())
+            },
+            .None => (),
+        }
+    }
+    let root: std.json.ObjectBuilder = std.json.object()
+    root.push("alerted", al_ob.finish())
+    root.push("alertedRuns", ar_ob.finish())
+    let tr_ob: std.json.ObjectBuilder = std.json.object()
+    let tks: [str] = state.troubles.keys_view()
+    for i in 0..tks.len { tr_ob.push(tks[i].clone(), json_str_val(state.troubles.lookup(tks[i]) ?? "")) }
+    root.push("troubles", tr_ob.finish())
+    let nh_ob: std.json.ObjectBuilder = std.json.object()
+    let nks: [str] = state.needs_hq.keys_view()
+    for i in 0..nks.len {
+        let k: str = nks[i].clone()
+        match state.needs_hq.lookup(k) {
+            .Some(nh) => {
+                let item_ob: std.json.ObjectBuilder = std.json.object()
+                item_ob.push("key", json_str_val(nh.key))
+                item_ob.push("at", json_str_val(nh.at))
+                nh_ob.push(k, item_ob.finish())
+            },
+            .None => (),
+        }
+    }
+    root.push("needsHq", nh_ob.finish())
+    match state.last_digest_at {
+        .Some(ts) => root.push("lastDigestAt", json_str_val(ts)),
+        .None => (),
+    }
+    let _: bool = try { write_text_atomic(file, json_pretty(root.finish()))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn try_acquire_lock(lock_file: str, now_ms_val: i64) -> bool needs { std.sys.Fs, HqShim } {
+    try_acquire_lock_for(lock_file, now_ms_val, HARD_STALE_LOCK_MS)
+}
+
+/// `held_ms`: how long a holder that is still alive keeps it.
+pub fn try_acquire_lock_for(lock_file: str, now_ms_val: i64, held_ms: i64) -> bool needs { std.sys.Fs, HqShim } {
+    ensure_parent_dir(lock_file)
+    let ob: std.json.ObjectBuilder = std.json.object()
+    ob.push("pid", json_i64_val(HqShim.current_pid()))
+    ob.push("at", json_str_val(format_iso_ms(now_ms_val)))
+    let body: str = std.json.encode(ob.finish())
+    for _attempt in 0..2 {
+        let rc: i32 = HqShim.create_lock_excl(lock_file, body)
+        if rc == 1 { return true }
+        if rc < 0 { return false }
+        let mtime: i64 = HqShim.file_mtime_ms(lock_file)
+        if mtime < 0 { continue }
+        let age: i64 = now_ms_val - mtime
+        if age > STALE_LOCK_MS {
+            // Never reclaim an active flusher's lock while its PID is still alive (bounded by HARD_STALE_LOCK_MS).
+            let holder_alive: bool = match read_text_opt(lock_file) {
+                .Some(raw) => {
+                    let parsed_lock: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+                    match parsed_lock {
+                        .Some(v) => {
+                            let pid: i64 = json_get(v, "pid").as_i64() ?? 0
+                            pid > 0 && pid != HqShim.current_pid() && os_is_pid_alive(pid)
+                        },
+                        .None => false,
+                    }
+                },
+                .None => false,
+            }
+            if holder_alive && age <= held_ms {
+                return false
+            }
+            let _: bool = try { std.sys.Fs.remove(lock_file)?; true } catch { std.sys.IoError { .. } => false }
+            continue
+        }
+        return false
+    }
+    false
+}
+
+pub fn release_lock(lock_file: str) needs { std.sys.Fs } {
+    let _: bool = try { std.sys.Fs.remove(lock_file)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn read_final_assistant_text(conn: DbConn, thread_id: str) -> str needs { HqShim } {
+    let stmt: i64 = HqShim.prepare(conn.handle, "select json_extract(payload_json, '$.text') from orchestration_v2_projection_messages where thread_id = ? and role = 'assistant' order by created_at desc limit 1")
+    if stmt == 0 { return "" }
+    defer HqShim.finalize(stmt)
+    if HqShim.bind_text(stmt, 1, thread_id) != 0 { return "" }
+    if HqShim.step(stmt) != 1 { return "" }
+    (stmt_col_text(stmt, 0) ?? "").trim()
+}
+
+priv fn mark_told_workers(workers: Vec<Worker>, told_file: str) needs { std.sys.Fs, std.sys.Clock } {
+    let told: Told = read_told(told_file)
+    for w in workers {
+        match w.news { .Some(n) => told.told.insert(w.id.clone(), n.clone()), .None => () }
+    }
+    write_told(told_file, told)
+}
+
+fn log_alert_error(msg: str, state_file: str) needs { std.sys.Fs, std.sys.Clock } {
+    let file: str = alert_error_log(state_file)
+    ensure_parent_dir(file)
+    let prev: str = read_text_opt(file) ?? ""
+    let next: str = "${prev}${now_iso()} ${msg}\n"
+    let _: bool = try { std.sys.write_text(file, next)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// A finish T3 already announced to HQ is marked alerted, not sent twice. T3's notice has no score in it, so a worker whose
+/// product has a scorer (`scored`) is always still alerted. Returns the workers HQ has yet to hear about.
+priv fn ack_noticed(
+    workers: Vec<Worker>,
+    told_by_t3: Set<str>,
+    mut state: AlertState,
+    state_file: str,
+    told_file: str,
+    dry_run: bool,
+) -> Vec<Worker> needs { std.sys.Fs, std.sys.Clock } {
+    let unheard: Vec<Worker> = []
+    let noticed: Vec<Worker> = []
+    for w in workers {
+        if told_by_t3.contains(w.id) { noticed.push(w.clone()) } else { unheard.push(w.clone()) }
+    }
+    if noticed.len() > 0 && !dry_run {
+        for w in noticed { record_alerted(mut state, w) }
+        write_alert_state(state_file, state)
+        mark_told_workers(noticed, told_file)
+    }
+    unheard
+}
+
+/// How the readings on disk judge each stop.
+pub struct Judged {
+    pub verdicts: Map<str, StopVerdict>, // by worker
+    pub unread: Map<str, str>,           // product -> why the reading a stop waited for gave no score
+    pub fresh: Set<str>,                 // workers whose verdict rests on a reading taken after they stopped
+    pub products: Map<str, Vec<str>>,    // by worker: the scored products its stop is about
+}
+
+fn stop_of(w: Worker) -> str { w.run_id.clone() ?? (w.news.clone() ?? "") }
+
+/// Whether every one of these products was read by a run that began after `since`.
+priv fn read_since(products: Vec<str>, afters: Map<str, After>, since: i64) -> bool {
+    for p in products {
+        match afters.lookup(p) { .Some(a) => if a.started < since { return false }, .None => return false }
+    }
+    true
+}
+
+/// Judge every stop by the families its worker owns, on the readings already taken. No scorer runs here: a push never
+/// waits for a replay.
+pub fn score_entries(
+    mut entries: Vec<AlertEntry>,
+    scorers: Vec<Scorer>,
+    book: ScoreBook,
+    afters: Map<str, After>,
+) -> Judged {
+    let judged: Judged = Judged { verdicts: Map.new(), unread: Map.new(), fresh: Set.new(), products: Map.new() }
+    let out: Vec<AlertEntry> = []
+    for e in entries {
+        let next: AlertEntry = e.clone()
+        let claim: Option<Vec<FamilyClaim>> = book.claims.lookup(e.worker.id)
+        // Work on a product nothing counts yet is judged by what the worker says, like work with no family.
+        match claim.clone() { .Some(cs) => match find_scorer(scorers, cs[0].product) { .Some(s) => if s.run.len() == 0 { claim = .None }, .None => () }, .None => () }
+        let products: Vec<str> = []
+        for s in scorers_for(scorers, claim, e.worker.project) { if s.run.len() > 0 { products.push(s.product.clone()) } }
+        let fresh: bool = match book.awaiting.lookup(e.worker.id) {
+            .Some(a) => a.held && a.stop == stop_of(e.worker) && read_since(a.products, afters, a.since),
+            .None => false,
+        }
+        let own: Option<Score> = .None
+        for p in products {
+            let failed: str = match afters.lookup(p) { .Some(a) => a.why.clone(), .None => "" }
+            if fresh && failed.len() > 0 {
+                judged.unread.insert(p.clone(), failed)
+                own = .None
+            } else {
+                own = book.products.lookup(p)
+            }
+        }
+        let v: StopVerdict = judge_stop(e.worker, claim.clone(), if claim.is_some() { own } else { .None }, e.state == "asking")
+        next.families = if fresh { v.families.clone() } else { v.families.replace("Its famil", "At the last score, its famil") }
+        if fresh || products.len() == 0 { let _ = judged.fresh.insert(e.worker.id.clone()) }
+        judged.products.insert(e.worker.id.clone(), products)
+        judged.verdicts.insert(e.worker.id.clone(), v)
+        out.push(next)
+    }
+    entries = move out
+    judged
+}
+
+/// Put the newest readings in the book, record refresh errors so stale scores explain themselves, and credit gains of
+/// workers already sent back against a reading taken after their stop (without double-counting the send-back strike).
+priv fn take_readings(mut book: ScoreBook, afters: Map<str, After>, workers: Vec<Worker>, now_val: i64) -> bool {
+    let changed: bool = false
+    let ps: [str] = afters.keys_view()
+    for i in 0..ps.len {
+        let .Some(a) = afters.lookup(ps[i]) else { continue }
+        match a.score.clone() {
+            .Some(v) => {
+                let newer: bool = match book.products.lookup(ps[i]) { .Some(o) => o.at < v.at, .None => true }
+                if newer { book.products.insert(ps[i].clone(), v); changed = true }
+                if book.errors.remove(ps[i]).is_some() { changed = true }
+            },
+            .None => if a.why.len() > 0 {
+                let after_last: bool = match book.products.lookup(ps[i]) {
+                    .Some(o) => a.started >= (parse_iso_ms(o.at) ?? 0),
+                    .None => true,
+                }
+                if after_last && (book.errors.lookup(ps[i]) ?? "") != a.why {
+                    book.errors.insert(ps[i].clone(), a.why.clone())
+                    changed = true
+                }
+            },
+        }
+    }
+    for w in workers {
+        let .Some(wait) = book.awaiting.lookup(w.id) else { continue }
+        if wait.held || !read_since(wait.products, afters, wait.since) { continue }
+        changed = true
+        let .Some(claims) = book.claims.lookup(w.id) else { let _ = book.awaiting.remove(w.id); continue }
+        let .Some(a) = afters.lookup(claims[0].product) else { let _ = book.awaiting.remove(w.id); continue }
+        if a.why.len() > 0 {
+            book.awaiting.insert(w.id.clone(), Awaiting { stop: wait.stop.clone(), products: wait.products.clone(), since: now_val, held: false, failed: wait.failed + 1 })
+            continue
+        }
+        match book.products.lookup(claims[0].product) {
+            .Some(score) => {
+                let updated: Vec<FamilyClaim> = apply_reading(claims.clone(), score)
+                if updated.len() > 0 { book.claims.insert(w.id.clone(), updated) }
+            },
+            .None => (),
+        }
+        let _ = book.awaiting.remove(w.id)
+    }
+    changed
+}
+
+/// Ask for a reading for this stop. Returns the products whose scorer has to be started. A count still owed from an
+/// earlier send back keeps its place, so one stopping faster than its scorer runs is still counted.
+priv fn await_reading(mut book: ScoreBook, w: Worker, products: Vec<str>, held: bool, now_val: i64) -> Vec<str> needs { std.sys.Env, HqShim } {
+    let prev: Option<Awaiting> = book.awaiting.lookup(w.id)
+    let same: bool = match prev.clone() { .Some(a) => a.held == held && (!held || a.stop == stop_of(w)), .None => false }
+    let since: i64 = match prev.clone() { .Some(a) => if same { a.since } else { now_val }, .None => now_val }
+    let failed: i64 = match prev { .Some(a) => a.failed, .None => 0 }
+    book.awaiting.insert(w.id.clone(), Awaiting { stop: stop_of(w), products: products.clone(), since, held, failed })
+    let start: Vec<str> = []
+    for p in products {
+        // One already queued for a live run is not asked for twice, or every flush would add a replay.
+        if !same || !is_scoring(p, now_val) { start.push(p.clone()) }
+    }
+    start
+}
+
+/// One line per product these workers build whose score HQ has not been told. A reading that gave none is said once, and
+/// `said` keeps it.
+priv fn product_scores(mut book: ScoreBook, scorers: Vec<Scorer>, workers: Vec<Worker>, unread: Map<str, str>, mut said: Map<str, str>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for s in scorers {
+        if s.run.len() == 0 { continue }
+        let hit: bool = false
+        for w in workers { if scorers_for([s.clone()], book.claims.lookup(w.id), w.project).len() > 0 { hit = true } }
+        if !hit { continue }
+        let slot: str = "noscore ${s.product}"
+        match unread.lookup(s.product) {
+            .Some(why) => {
+                let line: str = score_line(s, .None, .Err(why))
+                if (said.lookup(slot) ?? "") != line { lines.push(line.clone()) }
+                said.insert(slot, line)
+            },
+            .None => {
+                let .Some(v) = book.products.lookup(s.product) else { continue }
+                let _ = said.remove(slot)
+                let before: Option<Count> = book.told.lookup(s.product)
+                if before is .Some(b) { if b.matched == v.matched && b.total == v.total { continue } }
+                lines.push(score_line(s, before, .Ok(v.clone())))
+                book.told.insert(s.product.clone(), score_count(v))
+            },
+        }
+    }
+    lines
+}
+
+/// This stop is dealt with: the worker's next one is compared with today's counts.
+pub fn keep_claims(mut book: ScoreBook, w: Worker, verdicts: Map<str, StopVerdict>) {
+    match verdicts.lookup(w.id) {
+        .Some(v) => if v.claims.len() > 0 { book.claims.insert(w.id.clone(), v.claims.clone()) },
+        .None => (),
+    }
+}
+
+/// The question a worker left open in the inbox, in its own words.
+priv fn open_question(inbox: Inbox, worker_id: str) -> Option<str> {
+    let found: Option<InboxItem> = .None
+    let ks: [str] = inbox.items.keys_view()
+    for i in 0..ks.len {
+        let .Some(it) = inbox.items.lookup(ks[i]) else { continue }
+        if it.state != "question" || (it.from ?? "") != worker_id { continue }
+        match found.clone() { .Some(f) => if f.at >= it.at { continue }, .None => () }
+        found = .Some(it)
+    }
+    match found { .Some(it) => .Some(it.question ?? it.summary), .None => .None }
+}
+
+/// Remember when each goal was first seen with no owner, and forget the ones that have one again, and the chats that have
+/// read everything sent to them. True when that changed.
+priv fn note_standing(mut state: AlertState, unowned: Vec<str>, workers: Vec<Worker>, at: str) -> bool {
+    let kept: Map<str, str> = Map.new()
+    let changed: bool = false
+    let ks: [str] = state.troubles.keys_view()
+    for i in 0..ks.len {
+        let still: bool = (!ks[i].starts_with("goal ") || unowned.contains(ks[i][5..ks[i].len()])) && (!ks[i].starts_with("said goal ") || unowned.contains(ks[i][10..ks[i].len()])) && !read_up(workers, ks[i])
+        if still { kept.insert(ks[i].clone(), state.troubles.lookup(ks[i]) ?? "") } else { changed = true }
+    }
+    for g in unowned { if !kept.contains("goal ${g}") { kept.insert("goal ${g}", at.clone()); changed = true } }
+    state.troubles = move kept
+    changed
+}
+
+priv fn read_up(workers: Vec<Worker>, key: str) -> bool {
+    for w in workers { if w.unread == 0 && key == "unread ${w.id}" { return true } }
+    false
+}
+
+pub struct FlushResult {
+    pub sent: bool,
+    pub count: u64,
+    pub still_running: bool,
+    pub message: Option<str>,
+    pub hq_id: Option<str>,
+    pub to_score: Vec<str> = [],  // products whose scorer this flush asks for
+}
+
+/// What one stop needs from T3's store. Scoring, git, ssh and sending take minutes, so all of it is read first, in one go.
+priv struct StopFacts {
+    pub hq: Option<Seat>,
+    pub workers: Vec<Worker>,
+    pub fresh: Vec<Worker>,          // stopped, and HQ has not heard
+    pub final_texts: Map<str, str>,  // of the fresh ones on this PC
+    pub open: Vec<Worker>,           // every worker but HQ, with what it is stuck on
+    pub homes: Vec<Home>,
+    pub worker_heads: Map<str, str>, // fresh local worker -> actual git HEAD of its checkout
+    pub rigs: Vec<Trouble>,
+    pub failed: Vec<FailedLanding>,  // stopped with a landing that was killed or refused
+}
+
+/// T3 commits the end of a turn a moment after its Stop hook runs. Asked by itself, because the whole read is a hundred times dearer.
+priv fn not_ended_yet(db_path: str, thread_id: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, HqShim } {
+    let .Some(conn) = db_open_ro(db_path) else { return false }
+    let running: bool = false
+    let stmt: i64 = HqShim.prepare(conn.handle, "select 1 from orchestration_v2_projection_runs where thread_id = ? and status not in ('completed','failed','interrupted','cancelled','rolled_back') limit 1")
+    if stmt != 0 {
+        let _ = HqShim.bind_text(stmt, 1, thread_id)
+        running = HqShim.step(stmt) == 1
+        HqShim.finalize(stmt)
+    }
+    db_close(conn)
+    running
+}
+
+/// None: the store could not be opened.
+priv fn read_stop(db_path: str, hq_root: str, env_id: str, state: AlertState, book: ScoreBook, waiting_door: Set<str>, cwd: str, now_val: i64) -> Option<StopFacts> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, HqShim } {
+    let .Some(conn) = db_open_ro(db_path) else { return .None }
+    let board: Board = read_everyone(conn, hq_root, now_val, cwd)
+    let hq: Option<Seat> = hq_seat(board.seats)
+    let hq_id: Option<str> = match hq.clone() { .Some(h) => .Some(h.id), .None => .None }
+    let fresh: Vec<Worker> = unalerted_workers(board.workers, state, hq_id, waiting_door)
+    let final_texts: Map<str, str> = Map.new()
+    for w in fresh { if w.server.is_none() { final_texts.insert(w.id.clone(), read_final_assistant_text(conn, w.id)) } }
+    let open: Vec<Worker> = []
+    for w in board.workers { if w.id != (hq_id ?? "") { open.push(w.clone()) } }
+    mark_stuck(conn, mut open, now_val)
+    let homes: Vec<Home> = homes_of(conn, open, book)
+    let fresh_local: Vec<str> = []
+    for w in fresh { if w.server.is_none() { fresh_local.push(w.id.clone()) } }
+    let worker_heads: Map<str, str> = Map.new()
+    if fresh_local.len() > 0 {
+        for h in read_homes(conn, fresh_local) {
+            match head_id(h.dir) { .Some(id) => worker_heads.insert(h.id.clone(), id), .None => () }
+        }
+    }
+    let rigs: Vec<Trouble> = rig_waits(conn, open, state.troubles, env_id, now_val)
+    let failed: Vec<FailedLanding> = failed_landings(conn, open, now_val)
+    db_close(conn)
+    .Some(StopFacts { hq, workers: board.workers.clone(), fresh, final_texts, open, homes, worker_heads, rigs, failed })
+}
+
+/// One digest, then settle what it leaves finished and heard of.
+pub fn flush_once(
+    db_path: str,
+    hq_root: str,
+    env_id: str,
+    state_file: str,
+    told_file: str,
+    dry_run: bool,
+    trigger_thread: Option<str>,
+    cwd: str,
+) -> FlushResult needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, HqShim } {
+    let r: FlushResult = flush_digest(db_path, hq_root, env_id, state_file, told_file, dry_run, trigger_thread, cwd)
+    if !dry_run && !r.still_running && r.hq_id.is_some() { let _ = settle_finished(db_path, hq_root, state_file, cwd, false) }
+    r
+}
+
+priv fn flush_digest(
+    db_path: str,
+    hq_root: str,
+    env_id: str,
+    state_file: str,
+    told_file: str,
+    dry_run: bool,
+    trigger_thread: Option<str>,
+    cwd: str,
+) -> FlushResult needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, HqShim } {
+    let now_val: i64 = now_ms()
+    let state: AlertState = read_alert_state(state_file)
+    let jobs_dir: str = door_jobs_dir()
+    let waiting_door: Set<str> = threads_waiting_on_door(jobs_dir, now_val)
+    let book_file: str = score_book_file()
+    let book: ScoreBook = read_score_book(book_file)
+    let .Some(facts) = read_stop(db_path, hq_root, env_id, state, book, waiting_door, cwd, now_val) else {
+        return FlushResult { sent: false, count: 0, still_running: false, message: .None, hq_id: .None }
+    }
+    let hq_id: Option<str> = match facts.hq.clone() { .Some(h) => .Some(h.id), .None => .None }
+    let workers: Vec<Worker> = facts.workers.clone()
+    let scorers: Vec<Scorer> = read_scorers(hq_root)
+    let afters: Map<str, After> = read_afters(scorers)
+    if take_readings(mut book, afters, workers, now_val) && !dry_run { let _ = save_flush(book_file, book, workers) }
+
+    match trigger_thread {
+        .Some(trig_id) => {
+            for w in workers {
+                if w.id == trig_id && w.state == "working" && w.waiting_on.is_none() {
+                    return FlushResult { sent: false, count: 0, still_running: true, message: .None, hq_id }
+                }
+            }
+        },
+        .None => (),
+    }
+
+    let unalerted: Vec<Worker> = facts.fresh.clone()
+    let .Some(hq_s) = facts.hq.clone() else {
+        return FlushResult { sent: false, count: 0, still_running: false, message: .None, hq_id: .None }
+    }
+    if !dry_run { ensure_owner_registered(registry_file(), hq_s.id) }
+    let open: Vec<Worker> = facts.open.clone()
+    if note_standing(mut state, unowned_goals(scorers, open, book), open, format_iso_ms(now_val)) && !dry_run { write_alert_state(state_file, state) }
+    // Read at every stop of any worker, so one that is stuck is noticed while it still runs.
+    let wrong: Vec<Trouble> = waking_troubles(facts.rigs, facts.homes, open, book, state.troubles, env_id, now_val)
+    let wakes: bool = false
+    for t in wrong { if t.fresh { wakes = true } }
+    // A stopped chat whose landing failed is sent back once something it depends on has changed, whether or not HQ is told.
+    let relanded: Vec<str> = send_back_to_land(db_path, facts.failed, workers, waiting_door, mut state, state_file, dry_run)
+    for id in relanded { if !book.carried_on.contains(id) { book.carried_on.push(id.clone()) } }
+    if relanded.len() > 0 && !dry_run { let _ = save_flush(book_file, book, workers) }
+    if unalerted.len() == 0 && !wakes {
+        return FlushResult { sent: false, count: 0, still_running: false, message: .None, hq_id: .Some(hq_s.id) }
+    }
+    let scored: Set<str> = Set.new()
+    for w in workers {
+        for s in scorers_for(scorers, book.claims.lookup(w.id), w.project) {
+            if s.run.len() > 0 { let _ = scored.insert(w.id.clone()) }
+        }
+    }
+    let fresh: Vec<Worker> = unalerted
+
+    let rc: RegexCache = RegexCache.new()
+    let inbox: Inbox = read_inbox(inbox_file())
+    let hdir: str = handoffs_dir()
+    let final_texts: Map<str, str> = Map.new()
+    let inbox_summaries: Map<str, str> = Map.new()
+    let asked: Set<str> = active_asking_threads(inbox, workers)
+    let all_entries: Vec<AlertEntry> = []
+    for w in fresh {
+        let final_txt: str = match w.server { .Some(r) => r.final_text.clone(), .None => facts.final_texts.lookup(w.id) ?? "" }
+        // A server's handoff file is not on this PC, so its text comes along.
+        let report: str = match w.server { .Some(r) => if r.handoff.len() > 0 { "${final_txt}\n\n${r.handoff}" } else { final_txt.clone() }, .None => final_txt.clone() }
+        final_texts.insert(w.id.clone(), report)
+        let mi: MatchedInbox = matching_inbox_item(mut rc, inbox, w)
+        match mi.item {
+            .Some(it) => inbox_summaries.insert(w.id.clone(), it.summary.clone()),
+            .None => (),
+        }
+        let e: AlertEntry = build_alert_entry(mut rc, w, inbox, final_txt, jobs_dir)
+        let asks: bool = asked.contains(w.id) || (match w.server { .Some(r) => r.question, .None => false })
+        if asks && w.state != "asking" {
+            e.state = "asking"
+            e.why = ""
+            match open_question(inbox, w.id) { .Some(q) => { e.summary = opening(mut rc, q) }, .None => () }
+        }
+        all_entries.push(e)
+    }
+    // A worker still landing through door is not done stopping: door messages it when that ends.
+    let landing: u64 = 0
+    let stopped: Vec<AlertEntry> = []
+    for e in all_entries {
+        let there: bool = match e.worker.server { .Some(r) => r.landing && e.state != "asking", .None => false }
+        if there || is_interim_door_wait(e) { landing += 1 } else { stopped.push(e.clone()) }
+    }
+    let judged: Judged = score_entries(mut stopped, scorers, book, afters)
+    let to_score: Vec<str> = []
+    let verdicts: Map<str, StopVerdict> = judged.verdicts.clone()
+
+    // The same event continues a worker whose family still fails, whose grow-pack is still open,
+    // or that ended a wave/step with work still open. HQ is NOT woken for auto-continued workers.
+    let to_send: Vec<AlertEntry> = []
+    let carried_on: Vec<str> = book.carried_on.clone()
+    let unread_yet: Set<str> = Set.new()
+    let continued: u64 = 0
+    let continued_there: bool = false
+    for e in stopped {
+        let v: StopVerdict = verdicts.lookup(e.worker.id) ?? StopVerdict { kind: "none", claims: [], families: "", failing: [] }
+        let cont_msg: Option<str> = .None
+        let cur_e: AlertEntry = e.clone()
+        // A family that still fails is the worker's to carry on with, whatever its report says it waits for.
+        let fresh: bool = dry_run || judged.fresh.contains(e.worker.id)
+        let about: Vec<str> = judged.products.lookup(e.worker.id) ?? []
+        let gave_up: bool = match book.awaiting.lookup(e.worker.id) { .Some(a) => a.failed >= MAX_STALLED, .None => false }
+        // Sent back at once on the last reading. Anything else said about a stop waits for a reading of its own, unless
+        // its question is open.
+        let waits: bool = !fresh && e.state != "asking"
+        let held: bool = false
+        if v.kind == "continue" && (fresh || !gave_up) {
+            cont_msg = .Some(continue_message(v, fresh))
+        } else if waits && v.claims.len() > 0 {
+            held = true
+        } else if v.kind == "stuck" {
+            cur_e.state = "stuck"
+            cur_e.why = "${MAX_STALLED} sends back gained nothing on ${and_list(v.failing)}."
+            cur_e.summary = blocker(mut rc, final_texts.lookup(e.worker.id) ?? "", cur_e.summary)
+            cur_e.families = ""
+        } else if v.kind == "unscored" && claims_stalled(v.claims) >= MAX_STALLED {
+            cur_e.state = "stuck"
+            cur_e.why = "${MAX_STALLED} sends back gained nothing on ${family_names(v.claims)}, and ${v.claims[0].product} gave no score."
+            cur_e.summary = blocker(mut rc, final_texts.lookup(e.worker.id) ?? "", cur_e.summary)
+            cur_e.families = ""
+        } else if v.kind != "passing" && !is_urgent(e) {
+            let fin_txt: str = final_texts.lookup(e.worker.id) ?? ""
+            let term: bool = worker_posted_terminal_this_run(inbox, e.worker)
+            // A product with no scorer, or whose scorer gave nothing, leaves the families it owns open.
+            let owv: OpenWaveVerdict = judge_open_wave(mut rc, e.worker, fin_txt, term, false, owns_open_family(book, e.worker.id), is_goal_project(scorers, e.worker.project), book.open_progress.lookup(e.worker.id), facts.worker_heads.lookup(e.worker.id))
+            held = waits && owv.kind != "continue"
+            let learned: Option<OpenProgress> = if held { Option.None } else { owv.progress.clone() }
+            match learned {
+                .Some(op) => book.open_progress.insert(e.worker.id.clone(), op),
+                .None => (),
+            }
+            if held {
+            } else if owv.kind == "stuck" {
+                cur_e.state = "stuck"
+                cur_e.why = "It was sent back ${MAX_STALLED} times and stopped at the same point each time."
+                cur_e.summary = blocker(mut rc, fin_txt, cur_e.summary)
+            } else if owv.kind == "continue" {
+                cont_msg = .Some(OPEN_WAVE_MESSAGE)
+            } else if v.kind == "unscored" {
+                cur_e.state = "stuck"
+                cur_e.why = "Nothing can tell whether its families pass (${family_names(v.claims)}), because ${v.claims[0].product} gave no score."
+            }
+        }
+        if held {
+            for p in await_reading(mut book, e.worker, about.clone(), true, now_val) { if !to_score.contains(p) { to_score.push(p.clone()) } }
+            landing += 1
+            let _ = unread_yet.insert(e.worker.id.clone())
+            continue
+        }
+        let .Some(msg_to_worker) = cont_msg else { to_send.push(cur_e); continue }
+        if dry_run { carried_on.push(e.worker.id.clone()); continue }
+        // Another flush may have dealt with this stop while the scorers ran.
+        if is_already_alerted(cur_e.worker, read_alert_state(state_file)) { continue }
+        match send_to_worker(db_path, cur_e.worker, msg_to_worker) {
+            .Ok(_) => {
+                record_alerted(mut state, cur_e.worker)
+                write_alert_state(state_file, state)
+                mark_told_workers([cur_e.worker.clone()], told_file)
+                let _ = ensure_alert_handoff(mut rc, cur_e, final_texts.lookup(cur_e.worker.id) ?? "", inbox_summaries.lookup(cur_e.worker.id), hdir, now_iso(), true)
+                // Count every send-back immediately so a stale or failing scorer can never let HQ loop forever.
+                keep_claims(mut book, cur_e.worker, verdicts)
+                if !fresh && v.claims.len() > 0 {
+                    for p in await_reading(mut book, cur_e.worker, about.clone(), false, now_val) { if !to_score.contains(p) { to_score.push(p.clone()) } }
+                } else {
+                    // A scorer that keeps failing stays counted, so its worker is not sent back blind for ever.
+                    if v.kind != "unscored" { let _ = book.awaiting.remove(cur_e.worker.id) }
+                }
+                carried_on.push(e.worker.id.clone())
+                book.carried_on = carried_on.clone()
+                let _ = save_flush(book_file, book, workers)
+                continued += 1
+                if cur_e.worker.server.is_some() { continued_there = true }
+            },
+            .Err(err_msg) => {
+                // Its next stop is judged on its own.
+                if err_msg.contains(RAN_AGAIN) { continue }
+                log_alert_error("continue ${cur_e.worker.id} failed: ${err_msg}", state_file)
+                cur_e.state = "stuck"
+                cur_e.why = "It has work left but could not be sent back to it (${take_chars(err_msg, 120)})."
+                to_send.push(cur_e)
+            },
+        }
+    }
+
+    // What is wrong with a stop still waiting for its reading goes out with that stop, not ahead of it.
+    let now_wrong: Vec<Trouble> = []
+    wakes = false
+    for t in wrong {
+        if !t.fresh || (match t.worker.clone() { .Some(w) => unread_yet.contains(w.id), .None => false }) { continue }
+        wakes = true
+        now_wrong.push(t.clone())
+    }
+    wrong = move now_wrong
+
+    // The list a server sent with this stop still shows its worker as ended.
+    if continued_there { for err_msg in refresh_servers() { log_alert_error(err_msg, state_file) } }
+    let still_working: u64 = landing + continued
+    for w in workers {
+        if w.id == hq_s.id { continue }
+        if w.state == "working" || w.waiting_on.is_some() || waiting_door.contains(w.id) {
+            still_working += 1
+        }
+    }
+    if !dry_run { let _ = save_flush(book_file, book, workers) }
+    if !wakes && should_hold_routine_batch(to_send, state, still_working, now_val, ROUTINE_BATCH_MS) {
+        return FlushResult { sent: false, count: 0, still_running: false, message: .None, hq_id: .Some(hq_s.id), to_score: to_score.clone() }
+    }
+
+    let at_iso: str = now_iso()
+    for e in to_send {
+        let _ = ensure_alert_handoff(mut rc, e, final_texts.lookup(e.worker.id) ?? "", inbox_summaries.lookup(e.worker.id), hdir, at_iso, !dry_run)
+    }
+
+    // Last look right before sending: a thread HQ settled, or a T3 notice that landed mid-flush, never wakes HQ again.
+    let by_now: AlertState = read_alert_state(state_file)
+    let unsettled: Vec<Worker> = []
+    let told_by_t3: Set<str> = Set.new()
+    if to_send.len() > 0 {
+        let .Some(conn) = db_open_ro(db_path) else {
+            return FlushResult { sent: false, count: 0, still_running: false, message: .None, hq_id: .Some(hq_s.id), to_score: to_score.clone() }
+        }
+        for e in to_send {
+            // A server lists only its open threads, so one it lists is not settled.
+            if e.worker.server.is_none() && is_thread_settled(conn, e.worker.id) { continue }
+            if is_already_alerted(e.worker, by_now) { continue }
+            unsettled.push(e.worker.clone())
+            if !scored.contains(e.worker.id) && has_native_notice(conn, hq_s.id, e.worker) { let _ = told_by_t3.insert(e.worker.id.clone()) }
+        }
+        db_close(conn)
+    }
+    let unheard: Set<str> = Set.new()
+    for w in ack_noticed(unsettled, told_by_t3, mut state, state_file, told_file, dry_run) {
+        let _ = unheard.insert(w.id.clone())
+    }
+    let sending: Vec<AlertEntry> = []
+    let suppressed: Vec<AlertEntry> = []
+    for e in to_send {
+        if !unheard.contains(e.worker.id) { continue }
+        if is_duplicate_needs_hq(e, by_now, now_val) {
+            suppressed.push(e.clone())
+        } else {
+            sending.push(e.clone())
+        }
+    }
+    if suppressed.len() > 0 && !dry_run {
+        let sup_ws: Vec<Worker> = []
+        for e in suppressed {
+            record_alerted(mut state, e.worker)
+            sup_ws.push(e.worker.clone())
+            keep_claims(mut book, e.worker, verdicts)
+            let _ = book.awaiting.remove(e.worker.id)
+        }
+        let _ = save_flush(book_file, book, workers)
+        write_alert_state(state_file, state)
+        mark_told_workers(sup_ws, told_file)
+    }
+    if sending.len() == 0 && !wakes {
+        return FlushResult { sent: false, count: 0, still_running: false, message: .None, hq_id: .Some(hq_s.id), to_score: to_score.clone() }
+    }
+
+    // A worker that carried on and has stopped again is named once, by where it stands now.
+    let shown: Vec<Worker> = []
+    let again: Set<str> = Set.new()
+    for e in sending { shown.push(e.worker.clone()); let _ = again.insert(e.worker.id.clone()) }
+    let went_on: Vec<str> = []
+    for w in workers {
+        if again.contains(w.id) || !carried_on.contains(w.id) { continue }
+        went_on.push(worker_link(mut rc, w, env_id))
+        shown.push(w.clone())
+    }
+    let said: Map<str, str> = state.troubles.clone()
+    add_standing(mut wrong, standing_troubles(read_all_homes(db_path), open, scorers, book, state.troubles, env_id, now_val, true), open, mut said, carried_on, now_val)
+    // One line per worker: what is wrong with one that also stopped goes on the line about its stop.
+    let told_now: Vec<AlertEntry> = []
+    let apart: Vec<Trouble> = []
+    for e in sending {
+        let next: AlertEntry = e.clone()
+        if relanded.contains(e.worker.id) { next.summary = "${next.summary} It was sent back to land again." }
+        let also: str = troubles_of(wrong, e.worker.id)
+        if also.len() > 0 {
+            next.summary = "${next.summary} ${also}".trim()
+            if !is_urgent(e) { next.state = "needs" }
+        }
+        told_now.push(next)
+    }
+    for t in wrong {
+        let there: bool = match t.worker { .Some(w) => again.contains(w.id), .None => false }
+        if !there { apart.push(t.clone()) }
+    }
+    let message: str = format_alert(mut rc, told_now, trouble_lines(mut rc, apart, env_id), went_on, product_scores(mut book, scorers, shown, judged.unread, mut said), env_id)
+    if dry_run {
+        return FlushResult { sent: false, count: sending.len(), still_running: false, message: .Some(message), hq_id: .Some(hq_s.id), to_score: to_score.clone() }
+    }
+    match send_to_t3_thread(hq_s.id, message, false) {
+        .Ok(_) => {
+            let sent_ws: Vec<Worker> = []
+            for e in sending {
+                record_alerted(mut state, e.worker)
+                if is_urgent(e) {
+                    state.needs_hq.insert(e.worker.id.clone(), NeedsHqSent { key: needs_hq_key(e), at: at_iso.clone() })
+                } else {
+                    let _ = state.needs_hq.remove(e.worker.id)
+                }
+                sent_ws.push(e.worker.clone())
+                keep_claims(mut book, e.worker, verdicts)
+                let _ = book.awaiting.remove(e.worker.id)
+            }
+            book.carried_on = []
+            let _ = save_flush(book_file, book, workers)
+            state.last_digest_at = .Some(at_iso.clone())
+            state.troubles = move said
+            for t in wrong {
+                match t.worker { .Some(w) => if t.fresh { state.troubles.insert("${t.kind} ${w.id}", at_iso.clone()) }, .None => () }
+            }
+            write_alert_state(state_file, state)
+            mark_told_workers(sent_ws, told_file)
+            FlushResult { sent: true, count: sending.len(), still_running: false, message: .Some(message), hq_id: .Some(hq_s.id), to_score: to_score.clone() }
+        },
+        .Err(err_msg) => {
+            log_alert_error("send to ${hq_s.id} failed (${sending.len()} worker(s)): ${err_msg}", state_file)
+            FlushResult { sent: false, count: 0, still_running: false, message: .Some(message), hq_id: .Some(hq_s.id), to_score: to_score.clone() }
+        },
+    }
+}
+
+// ---- Wake-up & duplicate counter (`hq alert --stats`) ----
+
+pub struct WorkerWakeCount {
+    pub worker_id: str,
+    pub notices: u64,
+    pub alerts: u64,
+}
+
+pub struct AlertStats {
+    pub total: u64,
+    pub jon: u64,
+    pub hq_alerts: u64,
+    pub launch_notices: u64,
+    pub agent_sends: u64,
+    pub background_tasks: u64,
+    pub duplicate_pairs: u64,
+    pub stacked_notices: u64,
+    pub per_worker: Vec<WorkerWakeCount>,
+}
+
+priv struct NoticeRec {
+    pub at_ms: i64,
+    pub worker_id: str,
+    pub run_key: str,
+}
+
+priv struct AlertRec {
+    pub at_ms: i64,
+    pub worker_ids: Vec<str>,
+}
+
+pub fn compute_alert_stats(conn: DbConn, hq_id: str, since_iso: str) -> AlertStats needs { HqShim } {
+    let total: u64 = 0
+    let jon: u64 = 0
+    let hq_alerts: u64 = 0
+    let launch_notices: u64 = 0
+    let agent_sends: u64 = 0
+    let background_tasks: u64 = 0
+    let notices: Vec<NoticeRec> = []
+    let alerts: Vec<AlertRec> = []
+    let notice_counts: Map<str, u64> = Map.new()
+    let alert_counts: Map<str, u64> = Map.new()
+    let seen_notice_runs: Set<str> = Set.new()
+    let stacked_notices: u64 = 0
+
+    let sql: str = "select message_id, created_at, json_extract(payload_json, '$.createdBy'), json_extract(payload_json, '$.text') from orchestration_v2_projection_messages where thread_id = ?1 and role = 'user' and created_at >= ?2 order by created_at asc"
+    let stmt: i64 = HqShim.prepare(conn.handle, sql)
+    if stmt != 0 {
+        defer HqShim.finalize(stmt)
+        let _ = HqShim.bind_text(stmt, 1, hq_id)
+        let _ = HqShim.bind_text(stmt, 2, since_iso)
+        let rc: RegexCache = RegexCache.new()
+        while HqShim.step(stmt) == 1 {
+            total += 1
+            let mid: str = stmt_col_text(stmt, 0) ?? ""
+            let at: str = stmt_col_text(stmt, 1) ?? ""
+            let cb: str = stmt_col_text(stmt, 2) ?? ""
+            let txt: str = stmt_col_text(stmt, 3) ?? ""
+            let at_ms: i64 = parse_iso_ms(at) ?? 0
+            if mid.starts_with("message:launch-notice:") {
+                launch_notices += 1
+                let wid: str = match re_captures(mut rc, r"^message:launch-notice:[^:]+:(.+?):run:", mid) {
+                    .Some(caps) => cap_str(caps, mid, 1) ?? mid.clone(),
+                    .None => mid.clone(),
+                }
+                let prev_n: u64 = notice_counts.lookup(wid) ?? 0
+                notice_counts.insert(wid.clone(), prev_n + 1)
+                if !seen_notice_runs.insert(mid.clone()) { stacked_notices += 1 }
+                notices.push(NoticeRec { at_ms, worker_id: wid, run_key: mid })
+            } else if is_alert_prompt(mut rc, .Some(txt.clone())) && !txt.starts_with("The thread") {
+                hq_alerts += 1
+                let wids: Vec<str> = []
+                for caps in re_captures_all(mut rc, r"t3-thread://v2/[^/]+/([^\)\s]+)", txt) {
+                    match caps.group(1) {
+                        .Some((lo, hi)) => if hi > lo && hi <= txt.len() {
+                            let wid: str = txt[lo..hi].clone()
+                            if !wids.contains(wid) {
+                                wids.push(wid.clone())
+                                let prev_a: u64 = alert_counts.lookup(wid) ?? 0
+                                alert_counts.insert(wid, prev_a + 1)
+                            }
+                        },
+                        .None => (),
+                    }
+                }
+                alerts.push(AlertRec { at_ms, worker_ids: wids })
+            } else if cb == "user" {
+                jon += 1
+            } else if txt.trim() == "Background task completed." {
+                background_tasks += 1
+            } else {
+                agent_sends += 1
+            }
+        }
+    }
+
+    let duplicate_pairs: u64 = 0
+    for n in notices {
+        let matched: bool = false
+        for a in alerts {
+            let diff: i64 = if a.at_ms >= n.at_ms { a.at_ms - n.at_ms } else { n.at_ms - a.at_ms }
+            if diff <= 600_000 && a.worker_ids.contains(n.worker_id) {
+                matched = true
+                break
+            }
+        }
+        if matched { duplicate_pairs += 1 }
+    }
+
+    let all_wids: Set<str> = Set.new()
+    let nks: [str] = notice_counts.keys_view()
+    for i in 0..nks.len { let _ = all_wids.insert(nks[i].clone()) }
+    let aks: [str] = alert_counts.keys_view()
+    for i in 0..aks.len { let _ = all_wids.insert(aks[i].clone()) }
+    let per_worker: Vec<WorkerWakeCount> = []
+    let wv: [str] = all_wids.items_view()
+    for i in 0..wv.len {
+        let wid: str = wv[i].clone()
+        per_worker.push(WorkerWakeCount {
+            worker_id: wid.clone(),
+            notices: notice_counts.lookup(wid) ?? 0,
+            alerts: alert_counts.lookup(wid) ?? 0,
+        })
+    }
+    per_worker.sort_by { a, b =>
+        let ta: u64 = a.notices + a.alerts
+        let tb: u64 = b.notices + b.alerts
+        if tb < ta { Ordering.Less } else if tb > ta { Ordering.Greater } else { Ordering.Equal }
+    }
+    AlertStats { total, jon, hq_alerts, launch_notices, agent_sends, background_tasks, duplicate_pairs, stacked_notices, per_worker }
+}
+
+pub fn format_alert_stats(st: AlertStats, since_iso: str, hq_id: str) -> str {
+    let lines: Vec<str> = []
+    lines.push("HQ wake-ups since ${since_iso} (thread ${hq_id}): ${st.total} total")
+    lines.push("  jon: ${st.jon} | hq-alert: ${st.hq_alerts} | launch-notice: ${st.launch_notices} | agent-send: ${st.agent_sends} | background-task: ${st.background_tasks}")
+    lines.push("  duplicates (launch-notice + hq-alert within 10m): ${st.duplicate_pairs} | stacked duplicate notices: ${st.stacked_notices}")
+    let shown: u64 = 0
+    for w in st.per_worker {
+        if w.notices + w.alerts < 2 { continue }
+        if shown == 0 { lines.push("  top workers:") }
+        lines.push("    ${w.worker_id}: ${w.notices} launch-notice, ${w.alerts} hq-alert")
+        shown += 1
+        if shown >= 10 { break }
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn cmd_alert(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, HqShim } {
+    if (env_non_empty("HQ_ALERT_OFF") ?? "") == "1" { return 0 }
+    if has_flag(args, "--help") {
+        out_line("alert: event-driven digest to the current HQ thread: who needs it, who finished, the scores.")
+        out_line("  hq alert --thread <threadId>          coalesce finishes and send one batched alert to HQ")
+        out_line("  hq alert --scored                     act on the readings `hq score` has just taken")
+        out_line("  hq alert --from <server>              alert on each stop line a server wrote, read from stdin")
+        out_line("  hq alert --seed [--except <ids>]      mark currently ended/asking workers already alerted")
+        out_line("  hq alert --dry-run [--thread <id>]    print what would be sent without sending or saving state")
+        out_line("  hq alert --stats [--hours <n>] [--since <iso>] [--check]  count HQ wake-ups and duplicate pairs")
+        return 0
+    }
+    // A stop, not a look or a test against another store.
+    if !has_flag(args, "--dry-run") && !has_flag(args, "--stats") && !has_flag(args, "--seed") && !has_flag(args, "--scored") && get_flag(args, "--db").is_none() {
+        start_install()
+    }
+    match get_flag(args, "--from") { .Some(h) => return take_stops(h), .None => () }
+    let udata: str = userdata_dir()
+    let db_path: str = get_flag(args, "--db") ?? join_path(udata, "statev2.sqlite")
+    if !file_exists(db_path) { return 0 }
+    let env_id: str = match read_text_opt(join_path(udata, "environment-id")) {
+        .Some(s) => { let t: str = s.trim(); if t.len() > 0 { t } else { "local" } },
+        .None => "local",
+    }
+    let cwd: str = current_cwd()
+    let hq_root: str = get_flag(args, "--root") ?? live_hq_root()
+    if has_flag(args, "--stats") {
+        let .Some(conn) = db_open_ro(db_path) else {
+            err_line("cannot open T3 store: ${db_path}")
+            return 2
+        }
+        defer db_close(conn)
+        let now_val: i64 = now_ms()
+        let hq_id: str = match get_flag(args, "--hq") {
+            .Some(v) => v,
+            .None => match hq_seat(read_seats(conn, hq_root, now_val, cwd)) {
+                .Some(h) => h.id,
+                .None => {
+                    err_line("no HQ thread found")
+                    return 2
+                },
+            },
+        }
+        let since_iso: str = match get_flag(args, "--since") {
+            .Some(v) => v,
+            .None => {
+                let hours: i64 = match get_flag(args, "--hours") {
+                    .Some(hs) => try { std.num.parse_i64(hs)? } catch { std.Malformed { .. } => 6, std.Overflow { .. } => 6 },
+                    .None => 6,
+                }
+                let clamped: i64 = if hours <= 0 { 6 } else { hours }
+                format_iso_ms(now_val - clamped * 3_600_000)
+            },
+        }
+        let st: AlertStats = compute_alert_stats(conn, hq_id, since_iso)
+        out_line(format_alert_stats(st, since_iso, hq_id))
+        if has_flag(args, "--check") && (st.duplicate_pairs > 0 || st.launch_notices > 0) {
+            return 1
+        }
+        return 0
+    }
+    let state_file: str = get_flag(args, "--state") ?? alert_state_file()
+    let told_file: str = env_non_empty("HQ_TOLD_FILE") ?? join_path(hq_cache_dir(), "told.json")
+    // A reading just taken is about whoever waits for it, not about the thread whose stop asked.
+    let scored_now: bool = has_flag(args, "--scored")
+    let trigger_thread: Option<str> = match get_flag(args, "--thread") {
+        .Some(v) => .Some(v),
+        .None => if scored_now { .None } else { env_non_empty("T3CODE_THREAD_ID") },
+    }
+    let dry_run: bool = has_flag(args, "--dry-run")
+
+    if has_flag(args, "--seed") {
+        let .Some(conn) = db_open_ro(db_path) else { return 0 }
+        let workers: Vec<Worker> = read_everyone(conn, hq_root, now_ms(), cwd).workers
+        db_close(conn)
+        let state: AlertState = read_alert_state(state_file)
+        let keep: Set<str> = Set.new()
+        match get_flag(args, "--except") {
+            .Some(raw_ex) => {
+                for part in raw_ex.split(",") {
+                    let pt: str = part.trim()
+                    if pt.len() > 0 { let _ = keep.insert(pt) }
+                }
+            },
+            .None => (),
+        }
+        let seeded: u64 = 0
+        for w in workers {
+            if w.news.is_none() { continue }
+            if keep.contains(w.id) { continue }
+            if !is_already_alerted(w, state) {
+                record_alerted(mut state, w)
+                seeded += 1
+            }
+        }
+        write_alert_state(state_file, state)
+        out_line("seeded ${seeded} already-finished worker(s)")
+        return 0
+    }
+
+    // Fast exit when a non-worker thread (HQ itself, side chat, or subagent) stops.
+    if !has_flag(args, "--all") {
+        match trigger_thread.clone() {
+            .Some(trig) => {
+                if trig.starts_with("thread:subagent:") { return 0 }
+                let .Some(conn) = db_open_ro(db_path) else { return 0 }
+                let now_val: i64 = now_ms()
+                let board: Board = read_everyone(conn, hq_root, now_val, cwd)
+                db_close(conn)
+                let hq: Option<Seat> = hq_seat(board.seats)
+                match hq {
+                    .Some(h) => if trig == h.id { return 0 },
+                    // No HQ on this machine: it is a server, and the PC takes it from here.
+                    .None => if !dry_run { return publish_stop(db_path, trig) },
+                }
+                let is_worker: bool = false
+                for w in board.workers { if w.id == trig { is_worker = true; break } }
+                if !is_worker { return 0 }
+            },
+            .None => (),
+        }
+    }
+
+    if dry_run {
+        let r: FlushResult = flush_once(db_path, hq_root, env_id, state_file, told_file, true, .None, cwd)
+        let done: Vec<str> = settle_finished(db_path, hq_root, state_file, cwd, true)
+        if done.len() > 0 { out_line("Would try to settle ${done.len()}: ${std.text.join(done, " ")}") }
+        match r.message {
+            .Some(m) => {
+                let hid: str = r.hq_id ?? "none"
+                out_line("Would send to ${hid}:\n${m}")
+            },
+            .None => {
+                let hid: str = r.hq_id ?? "none"
+                out_line("No unalerted workers (HQ: ${hid}).")
+            },
+        }
+        return 0
+    }
+
+    // One flush at a time. A stop that arrives meanwhile leaves its thread id in the dirty file, and whoever holds the lock
+    // takes it up after letting go, so no stop is lost.
+    let lock_file: str = alert_lock_file(state_file)
+    let dirty_file: str = alert_dirty_file(state_file)
+    let trigger: Option<str> = trigger_thread
+    while true {
+        if !try_acquire_lock(lock_file, now_ms()) {
+            ensure_parent_dir(dirty_file)
+            let _: bool = try { std.sys.write_text(dirty_file, trigger ?? "")?; true } catch { std.sys.IoError { .. } => false }
+            return 0
+        }
+        for try_n in 0..STOP_COMMIT_TRIES {
+            std.time.sleep(std.time.millis(COALESCE_MS))
+            if try_n + 1 < STOP_COMMIT_TRIES && (match trigger { .Some(id) => not_ended_yet(db_path, id), .None => false }) { continue }
+            let r: FlushResult = flush_once(db_path, hq_root, env_id, state_file, told_file, false, trigger, cwd)
+            for p in r.to_score { start_hq(["score", p.clone(), "--root", hq_root.clone()]) }
+            if !r.still_running { break }
+        }
+        release_lock(lock_file)
+        start_refresh(KEEP_RECENT_MS)
+        let .Some(raw_next) = read_text_opt(dirty_file) else { return 0 }
+        let _: bool = try { std.sys.Fs.remove(dirty_file)?; true } catch { std.sys.IoError { .. } => false }
+        let next: str = raw_next.trim()
+        trigger = if next.len() > 0 { .Some(next) } else { .None }
+    }
+    0
+}

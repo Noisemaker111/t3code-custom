@@ -1,0 +1,513 @@
+/// handoff: durable per-thread handoff.md store (~/.cache/hq/handoffs/<safe-thread-id>.md).
+/// Workers write full details/metrics/proofs/next steps here; alerts auto-save untruncated final reports here
+/// and link the path instead of truncating mid-word into chat.
+namespace hq
+
+pub fn handoffs_dir() -> str needs { std.sys.Env } {
+    norm_slashes(env_non_empty("HQ_HANDOFFS_DIR") ?? join_path(hq_cache_dir(), "handoffs"))
+}
+
+/// Sanitize a thread ID into a safe single filename stem (no path separators or colons).
+pub fn safe_thread_id(thread_id: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(thread_id.len())
+    let prev_dash: bool = true
+    for i in 0..thread_id.len() {
+        let b: u8 = thread_id.byte(i)
+        let ok: bool = is_ascii_alnum(b) || b == '.' || b == '_' || b == '-'
+        if ok {
+            if b == '-' {
+                if !prev_dash {
+                    out.push_byte('-')
+                    prev_dash = true
+                }
+            } else {
+                out.push_byte(b)
+                prev_dash = false
+            }
+        } else if !prev_dash {
+            out.push_byte('-')
+            prev_dash = true
+        }
+    }
+    let raw: str = try { out.to_str()? } catch { std.Malformed { .. } => "thread" }
+    let start: u64 = 0
+    let end: u64 = raw.len()
+    while start < end && (raw.byte(start) == '-' || raw.byte(start) == '.') { start += 1 }
+    while end > start && (raw.byte(end - 1) == '-' || raw.byte(end - 1) == '.') { end -= 1 }
+    if start >= end { "thread" } else { raw[start..end].clone() }
+}
+
+pub fn handoff_path_for(thread_id: str, dir: str) -> str {
+    norm_slashes(join_path(dir, "${safe_thread_id(thread_id)}.md"))
+}
+
+priv fn fm_val(raw: str) -> str {
+    collapse_ws(raw)
+}
+
+pub struct HandoffMeta {
+    pub source: str,
+    pub thread_id: str,
+    pub run_id: str,
+    pub at: str,
+    pub title: str,
+    pub summary: str,
+}
+
+pub fn parse_handoff_meta(md: str) -> HandoffMeta {
+    let meta: HandoffMeta = HandoffMeta {
+        source: "",
+        thread_id: "",
+        run_id: "",
+        at: "",
+        title: "",
+        summary: "",
+    }
+    let lines: Vec<str> = split_lines_crlf(md)
+    if lines.len() < 3 || lines[0].trim() != "---" { return meta }
+    for i in 1..lines.len() {
+        let l: str = lines[i].clone()
+        if l.trim() == "---" { break }
+        let colon_opt: Option<u64> = try { .Some(l.find(":")?) } catch { NotFound {} => .None }
+        let .Some(colon) = colon_opt else { continue }
+        let key: str = to_ascii_lower(l[0..colon].trim())
+        let val: str = l[colon + 1..l.len()].trim()
+        if key == "source" { meta.source = val }
+        else if key == "threadid" || key == "thread_id" { meta.thread_id = val }
+        else if key == "runid" || key == "run_id" { meta.run_id = val }
+        else if key == "at" || key == "updatedat" || key == "updated_at" { meta.at = val }
+        else if key == "title" { meta.title = val }
+        else if key == "summary" { meta.summary = val }
+    }
+    meta
+}
+
+/// True when an existing canonical handoff.md was explicitly written by the worker for this run (never overwrite it).
+pub fn is_worker_handoff_fresh(existing_md: str, worker: Worker) -> bool {
+    let meta: HandoffMeta = parse_handoff_meta(existing_md)
+    if to_ascii_lower(meta.source) != "worker" { return false }
+    match worker.run_id.clone() {
+        .Some(rid) => if rid.len() > 0 && meta.run_id.len() > 0 && rid == meta.run_id { return true },
+        .None => (),
+    }
+    if meta.at.len() == 0 { return true }
+    match (parse_iso_ms(worker.since), parse_iso_ms(meta.at)) {
+        (.Some(ws), .Some(ms)) => (ws - ms) <= 3_600_000,
+        _ => true,
+    }
+}
+
+priv fn strip_file_uri_and_punct(raw: str) -> str {
+    let s: str = raw.trim()
+    if s.starts_with("`") || s.starts_with("\"") || s.starts_with("'") || s.starts_with("<") {
+        s = s[1..s.len()].clone()
+    }
+    if s.len() >= 8 && to_ascii_lower(s[0..8].clone()) == "file:///" {
+        s = s[8..s.len()].clone()
+        // POSIX file:///home/... needs leading slash restored
+        if !(s.len() >= 2 && is_ascii_alpha(s.byte(0)) && s.byte(1) == ':') {
+            s = "/${s}"
+        }
+    }
+    let end: u64 = s.len()
+    while end > 0 {
+        let b: u8 = s.byte(end - 1)
+        if b == '`' || b == '"' || b == '\'' || b == '>' || b == ')' || b == ']' || b == ',' || b == ';' || b == '.' {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    norm_slashes(s[0..end].trim())
+}
+
+/// Find an existing absolute handoff `.md` file referenced in text (e.g. `handoff: C:/.../foo.md`).
+pub fn find_existing_handoff_ref(mut rc: RegexCache, text: str) -> Option<str> needs { std.sys.Fs } {
+    if text.len() == 0 { return .None }
+    for caps in re_captures_all(mut rc, r#"(?i)\bhandoff(?:\s+file)?\s*[:=]\s*[`"'<]?((?:file:///)?(?:[A-Za-z]:[/\\]|/)[^\s`"'<>\)\]]+\.md)"#, text) {
+        let .Some(raw) = cap_str(caps, text, 1) else { continue }
+        let p: str = strip_file_uri_and_punct(raw)
+        if is_abs_path(p) && file_exists(p) {
+            return .Some(p)
+        }
+    }
+    for caps in re_captures_all(mut rc, r#"(?i)\[[^\]]*handoff[^\]]*\]\(((?:file:///)?(?:[A-Za-z]:[/\\]|/)[^)\s#]+\.md)(?:#[^)]*)?\)"#, text) {
+        let .Some(raw) = cap_str(caps, text, 1) else { continue }
+        let p: str = strip_file_uri_and_punct(raw)
+        if is_abs_path(p) && file_exists(p) {
+            return .Some(p)
+        }
+    }
+    .None
+}
+
+/// Strip trailing `— handoff: <path>` / `Handoff: <path>` marker from a 1-line summary (since alert prints `Handoff:` separately).
+pub fn strip_trailing_handoff_note(mut rc: RegexCache, text: str) -> str {
+    let trimmed: str = re_replace_all(mut rc, r#"(?i)\s*(?:(?:—|–|-)\s*|\.\s+|\s+)handoff(?:\s+file)?\s*[:=]\s*\S+\.md\b[.)`]*"#, text, "")
+    trimmed.trim()
+}
+
+priv fn is_bad_sentence_dot(flat: str, dot_byte_pos: u64) -> bool {
+    if dot_byte_pos == 0 { return true }
+    is_ascii_digit(flat.byte(dot_byte_pos - 1)) || is_abbreviation(flat, dot_byte_pos)
+}
+
+pub fn is_abbreviation(flat: str, dot_byte_pos: u64) -> bool {
+    // Walk back to start of word before dot
+    let ws: u64 = dot_byte_pos
+    while ws > 0 && (is_ascii_alnum(flat.byte(ws - 1)) || flat.byte(ws - 1) == '.') {
+        ws -= 1
+    }
+    let word: str = to_ascii_lower(flat[ws..dot_byte_pos].clone())
+    word == "e.g" || word == "i.e" || word == "vs" || word == "etc" || word == "dr" || word == "mr" || word == "mrs" || word == "st" || word == "no" || word == "approx"
+}
+
+priv fn trim_cut_punct(s: str) -> str {
+    let end: u64 = s.len()
+    while end > 0 {
+        let b: u8 = s.byte(end - 1)
+        if is_ascii_ws(b) || b == ',' || b == ';' || b == ':' || b == '-' || b == '/' || b == '(' || b == '[' {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    // Trim trailing UTF-8 em-dash / en-dash
+    let out: str = s[0..end].clone()
+    while out.ends_with("—") || out.ends_with("–") {
+        let cut_len: u64 = if out.ends_with("—") { "—".len() } else { "–".len() }
+        out = trim_end_ws(out[0..out.len() - cut_len].clone())
+    }
+    trim_end_ws(out)
+}
+
+/// Truncate text cleanly at a sentence boundary, else a word boundary (never mid-word unless a single unbroken token exceeds max_chars).
+pub fn clean_summary_line(text: str, max_chars: u64) -> str {
+    let flat: str = collapse_ws(text)
+    if flat.len() > 0 && flat.starts_with("#") {
+        let idx: u64 = 0
+        while idx < flat.len() && flat.byte(idx) == '#' { idx += 1 }
+        if idx < flat.len() && flat.byte(idx) == ' ' {
+            flat = flat[idx + 1..flat.len()].trim()
+        }
+    }
+    if max_chars == 0 || char_count(flat) <= max_chars {
+        return flat
+    }
+    let min_sent: u64 = if max_chars > 60 { 36 } else { max_chars / 3 }
+    let min_word: u64 = if max_chars > 40 { 20 } else { max_chars / 4 }
+    let last_sent_end: Option<u64> = .None
+    let last_word_end: Option<u64> = .None
+    let count: u64 = 0
+    let pos: u64 = 0
+    let n: u64 = flat.len()
+    while pos < n && count < max_chars {
+        let dec: std.text.Decoded = std.text.decode_char(flat, pos)
+        let w: u64 = if dec.len == 0 { 1 } else { dec.len }
+        let next_pos: u64 = pos + w
+        let next_count: u64 = count + 1
+        let ch_is_space: bool = w == 1 && flat.byte(pos) == ' '
+        if ch_is_space && count >= min_word && next_count <= max_chars {
+            last_word_end = .Some(pos)
+        }
+        if w == 1 && (flat.byte(pos) == '.' || flat.byte(pos) == '!' || flat.byte(pos) == '?') {
+            let at_boundary: bool = next_pos >= n || flat.byte(next_pos) == ' '
+            if at_boundary && next_count >= min_sent && next_count <= max_chars {
+                let bad: bool = flat.byte(pos) == '.' && is_bad_sentence_dot(flat, pos)
+                if !bad {
+                    last_sent_end = .Some(next_pos)
+                }
+            }
+        }
+        pos = next_pos
+        count = next_count
+    }
+    match last_sent_end {
+        .Some(sent_end) => return flat[0..sent_end].trim(),
+        .None => (),
+    }
+    match last_word_end {
+        .Some(word_end) => {
+            let prefix: str = trim_cut_punct(flat[0..word_end].clone())
+            if prefix.len() > 0 {
+                return "${prefix}…"
+            }
+        },
+        .None => (),
+    }
+    let cut: str = trim_cut_punct(take_chars(flat, max_chars - 1))
+    "${cut}…"
+}
+
+pub struct HandoffDoc {
+    pub source: str,
+    pub thread_id: str,
+    pub run_id: str,
+    pub title: str,
+    pub project: str,
+    pub ask: str,
+    pub status: str,
+    pub at: str,
+    pub summary: str,
+    pub proof: str,
+    pub not_tried: str,
+    pub body: str,
+}
+
+pub fn render_handoff_markdown(doc: HandoffDoc) -> str {
+    let lines: Vec<str> = []
+    lines.push("---")
+    lines.push("source: ${fm_val(doc.source)}")
+    lines.push("threadId: ${fm_val(doc.thread_id)}")
+    if doc.run_id.len() > 0 { lines.push("runId: ${fm_val(doc.run_id)}") }
+    if doc.title.len() > 0 { lines.push("title: ${fm_val(doc.title)}") }
+    if doc.project.len() > 0 { lines.push("project: ${fm_val(doc.project)}") }
+    if doc.ask.len() > 0 { lines.push("ask: ${fm_val(doc.ask)}") }
+    if doc.status.len() > 0 { lines.push("status: ${fm_val(doc.status)}") }
+    lines.push("at: ${fm_val(doc.at)}")
+    if doc.summary.len() > 0 { lines.push("summary: ${fm_val(doc.summary)}") }
+    if doc.proof.len() > 0 { lines.push("proof: ${fm_val(doc.proof)}") }
+    if doc.not_tried.len() > 0 { lines.push("notTried: ${fm_val(doc.not_tried)}") }
+    lines.push("---")
+    lines.push("")
+    let heading: str = if doc.ask.len() > 0 && doc.title.len() > 0 {
+        "# Ask ${doc.ask} — ${doc.title}"
+    } else if doc.title.len() > 0 {
+        "# ${doc.title}"
+    } else {
+        "# Handoff (${doc.thread_id})"
+    }
+    lines.push(heading)
+    lines.push("")
+    lines.push("- **Thread:** `${doc.thread_id}`")
+    if doc.project.len() > 0 { lines.push("- **Project:** ${doc.project}") }
+    if doc.ask.len() > 0 { lines.push("- **Ask:** ${doc.ask}") }
+    if doc.status.len() > 0 { lines.push("- **Status:** ${doc.status}") }
+    lines.push("- **At:** ${doc.at}")
+    if doc.proof.len() > 0 { lines.push("- **Proof:** ${doc.proof}") }
+    if doc.not_tried.len() > 0 { lines.push("- **Not tried / left:** ${doc.not_tried}") }
+    if doc.summary.len() > 0 {
+        lines.push("")
+        lines.push("## Summary")
+        lines.push("")
+        lines.push(doc.summary.clone())
+    }
+    let body_trimmed: str = doc.body.trim()
+    if body_trimmed.len() > 0 {
+        lines.push("")
+        lines.push(body_trimmed)
+    }
+    lines.push("")
+    std.text.join(lines, "\n")
+}
+
+/// Resolve (and optionally write) a durable untruncated handoff.md for an alert entry.
+pub fn ensure_alert_handoff(
+    mut rc: RegexCache,
+    entry: AlertEntry,
+    final_assistant_text: str,
+    inbox_summary: Option<str>,
+    hdir: str,
+    at_iso: str,
+    do_write: bool,
+) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let ib_str: str = match inbox_summary { .Some(s) => s.clone(), .None => "" }
+    let proof_str: str = match entry.proof.clone() { .Some(s) => s, .None => "" }
+    let ext_sources: Vec<str> = [final_assistant_text.clone(), ib_str.clone(), proof_str.clone()]
+    for src in ext_sources {
+        match find_existing_handoff_ref(mut rc, src) {
+            .Some(existing) => return existing,
+            .None => (),
+        }
+    }
+    let canonical: str = handoff_path_for(entry.worker.id, hdir)
+    match read_text_opt(canonical) {
+        .Some(existing_md) => {
+            if is_worker_handoff_fresh(existing_md, entry.worker) {
+                return canonical
+            }
+        },
+        .None => (),
+    }
+    if !do_write {
+        return canonical
+    }
+    let body_parts: Vec<str> = []
+    let ib_trim: str = ib_str.trim()
+    let fin_trim: str = final_assistant_text.trim()
+    if ib_trim.len() > 0 && ib_trim != fin_trim {
+        body_parts.push("## Inbox report\n\n${ib_trim}")
+    }
+    if fin_trim.len() > 0 {
+        body_parts.push("## Full worker report\n\n${fin_trim}")
+    } else if ib_trim.len() == 0 {
+        body_parts.push("## Full worker report\n\n${entry.worker.last_line}")
+    }
+    let status_label: str = if entry.state == "asking" {
+        "NEEDS ANSWER"
+    } else if entry.state == "broken" {
+        "FAILED (${entry.worker.status})"
+    } else if entry.state == "live" {
+        "LIVE"
+    } else {
+        "DONE"
+    }
+    let doc: HandoffDoc = HandoffDoc {
+        source: "alert",
+        thread_id: entry.worker.id.clone(),
+        run_id: match entry.worker.run_id.clone() { .Some(s) => s, .None => "" },
+        title: entry.worker.title.clone(),
+        project: entry.worker.project.clone(),
+        ask: match entry.ask.clone() { .Some(s) => s, .None => "" },
+        status: status_label,
+        at: at_iso.clone(),
+        summary: entry.summary.clone(),
+        proof: proof_str,
+        not_tried: match entry.not_tried.clone() { .Some(s) => s, .None => "" },
+        body: std.text.join(body_parts, "\n\n"),
+    }
+    let _: bool = try { write_text_atomic(canonical, render_handoff_markdown(doc))?; true } catch { std.sys.IoError { .. } => false }
+    canonical
+}
+
+priv struct HandoffListEntry {
+    pub path: str,
+    pub name: str,
+    pub mtime: i64,
+    pub title: str,
+}
+
+pub fn cmd_handoff(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, HqShim } {
+    let cmd: str = if args.len() > 0 && !args[0].starts_with("--") { args[0].clone() } else { "path" }
+    if has_flag(args, "--help") || cmd == "help" {
+        out_line("handoff: durable per-thread handoff.md store (~/.cache/hq/handoffs/<safe-thread-id>.md).")
+        out_line("  hq handoff path [--thread <id>] [--dir <dir>]")
+        out_line("  hq handoff write [--thread <id>] [--title \"<t>\"] [--project \"<p>\"] [--ask <n>] [--status <s>]")
+        out_line("                   [--summary \"<s>\"] [--proof <p>] [--not-tried \"<t>\"] [--run-id <id>] [--file <src.md>] [--dir <dir>]")
+        out_line("  hq handoff read|show [--thread <id>] [--dir <dir>]")
+        out_line("  hq handoff list [--limit <n>] [--dir <dir>]")
+        return 0
+    }
+    let dir: str = norm_slashes(get_flag(args, "--dir") ?? handoffs_dir())
+    let tid_opt: Option<str> = match get_flag(args, "--thread") {
+        .Some(v) => .Some(v),
+        .None => env_non_empty("T3CODE_THREAD_ID"),
+    }
+    if cmd == "path" {
+        let .Some(tid) = tid_opt else {
+            err_line("hq handoff path: pass --thread <id> (or set T3CODE_THREAD_ID)")
+            return 2
+        }
+        out_line(handoff_path_for(tid, dir))
+        return 0
+    }
+    if cmd == "read" || cmd == "show" {
+        let .Some(tid) = tid_opt else {
+            err_line("hq handoff ${cmd}: pass --thread <id> (or set T3CODE_THREAD_ID)")
+            return 2
+        }
+        let target: str = handoff_path_for(tid, dir)
+        let .Some(md) = read_text_opt(target) else {
+            err_line("no handoff found for ${tid} (${target})")
+            return 1
+        }
+        let _: bool = try { std.sys.Stdio.write_out(md)?; true } catch { std.sys.IoError { .. } => false }
+        if !md.ends_with("\n") { out_line("") }
+        return 0
+    }
+    if cmd == "list" {
+        let limit: u64 = match get_flag(args, "--limit") {
+            .Some(raw) => try { std.num.parse_u64(raw)? } catch { std.Malformed { .. } => 20, std.Overflow { .. } => 20 },
+            .None => 20,
+        }
+        if !file_exists(dir) {
+            out_line("No handoffs yet (${dir}).")
+            return 0
+        }
+        let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+        let items: Vec<HandoffListEntry> = []
+        for ent in entries {
+            if !ent.name.ends_with(".md") { continue }
+            let p: str = norm_slashes(join_path(dir, ent.name))
+            let mtime: i64 = HqShim.file_mtime_ms(p)
+            let title: str = match read_text_opt(p) {
+                .Some(md) => {
+                    let meta: HandoffMeta = parse_handoff_meta(md)
+                    if meta.summary.len() > 0 { clean_summary_line(meta.summary, 100) } else { meta.title }
+                },
+                .None => "",
+            }
+            items.push(HandoffListEntry { path: p, name: ent.name.clone(), mtime, title })
+        }
+        items.sort_by { a, b =>
+            if b.mtime < a.mtime { Ordering.Less }
+            else if b.mtime > a.mtime { Ordering.Greater }
+            else { Ordering.Equal }
+        }
+        if items.len() == 0 {
+            out_line("No handoffs yet (${dir}).")
+            return 0
+        }
+        let shown: u64 = std.num.min<u64>(items.len(), limit)
+        for i in 0..shown {
+            let it: HandoffListEntry = items[i].clone()
+            let suffix: str = if it.title.len() > 0 { " — ${it.title}" } else { "" }
+            out_line("${it.path}${suffix}")
+        }
+        return 0
+    }
+    if cmd == "write" {
+        let .Some(tid) = tid_opt else {
+            err_line("hq handoff write: pass --thread <id> (or set T3CODE_THREAD_ID)")
+            return 2
+        }
+        let src_file_opt: Option<str> = get_flag(args, "--file")
+        let body: str = match src_file_opt {
+            .Some(sf) => {
+                let .Some(txt) = read_text_opt(sf) else {
+                    err_line("hq handoff write: cannot read ${sf}")
+                    return 1
+                }
+                txt
+            },
+            // An agent shell leaves stdin open: reading it when --summary was given waits for an end that never comes.
+            .None => if get_flag(args, "--summary").is_none() && HqShim.stdin_is_tty() == 0 { read_all_stdin() } else { "" },
+        }
+        let summary_raw: str = get_flag(args, "--summary") ?? ""
+        let summary: str = if summary_raw.trim().len() > 0 {
+            clean_summary_line(summary_raw, 180)
+        } else if body.trim().len() > 0 {
+            clean_summary_line(body, 180)
+        } else {
+            ""
+        }
+        if summary.len() == 0 && body.trim().len() == 0 {
+            err_line("hq handoff write: provide markdown body on stdin, --file <path>, or --summary \"<text>\"")
+            return 2
+        }
+        let doc: HandoffDoc = HandoffDoc {
+            source: "worker",
+            thread_id: tid.clone(),
+            run_id: get_flag(args, "--run-id") ?? "",
+            title: get_flag(args, "--title") ?? "",
+            project: get_flag(args, "--project") ?? "",
+            ask: get_flag(args, "--ask") ?? "",
+            status: get_flag(args, "--status") ?? "DONE",
+            at: now_iso(),
+            summary,
+            proof: get_flag(args, "--proof") ?? "",
+            not_tried: get_flag(args, "--not-tried") ?? "",
+            body,
+        }
+        let target: str = handoff_path_for(tid, dir)
+        let ok: bool = try { write_text_atomic(target, render_handoff_markdown(doc))?; true } catch { std.sys.IoError { .. } => false }
+        if !ok {
+            err_line("hq handoff write: failed to write ${target}")
+            return 1
+        }
+        out_line(target)
+        return 0
+    }
+    err_line("unknown handoff command \"${cmd}\" (use path, write, read, show, list)")
+    1
+}

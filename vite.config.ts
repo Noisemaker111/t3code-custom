@@ -348,6 +348,8 @@ export default defineConfig({
     ignorePatterns: [
       ".repos/**",
       "infra/task-cache/vendor/**",
+      // HQ is its own program (Blood and Bun) with its own checks in .github/workflows/checks.yml.
+      "hq/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
       ".alchemy",
@@ -386,6 +388,8 @@ export default defineConfig({
       ".repos",
       ".repos/**",
       "infra/task-cache/vendor/**",
+      // HQ is its own program (Blood and Bun) with its own checks in .github/workflows/checks.yml.
+      "hq/**",
       "dist",
       "dist-electron",
       "node_modules",

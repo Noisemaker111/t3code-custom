@@ -1,0 +1,77 @@
+/// rescore: the fresh readings a stop asks for, taken off the path of its push. `hq score <product>` runs that product's
+/// scorer, one process per product, leaves what it said for the next flush, and starts that flush (`hq alert --scored`).
+namespace hq
+
+/// Longer than a scorer may run (SCORER_TIMEOUT_NS), so a live one is never taken over.
+priv const SCORE_LOCK_MS: i64 = 360_000
+
+/// What the newest run of a product's scorer said, and when it began: it answers for every stop before that.
+pub struct After {
+    pub started: i64,
+    pub why: str,             // why it gave no score, "" when it gave one
+    pub score: Option<Score>,
+}
+
+priv fn score_path(product: str, end: str) -> str needs { std.sys.Env } {
+    join_path(hq_cache_dir(), "readings/${to_ascii_lower(product).replace(" ", "-")}.${end}")
+}
+
+pub fn write_after(product: str, started: i64, said: Result<Score, str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let book: ScoreBook = empty_score_book()
+    let why: str = match said {
+        .Ok(v) => { book.products.insert(product.clone(), v.clone()); "" },
+        .Err(e) => collapse_ws(e),
+    }
+    let text: str = "${started}\n${why}\n${score_book_json(book)}"
+    // Without the file the next stop asks again.
+    let _: bool = try { write_text_atomic(score_path(product, "after"), text)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn read_afters(scorers: Vec<Scorer>) -> Map<str, After> needs { std.sys.Env, std.sys.Fs } {
+    let out: Map<str, After> = Map.new()
+    for s in scorers {
+        let .Some(raw) = read_text_opt(score_path(s.product, "after")) else { continue }
+        let lines: Vec<str> = []
+        for line in raw.lines() { lines.push(line.clone()) }
+        if lines.len() < 3 { continue }
+        let started: i64 = try { std.num.parse_i64(lines[0])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        let body: Vec<str> = []
+        for i in 2..lines.len() { body.push(lines[i].clone()) }
+        out.insert(s.product.clone(), After { started, why: lines[1].clone(), score: parse_score_book(std.text.join(body, "\n")).products.lookup(s.product) })
+    }
+    out
+}
+
+/// A run of this product's scorer is under way, and will run once more if asked meanwhile.
+pub fn is_scoring(product: str, now_val: i64) -> bool needs { std.sys.Env, HqShim } {
+    let at: i64 = HqShim.file_mtime_ms(score_path(product, "lock"))
+    at >= 0 && now_val - at <= SCORE_LOCK_MS
+}
+
+/// Read the product now. A request that arrives while one runs gets a run of its own afterwards, so every reading starts
+/// after the stop it answers, and each reading starts the flush that acts on it.
+pub fn score_product(s: Scorer) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, HqShim } {
+    let lock: str = score_path(s.product, "lock")
+    let again: str = score_path(s.product, "again")
+    ensure_parent_dir(again)
+    let _: bool = try { std.sys.write_text(again, "")?; true } catch { std.sys.IoError { .. } => false }
+    // Looked at again after letting go: a request written just before must not be left behind.
+    while file_exists(again) && try_acquire_lock_for(lock, now_ms(), SCORE_LOCK_MS) {
+        while file_exists(again) {
+            let _: bool = try { std.sys.Fs.remove(again)?; true } catch { std.sys.IoError { .. } => false }
+            let started: i64 = now_ms()
+            write_after(s.product, started, run_scorer(s))
+            start_hq(["alert", "--scored"])
+        }
+        release_lock(lock)
+    }
+}
+
+/// `hq score <product> [--root <hq checkout>]`: started by a stop, never by hand.
+pub fn cmd_score(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, HqShim } {
+    if args.len() == 0 { err_line("hq score <product>"); return 2 }
+    let root: str = get_flag(args, "--root") ?? live_hq_root()
+    let .Some(s) = find_scorer(read_scorers(root), args[0]) else { err_line("no product \"${args[0]}\" in scorers.json"); return 2 }
+    score_product(s)
+    0
+}

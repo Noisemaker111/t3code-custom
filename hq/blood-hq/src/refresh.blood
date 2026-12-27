@@ -1,0 +1,80 @@
+/// refresh: the slow looks (servers over ssh, process lists, git in every idle checkout, every tool script), done behind the answers that need
+/// them. `hq status`, `hq workers` and `hq tools` show what was last seen with its age and then start this; so does every worker's stop.
+namespace hq
+
+/// Somebody is looking: what they see next should be fresh.
+pub const LOOK_AGAIN_MS: i64 = 60_000
+/// Nobody asked, but a worker stopped: keep the next answer recent.
+pub const KEEP_RECENT_MS: i64 = 5 * 60_000
+
+priv fn refreshed_file() -> str needs { std.sys.Env } { join_path(hq_cache_dir(), "refreshed") }
+
+/// Start `hq refresh` as a process of its own when the last one began longer ago than this, and do not wait for it.
+pub fn start_refresh(older_than_ms: i64) needs { std.sys.Env, std.sys.Clock, std.sys.Process, HqShim } {
+    if now_ms() - HqShim.file_mtime_ms(refreshed_file()) < older_than_ms { return }
+    start_hq(["refresh"])
+}
+
+/// The installed `hq`, as a process of its own.
+pub fn start_hq(args: Vec<str>) needs { std.sys.Env, std.sys.Process } {
+    let bin: str = join_path(join_path(join_path(home_dir(), ".local"), "bin"), if std.os.windows() { "hq.exe" } else { "hq" })
+    let cmd: std.sys.Command = std.sys.command(bin)
+    for a in args { std.sys.arg(mut cmd, a) }
+    start_detached(mut cmd)
+}
+
+/// On the PC, the only Windows machine: run the configured `install` command, which installs `hq` from its trunk here and on the servers. A merge is made by a worker
+/// whose stop comes next, from any machine, so this needs no timer; with nothing merged it is one `git fetch`.
+pub fn start_install() needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !std.os.windows() { return }
+    let argv: Vec<str> = []
+    for a in json_list(setting("install")) { argv.push(expand_home(a.as_str() ?? "")) }
+    if argv.len() == 0 { return }
+    let cmd: std.sys.Command = std.sys.command(argv[0].clone())
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i].clone()) }
+    start_detached(mut cmd)
+}
+
+/// Run `cmd` as a process of its own and do not wait for it.
+priv fn start_detached(mut cmd: std.sys.Command) needs { std.sys.Process } {
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Null
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    let _: bool = try {
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, opts)?
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => (),
+            .Err(std.sys.IoDetachError { child: leftover, .. }) => {
+                std.sys.IoChild.abort(move leftover)
+            },
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// One at a time; a second one leaves the work to the first.
+pub fn cmd_refresh() -> u8 needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, HqShim } {
+    let lock: str = join_path(hq_cache_dir(), "refresh.lock")
+    if !try_acquire_lock(lock, now_ms()) { return 0 }
+    let _: bool = try { write_text_atomic(refreshed_file(), now_iso())?; true } catch { std.sys.IoError { .. } => false }
+    let status: str = tool_path("status.ts")
+    let tools: str = tool_path("tools.ts")
+    scope {
+        let machines = fork { run_bun(status, ["--refresh"]) }
+        let commands = fork { run_bun(tools, ["--refresh"]) }
+        for e in refresh_servers() { err_line(e) }
+        look_at_checkouts()
+        for said in [std.tasks.Task.join_ok(move machines), std.tasks.Task.join_ok(move commands)] { if said.errors.len() > 0 { err_line(said.errors) } }
+    }
+    release_lock(lock)
+    0
+}

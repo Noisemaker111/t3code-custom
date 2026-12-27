@@ -1,0 +1,899 @@
+/// t3_send: native loopback HTTP + WebSocket client for T3 Code's live server.
+/// Reads ~/.t3/userdata/server-runtime.json and sends directly over 127.0.0.1:<port>
+/// via MCP HTTP (/mcp) or WS RPC (/api/auth/websocket-ticket + /ws), eliminating
+/// pwsh Get-CimInstance and per-send electron.exe spawns (with safe CLI fallback).
+namespace hq
+
+pub struct ServerRuntime {
+    pub host: str,
+    pub port: u16,
+    pub origin: str,
+}
+
+pub fn read_server_runtime() -> Option<ServerRuntime> needs { std.sys.Env, std.sys.Fs } {
+    let path: str = join_path(userdata_dir(), "server-runtime.json")
+    let .Some(raw) = read_text_opt(path) else { return .None }
+    parse_server_runtime(raw)
+}
+
+pub fn parse_server_runtime(raw: str) -> Option<ServerRuntime> {
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = parsed else { return .None }
+    let port_u64: u64 = json_get(v, "port").as_u64() ?? 0u64
+    if port_u64 == 0 || port_u64 > 65535 { return .None }
+    let host: str = json_get(v, "host").as_str() ?? "127.0.0.1"
+    let origin: str = json_get(v, "origin").as_str() ?? "http://${host}:${port_u64}"
+    .Some(ServerRuntime { host, port: port_u64.to_u16(), origin })
+}
+
+pub fn parse_ipv4(host: str) -> u32 {
+    let h: str = host.trim()
+    if h == "localhost" || h == "127.0.0.1" || h == "0.0.0.0" || h == "::1" {
+        return 0x7f00_0001u32
+    }
+    let parts: Vec<str> = h.split(".")
+    if parts.len() != 4 { return 0x7f00_0001u32 }
+    let acc: u32 = 0u32
+    for i in 0..4 {
+        let oct: u64 = try { std.num.parse_u64(parts[i])? } catch { std.Malformed { .. } => return 0x7f00_0001u32, std.Overflow { .. } => return 0x7f00_0001u32 }
+        if oct > 255 { return 0x7f00_0001u32 }
+        acc = (acc << 8u32) | oct.to_u32()
+    }
+    acc
+}
+
+// ---------- Loopback HTTP/1.1 client ----------
+
+pub struct HttpResponse {
+    pub status: u64,
+    pub headers: Map<str, str>,
+    pub body: str,
+}
+
+priv fn find_bytes_seq(hay: [u8], needle: [u8], start: u64) -> Option<u64> {
+    if needle.len == 0 || needle.len > hay.len || start >= hay.len { return .None }
+    let limit: u64 = hay.len - needle.len
+    let i: u64 = start
+    while i <= limit {
+        let ok: bool = true
+        for j in 0..needle.len {
+            if hay[i + j] != needle[j] { ok = false; break }
+        }
+        if ok { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn decode_chunked_body(raw: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n: u64 = raw.len()
+    while i < n {
+        let crlf: Option<u64> = try { .Some(raw.find_from("\r\n", i)?) } catch { NotFound {} => .None }
+        let .Some(eol) = crlf else { break }
+        let size_line: str = raw[i..eol].trim()
+        // Strip optional chunk extensions `;...`
+        let semi_opt: Option<u64> = try { .Some(size_line.find(";")?) } catch { NotFound {} => .None }
+        let hex_str: str = match semi_opt {
+            .Some(semi) => size_line[0..semi].trim(),
+            .None => size_line,
+        }
+        let chunk_len: u64 = parse_hex_u64(hex_str)
+        i = eol + 2
+        if chunk_len == 0 { break }
+        let end: u64 = if i + chunk_len <= n { i + chunk_len } else { n }
+        out.push_str(raw[i..end])
+        i = end
+        if i + 2 <= n && raw.byte(i) == '\r' && raw.byte(i + 1) == '\n' { i += 2 }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => raw.clone() }
+}
+
+priv fn parse_hex_u64(s: str) -> u64 {
+    let acc: u64 = 0
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        let d: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() }
+            else if b >= 'a' && b <= 'f' { (b - 'a' + 10u8).to_u64() }
+            else if b >= 'A' && b <= 'F' { (b - 'A' + 10u8).to_u64() }
+            else { break }
+        acc = (acc << 4u64) | d
+    }
+    acc
+}
+
+pub fn parse_http_response(raw_bytes: [u8]) -> Result<HttpResponse, str> {
+    let sep_vec: Vec<u8> = std.bytes.of_str("\r\n\r\n")
+    let .Some(hdr_end) = find_bytes_seq(raw_bytes, sep_vec.view_of(), 0) else {
+        return .Err("malformed HTTP response (missing header terminator)")
+    }
+    let hdr_str: str = std.text.from_utf8_lossy(raw_bytes[0..hdr_end])
+    let body_raw: str = std.text.from_utf8_lossy(raw_bytes[hdr_end + 4..raw_bytes.len])
+    let lines: Vec<str> = hdr_str.split("\r\n")
+    if lines.len() == 0 { return .Err("empty HTTP response") }
+    let status_parts: Vec<str> = split_whitespace(lines[0])
+    let status: u64 = if status_parts.len() >= 2 {
+        try { std.num.parse_u64(status_parts[1])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    } else {
+        0
+    }
+    let headers: Map<str, str> = Map.new()
+    for i in 1..lines.len() {
+        let l: str = lines[i].clone()
+        let colon: Option<u64> = try { .Some(l.find(":")?) } catch { NotFound {} => .None }
+        match colon {
+            .Some(pos) => {
+                let k: str = to_ascii_lower(l[0..pos].trim())
+                let v: str = l[pos + 1..l.len()].trim()
+                headers.insert(k, v)
+            },
+            .None => (),
+        }
+    }
+    let te: str = to_ascii_lower(headers.lookup("transfer-encoding") ?? "")
+    let body: str = if te.contains("chunked") { decode_chunked_body(body_raw) } else { body_raw }
+    .Ok(HttpResponse { status, headers, body })
+}
+
+pub fn http_request_loopback(
+    host: str,
+    port: u16,
+    method: str,
+    path: str,
+    extra_headers: Vec<(str, str)>,
+    body: str,
+) -> Result<HttpResponse, str> needs { std.sys.Net } {
+    let ip: u32 = parse_ipv4(host)
+    let addr: std.sys.SocketAddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip }, port }
+    let timeout: std.os.Timespec = std.os.Timespec { sec: 5, nsec: 0 }
+    let fd: std.os.Fd = try {
+        std.sys.Net.connect(addr, .Some(timeout))?
+    } catch {
+        std.sys.IoError { .. } => return .Err("cannot connect to ${host}:${port}"),
+    }
+    defer std.sys.Net.close_quiet(move fd)
+
+    let req: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256 + body.len())
+    req.push_str("${method} ${path} HTTP/1.1\r\n")
+    req.push_str("Host: 127.0.0.1:${port}\r\n")
+    req.push_str("Connection: close\r\n")
+    for h in extra_headers {
+        let (k, v) = h
+        req.push_str("${k}: ${v}\r\n")
+    }
+    if body.len() > 0 || method == "POST" {
+        req.push_str("Content-Length: ${body.len()}\r\n")
+    }
+    req.push_str("\r\n")
+    if body.len() > 0 { req.push_str(body) }
+
+    let send_ok: bool = try {
+        std.sys.Net.send(fd, req.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !send_ok { return .Err("HTTP send failed") }
+
+    let resp: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    let loops: u64 = 0
+    while loops < 4096 {
+        loops += 1
+        let n: u64 = try {
+            std.sys.Net.recv(fd, mut resp)?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n == 0 { break }
+    }
+    parse_http_response(resp.view_of())
+}
+
+// ---------- Path 1: Direct HTTP /mcp JSON-RPC ----------
+
+pub fn extract_mcp_json_payloads(body: str, content_type: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if to_ascii_lower(content_type).contains("text/event-stream") || body.starts_with("event:") || body.starts_with("data:") {
+        for raw_line in split_lines_crlf(body) {
+            let line: str = raw_line.trim()
+            if !line.starts_with("data:") { continue }
+            let payload: str = line[5..line.len()].trim()
+            if payload.len() == 0 { continue }
+            let pv: Option<std.json.Value> = try { .Some(std.json.Value.parse(payload)?) } catch { std.json.Bad { .. } => .None }
+            match pv { .Some(v) => out.push(v), .None => () }
+        }
+    } else {
+        let trimmed: str = body.trim()
+        if trimmed.len() > 0 {
+            let pv: Option<std.json.Value> = try { .Some(std.json.Value.parse(trimmed)?) } catch { std.json.Bad { .. } => .None }
+            match pv {
+                .Some(v) => match v {
+                    .List { items } => {
+                        for i in 0..items.len() { out.push(items.get(i).clone()) }
+                    },
+                    _ => out.push(v),
+                },
+                .None => (),
+            }
+        }
+    }
+    out
+}
+
+priv fn mcp_post_json(
+    rt: ServerRuntime,
+    auth: str,
+    session_id: Option<str>,
+    proto: Option<str>,
+    payload: std.json.Value,
+) -> Result<HttpResponse, str> needs { std.sys.Net } {
+    let hdrs: Vec<(str, str)> = []
+    hdrs.push(("Content-Type", "application/json"))
+    hdrs.push(("Accept", "application/json, text/event-stream"))
+    hdrs.push(("Authorization", auth.clone()))
+    match session_id { .Some(sid) => hdrs.push(("mcp-session-id", sid.clone())), .None => () }
+    match proto { .Some(pv) => hdrs.push(("mcp-protocol-version", pv.clone())), .None => () }
+    http_request_loopback(rt.host, rt.port, "POST", "/mcp", hdrs, std.json.encode(payload))
+}
+
+pub fn call_via_mcp_http(rt: ServerRuntime, auth_header: str, tool: str, args: std.json.Value) -> Result<str, str> needs { std.sys.Net } {
+    let auth: str = if auth_header.starts_with("Bearer ") { auth_header.clone() } else { "Bearer ${auth_header}" }
+
+    // 1. initialize
+    let init_params: std.json.ObjectBuilder = std.json.object()
+    init_params.push("protocolVersion", json_str_val("2025-06-18"))
+    init_params.push("capabilities", std.json.object().finish())
+    let cinfo: std.json.ObjectBuilder = std.json.object()
+    cinfo.push("name", json_str_val("hq-native"))
+    cinfo.push("version", json_str_val(HQ_VERSION))
+    init_params.push("clientInfo", cinfo.finish())
+    let init_req: std.json.ObjectBuilder = std.json.object()
+    init_req.push("jsonrpc", json_str_val("2.0"))
+    init_req.push("id", json_str_val("hq-init"))
+    init_req.push("method", json_str_val("initialize"))
+    init_req.push("params", init_params.finish())
+
+    let r1: HttpResponse = match mcp_post_json(rt.clone(), auth.clone(), .None, .None, init_req.finish()) {
+        .Ok(r) => r,
+        .Err(e) => return .Err("mcp initialize transport error: ${e}"),
+    }
+    if r1.status < 200 || r1.status >= 300 {
+        return .Err("mcp initialize HTTP ${r1.status}")
+    }
+    let session_id: Option<str> = r1.headers.lookup("mcp-session-id")
+    let proto_ver: str = "2025-06-18"
+    let r1_payloads: Vec<std.json.Value> = extract_mcp_json_payloads(r1.body, r1.headers.lookup("content-type") ?? "")
+    for p in r1_payloads {
+        let pv_opt: Option<str> = json_get(json_get(p, "result"), "protocolVersion").as_str()
+        match pv_opt { .Some(pv) => if pv.len() > 0 { proto_ver = pv }, .None => () }
+    }
+
+    // 2. notifications/initialized
+    let notif: std.json.ObjectBuilder = std.json.object()
+    notif.push("jsonrpc", json_str_val("2.0"))
+    notif.push("method", json_str_val("notifications/initialized"))
+    let _ = mcp_post_json(rt.clone(), auth.clone(), session_id.clone(), .Some(proto_ver.clone()), notif.finish())
+
+    // 3. tools/call
+    let call_params: std.json.ObjectBuilder = std.json.object()
+    call_params.push("name", json_str_val(tool))
+    call_params.push("arguments", args)
+    let call_req: std.json.ObjectBuilder = std.json.object()
+    call_req.push("jsonrpc", json_str_val("2.0"))
+    call_req.push("id", json_str_val("hq-send"))
+    call_req.push("method", json_str_val("tools/call"))
+    call_req.push("params", call_params.finish())
+
+    let r3_res: Result<HttpResponse, str> = mcp_post_json(rt.clone(), auth.clone(), session_id.clone(), .Some(proto_ver.clone()), call_req.finish())
+
+    // 4. Best-effort session cleanup
+    match session_id {
+        .Some(sid) => {
+            let dh: Vec<(str, str)> = []
+            dh.push(("Accept", "application/json, text/event-stream"))
+            dh.push(("Authorization", auth.clone()))
+            dh.push(("mcp-session-id", sid))
+            dh.push(("mcp-protocol-version", proto_ver))
+            let _ = http_request_loopback(rt.host, rt.port, "DELETE", "/mcp", dh, "")
+        },
+        .None => (),
+    }
+
+    let r3: HttpResponse = match r3_res {
+        .Ok(r) => r,
+        .Err(e) => return .Err("mcp tools/call transport error: ${e}"),
+    }
+    if r3.status < 200 || r3.status >= 300 {
+        return .Err("mcp tools/call HTTP ${r3.status}")
+    }
+    let payloads: Vec<std.json.Value> = extract_mcp_json_payloads(r3.body, r3.headers.lookup("content-type") ?? "")
+    for p in payloads {
+        let err_v: std.json.Value = json_get(p, "error")
+        if !err_v.is_null() {
+            return .Err("mcp RPC error: ${std.json.encode(err_v)}")
+        }
+        let res_v: std.json.Value = json_get(p, "result")
+        if !res_v.is_null() {
+            let is_err: bool = match json_get(res_v, "isError") { .Bool { value } => value, _ => false }
+            if is_err {
+                return .Err("mcp tool error: ${std.json.encode(res_v)}")
+            }
+            return .Ok("mcp-http")
+        }
+    }
+    .Err("mcp tools/call returned no result envelope")
+}
+
+// ---------- Path 2: Direct HTTP /api/auth/websocket-ticket + WebSocket /ws RPC ----------
+
+priv fn url_encode_query(s: str) -> str {
+    let hex: str = "0123456789ABCDEF"
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 16)
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4u8).to_u64()))
+            out.push_byte(hex.byte((b & 15u8).to_u64()))
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn ws_build_client_frame(opcode: u8, payload: [u8], mask_key: [u8; 4]) -> std.bytes.Bytes {
+    let len: u64 = payload.len
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len + 14)
+    out.push_byte(0x80u8 | (opcode & 0x0fu8))
+    if len < 126 {
+        out.push_byte(0x80u8 | len.to_u8())
+    } else if len <= 65535 {
+        out.push_byte(0x80u8 | 126u8)
+        out.push_u16_be(len.to_u16())
+    } else {
+        out.push_byte(0x80u8 | 127u8)
+        out.push_u64_be(len)
+    }
+    for k in 0..4 { out.push_byte(mask_key[k]) }
+    for i in 0..len {
+        out.push_byte(payload[i] ^ mask_key[(i & 3u64)])
+    }
+    out
+}
+
+priv fn ws_read_exact(fd: std.os.Fd, mut buf: std.bytes.Bytes, mut offset: u64, need: u64) -> bool needs { std.sys.Net } {
+    let guard: u64 = 0
+    while buf.len() - offset < need && guard < 2048 {
+        guard += 1
+        let n: u64 = try { std.sys.Net.recv(fd, mut buf)? } catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0 { return false }
+    }
+    buf.len() - offset >= need
+}
+
+priv struct WsFrame {
+    pub opcode: u8,
+    pub payload: Vec<u8>,
+}
+
+priv fn ws_read_frame(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut pos: u64) -> Option<WsFrame> needs { std.sys.Net } {
+    if !ws_read_exact(fd, mut rx, mut pos, 2) { return .None }
+    let view0: [u8] = rx.view_of()
+    let b0: u8 = view0[pos]
+    let b1: u8 = view0[pos + 1]
+    pos += 2
+    let opcode: u8 = b0 & 0x0fu8
+    let masked: bool = (b1 & 0x80u8) != 0u8
+    let len_code: u64 = (b1 & 0x7fu8).to_u64()
+    let plen: u64 = if len_code < 126 {
+        len_code
+    } else if len_code == 126 {
+        if !ws_read_exact(fd, mut rx, mut pos, 2) { return .None }
+        let v: [u8] = rx.view_of()
+        let l: u64 = (v[pos].to_u64() << 8u64) | v[pos + 1].to_u64()
+        pos += 2
+        l
+    } else {
+        if !ws_read_exact(fd, mut rx, mut pos, 8) { return .None }
+        let v: [u8] = rx.view_of()
+        let l: u64 = 0
+        for k in 0..8 { l = (l << 8u64) | v[pos + k].to_u64() }
+        pos += 8
+        l
+    }
+    let mask_bytes: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    if masked {
+        if !ws_read_exact(fd, mut rx, mut pos, 4) { return .None }
+        let v: [u8] = rx.view_of()
+        for k in 0..4 { mask_bytes[k] = v[pos + k] }
+        pos += 4
+    }
+    if plen > 0 && !ws_read_exact(fd, mut rx, mut pos, plen) { return .None }
+    let v_end: [u8] = rx.view_of()
+    let out: Vec<u8> = Vec.with_capacity(plen)
+    for i in 0..plen {
+        let byte_val: u8 = v_end[pos + i]
+        out.push(if masked { byte_val ^ mask_bytes[(i & 3u64)] } else { byte_val })
+    }
+    pos += plen
+    .Some(WsFrame { opcode, payload: out })
+}
+
+priv fn rand_mask_key() -> [u8; 4] needs { std.sys.Random } {
+    let raw: Vec<u8> = try { std.sys.Random.bytes(4)? } catch { std.os.Errno { .. } => [0x5au8, 0xa5u8, 0x3cu8, 0xc3u8] }
+    if raw.len() >= 4 { [raw[0], raw[1], raw[2], raw[3]] } else { [0x5au8, 0xa5u8, 0x3cu8, 0xc3u8] }
+}
+
+priv fn rand_hex_8() -> str needs { std.sys.Random } {
+    let raw: Vec<u8> = try { std.sys.Random.bytes(4)? } catch { std.os.Errno { .. } => [0x12u8, 0x34u8, 0x56u8, 0x78u8] }
+    let hex: str = "0123456789abcdef"
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8)
+    let lim: u64 = if raw.len() < 4 { raw.len() } else { 4 }
+    for i in 0..lim {
+        let b: u8 = raw[i]
+        out.push_byte(hex.byte((b >> 4u8).to_u64()))
+        out.push_byte(hex.byte((b & 15u8).to_u64()))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn dispatch_via_ws_rpc(rt: ServerRuntime, bearer_token: str, command: std.json.Value) -> Result<str, str> needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+    // 1. Exchange bearer session token for short-lived wsTicket over loopback HTTP
+    let auth: str = if bearer_token.starts_with("Bearer ") { bearer_token.clone() } else { "Bearer ${bearer_token}" }
+    let hdrs: Vec<(str, str)> = []
+    hdrs.push(("Authorization", auth))
+    hdrs.push(("Accept", "application/json"))
+    let ticket_resp: HttpResponse = match http_request_loopback(rt.host, rt.port, "POST", "/api/auth/websocket-ticket", hdrs, "") {
+        .Ok(r) => r,
+        .Err(e) => return .Err("ws-ticket transport error: ${e}"),
+    }
+    if ticket_resp.status == 401 || ticket_resp.status == 403 {
+        return .Err("HTTP_UNAUTHORIZED")
+    }
+    if ticket_resp.status < 200 || ticket_resp.status >= 300 {
+        return .Err("ws-ticket HTTP ${ticket_resp.status}: ${take_chars(ticket_resp.body, 160)}")
+    }
+    let ticket_json: Option<std.json.Value> = try { .Some(std.json.Value.parse(ticket_resp.body)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(tj) = ticket_json else { return .Err("ws-ticket invalid JSON") }
+    let .Some(ticket) = json_get(tj, "ticket").as_str() else { return .Err("ws-ticket missing ticket field") }
+
+    // 2. Open loopback TCP + WebSocket upgrade
+    let ip: u32 = parse_ipv4(rt.host)
+    let addr: std.sys.SocketAddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip }, port: rt.port }
+    let fd: std.os.Fd = try {
+        std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    } catch {
+        std.sys.IoError { .. } => return .Err("ws connect failed"),
+    }
+    defer std.sys.Net.close_quiet(move fd)
+
+    let nonce_vec: Vec<u8> = try { std.sys.Random.bytes(16)? } catch { std.os.Errno { .. } => [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8] }
+    let ws_key: str = std.enc.base64_str(nonce_vec.view_of(), std.enc.Base64.Standard)
+    let ws_path: str = "/ws?orchestrationProtocol=2&wsTicket=${url_encode_query(ticket)}"
+    let upg: str = "GET ${ws_path} HTTP/1.1\r\nHost: 127.0.0.1:${rt.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${ws_key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    let sent_upg: bool = try { std.sys.Net.send(fd, std.bytes.of_str(upg).view_of())?; true } catch { std.sys.IoError { .. } => false }
+    if !sent_upg { return .Err("ws upgrade send failed") }
+
+    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    let sep_vec: Vec<u8> = std.bytes.of_str("\r\n\r\n")
+    let hdr_end_opt: Option<u64> = .None
+    let guard: u64 = 0
+    while guard < 128 {
+        guard += 1
+        let n: u64 = try { std.sys.Net.recv(fd, mut rx)? } catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0 { break }
+        hdr_end_opt = find_bytes_seq(rx.view_of(), sep_vec.view_of(), 0)
+        if hdr_end_opt.is_some() { break }
+    }
+    let .Some(hdr_end) = hdr_end_opt else { return .Err("ws upgrade incomplete") }
+    let hdr_txt: str = std.text.from_utf8_lossy(rx.view_of()[0..hdr_end])
+    if !hdr_txt.contains(" 101 ") {
+        return .Err("ws upgrade rejected: ${take_chars(hdr_txt, 120)}")
+    }
+    let pos: u64 = hdr_end + 4
+
+    // 3. Send Effect RPC JSON Request frame for orchestration.dispatchCommand
+    let req_ob: std.json.ObjectBuilder = std.json.object()
+    req_ob.push("_tag", json_str_val("Request"))
+    req_ob.push("id", json_str_val("1"))
+    req_ob.push("tag", json_str_val("orchestration.dispatchCommand"))
+    req_ob.push("payload", command)
+    req_ob.push("headers", std.json.Value.List { items: std.buf.new<std.json.Value>() })
+    // Effect RpcSerialization.layerJson encodes messages as JSON arrays of frames
+    let arr: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    arr.push(req_ob.finish())
+    let wire: str = std.json.encode(std.json.Value.List { items: arr })
+    let frame: std.bytes.Bytes = ws_build_client_frame(1u8, std.bytes.of_str(wire).view_of(), rand_mask_key())
+    let sent_f: bool = try { std.sys.Net.send(fd, frame.view_of())?; true } catch { std.sys.IoError { .. } => false }
+    if !sent_f { return .Err("ws frame send failed") }
+
+    // 4. Read server frames until we get the Exit response for requestId "1"
+    for _step in 0..32 {
+        let .Some(f) = ws_read_frame(fd, mut rx, mut pos) else {
+            return .Err("ws connection closed before RPC reply")
+        }
+        if f.opcode == 9u8 {
+            // Ping -> Pong
+            let pong: std.bytes.Bytes = ws_build_client_frame(10u8, f.payload.view_of(), rand_mask_key())
+            let _: bool = try { std.sys.Net.send(fd, pong.view_of())?; true } catch { std.sys.IoError { .. } => false }
+            continue
+        }
+        if f.opcode == 8u8 {
+            return .Err("ws closed by server")
+        }
+        if f.opcode == 1u8 {
+            let txt: str = std.text.from_utf8_lossy(f.payload.view_of())
+            let pv: Option<std.json.Value> = try { .Some(std.json.Value.parse(txt)?) } catch { std.json.Bad { .. } => .None }
+            let msgs: Vec<std.json.Value> = match pv {
+                .Some(v) => match v {
+                    .List { items } => {
+                        let xs: Vec<std.json.Value> = []
+                        for i in 0..items.len() { xs.push(items.get(i).clone()) }
+                        xs
+                    },
+                    _ => {
+                        let xs: Vec<std.json.Value> = []
+                        xs.push(v)
+                        xs
+                    },
+                },
+                .None => [],
+            }
+            for m in msgs {
+                let tag: str = json_get(m, "_tag").as_str() ?? ""
+                if tag == "Exit" {
+                    let exit_v: std.json.Value = json_get(m, "exit")
+                    let exit_tag: str = json_get(exit_v, "_tag").as_str() ?? ""
+                    let close_f: std.bytes.Bytes = ws_build_client_frame(8u8, std.bytes.of_str("").view_of(), rand_mask_key())
+                    let _: bool = try { std.sys.Net.send(fd, close_f.view_of())?; true } catch { std.sys.IoError { .. } => false }
+                    if exit_tag == "Success" {
+                        return .Ok("ws-rpc")
+                    }
+                    return .Err("ws RPC failure: ${take_chars(txt, 240)}")
+                }
+                if tag == "Defect" {
+                    return .Err("ws RPC defect: ${take_chars(txt, 240)}")
+                }
+            }
+        }
+    }
+    .Err("ws RPC timed out waiting for Exit")
+}
+
+// ---------- Native CustomT3 CLI discovery (ZERO pwsh Get-CimInstance!) ----------
+
+pub struct T3CliTarget {
+    pub node: str,
+    pub entry: str,
+}
+
+pub fn resolve_t3_cli_target() -> Option<T3CliTarget> needs { std.sys.Env, std.sys.Fs } {
+    match (env_non_empty("T3_ACP_MCP_NODE"), env_non_empty("T3_ACP_MCP_ENTRYPOINT")) {
+        (.Some(n), .Some(e)) => if file_exists(n) && file_exists(e) {
+            return .Some(T3CliTarget { node: n, entry: e })
+        },
+        _ => (),
+    }
+    if !std.os.windows() {
+        // On a server `t3` is a small shell script that starts the installed build.
+        let t3: str = join_path(join_path(join_path(home_dir(), ".local"), "bin"), "t3")
+        return if file_exists(t3) { .Some(T3CliTarget { node: "/bin/sh", entry: t3 }) } else { .None }
+    }
+    let local_app: str = env_non_empty("LOCALAPPDATA") ?? join_path(join_path(home_dir(), "AppData"), "Local")
+    let releases_root: str = join_path(join_path(local_app, "CustomT3"), "releases")
+    if !file_exists(releases_root) { return .None }
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(releases_root)? } catch { std.sys.IoError { .. } => [] }
+    let names: Vec<str> = []
+    for e in entries { names.push(e.name.clone()) }
+    names.sort_by { a, b =>
+        if b < a { Ordering.Less } else if b > a { Ordering.Greater } else { Ordering.Equal }
+    }
+    let found_node: Option<str> = .None
+    let found_entry: Option<str> = .None
+    for d in names {
+        let dir: str = join_path(releases_root, d)
+        if found_node.is_none() {
+            let n: str = join_path(join_path(dir, "runtime"), "electron.exe")
+            if file_exists(n) { found_node = .Some(n) }
+        }
+        if found_entry.is_none() {
+            let e: str = join_path(join_path(join_path(join_path(dir, "apps"), "server"), "dist"), "bin.mjs")
+            if file_exists(e) { found_entry = .Some(e) }
+        }
+        if found_node.is_some() && found_entry.is_some() { break }
+    }
+    match (found_node, found_entry) {
+        (.Some(node), .Some(entry)) => .Some(T3CliTarget { node, entry }),
+        _ => .None,
+    }
+}
+
+priv fn build_t3_cli_env() -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<std.sys.EnvEntryBytes> = std.sys.Env.vars_bytes()
+    let out: Vec<str> = Vec.with_capacity(entries.len() + 1)
+    let saw_run_as_node: bool = false
+    for e in entries {
+        let k: str = std.text.from_utf8_lossy(e.key.view_of())
+        let v: str = std.text.from_utf8_lossy(e.value.view_of())
+        if eq_ascii_icase(k, "T3_ACP_MCP_AUTHORIZATION") { continue }
+        if eq_ascii_icase(k, "ELECTRON_RUN_AS_NODE") {
+            out.push("ELECTRON_RUN_AS_NODE=1")
+            saw_run_as_node = true
+            continue
+        }
+        if k.len() > 0 { out.push("${k}=${v}") }
+    }
+    if !saw_run_as_node { out.push("ELECTRON_RUN_AS_NODE=1") }
+    out
+}
+
+priv fn session_token_cache_file() -> str needs { std.sys.Env } {
+    join_path(hq_cache_dir(), "t3-session-token")
+}
+
+priv fn mcp_token_cache_file() -> str needs { std.sys.Env } {
+    join_path(hq_cache_dir(), "t3-mcp-token")
+}
+
+/// Sanctioned one-time 30-day session token issuance via `t3 auth session issue`.
+priv fn mint_session_token() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let .Some(target) = resolve_t3_cli_target() else { return .None }
+    let cmd: std.sys.Command = std.sys.command(target.node)
+    std.sys.arg(mut cmd, target.entry)
+    std.sys.arg(mut cmd, "auth")
+    std.sys.arg(mut cmd, "session")
+    std.sys.arg(mut cmd, "issue")
+    std.sys.arg(mut cmd, "--ttl")
+    std.sys.arg(mut cmd, "30d")
+    std.sys.arg(mut cmd, "--label")
+    std.sys.arg(mut cmd, "hq-alert")
+    std.sys.arg(mut cmd, "--token-only")
+    cmd.env = .Some(build_t3_cli_env())
+    std.sys.timeout(mut cmd, 20_000_000_000u64)
+    let res: Option<std.sys.BytesOutput> = try {
+        .Some(std.sys.run_bytes(cmd, 65536u64)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(out) = res else { return .None }
+    let ok_exit: std.sys.Exit = std.sys.Exit.Code { code: 0u8 }
+    if out.status != ok_exit { return .None }
+    let tok: str = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
+    if tok.len() == 0 { return .None }
+    let _: bool = try { write_text_atomic(session_token_cache_file(), "${tok}\n")?; true } catch { std.sys.IoError { .. } => false }
+    .Some(tok)
+}
+
+pub fn send_via_t3_cli_fallback(thread_id: str, message: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(target) = resolve_t3_cli_target() else {
+        return .Err("CustomT3 CLI binary not found")
+    }
+    let cmd: std.sys.Command = std.sys.command(target.node)
+    std.sys.arg(mut cmd, target.entry)
+    std.sys.arg(mut cmd, "thread")
+    std.sys.arg(mut cmd, "send")
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, thread_id)
+    std.sys.arg(mut cmd, message)
+    cmd.env = .Some(build_t3_cli_env())
+    std.sys.timeout(mut cmd, 30_000_000_000u64)
+    let res: Result<std.sys.BytesOutput, str> = try {
+        .Ok(std.sys.run_bytes(cmd, 65536u64)?)
+    } catch {
+        std.sys.IoError { .. } => .Err("failed to spawn CustomT3 CLI"),
+    }
+    let .Ok(out) = res else {
+        return match res { .Err(e) => .Err(e), .Ok(_) => .Err("spawn failed") }
+    }
+    let ok_exit: std.sys.Exit = std.sys.Exit.Code { code: 0u8 }
+    if out.status == ok_exit { return .Ok("cli-fallback") }
+    let stderr_s: str = std.text.from_utf8_lossy(out.stderr.view_of()).trim()
+    let stdout_s: str = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
+    let detail: str = if stderr_s.len() > 0 { stderr_s } else if stdout_s.len() > 0 { stdout_s } else { "exit nonzero" }
+    .Err(take_chars(detail, 400))
+}
+
+/// One T3 action over its loopback socket: the MCP tool when an MCP token is configured, else the same command over WS RPC.
+/// Err says why neither took it.
+priv fn over_t3_socket(tool: str, args: std.json.Value, command: std.json.Value, allow_ambient_mcp: bool) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random } {
+    let .Some(rt) = read_server_runtime() else { return .Err("T3 is not running") }
+    let why: str = "no sign-in for T3's socket"
+    // Path 1: Direct loopback HTTP /mcp if an MCP token is explicitly configured (or ambient for explicit t3-send)
+    let mcp_tok: Option<str> = match env_non_empty("HQ_T3_MCP_TOKEN") {
+        .Some(t) => .Some(t),
+        .None => match read_text_opt(mcp_token_cache_file()) {
+            .Some(raw) => { let t: str = raw.trim(); if t.len() > 0 { .Some(t) } else { .None } },
+            .None => if allow_ambient_mcp { env_non_empty("T3_ACP_MCP_AUTHORIZATION") } else { .None },
+        },
+    }
+    match mcp_tok {
+        .Some(tok) => match call_via_mcp_http(rt.clone(), tok, tool, args) {
+            .Ok(via) => return .Ok(via),
+            .Err(_) => (),
+        },
+        .None => (),
+    }
+
+    // Path 2: Direct loopback HTTP /api/auth/websocket-ticket + WebSocket /ws RPC
+    let sess_tok: Option<str> = match env_non_empty("HQ_T3_SESSION_TOKEN") {
+        .Some(t) => .Some(t),
+        .None => match read_text_opt(session_token_cache_file()) {
+            .Some(raw) => { let t: str = raw.trim(); if t.len() > 0 { .Some(t) } else { .None } },
+            .None => mint_session_token(),
+        },
+    }
+    match sess_tok {
+        .Some(tok) => match dispatch_via_ws_rpc(rt.clone(), tok, command.clone()) {
+            .Ok(via) => return .Ok(via),
+            .Err(e) => {
+                why = e.clone()
+                if e == "HTTP_UNAUTHORIZED" && env_non_empty("HQ_T3_SESSION_TOKEN").is_none() {
+                    match mint_session_token() {
+                        .Some(fresh_tok) => match dispatch_via_ws_rpc(rt.clone(), fresh_tok, command) {
+                            .Ok(via) => return .Ok(via),
+                            .Err(again) => { why = again },
+                        },
+                        .None => (),
+                    }
+                }
+            },
+        },
+        .None => (),
+    }
+    .Err(why)
+}
+
+priv fn t3_command(kind: str, thread_id: str, ts_ms: i64, rnd: str) -> std.json.ObjectBuilder {
+    let cmd_ob: std.json.ObjectBuilder = std.json.object()
+    cmd_ob.push("type", json_str_val(kind))
+    cmd_ob.push("commandId", json_str_val("hq-cmd-${ts_ms}-${rnd}"))
+    cmd_ob.push("threadId", json_str_val(thread_id))
+    cmd_ob
+}
+
+/// Send a message to a T3 thread via native loopback HTTP/WS (zero pwsh/Electron spawns on hot path),
+/// falling back safely to native CLI discovery only if direct transport fails.
+pub fn send_to_t3_thread(thread_id: str, message: str, allow_ambient_mcp: bool) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random } {
+    let args_ob: std.json.ObjectBuilder = std.json.object()
+    args_ob.push("threadId", json_str_val(thread_id))
+    args_ob.push("message", json_str_val(message))
+    // Joins a turn that is running, between two tool calls; T3 queues it only for a provider that cannot take that.
+    args_ob.push("mode", json_str_val("auto"))
+
+    let ts_ms: i64 = now_ms()
+    let rnd: str = rand_hex_8()
+    let cmd_ob: std.json.ObjectBuilder = t3_command("message.dispatch", thread_id, ts_ms, rnd)
+    cmd_ob.push("messageId", json_str_val("hq-msg-${ts_ms}-${rnd}"))
+    cmd_ob.push("text", json_str_val(message))
+    cmd_ob.push("attachments", std.json.Value.List { items: std.buf.new<std.json.Value>() })
+    cmd_ob.push("createdBy", json_str_val("system"))
+    cmd_ob.push("creationSource", json_str_val("server"))
+    // T3 settles "auto" when the message arrives: an idle chat starts on it, one at work reads it between two tool calls,
+    // and it waits its turn only for a provider that cannot take that. The mode is what an idle chat gets.
+    cmd_ob.push("deliveryIntent", json_str_val("auto"))
+    let mode_ob: std.json.ObjectBuilder = std.json.object()
+    mode_ob.push("type", json_str_val("start_immediately"))
+    cmd_ob.push("dispatchMode", mode_ob.finish())
+
+    let why: str = match over_t3_socket("t3_thread_send", args_ob.finish(), cmd_ob.finish(), allow_ambient_mcp) {
+        .Ok(via) => return .Ok(via),
+        .Err(e) => e,
+    }
+    // Path 3: T3's own command, which can only queue: a chat at work reads it when its turn ends. The caller is told.
+    match send_via_t3_cli_fallback(thread_id, message) {
+        .Ok(via) => .Ok("${via}, which waits for a running turn to end (${why})"),
+        .Err(e) => .Err("${e} (${why})"),
+    }
+}
+
+/// Settle a thread of this machine's T3. T3 refuses when a run newer than `run_id` has arrived, or one is still at work.
+pub fn settle_t3_thread(thread_id: str, run_id: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random } {
+    let args_ob: std.json.ObjectBuilder = std.json.object()
+    args_ob.push("threadId", json_str_val(thread_id))
+    args_ob.push("action", json_str_val("settle"))
+    let cmd_ob: std.json.ObjectBuilder = t3_command("thread.settle", thread_id, now_ms(), rand_hex_8())
+    if run_id is .Some(id) { cmd_ob.push("expectedLatestRunId", json_str_val(id)) }
+    over_t3_socket("t3_thread_organize", args_ob.finish(), cmd_ob.finish(), false)
+}
+
+/// Why a note about one stop was not sent: the chat is at work again, so the note is out of date.
+pub const RAN_AGAIN: str = "it has run again since that stop"
+
+/// The chat's newest run is still the one that stopped, and none is running or waiting. A note already sent about that stop
+/// is itself a newer run, so the same note never goes out twice.
+pub fn still_stopped(conn: DbConn, thread_id: str, run_id: Option<str>) -> bool needs { HqShim } {
+    let stmt: i64 = HqShim.prepare(conn.handle, "select run_id, (select count(*) from orchestration_v2_projection_runs where thread_id = ?1 and status not in ('completed','failed','interrupted','cancelled','rolled_back')) from orchestration_v2_projection_runs where thread_id = ?1 and status <> 'cancelled' order by ordinal desc limit 1")
+    if stmt == 0 { return false }
+    defer HqShim.finalize(stmt)
+    let _ = HqShim.bind_text(stmt, 1, thread_id)
+    if HqShim.step(stmt) != 1 || HqShim.col_i64(stmt, 1) > 0 { return false }
+    match run_id { .Some(id) => (stmt_col_text(stmt, 0) ?? "") == id, .None => true }
+}
+
+/// The signer's notice of a signing that the recorder of one of our packs asked for. The signer names the asker itself, from
+/// the process that asked, so this one is expected by construction. Its other notices, a signing anyone else asked for and
+/// every change to its list of recorders, are the ones somebody has to read.
+pub fn is_expected_signing(message: str, scorers: Vec<Scorer>) -> bool {
+    let text: str = message.trim()
+    if !text.starts_with("[truth signer] SIGNED ") { return false }
+    let suffix: str = ". If you did not expect this signing"
+    for s in scorers {
+        if s.recorder.len() == 0 { continue }
+        if text.contains("; asked by ${s.recorder}${suffix}") { return true }
+        let server_prefix: str = "; asked by ${s.recorder} on "
+        let start_opt: Option<u64> = try { .Some(text.find(server_prefix)?) } catch { NotFound {} => .None }
+        if start_opt is .Some(start) {
+            let after: u64 = start + server_prefix.len()
+            let end_opt: Option<u64> = try { .Some(text.find_from(suffix, after)?) } catch { NotFound {} => .None }
+            if end_opt is .Some(end) {
+                let server: str = text[after..end]
+                if server.len() > 0 && !server.contains(" ") && !server.contains(";") { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn signings_file() -> str needs { std.sys.Env } { join_path(hq_cache_dir(), "signings.log") }
+
+pub fn cmd_t3_send(args: Vec<str>) -> u8 needs { HqShim, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    if args.len() < 1 || has_flag(args, "--help") {
+        out_line("t3-send: send a message directly to a T3 thread over loopback HTTP/WS.")
+        out_line("  hq t3-send <threadId> <message|->  a chat at work reads it between two steps; an idle one starts on it")
+        out_line("             --after-run <runId>     only if that run is still the chat's last and it is not working")
+        out_line("  hq t3-send --probe               check live T3 server-runtime.json reachability")
+        return 0
+    }
+    if has_flag(args, "--probe") {
+        let .Some(rt) = read_server_runtime() else {
+            err_line("server-runtime.json not found or invalid")
+            return 1
+        }
+        out_line("T3 server: ${rt.origin} (host=${rt.host}, port=${rt.port})")
+        match http_request_loopback(rt.host, rt.port, "GET", "/api/auth/session", [], "") {
+            .Ok(resp) => {
+                out_line("loopback HTTP reachable: status ${resp.status}")
+                return 0
+            },
+            .Err(e) => {
+                err_line("loopback HTTP unreachable: ${e}")
+                return 1
+            },
+        }
+    }
+    let thread_id: str = args[0].clone()
+    let message: str = if args.len() >= 2 && args[1] != "-" {
+        args[1].clone()
+    } else {
+        read_all_stdin()
+    }
+    if message.trim().len() == 0 {
+        err_line("t3-send: empty message")
+        return 1
+    }
+    // Filed, not sent: a turn in HQ's chat for it only had HQ answer that it was expected.
+    if is_expected_signing(message, read_scorers(live_hq_root())) {
+        let file: str = signings_file()
+        ensure_parent_dir(file)
+        let kept: bool = try { std.sys.write_text(file, "${read_text_opt(file) ?? ""}${now_iso()} ${collapse_ws(message)}\n")?; true } catch { std.sys.IoError { .. } => false }
+        if kept { out_line("kept in ${file}: its pack's own recorder asked for this signing"); return 0 }
+    }
+    if get_flag(args, "--after-run") is .Some(run_id) {
+        let .Some(conn) = db_open_ro(default_db_path()) else { err_line("t3-send failed: T3's store could not be read"); return 1 }
+        let stands: bool = still_stopped(conn, thread_id, .Some(run_id))
+        db_close(conn)
+        if !stands { err_line("t3-send: not sent, ${RAN_AGAIN}"); return 1 }
+    }
+    match send_to_t3_thread(thread_id, message, true) {
+        .Ok(via) => {
+            out_line("sent via ${via}")
+            0
+        },
+        .Err(e) => {
+            err_line("t3-send failed: ${e}")
+            1
+        },
+    }
+}

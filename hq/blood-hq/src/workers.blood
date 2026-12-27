@@ -1,0 +1,1446 @@
+/// workers: the board of work HQ has sent out, read from T3's own thread store (read-only).
+/// Each line names the failing family its worker owns; the failing families nobody owns are listed under it (scores.blood).
+namespace hq
+
+pub const HELPER_FRESH_MIN: i64 = 15
+pub const SETTLE_MS: i64 = 10_000
+pub const SNAPSHOT_MS: i64 = 150_000
+pub const LONG_RUN_MIN: i64 = 35
+pub const RUNAWAY_MIN: i64 = 60
+pub const OPEN_PR_WAIT_MS: i64 = 2 * 3_600_000
+
+pub struct Worker {
+    pub id: str,
+    pub title: str,
+    pub project: str,
+    pub state: str,           // "working" | "ended" | "asking"
+    pub status: str,
+    pub since: str,
+    pub last_line: str,
+    pub waiting_on: Option<str>,
+    pub news: Option<str>,
+    pub sender: Option<str>,
+    pub run_id: Option<str>,
+    pub run_ordinal: Option<i64>,
+    pub run_requested_at: Option<str> = .None,
+    /// Set for a worker on another machine (servers.blood); none for one in this PC's T3.
+    pub server: Option<ServerInfo> = .None,
+    pub parked: Option<Parked> = .None,   // stopped on purpose, until it runs again (trouble.blood)
+    pub stuck: Option<Stuck> = .None,     // set by mark_stuck, for the callers that need it
+    pub unread: i64 = 0,                  // messages waiting for a turn that is running now to end
+    pub unread_since: str = "",
+}
+
+pub fn elapsed_minutes(since: str, now_ms_val: i64) -> Option<i64> {
+    let .Some(since_ms) = parse_iso_ms(since) else { return .None }
+    let mins: i64 = round_div_i64(now_ms_val - since_ms, 60_000)
+    .Some(if mins < 0 { 0 } else { mins })
+}
+
+pub fn runaway_tag(w: Worker, now_ms_val: i64) -> str {
+    if w.state != "working" && w.waiting_on.is_none() { return "" }
+    let .Some(m) = elapsed_minutes(w.since, now_ms_val) else { return "" }
+    if m >= RUNAWAY_MIN {
+        " [>60m runaway?]"
+    } else if m >= LONG_RUN_MIN {
+        " [>35m]"
+    } else {
+        ""
+    }
+}
+
+pub fn is_json_settled_flag(v: Option<str>) -> bool {
+    match v {
+        .Some(s) => {
+            let t: str = to_ascii_lower(s.trim())
+            t == "1" || t == "true"
+        },
+        .None => false,
+    }
+}
+
+pub struct Told {
+    pub told: Map<str, str>,
+    pub woken: Map<str, str>,
+}
+
+pub struct LayerIds {
+    pub hq: Option<str>,
+    pub ops: Option<str>,
+}
+
+pub struct Snapshot {
+    pub at: str,
+    pub workers: Vec<Worker>,
+    pub layer: LayerIds,
+    pub seats: Vec<Seat>,
+}
+
+pub struct Caller {
+    pub id: Option<str>,
+    pub role: Option<str>,
+}
+
+pub fn empty_told() -> Told {
+    Told { told: Map.new(), woken: Map.new() }
+}
+
+pub fn is_done_status(s: str) -> bool {
+    s == "completed" || s == "failed" || s == "interrupted" || s == "cancelled" || s == "rolled_back"
+}
+
+pub fn helper_live(id: str, parent_pending: Option<Vec<str>>, updated: Option<str>, now_ms_val: i64) -> bool {
+    match parent_pending {
+        .Some(list) => list.contains(id),
+        .None => match updated {
+            .Some(u) => match parse_iso_ms(u) {
+                .Some(t) => now_ms_val - t < HELPER_FRESH_MIN * 60_000,
+                .None => false,
+            },
+            .None => false,
+        },
+    }
+}
+
+pub fn holds_slot(status: Option<str>, jobs: u64, helpers: u64, live_children: u64) -> bool {
+    match status {
+        .Some(st) => !is_done_status(st) || jobs > 0 || helpers > 0 || live_children > 0,
+        .None => false,
+    }
+}
+
+priv struct BgTask {
+    pub description: Option<str>,
+    pub child_thread_id: Option<str>,
+}
+
+priv fn parse_bg_tasks_array(v: std.json.Value) -> Vec<BgTask> {
+    let out: Vec<BgTask> = []
+    for item in json_list(v) {
+        let desc: Option<str> = json_get(item, "description").as_str()
+        let cid: Option<str> = json_get(item, "childThreadId").as_str()
+        out.push(BgTask { description: desc, child_thread_id: cid })
+    }
+    out
+}
+
+priv struct ThreadRec {
+    pub thread_id: str,
+    pub project_id: str,
+    pub title: str,
+    pub archived_at: Option<str>,
+    pub worktree: Option<str>,
+    pub created_by: Option<str>,
+    pub parent: Option<str>,
+    pub settled_at: Option<str>,
+    pub settled_override: Option<str>,
+    pub settled_flag: bool,
+    pub updated_at: Option<str>,
+    pub thread_tasks: Option<str>,
+    pub pull_requests: Option<str>,
+}
+
+/// If the thread has an open non-draft PR whose checks are passing or pending (or actively watched by T3 without
+/// failures/conflicts/approval blocks), return `"PR #<number>"` so the worker is treated as waiting on it rather than
+/// idle/stalled.
+pub fn open_pr_wait(raw_opt: Option<str>, now_ms_val: i64) -> Option<str> {
+    let .Some(raw) = raw_opt else { return .None }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = parsed else { return .None }
+    let found: Option<str> = .None
+    for pr in json_list(v) {
+        let snap: std.json.Value = json_get(pr, "snapshot")
+        let pr_state: str = to_ascii_lower(json_get(snap, "state").as_str() ?? "")
+        if pr_state != "open" { continue }
+        let is_draft: bool = match json_get(snap, "isDraft") { .Bool { value } => value, _ => false }
+        if is_draft { continue }
+        let mergeability: str = to_ascii_lower(json_get(snap, "mergeability").as_str() ?? "")
+        if mergeability == "conflicting" { continue }
+        let checks_state: str = to_ascii_lower(json_get(snap, "checksState").as_str() ?? "")
+        if checks_state == "failing" { continue }
+        let watch: std.json.Value = json_get(pr, "watch")
+        if !watch.is_null() {
+            let w_conflicting: bool = match json_get(watch, "conflicting") { .Bool { value } => value, _ => false }
+            if w_conflicting { continue }
+            if json_list(json_get(watch, "failedChecks")).len() > 0 { continue }
+            if json_list(json_get(watch, "awaitingApproval")).len() > 0 { continue }
+            let w_pending: bool = match json_get(watch, "checksPending") { .Bool { value } => value, _ => false }
+            let w_passed: bool = match json_get(watch, "passed") { .Bool { value } => value, _ => false }
+            if !(checks_state == "pending" || checks_state == "passing" || w_pending || w_passed) { continue }
+        } else {
+            if checks_state != "pending" && checks_state != "passing" { continue }
+            let ts_str: str = json_get(snap, "updatedAt").as_str() ?? (json_get(pr, "linkedAt").as_str() ?? "")
+            let fresh: bool = match parse_iso_ms(ts_str) {
+                .Some(ts) => (now_ms_val - ts) < OPEN_PR_WAIT_MS,
+                .None => false,
+            }
+            if !fresh { continue }
+        }
+        let num: i64 = json_get(pr, "number").as_i64() ?? 0
+        found = .Some(if num > 0 { "PR #${num}" } else { "an open PR" })
+    }
+    found
+}
+
+priv fn get_thread_jobs(
+    t: ThreadRec,
+    bg_stmt: i64,
+    mut parsed_jobs: Map<str, Option<Vec<BgTask>>>,
+) -> Option<Vec<BgTask>> needs { HqShim } {
+    if parsed_jobs.contains(t.thread_id) {
+        return parsed_jobs.lookup(t.thread_id) ?? .None
+    }
+    let val: Option<Vec<BgTask>> = .None
+    match t.thread_tasks {
+        .Some(raw) => {
+            let pv: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+            val = match pv {
+                .Some(j) => .Some(parse_bg_tasks_array(j)),
+                .None => .Some([]),
+            }
+        },
+        .None => {
+            if bg_stmt != 0 {
+                let _ = HqShim.reset(bg_stmt)
+                let _ = HqShim.bind_text(bg_stmt, 1, t.thread_id)
+                if HqShim.step(bg_stmt) == 1 {
+                    let raw: str = stmt_col_text(bg_stmt, 0) ?? ""
+                    let pv: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+                    match pv {
+                        .Some(j) => {
+                            let pbt: std.json.Value = json_get(j, "pendingBackgroundTasks")
+                            if !pbt.is_null() {
+                                val = .Some(parse_bg_tasks_array(pbt))
+                            }
+                        },
+                        .None => { val = .Some([]) },
+                    }
+                }
+            }
+        },
+    }
+    parsed_jobs.insert(t.thread_id.clone(), val.clone())
+    val
+}
+
+/// Threads whose own long job (the long-job runner) is still running, with the job's name. That job
+/// messages its thread when it ends, so until then the worker is waiting on its own work.
+pub fn running_long_jobs(now_ms_val: i64) -> Map<str, str> needs { std.sys.Env, std.sys.Fs, HqShim } {
+    let out: Map<str, str> = Map.new()
+    let dir: str = join_path(join_path(home_dir(), ".cache"), "long-jobs")
+    if !file_exists(dir) { return out }
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+    for ent in entries {
+        let .Some(raw) = read_text_opt(join_path(join_path(dir, ent.name), "job.json")) else { continue }
+        let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(job) = parsed else { continue }
+        let .Some(thread) = json_get(job, "thread").as_str() else { continue }
+        if json_get(job, "exit").as_i64().is_some() { continue }
+        // It is saved a moment before its process has an id, and stopped after 110 minutes.
+        let age: i64 = now_ms_val - (json_get(job, "startedAt").as_i64() ?? 0)
+        let running: bool = match json_get(job, "pid").as_i64() { .Some(pid) => age < 2 * 3_600_000 && os_is_pid_alive(pid), .None => age < 60_000 }
+        if running { out.insert(thread, "its long job, ${(json_get(job, "name").as_str() ?? "unnamed").split(" --")[0]}") }
+    }
+    out
+}
+
+/// `on_server`: this machine has no HQ, so its workers are the open threads launched from another machine, which carry no sender.
+pub fn read_board(conn: DbConn, hq_root: str, now_ms_val: i64, cwd: str, on_server: bool) -> Vec<Worker> needs { std.sys.Env, std.sys.Fs, HqShim } {
+    let senders: Set<str> = Set.new()
+    let titles: Map<str, str> = Map.new()
+    let ops_root: str = "${resolve_path_with_cwd(hq_root, cwd)}-ops"
+    let p_stmt: i64 = HqShim.prepare(conn.handle, "select project_id, title, workspace_root from projection_projects where deleted_at is null")
+    if p_stmt != 0 {
+        defer HqShim.finalize(p_stmt)
+        while HqShim.step(p_stmt) == 1 {
+            let pid: str = stmt_col_text(p_stmt, 0) ?? ""
+            let title: str = stmt_col_text(p_stmt, 1) ?? ""
+            let wr: str = stmt_col_text(p_stmt, 2) ?? ""
+            titles.insert(pid.clone(), title)
+            if same_path(wr, hq_root, cwd) || same_path(wr, ops_root, cwd) {
+                let _ = senders.insert(pid)
+            }
+        }
+    }
+    if senders.len() == 0 && !on_server { return [] }
+
+    let sender_list: Vec<str> = []
+    let sv: [str] = senders.items_view()
+    for i in 0..sv.len { sender_list.push(sv[i].clone()) }
+    let s_qmarks: Vec<str> = []
+    for _i in 0..sender_list.len() { s_qmarks.push("?") }
+
+    // 1. HQ/Ops sender threads (archived included, uses project_updated_idx)
+    let hq_threads: Set<str> = Set.new()
+    let hq_sql: str = "select thread_id from orchestration_v2_projection_threads where deleted_at is null and project_id in (${std.text.join(s_qmarks, ",")}) and json_extract(payload_json, '$.worktreePath') is null"
+    let hq_stmt: i64 = HqShim.prepare(conn.handle, hq_sql)
+    if hq_stmt != 0 {
+        defer HqShim.finalize(hq_stmt)
+        for i in 0..sender_list.len() {
+            let _ = HqShim.bind_text(hq_stmt, (i + 1).to_i32(), sender_list[i])
+        }
+        while HqShim.step(hq_stmt) == 1 {
+            match stmt_col_text(hq_stmt, 0) {
+                .Some(tid) => { let _ = hq_threads.insert(tid) },
+                .None => (),
+            }
+        }
+    }
+
+    // 2. Covering-index scan over active_shell_idx to find unsettled threads and their direct children (~9 ms on
+    //    a 12 GB store; one more column than the index holds makes it read every thread, ~60 ms)
+    let unsettled_ids: Set<str> = Set.new()
+    let child_pairs: Vec<(str, str)> = []
+    let idx_sql: str = "select thread_id, nullif(coalesce(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.parentThreadId') END, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END), thread_id), CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledOverride') END from orchestration_v2_projection_threads where deleted_at is null and archived_at is null"
+    let idx_stmt: i64 = HqShim.prepare(conn.handle, idx_sql)
+    if idx_stmt != 0 {
+        defer HqShim.finalize(idx_stmt)
+        while HqShim.step(idx_stmt) == 1 {
+            let tid: str = stmt_col_text(idx_stmt, 0) ?? ""
+            let parent: Option<str> = stmt_col_text(idx_stmt, 1)
+            let settled_at: Option<str> = stmt_col_text(idx_stmt, 2)
+            let settled_over: Option<str> = stmt_col_text(idx_stmt, 3)
+            let so_s: bool = match settled_over { .Some(v) => v == "settled", .None => false }
+            if settled_at.is_none() && !so_s {
+                let _ = unsettled_ids.insert(tid.clone())
+            }
+            match parent {
+                .Some(pid) => child_pairs.push((tid, pid)),
+                .None => (),
+            }
+        }
+    }
+
+    let fetch_set: Set<str> = Set.new()
+    let uv: [str] = unsettled_ids.items_view()
+    for i in 0..uv.len { let _ = fetch_set.insert(uv[i].clone()) }
+    for pair in child_pairs {
+        let (cid, pid) = pair
+        if unsettled_ids.contains(pid) {
+            let _ = fetch_set.insert(cid.clone())
+        }
+    }
+    if fetch_set.len() == 0 { return [] }
+
+    let fetch_ids: Vec<str> = []
+    let fv: [str] = fetch_set.items_view()
+    for i in 0..fv.len { fetch_ids.push(fv[i].clone()) }
+
+    // 3. Fetch full metadata only for those ~25-50 active/child threads by PRIMARY KEY
+    let threads: Vec<ThreadRec> = []
+    let by_id: Map<str, ThreadRec> = Map.new()
+    let f_qmarks: Vec<str> = []
+    for _i in 0..fetch_ids.len() { f_qmarks.push("?") }
+    let t_sql: str = "select thread_id, project_id, title, archived_at, json_extract(payload_json, '$.worktreePath'), json_extract(payload_json, '$.createdBy'), nullif(coalesce(json_extract(payload_json, '$.lineage.parentThreadId'), json_extract(payload_json, '$.lineage.rootThreadId')), thread_id), json_extract(payload_json, '$.settledAt'), json_extract(payload_json, '$.settledOverride'), json_extract(payload_json, '$.updatedAt'), json_extract(payload_json, '$.pendingBackgroundTasks'), json_extract(payload_json, '$.settled'), json_extract(payload_json, '$.pullRequests') from orchestration_v2_projection_threads where thread_id in (${std.text.join(f_qmarks, ",")})"
+    let t_stmt: i64 = HqShim.prepare(conn.handle, t_sql)
+    if t_stmt != 0 {
+        defer HqShim.finalize(t_stmt)
+        for i in 0..fetch_ids.len() {
+            let _ = HqShim.bind_text(t_stmt, (i + 1).to_i32(), fetch_ids[i])
+        }
+        while HqShim.step(t_stmt) == 1 {
+            let rec: ThreadRec = ThreadRec {
+                thread_id: stmt_col_text(t_stmt, 0) ?? "",
+                project_id: stmt_col_text(t_stmt, 1) ?? "",
+                title: stmt_col_text(t_stmt, 2) ?? "",
+                archived_at: stmt_col_text(t_stmt, 3),
+                worktree: stmt_col_text(t_stmt, 4),
+                created_by: stmt_col_text(t_stmt, 5),
+                parent: stmt_col_text(t_stmt, 6),
+                settled_at: stmt_col_text(t_stmt, 7),
+                settled_override: stmt_col_text(t_stmt, 8),
+                settled_flag: is_json_settled_flag(stmt_col_text(t_stmt, 11)),
+                updated_at: stmt_col_text(t_stmt, 9),
+                thread_tasks: stmt_col_text(t_stmt, 10),
+                pull_requests: stmt_col_text(t_stmt, 12),
+            }
+            by_id.insert(rec.thread_id.clone(), rec.clone())
+            threads.push(move rec)
+        }
+    }
+
+    let first_sender_stmt: i64 = HqShim.prepare(conn.handle, "select json_extract(payload_json, '$.senderThreadId') from orchestration_v2_projection_messages where thread_id = ? and role = 'user' order by created_at limit 1")
+    let has_run_id_col: bool = true
+    let last_run_stmt: i64 = HqShim.prepare(conn.handle, "select ordinal, status, requested_at, completed_at, run_id from orchestration_v2_projection_runs where thread_id = ?1 order by (status in ('completed', 'failed', 'interrupted', 'cancelled', 'rolled_back')), (status = 'queued'), ordinal desc limit 1")
+    if last_run_stmt == 0 {
+        has_run_id_col = false
+        last_run_stmt = HqShim.prepare(conn.handle, "select ordinal, status, requested_at, completed_at from orchestration_v2_projection_runs where thread_id = ?1 order by (status in ('completed', 'failed', 'interrupted', 'cancelled', 'rolled_back')), (status = 'queued'), ordinal desc limit 1")
+    }
+    let open_ask_stmt: i64 = HqShim.prepare(conn.handle, "select runtime_request_id, created_at from orchestration_v2_projection_runtime_requests where thread_id = ? and status not in ('resolved', 'cancelled') order by created_at desc limit 1")
+    let unread_stmt: i64 = HqShim.prepare(conn.handle, "select count(*), min(r.requested_at) from orchestration_v2_projection_runs r where r.thread_id = ? and r.status = 'queued' and not exists (select 1 from orchestration_v2_projection_messages m where m.thread_id = r.thread_id and m.run_id = r.run_id and json_extract(m.payload_json, '$.notification') is not null)")
+    let bg_stmt: i64 = HqShim.prepare(conn.handle, "select payload_json from orchestration_v2_projection_provider_threads where thread_id = ? order by updated_at desc limit 1")
+    let last_said_stmt: i64 = HqShim.prepare(conn.handle, "select json_extract(payload_json, '$.text') from orchestration_v2_projection_messages where thread_id = ? and role = 'assistant' order by created_at desc limit 1")
+    defer {
+        if first_sender_stmt != 0 { HqShim.finalize(first_sender_stmt) }
+        if last_run_stmt != 0 { HqShim.finalize(last_run_stmt) }
+        if open_ask_stmt != 0 { HqShim.finalize(open_ask_stmt) }
+        if bg_stmt != 0 { HqShim.finalize(bg_stmt) }
+        if unread_stmt != 0 { HqShim.finalize(unread_stmt) }
+        if last_said_stmt != 0 { HqShim.finalize(last_said_stmt) }
+    }
+
+    let parsed_jobs: Map<str, Option<Vec<BgTask>>> = Map.new()
+
+    // Count live delegated/child helper threads
+    let live_children: Map<str, u64> = Map.new()
+    let helper_cutoff: i64 = now_ms_val - HELPER_FRESH_MIN * 60_000
+    for t in threads {
+        let .Some(parent_id) = t.parent.clone() else { continue }
+        let .Some(parent_row) = by_id.lookup(parent_id) else { continue }
+        let p_settled_over: bool = match parent_row.settled_override { .Some(v) => v == "settled", .None => false }
+        if parent_row.settled_at.is_some() || p_settled_over { continue }
+        let child_status: Option<str> = .None
+        if last_run_stmt != 0 {
+            let _ = HqShim.reset(last_run_stmt)
+            let _ = HqShim.bind_text(last_run_stmt, 1, t.thread_id)
+            if HqShim.step(last_run_stmt) == 1 {
+                child_status = stmt_col_text(last_run_stmt, 1)
+            }
+        }
+        let child_jobs: u64 = match get_thread_jobs(t.clone(), bg_stmt, mut parsed_jobs) { .Some(xs) => xs.len(), .None => 0 }
+        let parent_kids: Option<Vec<str>> = match get_thread_jobs(parent_row, bg_stmt, mut parsed_jobs) {
+            .Some(xs) => {
+                let ids: Vec<str> = []
+                for b in xs {
+                    match b.child_thread_id { .Some(cid) => ids.push(cid.clone()), .None => () }
+                }
+                .Some(ids)
+            },
+            .None => .None,
+        }
+        let recent: bool = match t.updated_at.clone() {
+            .Some(u) => match parse_iso_ms(u) { .Some(ms) => ms >= helper_cutoff, .None => false },
+            .None => false,
+        }
+        let listed_in_parent: bool = match parent_kids.clone() {
+            .Some(ids) => ids.contains(t.thread_id),
+            .None => false,
+        }
+        if child_status.is_none() && child_jobs == 0 && !recent && !listed_in_parent { continue }
+        let is_live: bool = if child_status.is_some() {
+            holds_slot(child_status, child_jobs, 0, 0)
+        } else {
+            helper_live(t.thread_id, parent_kids, t.updated_at, now_ms_val)
+        }
+        if is_live {
+            let prev: u64 = live_children.lookup(parent_id) ?? 0
+            live_children.insert(parent_id, prev + 1)
+        }
+    }
+
+    let long_jobs: Map<str, str> = running_long_jobs(now_ms_val)
+    let out: Vec<Worker> = []
+    for t in threads {
+        if hq_threads.contains(t.thread_id) { continue }
+        let cb_user: bool = match t.created_by { .Some(c) => c == "user", .None => false }
+        if cb_user || t.parent.is_some() { continue }
+        let settled_over: bool = match t.settled_override { .Some(v) => v == "settled", .None => false }
+        if t.settled_at.is_some() || settled_over || t.settled_flag { continue }
+
+        let sender: Option<str> = .None
+        if first_sender_stmt != 0 {
+            let _ = HqShim.reset(first_sender_stmt)
+            let _ = HqShim.bind_text(first_sender_stmt, 1, t.thread_id)
+            if HqShim.step(first_sender_stmt) == 1 {
+                sender = stmt_col_text(first_sender_stmt, 0)
+            }
+        }
+        if on_server {
+            if sender.is_some() { continue }
+        } else {
+            let .Some(sender_id) = sender.clone() else { continue }
+            if !hq_threads.contains(sender_id) { continue }
+        }
+
+        let has_run: bool = false
+        let run_ord: i64 = 0
+        let run_status: str = ""
+        let run_req: str = ""
+        let run_comp: Option<str> = .None
+        let run_id: Option<str> = .None
+        if last_run_stmt != 0 {
+            let _ = HqShim.reset(last_run_stmt)
+            let _ = HqShim.bind_text(last_run_stmt, 1, t.thread_id)
+            if HqShim.step(last_run_stmt) == 1 {
+                has_run = true
+                run_ord = HqShim.col_i64(last_run_stmt, 0)
+                run_status = stmt_col_text(last_run_stmt, 1) ?? ""
+                run_req = stmt_col_text(last_run_stmt, 2) ?? ""
+                run_comp = stmt_col_text(last_run_stmt, 3)
+                if has_run_id_col {
+                    run_id = stmt_col_text(last_run_stmt, 4)
+                }
+            }
+        }
+        if !has_run { continue }
+
+        let ask_id: Option<str> = .None
+        let ask_at: Option<str> = .None
+        if open_ask_stmt != 0 {
+            let _ = HqShim.reset(open_ask_stmt)
+            let _ = HqShim.bind_text(open_ask_stmt, 1, t.thread_id)
+            if HqShim.step(open_ask_stmt) == 1 {
+                ask_id = stmt_col_text(open_ask_stmt, 0)
+                ask_at = stmt_col_text(open_ask_stmt, 1)
+            }
+        }
+
+        let last_text: str = ""
+        if last_said_stmt != 0 {
+            let _ = HqShim.reset(last_said_stmt)
+            let _ = HqShim.bind_text(last_said_stmt, 1, t.thread_id)
+            if HqShim.step(last_said_stmt) == 1 {
+                last_text = stmt_col_text(last_said_stmt, 0) ?? ""
+            }
+        }
+        let last_nonempty: str = ""
+        for l in last_text.trim().split("\n") {
+            let lt: str = l.trim()
+            if lt.len() > 0 { last_nonempty = lt }
+        }
+        let last_line: str = take_chars(collapse_ws(last_nonempty), 200)
+
+        let jobs: Vec<BgTask> = get_thread_jobs(t.clone(), bg_stmt, mut parsed_jobs) ?? []
+        let kids: u64 = live_children.lookup(t.thread_id) ?? 0
+        let ended: bool = !holds_slot(.Some(run_status.clone()), jobs.len(), 0, kids)
+        let waiting_on: Option<str> = if ask_id.is_none() && is_done_status(run_status) {
+            if jobs.len() > 0 {
+                .Some((jobs[0].description ?? "a background job").clone())
+            } else if kids > 0 {
+                let pl: str = if kids == 1 { "" } else { "s" }
+                .Some("${kids} helper${pl}")
+            } else {
+                match long_jobs.lookup(t.thread_id) {
+                    .Some(lj) => .Some(lj),
+                    .None => if run_status == "completed" { open_pr_wait(t.pull_requests.clone(), now_ms_val) } else { .None },
+                }
+            }
+        } else {
+            .None
+        }
+        let unread: i64 = 0
+        let unread_since: str = ""
+        if unread_stmt != 0 && !is_done_status(run_status) && run_status != "queued" {
+            let _ = HqShim.reset(unread_stmt)
+            let _ = HqShim.bind_text(unread_stmt, 1, t.thread_id)
+            if HqShim.step(unread_stmt) == 1 { unread = HqShim.col_i64(unread_stmt, 0); unread_since = stmt_col_text(unread_stmt, 1) ?? "" }
+        }
+        let parked: Option<Parked> = if ended { read_parked(conn, t.thread_id, run_status, run_req) } else { .None }
+        let state: str = if ask_id.is_some() { "asking" } else if ended { "ended" } else { "working" }
+        let since: str = match ask_at {
+            .Some(a) => a,
+            .None => if ended { run_comp ?? run_req.clone() } else { run_req.clone() },
+        }
+        let news: Option<str> = match ask_id {
+            .Some(aid) => .Some("ask:${aid}"),
+            .None => if ended { .Some("${run_ord}:${run_status}") } else { .None },
+        }
+        out.push(Worker {
+            id: t.thread_id.clone(),
+            title: t.title.clone(),
+            project: titles.lookup(t.project_id) ?? t.project_id.clone(),
+            state,
+            status: run_status,
+            since,
+            last_line,
+            waiting_on,
+            news,
+            sender,
+            run_id,
+            run_ordinal: .Some(run_ord),
+            run_requested_at: if run_req.len() > 0 { .Some(run_req) } else { .None },
+            parked,
+            unread,
+            unread_since,
+        })
+    }
+
+    out.sort_by { a, b =>
+        if a.since < b.since { Ordering.Less }
+        else if a.since > b.since { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+    out
+}
+
+priv fn find_live_layer_thread(
+    projects: Vec<(str, str)>,
+    woken: Set<str>,
+    newest_stmt: i64,
+    root: str,
+    cwd: str,
+) -> Option<str> needs { HqShim } {
+    let proj_id: Option<str> = .None
+    for p in projects {
+        let (pid, wr) = p
+        if same_path(wr, root, cwd) { proj_id = .Some(pid.clone()); break }
+    }
+    let .Some(pid) = proj_id else { return .None }
+    if newest_stmt == 0 { return .None }
+    let _ = HqShim.reset(newest_stmt)
+    let _ = HqShim.bind_text(newest_stmt, 1, pid)
+    let open: Vec<str> = []
+    while HqShim.step(newest_stmt) == 1 {
+        let tid: str = stmt_col_text(newest_stmt, 0) ?? ""
+        let wt: Option<str> = stmt_col_text(newest_stmt, 1)
+        let sa: Option<str> = stmt_col_text(newest_stmt, 2)
+        let so: Option<str> = stmt_col_text(newest_stmt, 3)
+        let so_s: bool = match so { .Some(v) => v == "settled", .None => false }
+        if wt.is_none() && sa.is_none() && !so_s {
+            open.push(tid)
+        }
+    }
+    for tid in open {
+        if woken.contains(tid) { return .Some(tid.clone()) }
+    }
+    if open.len() > 0 { .Some(open[0].clone()) } else { .None }
+}
+
+pub fn read_layers(conn: DbConn, hq_root: str, cwd: str) -> LayerIds needs { HqShim } {
+    let projects: Vec<(str, str)> = []
+    let p_stmt: i64 = HqShim.prepare(conn.handle, "select project_id, workspace_root from projection_projects where deleted_at is null")
+    if p_stmt != 0 {
+        defer HqShim.finalize(p_stmt)
+        while HqShim.step(p_stmt) == 1 {
+            projects.push((stmt_col_text(p_stmt, 0) ?? "", stmt_col_text(p_stmt, 1) ?? ""))
+        }
+    }
+    let woken: Set<str> = Set.new()
+    let w_stmt: i64 = HqShim.prepare(conn.handle, "select thread_id from scheduled_tasks where enabled = 1 and thread_id is not null and gate_script like '%workers.ts%--gate%'")
+    if w_stmt != 0 {
+        defer HqShim.finalize(w_stmt)
+        while HqShim.step(w_stmt) == 1 {
+            match stmt_col_text(w_stmt, 0) { .Some(tid) => { let _ = woken.insert(tid) }, .None => () }
+        }
+    }
+    let newest_stmt: i64 = HqShim.prepare(conn.handle, "select thread_id, json_extract(payload_json, '$.worktreePath'), json_extract(payload_json, '$.settledAt'), json_extract(payload_json, '$.settledOverride') from orchestration_v2_projection_threads where project_id = ? and deleted_at is null and archived_at is null order by updated_at desc")
+    defer { if newest_stmt != 0 { HqShim.finalize(newest_stmt) } }
+
+    let ops_root: str = "${resolve_path_with_cwd(hq_root, cwd)}-ops"
+    LayerIds {
+        hq: find_live_layer_thread(projects, woken, newest_stmt, hq_root, cwd),
+        ops: find_live_layer_thread(projects, woken, newest_stmt, ops_root, cwd),
+    }
+}
+
+// ---- pure helpers ----
+
+pub fn is_new_worker(w: Worker, told: Told) -> bool {
+    match w.news {
+        .Some(n) => match told.told.lookup(w.id) {
+            .Some(prev) => prev != n,
+            .None => true,
+        },
+        .None => false,
+    }
+}
+
+pub fn needs_wake(w: Worker, told: Told) -> bool {
+    if !is_new_worker(w, told) { return false }
+    match w.news {
+        .Some(n) => match told.woken.lookup(w.id) {
+            .Some(prev) => prev != n,
+            .None => true,
+        },
+        .None => false,
+    }
+}
+
+pub fn to_wake(workers: Vec<Worker>, told: Told, busy: bool, now_ms_val: i64) -> Vec<Worker> {
+    if busy { return [] }
+    let out: Vec<Worker> = []
+    for w in workers {
+        if !needs_wake(w, told) { continue }
+        let since_ms: i64 = parse_iso_ms(w.since) ?? 0
+        if now_ms_val - since_ms >= SETTLE_MS {
+            out.push(w.clone())
+        }
+    }
+    out
+}
+
+pub fn worker_live(w: Worker, told: Told) -> bool {
+    w.state != "ended" || w.waiting_on.is_some() || is_new_worker(w, told)
+}
+
+pub fn worker_env(w: Worker, here: str) -> str {
+    match w.server { .Some(r) => r.env.clone(), .None => here.clone() }
+}
+
+priv fn worker_place(w: Worker) -> str {
+    match w.server { .Some(r) => " @${r.host}", .None => "" }
+}
+
+pub fn extract_ask_num(mut rc: RegexCache, title: str) -> Option<str> {
+    match re_captures(mut rc, r"(?i)\(ask\s+(\d+)\)", title) {
+        .Some(caps) => cap_str(caps, title, 1),
+        .None => .None,
+    }
+}
+
+pub fn render_compact(mut rc: RegexCache, workers: Vec<Worker>, told: Told, fams: FamilyBoard, now_ms_val: i64) -> str {
+    if workers.len() == 0 { return "No changes." }
+    let lines: Vec<str> = []
+    for w in workers {
+        let since_ms: i64 = parse_iso_ms(w.since) ?? now_ms_val
+        let mins: i64 = round_div_i64(now_ms_val - since_ms, 60_000)
+        let m: i64 = if mins < 0 { 0 } else { mins }
+        let name: str = match extract_ask_num(mut rc, w.title) {
+            .Some(n) => "ask ${n}",
+            .None => take_chars(w.title, 48),
+        }
+        let rtag: str = runaway_tag(w, now_ms_val)
+        let st: str = match w.waiting_on.clone() {
+            .Some(wo) => "waiting (${take_chars(wo, 40)}) ${m}m${rtag}",
+            .None => if w.state == "working" { "working ${m}m${rtag}" }
+                else if w.state == "asking" { "asking ${m}m" }
+                else if w.parked.is_some() { "parked ${m}m" }
+                else { "${w.status} ${m}m" },
+        }
+        let stuck: str = if is_dead_waiting(mut rc, w) { " [STUCK-WAIT]" } else { "" }
+        let tag: str = if is_new_worker(w, told) { "NEW " } else { "" }
+        let tail_id: str = last_n_chars(w.id, 10)
+        let fam: str = match fams.by_worker.lookup(w.id) { .Some(f) => " | owns ${f}", .None => "" }
+        lines.push("${tag}${w.project}${worker_place(w)} | ${name} | ${st}${stuck}${fam} | ${tail_id}")
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn render_workers(mut rc: RegexCache, workers: Vec<Worker>, told: Told, env_id: str, now_ms_val: i64, seats: Vec<Seat>, reg: Registry, show_owner: bool, fams: FamilyBoard) -> str {
+    let lines: Vec<str> = []
+    if workers.len() == 0 { lines.push("No open workers.") }
+    for w in workers {
+        let since_ms: i64 = parse_iso_ms(w.since) ?? now_ms_val
+        let mins: i64 = round_div_i64(now_ms_val - since_ms, 60_000)
+        let m: i64 = if mins < 0 { 0 } else { mins }
+        let rtag: str = runaway_tag(w, now_ms_val)
+        let state_str: str = match w.waiting_on.clone() {
+            .Some(wo) => "waiting on its own job (${wo}) ${m} min${rtag}",
+            .None => if w.state == "working" { "working ${m} min${rtag}" }
+                else if w.state == "asking" { "stopped on a question ${m} min ago" }
+                else { match w.parked { .Some(p) => "parked: ${parked_text(p, now_ms_val)}", .None => "turn ended (${w.status}) ${m} min ago" } },
+        }
+        let said: str = if w.last_line.len() > 0 { " | last said: \"${w.last_line}\"" } else { "" }
+        let stuck: str = if is_dead_waiting(mut rc, w) { " | [STUCK-WAIT: ended with 0 live jobs]" } else { "" }
+        let owner_part: str = if show_owner {
+            " | owner ${seat_label(seats, owner_of(reg, w, seats))}"
+        } else {
+            ""
+        }
+        let fam: str = match fams.by_worker.lookup(w.id) { .Some(f) => "owns ${f}", .None => "owns no family" }
+        let tag: str = if is_new_worker(w, told) { "NEW " } else { "    " }
+        lines.push("${tag}${w.project}${worker_place(w)} | [${w.title}](t3-thread://v2/${worker_env(w, env_id)}/${w.id}) | ${state_str}${said}${stuck} | threadId ${w.id}${owner_part} | ${fam}")
+    }
+    if fams.text.len() > 0 { lines.push("\nFailing families\n${fams.text}") }
+    std.text.join(lines, "\n")
+}
+
+pub fn caller_of(seats: Vec<Seat>, layer: LayerIds, thread_id: Option<str>, as_ops: bool) -> Caller {
+    if as_ops {
+        let oid: Option<str> = match thread_id {
+            .Some(tid) => {
+                let f: Option<str> = .None
+                for s in seats {
+                    if s.id == tid && s.role == "ops" { f = .Some(s.id.clone()); break }
+                }
+                match f { .Some(v) => .Some(v), .None => layer.ops.clone() }
+            },
+            .None => layer.ops.clone(),
+        }
+        return Caller { id: oid, role: .Some("ops") }
+    }
+    match thread_id {
+        .Some(tid) => {
+            for s in seats {
+                if s.id == tid && s.live {
+                    return Caller { id: .Some(s.id.clone()), role: .Some(s.role.clone()) }
+                }
+            }
+            Caller { id: .None, role: .None }
+        },
+        .None => Caller { id: .None, role: .None },
+    }
+}
+
+pub fn is_mine(w: Worker, caller: Caller, reg: Registry, seats: Vec<Seat>) -> bool {
+    let .Some(cid) = caller.id else { return false }
+    let owner: Option<str> = owner_of(reg, w, seats)
+    match owner {
+        .Some(o) => o == cid,
+        .None => match caller.role { .Some(r) => r == "ops", .None => false },
+    }
+}
+
+pub fn is_agent_prompt(mut rc: RegexCache, prompt_opt: Option<str>) -> bool {
+    let .Some(prompt) = prompt_opt else { return false }
+    if is_alert_prompt(mut rc, .Some(prompt.clone())) { return true }
+    let s: str = re_replace_all(mut rc, r"(?i)^\s*<user_request>\s*", prompt, "")
+    re_is_match(mut rc, r"(?i)^\[T3 Code:\s*(?:the agent in T3 thread\b|scheduled task\b|this message came through T3 Code's tools\b)", s)
+}
+
+pub fn is_result_prompt(mut rc: RegexCache, prompt_opt: Option<str>) -> bool {
+    let .Some(prompt) = prompt_opt else { return false }
+    re_is_match(mut rc, r"(?i)^\s*(?:<user_request>\s*)?Delegated task node:", prompt)
+}
+
+pub fn worker_fingerprint(w: Worker, reg: Registry, seats: Vec<Seat>) -> str {
+    let wo: str = w.waiting_on ?? ""
+    let nw: str = w.news ?? ""
+    let ow: str = owner_of(reg, w, seats) ?? ""
+    "${w.state}|${w.status}|${wo}|${nw}|${ow}"
+}
+
+pub fn snapshot_map(workers: Vec<Worker>, reg: Registry, seats: Vec<Seat>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for w in workers {
+        out.insert(w.id.clone(), worker_fingerprint(w, reg, seats))
+    }
+    out
+}
+
+pub fn changes_for(
+    mut rc: RegexCache,
+    workers: Vec<Worker>,
+    told: Told,
+    prev_opt: Option<Map<str, str>>,
+    caller: Caller,
+    reg: Registry,
+    seats: Vec<Seat>,
+    inbox: Inbox,
+    at: str,
+    now_ms_val: i64,
+    result_flag: bool,
+    prompt: Option<str>,
+    fams: FamilyBoard,
+) -> str {
+    let view_told: Map<str, str> = told.told.clone()
+    for w in workers {
+        if !is_mine(w, caller, reg, seats) {
+            view_told.insert(w.id.clone(), (w.news ?? "").clone())
+        }
+    }
+    let view: Told = Told { told: view_told, woken: told.woken.clone() }
+    let cur: Map<str, str> = snapshot_map(workers, reg, seats)
+    let changed: Vec<Worker> = []
+    for w in workers {
+        let is_chg: bool = if is_new_worker(w, view) {
+            true
+        } else if prev_opt is .Some(prev) {
+            let pv: str = prev.lookup(w.id) ?? ""
+            let cv: str = cur.lookup(w.id) ?? ""
+            pv != cv
+        } else {
+            is_mine(w, caller, reg, seats) && worker_live(w, view)
+        }
+        if is_chg { changed.push(w.clone()) }
+    }
+    let removed: Vec<str> = []
+    match prev_opt {
+        .Some(prev) => {
+            let pks: [str] = prev.keys_view()
+            for i in 0..pks.len {
+                if !cur.contains(pks[i]) { removed.push(pks[i].clone()) }
+            }
+        },
+        .None => (),
+    }
+    let is_hq_role: bool = match caller.role.clone() { .Some(r) => r == "hq", .None => false }
+    let wakes: Vec<InboxItem> = if is_hq_role { unread_wakes(inbox) } else { [] }
+
+    let body: Vec<str> = []
+    if wakes.len() > 0 {
+        let wl: Vec<str> = []
+        for it in wakes {
+            let why_s: str = it.why ?? ""
+            let txt: str = if it.state == "question" { it.question ?? it.summary.clone() } else { it.summary.clone() }
+            wl.push("- ask ${it.ask} [WAKE:${why_s}]: ${txt}")
+        }
+        body.push("Unread wakes:\n${std.text.join(wl, "\n")}")
+    }
+    if changed.len() > 0 { body.push(render_compact(mut rc, changed, view, fams, now_ms_val)) }
+    if removed.len() > 0 {
+        let sample: Vec<str> = []
+        let lim: u64 = if removed.len() < 5 { removed.len() } else { 5 }
+        for i in 0..lim { sample.push(last_n_chars(removed[i], 8)) }
+        let more: str = if removed.len() > 5 { ", …" } else { "" }
+        body.push("Settled/left: ${removed.len()} (${std.text.join(sample, ", ")}${more}).")
+    }
+    if fams.text.len() > 0 { body.push(fams.text.clone()) }
+    let inner: str = if body.len() > 0 { std.text.join(body, "\n") } else { "No worker changes since last turn." }
+    let new_ids: Set<str> = Set.new()
+    for w in workers { if is_new_worker(w, view) { let _ = new_ids.insert(w.id.clone()) } }
+    let sit: str = situational_hints(mut rc, prompt.clone(), workers, new_ids, caller.role.clone(), true)
+    let sit_block: str = if sit.len() > 0 { "<hq-situational>\n${sit}\n</hq-situational>\n" } else { "" }
+    let block: str = "<hq-changes at=\"${at}\">\n${inner}\n</hq-changes>\n${sit_block}"
+    // A digest or a returned check says what it says; what HQ does with it is in its own AGENTS.md.
+    if is_hq_role && (result_flag || is_alert_prompt(mut rc, prompt)) { return block }
+    match caller.role {
+        .Some(r) => {
+            if r == "hq" { "${block}HQ (agent turn): Jon hasn't typed. Update the inbox or ledger if this changes them, leave running workers to their work, end with one line." }
+            else if r == "helper" { "${block}No helper threads are allowed — hand work back to HQ and stop." }
+            else if r == "ops" { "${block}Ops (agent turn, retiring): check NEW owned workers only." }
+            else { block }
+        },
+        .None => block,
+    }
+}
+
+pub fn hint_for(
+    mut rc: RegexCache,
+    workers: Vec<Worker>,
+    told: Told,
+    caller: Caller,
+    reg: Registry,
+    seats: Vec<Seat>,
+    layer: LayerIds,
+    at: str,
+    now_ms_val: i64,
+    inbox_opt: Option<Inbox>,
+    prompt: Option<str>,
+    prev_opt: Option<Map<str, str>>,
+    fams: FamilyBoard,
+) -> str {
+    let view_told: Map<str, str> = told.told.clone()
+    for w in workers {
+        if !is_mine(w, caller, reg, seats) {
+            view_told.insert(w.id.clone(), (w.news ?? "").clone())
+        }
+    }
+    let view: Told = Told { told: view_told, woken: told.woken.clone() }
+    let working: u64 = 0
+    let fresh: Vec<Worker> = []
+    for w in workers {
+        if worker_live(w, view) { working += 1 }
+        if is_new_worker(w, view) { fresh.push(w.clone()) }
+    }
+    let parked: u64 = workers.len() - working
+    let cur: Map<str, str> = snapshot_map(workers, reg, seats)
+    let changed: Vec<Worker> = []
+    for w in workers {
+        let include: bool = if prev_opt is .Some(prev) {
+            is_new_worker(w, view) || (prev.lookup(w.id) ?? "") != (cur.lookup(w.id) ?? "")
+        } else {
+            worker_live(w, view)
+        }
+        if include { changed.push(w.clone()) }
+    }
+    let head_lines: str = if changed.len() > 0 { render_compact(mut rc, changed, view, fams, now_ms_val) } else { "No worker changes." }
+    let fam_lines: str = if fams.text.len() > 0 { "\n${fams.text}" } else { "" }
+    let lines: str = "${head_lines}${fam_lines}\n(${working} active, ${parked} parked; `hq workers` for full board)"
+    let hq: Option<Seat> = hq_seat(seats)
+    let ops_id: Option<str> = {
+        let found: Option<str> = .None
+        for s in seats { if s.live && s.role == "ops" { found = .Some(s.id.clone()); break } }
+        match found { .Some(v) => .Some(v), .None => layer.ops.clone() }
+    }
+    let own_count: u64 = 0
+    for w in workers { if is_mine(w, caller, reg, seats) { own_count += 1 } }
+    let news: str = if fresh.len() > 0 { "NEW = unread worker news. Its final message is a claim (unchecked)." } else { "No new worker news." }
+    let is_hq_role: bool = match caller.role.clone() { .Some(r) => r == "hq", .None => false }
+    let inbox_block: str = match inbox_opt {
+        .Some(ib) => if is_hq_role { "<hq-inbox>\n${render_digest(ib, true, true)}\n</hq-inbox>\n" } else { "" },
+        .None => "",
+    }
+    let new_ids: Set<str> = Set.new()
+    for w in fresh { let _ = new_ids.insert(w.id.clone()) }
+    let sit: str = situational_hints(mut rc, prompt, workers, new_ids, caller.role.clone(), false)
+    let sit_block: str = if sit.len() > 0 { "<hq-situational>\n${sit}\n</hq-situational>\n" } else { "" }
+    let block: str = "${inbox_block}<hq-workers at=\"${at}\">\n${lines}\n</hq-workers>\n${sit_block}"
+
+    let role_str: str = caller.role ?? ""
+    if role_str == "ops" {
+        let p1: str = match caller.id {
+            .Some(cid) => "\nThis Ops thread is threadId ${cid}: workers it launched report here until it hands over.",
+            .None => "",
+        }
+        let p2: str = match layer.hq {
+            .Some(lhq) => {
+                let hid: str = match hq { .Some(h) => h.id, .None => lhq }
+                "\nHQ, the thread Jon reads, is threadId ${hid}."
+            },
+            .None => "",
+        }
+        return "${block}${news}${p1}${p2}"
+    }
+    if role_str == "helper" {
+        return "${block}\nNo helper threads are allowed in HQ: HQ uses its own subagents inside its single chat."
+    }
+    let dispatch: str = match ops_id {
+        .Some(oid) => "Ops (threadId ${oid}) is retiring (RETIRE.md): until it hands over, send it each batch of assignments with t3_thread_send. It keeps the workers it launched.",
+        .None => "Launch each worker yourself, then run `hq owners --assign <threadId> --family \"<product>/<family>\"` with the failing family it owns. When it stops, `hq alert` sends you the score before and after, and continues it by itself while that family still fails; use your own subagents for extra hands, never helper threads or new HQ threads.",
+    }
+    if role_str == "hq" {
+        let own_news: str = if own_count > 0 { "${news}\n" } else { "" }
+        let cid: str = caller.id ?? ""
+        return "${block}${own_news}Jon typed: tell him what went live since his last message, what's running now and what's next, in a few plain lines, along with your answer. Leave out what hasn't changed.\nYou are HQ (threadId ${cid}), the only HQ chat. ${dispatch}"
+    }
+    "${block}This board is for answering Jon about where things stand. ${dispatch}"
+}
+
+// ---- JSON helpers for told/board/hint-state ----
+
+pub fn worker_to_json(w: Worker) -> std.json.Value {
+    let ob: std.json.ObjectBuilder = std.json.object()
+    ob.push("id", json_str_val(w.id))
+    ob.push("title", json_str_val(w.title))
+    ob.push("project", json_str_val(w.project))
+    ob.push("state", json_str_val(w.state))
+    ob.push("status", json_str_val(w.status))
+    ob.push("since", json_str_val(w.since))
+    ob.push("lastLine", json_str_val(w.last_line))
+    ob.push("waitingOn", json_opt_str_val(w.waiting_on))
+    ob.push("news", json_opt_str_val(w.news))
+    ob.push("sender", json_opt_str_val(w.sender))
+    ob.push("runId", json_opt_str_val(w.run_id))
+    match w.run_ordinal {
+        .Some(ord) => ob.push("runOrdinal", json_i64_val(ord)),
+        .None => ob.push("runOrdinal", std.json.Value.Null),
+    }
+    if w.run_requested_at.is_some() {
+        ob.push("runRequestedAt", json_opt_str_val(w.run_requested_at))
+    }
+    if w.unread > 0 {
+        ob.push("unread", json_i64_val(w.unread))
+        ob.push("unreadSince", json_str_val(w.unread_since))
+    }
+    match w.parked {
+        .Some(p) => {
+            let po: std.json.ObjectBuilder = std.json.object()
+            po.push("by", json_str_val(p.by))
+            po.push("reason", json_str_val(p.reason))
+            po.push("at", json_str_val(p.at))
+            ob.push("parked", po.finish())
+        },
+        .None => (),
+    }
+    match w.stuck {
+        .Some(s) => {
+            let so: std.json.ObjectBuilder = std.json.object()
+            so.push("command", json_str_val(s.command))
+            so.push("times", json_list_from_strs(s.times))
+            so.push("writtenAt", json_str_val(s.written_at))
+            ob.push("stuck", so.finish())
+        },
+        .None => (),
+    }
+    match w.server {
+        .Some(r) => {
+            let so: std.json.ObjectBuilder = std.json.object()
+            so.push("host", json_str_val(r.host))
+            so.push("env", json_str_val(r.env))
+            so.push("finalText", json_str_val(r.final_text))
+            so.push("handoff", json_str_val(r.handoff))
+            so.push("landing", json_bool_val(r.landing))
+            so.push("question", json_bool_val(r.question))
+            ob.push("server", so.finish())
+        },
+        .None => (),
+    }
+    ob.finish()
+}
+
+priv fn server_info_from_json(v: std.json.Value) -> Option<ServerInfo> {
+    let .Some(host) = json_get(v, "host").as_str() else { return .None }
+    .Some(ServerInfo {
+        host,
+        env: json_get(v, "env").as_str() ?? "",
+        final_text: json_get(v, "finalText").as_str() ?? "",
+        handoff: json_get(v, "handoff").as_str() ?? "",
+        landing: match json_get(v, "landing") { .Bool { value } => value, _ => false },
+        question: match json_get(v, "question") { .Bool { value } => value, _ => false },
+    })
+}
+
+priv fn parked_from_json(v: std.json.Value) -> Option<Parked> {
+    let .Some(at) = json_get(v, "at").as_str() else { return .None }
+    .Some(Parked { by: json_get(v, "by").as_str() ?? "", reason: json_get(v, "reason").as_str() ?? "", at })
+}
+
+priv fn stuck_from_json(v: std.json.Value) -> Option<Stuck> {
+    let at: Vec<str> = []
+    for t in json_list(json_get(v, "times")) { match t.as_str() { .Some(s) => at.push(s), .None => () } }
+    if at.len() == 0 { return .None }
+    .Some(Stuck { command: json_get(v, "command").as_str() ?? "", times: at, written_at: json_get(v, "writtenAt").as_str() ?? "" })
+}
+
+pub fn worker_from_json(v: std.json.Value) -> Worker {
+    Worker {
+        id: json_get(v, "id").as_str() ?? "",
+        title: json_get(v, "title").as_str() ?? "",
+        project: json_get(v, "project").as_str() ?? "",
+        state: json_get(v, "state").as_str() ?? "ended",
+        status: json_get(v, "status").as_str() ?? "",
+        since: json_get(v, "since").as_str() ?? "",
+        last_line: json_get(v, "lastLine").as_str() ?? "",
+        waiting_on: json_get(v, "waitingOn").as_str(),
+        news: json_get(v, "news").as_str(),
+        sender: json_get(v, "sender").as_str(),
+        run_id: json_get(v, "runId").as_str(),
+        run_ordinal: json_get(v, "runOrdinal").as_i64(),
+        run_requested_at: json_get(v, "runRequestedAt").as_str(),
+        server: server_info_from_json(json_get(v, "server")),
+        parked: parked_from_json(json_get(v, "parked")),
+        stuck: stuck_from_json(json_get(v, "stuck")),
+        unread: json_get(v, "unread").as_i64() ?? 0,
+        unread_since: json_get(v, "unreadSince").as_str() ?? "",
+    }
+}
+
+pub fn read_told(file: str) -> Told needs { std.sys.Fs } {
+    let out: Told = empty_told()
+    let .Some(raw) = read_text_opt(file) else { return out }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = parsed else { return out }
+    match json_get(v, "told") {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                match values.get(i).as_str() { .Some(s) => out.told.insert(keys.get(i).clone(), s), .None => () }
+            }
+        },
+        _ => (),
+    }
+    match json_get(v, "woken") {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                match values.get(i).as_str() { .Some(s) => out.woken.insert(keys.get(i).clone(), s), .None => () }
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+pub fn write_told(file: str, told: Told) needs { std.sys.Fs, std.sys.Clock } {
+    let t_ob: std.json.ObjectBuilder = std.json.object()
+    let tks: [str] = told.told.keys_view()
+    for i in 0..tks.len {
+        let k: str = tks[i].clone()
+        t_ob.push(k, json_str_val(told.told.lookup(k) ?? ""))
+    }
+    let w_ob: std.json.ObjectBuilder = std.json.object()
+    let wks: [str] = told.woken.keys_view()
+    for i in 0..wks.len {
+        let k: str = wks[i].clone()
+        w_ob.push(k, json_str_val(told.woken.lookup(k) ?? ""))
+    }
+    let root: std.json.ObjectBuilder = std.json.object()
+    root.push("told", t_ob.finish())
+    root.push("woken", w_ob.finish())
+    let _: bool = try { write_text_atomic(file, json_pretty(root.finish()))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn read_usable_snapshot(file: str, now_ms_val: i64) -> Option<Snapshot> needs { std.sys.Fs } {
+    let .Some(raw) = read_text_opt(file) else { return .None }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = parsed else { return .None }
+    let at: str = json_get(v, "at").as_str() ?? ""
+    let at_ms: i64 = parse_iso_ms(at) ?? 0
+    if now_ms_val - at_ms >= SNAPSHOT_MS { return .None }
+    let ws_val: std.json.Value = json_get(v, "workers")
+    let workers: Vec<Worker> = []
+    match ws_val {
+        .List { items } => {
+            for i in 0..items.len() { workers.push(worker_from_json(items.get(i))) }
+        },
+        _ => return .None,
+    }
+    let layer_v: std.json.Value = json_get(v, "layer")
+    let layer: LayerIds = LayerIds {
+        hq: json_get(layer_v, "hq").as_str(),
+        ops: json_get(layer_v, "ops").as_str(),
+    }
+    let seats: Vec<Seat> = []
+    for sv in json_list(json_get(v, "seats")) {
+        seats.push(seat_from_json(sv))
+    }
+    .Some(Snapshot { at, workers, layer, seats })
+}
+
+priv fn write_snapshot(file: str, snap: Snapshot) needs { std.sys.Fs, std.sys.Clock } {
+    let ws_items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for w in snap.workers { ws_items.push(worker_to_json(w)) }
+    let st_items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for s in snap.seats { st_items.push(seat_to_json(s)) }
+    let layer_ob: std.json.ObjectBuilder = std.json.object()
+    layer_ob.push("hq", json_opt_str_val(snap.layer.hq))
+    layer_ob.push("ops", json_opt_str_val(snap.layer.ops))
+    let root: std.json.ObjectBuilder = std.json.object()
+    root.push("at", json_str_val(snap.at))
+    root.push("workers", std.json.Value.List { items: ws_items })
+    root.push("layer", layer_ob.finish())
+    root.push("seats", std.json.Value.List { items: st_items })
+    let _: bool = try { write_text_atomic(file, std.json.encode(root.finish()))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn read_hint_state(file: str) -> Map<str, Map<str, str>> needs { std.sys.Fs } {
+    let out: Map<str, Map<str, str>> = Map.new()
+    let .Some(raw) = read_text_opt(file) else { return out }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = parsed else { return out }
+    match v {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                let inner: Map<str, str> = Map.new()
+                match values.get(i) {
+                    .Object { keys: ik, values: iv } => {
+                        let m: u64 = std.num.min<u64>(ik.len(), iv.len())
+                        for j in 0..m {
+                            match iv.get(j).as_str() { .Some(s) => inner.insert(ik.get(j).clone(), s), .None => () }
+                        }
+                    },
+                    _ => (),
+                }
+                out.insert(keys.get(i).clone(), move inner)
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+priv fn write_hint_state(file: str, state: Map<str, Map<str, str>>) needs { std.sys.Fs, std.sys.Clock } {
+    let root: std.json.ObjectBuilder = std.json.object()
+    let ks: [str] = state.keys_view()
+    for i in 0..ks.len {
+        let k: str = ks[i].clone()
+        let inner_ob: std.json.ObjectBuilder = std.json.object()
+        match state.get_view(k) {
+            .Some(inner) => {
+                let iks: [str] = inner.keys_view()
+                for j in 0..iks.len {
+                    let ik: str = iks[j].clone()
+                    inner_ob.push(ik, json_str_val(inner.lookup(ik) ?? ""))
+                }
+            },
+            .None => (),
+        }
+        root.push(k, inner_ob.finish())
+    }
+    let _: bool = try { write_text_atomic(file, std.json.encode(root.finish()))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+// ---- CLI ----
+
+pub fn cmd_workers(args: Vec<str>, start_ms: i64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, HqShim } {
+    if has_flag(args, "--help") {
+        out_line("workers: the board of work HQ has sent out, read from T3's own thread store (read-only).")
+        out_line("  hq workers                    every open worker: project, state, for how long, and its last line, the family it owns,")
+        out_line("                                and the failing families nobody owns")
+        out_line("  hq workers --gate --owner <id>  exits 0 only when a worker that owner watches has unheard news and owner is idle")
+        out_line("  hq workers --hint             the board as hook context for the calling thread")
+        out_line("  hq workers --server           this machine's own workers as one line, for the PC's board")
+        out_line("  hq workers --json             the board as JSON, each worker with its owner")
+        return 0
+    }
+    let udata: str = userdata_dir()
+    let db_path: str = get_flag(args, "--db") ?? join_path(udata, "statev2.sqlite")
+    let gate: bool = has_flag(args, "--gate")
+    let hint: bool = has_flag(args, "--hint")
+    if !file_exists(db_path) {
+        if !gate && !hint {
+            out_line("T3's thread store is not on this machine (${os_hostname()}). Run workers by itself on the PC that runs T3.")
+        }
+        return if gate { 1 } else if hint { 0 } else { 2 }
+    }
+    if has_flag(args, "--server") {
+        let .Some(conn) = db_open_ro(db_path) else { return 2 }
+        let line: str = server_board_line(conn, "", now_ms())
+        db_close(conn)
+        out_line(line)
+        return 0
+    }
+    let env_id: str = match read_text_opt(join_path(udata, "environment-id")) {
+        .Some(s) => { let t: str = s.trim(); if t.len() > 0 { t } else { "local" } },
+        .None => "local",
+    }
+    let told_file: str = env_non_empty("HQ_TOLD_FILE") ?? join_path(hq_cache_dir(), "told.json")
+    let told_dir: str = path_parent(told_file) ?? hq_cache_dir()
+    let told: Told = read_told(told_file)
+    let cwd: str = current_cwd()
+    let hq_root: str = get_flag(args, "--root") ?? live_hq_root()
+    let snap_file: str = join_path(told_dir, "board.json")
+    let now_val: i64 = now_ms()
+    let snap_opt: Option<Snapshot> = if hint { read_usable_snapshot(snap_file, now_val) } else { .None }
+
+    let workers: Vec<Worker> = []
+    let layer: LayerIds = LayerIds { hq: .None, ops: .None }
+    let seats: Vec<Seat> = []
+    let at: str = format_iso_ms(now_val)
+    let from_snap: bool = false
+    match snap_opt {
+        .Some(s) => {
+            workers = s.workers
+            layer = s.layer
+            seats = s.seats
+            at = s.at
+            from_snap = true
+        },
+        .None => {
+            let .Some(conn) = db_open_ro(db_path) else {
+                err_line("cannot open T3 store: ${db_path}")
+                return 2
+            }
+            let board: Board = read_everyone(conn, hq_root, now_val, cwd)
+            layer = read_layers(conn, hq_root, cwd)
+            db_close(conn)
+            workers = board.workers.clone()
+            seats = board.seats.clone()
+            write_snapshot(snap_file, Snapshot { at: at.clone(), workers: workers.clone(), layer: layer.clone(), seats: seats.clone() })
+        },
+    }
+    let reg: Registry = read_registry(registry_file())
+    let rc: RegexCache = RegexCache.new()
+    let scorers: Vec<Scorer> = read_scorers(hq_root)
+    let book: ScoreBook = read_score_book(score_book_file())
+
+    if gate {
+        let caller: Caller = match get_flag(args, "--owner") {
+            .Some(oid) => caller_of(seats, layer, .Some(oid), false),
+            .None => caller_of(seats, layer, .None, true),
+        }
+        let busy: bool = match caller.id.clone() {
+            .Some(cid) => {
+                let b: bool = false
+                for s in seats { if s.id == cid { b = s.busy; break } }
+                b
+            },
+            .None => false,
+        }
+        let ours: Vec<Worker> = []
+        for w in workers { if is_mine(w, caller, reg, seats) { ours.push(w.clone()) } }
+        let unheard: Vec<str> = []
+        for w in ours { if needs_wake(w, told) { unheard.push(w.title.clone()) } }
+        let fresh: Vec<Worker> = to_wake(ours, told, busy, now_val)
+        for w in fresh {
+            match w.news { .Some(n) => told.woken.insert(w.id.clone(), n.clone()), .None => () }
+        }
+        if fresh.len() > 0 { write_told(told_file, told) }
+        let woke_titles: Vec<str> = []
+        for w in fresh { woke_titles.push(w.title.clone()) }
+        let trace_ob: std.json.ObjectBuilder = std.json.object()
+        trace_ob.push("at", json_str_val(now_iso()))
+        trace_ob.push("owner", json_opt_str_val(caller.id.clone()))
+        trace_ob.push("openWorkers", json_i64_val(workers.len().to_i64()))
+        trace_ob.push("owned", json_i64_val(ours.len().to_i64()))
+        trace_ob.push("ownerBusy", json_bool_val(busy))
+        trace_ob.push("unheard", json_list_from_strs(unheard))
+        trace_ob.push("woke", json_list_from_strs(woke_titles))
+        let cid_clean: str = re_replace_all(mut rc, r"[^\w-]", caller.id ?? "none", "_")
+        let gate_file: str = join_path(told_dir, "gate-${last_n_chars(cid_clean, 16)}.json")
+        let _: bool = try { write_text_atomic(gate_file, std.json.encode(trace_ob.finish()))?; true } catch { std.sys.IoError { .. } => false }
+        return if fresh.len() > 0 { 0 } else { 1 }
+    }
+
+    // Never waits for a server: the lists are as last heard, and asking again happens behind this answer.
+    if !hint { err_line(server_ages(now_val)); start_refresh(LOOK_AGAIN_MS) }
+
+    if has_flag(args, "--json") {
+        let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        for w in workers {
+            let ob: std.json.ObjectBuilder = std.json.object()
+            ob.push("machine", json_str_val(match w.server { .Some(r) => r.host.clone(), .None => "pc" }))
+            match worker_to_json(w) {
+                .Object { keys, values } => for i in 0..keys.len() {
+                    if keys.get(i) != "server" { ob.push(keys.get(i).clone(), values.get(i).clone()) }
+                },
+                _ => (),
+            }
+            ob.push("isNew", json_bool_val(is_new_worker(w, told)))
+            ob.push("owner", json_opt_str_val(owner_of(reg, w, seats)))
+            match book.claims.lookup(w.id) {
+                .Some(cs) => ob.push("family", json_str_val(if cs.len() > 0 { "${cs[0].product}/${family_names(cs)}" } else { "" })),
+                .None => ob.push("family", std.json.Value.Null),
+            }
+            items.push(ob.finish())
+        }
+        out_line(json_pretty(std.json.Value.List { items }))
+        return 0
+    }
+
+    if hint {
+        let fams: FamilyBoard = family_board(workers, scorers, book, true, now_val)
+        let prompt: Option<str> = .None
+        if HqShim.stdin_is_tty() == 0 {
+            let raw_in: str = read_all_stdin().trim()
+            if raw_in.len() > 0 {
+                let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(raw_in)?) } catch { std.json.Bad { .. } => .None }
+                match parsed {
+                    .Some(v) => { prompt = json_get(v, "prompt").as_str() },
+                    .None => (),
+                }
+            }
+        }
+        let as_id: Option<str> = match get_flag(args, "--as") {
+            .Some(v) => .Some(v),
+            .None => env_non_empty("T3CODE_THREAD_ID"),
+        }
+        let caller: Caller = caller_of(seats, layer, as_id, has_flag(args, "--ops"))
+        let agent_turn: bool = has_flag(args, "--agent") || is_agent_prompt(mut rc, prompt.clone()) || is_result_prompt(mut rc, prompt.clone())
+        let caller_key: str = (caller.id ?? (caller.role ?? "unknown")).clone()
+        let hint_state_file: str = join_path(told_dir, "hint-state.json")
+        let hint_state: Map<str, Map<str, str>> = read_hint_state(hint_state_file)
+        let prev_map: Option<Map<str, str>> = hint_state.lookup(caller_key)
+        let is_hq_role: bool = match caller.role.clone() { .Some(r) => r == "hq", .None => false }
+        let inbox: Inbox = if is_hq_role { read_inbox(inbox_file()) } else { empty_inbox() }
+        let context: str = if agent_turn && caller.role.is_some() {
+            changes_for(mut rc, workers, told, prev_map, caller, reg, seats, inbox, at, now_val, is_result_prompt(mut rc, prompt.clone()), prompt, fams)
+        } else {
+            hint_for(mut rc, workers, told, caller, reg, seats, layer, at, now_val, if is_hq_role { .Some(inbox.clone()) } else { .None }, prompt, prev_map, fams)
+        }
+        let hso: std.json.ObjectBuilder = std.json.object()
+        hso.push("hookEventName", json_str_val("UserPromptSubmit"))
+        hso.push("additionalContext", json_str_val(context))
+        let root: std.json.ObjectBuilder = std.json.object()
+        root.push("hookSpecificOutput", hso.finish())
+        out_line(std.json.encode(root.finish()))
+
+        if is_hq_role && !agent_turn {
+            let sel: SelectedInbox = select_for_hq(inbox, true)
+            let delivered: Vec<InboxItem> = []
+            let any_unread: bool = false
+            for it in sel.live { if it.read_at.is_none() { any_unread = true }; delivered.push(it.clone()) }
+            for it in sel.broken { if it.read_at.is_none() { any_unread = true }; delivered.push(it.clone()) }
+            for it in sel.questions { if it.read_at.is_none() { any_unread = true }; delivered.push(it.clone()) }
+            for it in sel.done { if it.read_at.is_none() { any_unread = true }; delivered.push(it.clone()) }
+            for it in sel.info { if it.read_at.is_none() { any_unread = true }; delivered.push(it.clone()) }
+            if any_unread {
+                let ib_file: str = inbox_file()
+                let cur_ib: Inbox = read_inbox(ib_file)
+                let changed_n: u64 = mark_read(mut cur_ib, delivered, now_iso())
+                if changed_n > 0 {
+                    let _: bool = try { write_inbox(ib_file, cur_ib)?; true } catch { std.sys.IoError { .. } => false }
+                }
+            }
+        }
+        if caller.role.is_some() {
+            hint_state.insert(caller_key, snapshot_map(workers, reg, seats))
+            write_hint_state(hint_state_file, hint_state)
+        }
+        let fresh_told: bool = false
+        for w in workers {
+            if is_mine(w, caller, reg, seats) && is_new_worker(w, told) {
+                match w.news {
+                    .Some(n) => {
+                        told.told.insert(w.id.clone(), n.clone())
+                        fresh_told = true
+                    },
+                    .None => (),
+                }
+            }
+        }
+        if fresh_told { write_told(told_file, told) }
+        let out_lbl: str = if agent_turn && caller.role.is_some() { "changes" } else if from_snap { "board" } else { "board-from-store" }
+        let role_lbl: str = match caller.role {
+            .Some(r) => if r == "ops" { "ops" } else if r == "helper" { "helper" } else { "hq" },
+            .None => "hq",
+        }
+        log_hook_call("board", role_lbl, out_lbl, now_ms() - start_ms, .Some(context.len()), .None)
+        return 0
+    }
+
+    out_line(render_workers(mut rc, workers, told, env_id, now_val, seats, reg, seats.len() > 0, family_board(workers, scorers, read_missing_scores(scorers, book), false, now_val)))
+    0
+}

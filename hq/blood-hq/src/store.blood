@@ -1,0 +1,62 @@
+/// store: find where T3's SQLite projection store keeps a given substring.
+namespace hq
+
+priv fn is_text_col_type(col_type: str) -> bool {
+    let low: str = to_ascii_lower(col_type.trim())
+    low.len() == 0 || low.contains("text") || low.contains("json")
+}
+
+pub fn cmd_store(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, HqShim } {
+    let .Some(needle) = get_flag(args, "--where") else {
+        err_line("usage: hq store --where <text>")
+        return 1
+    }
+    let db_path: str = get_flag(args, "--db") ?? default_db_path()
+    let .Some(conn) = db_open_ro(db_path) else {
+        err_line("cannot open T3 store: ${db_path}")
+        return 1
+    }
+    defer db_close(conn)
+
+    let tables: Vec<str> = []
+    let t_stmt: i64 = HqShim.prepare(conn.handle, "select name from sqlite_master where type = 'table' and name like '%projection%'")
+    if t_stmt != 0 {
+        defer HqShim.finalize(t_stmt)
+        while HqShim.step(t_stmt) == 1 {
+            match stmt_col_text(t_stmt, 0) {
+                .Some(name) => tables.push(name),
+                .None => (),
+            }
+        }
+    }
+
+    for tbl in tables {
+        let cols: Vec<str> = []
+        let p_sql: str = "pragma table_info(\"${tbl}\")"
+        let c_stmt: i64 = HqShim.prepare(conn.handle, p_sql)
+        if c_stmt != 0 {
+            defer HqShim.finalize(c_stmt)
+            while HqShim.step(c_stmt) == 1 {
+                let cname: str = stmt_col_text(c_stmt, 1) ?? ""
+                let ctype: str = stmt_col_text(c_stmt, 2) ?? ""
+                if cname.len() > 0 && is_text_col_type(ctype) {
+                    cols.push(cname)
+                }
+            }
+        }
+        for col in cols {
+            let q_sql: str = "select substr(\"${col}\", max(1, instr(\"${col}\", ?1) - 150), 400) as s from \"${tbl}\" where instr(\"${col}\", ?1) > 0 limit 3"
+            let q_stmt: i64 = HqShim.prepare(conn.handle, q_sql)
+            if q_stmt != 0 {
+                defer HqShim.finalize(q_stmt)
+                if HqShim.bind_text(q_stmt, 1, needle) == 0 {
+                    while HqShim.step(q_stmt) == 1 {
+                        let snippet: str = stmt_col_text(q_stmt, 0) ?? ""
+                        out_line("${tbl}.${col}: ...${snippet}...")
+                    }
+                }
+            }
+        }
+    }
+    0
+}

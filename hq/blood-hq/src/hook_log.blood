@@ -1,0 +1,147 @@
+/// hook-log: one JSONL line per HQ/Ops hook call in ~/.cache/hq/hooks.jsonl.
+namespace hq
+
+pub fn hook_log_file() -> str needs { std.sys.Env } {
+    env_non_empty("HQ_HOOK_LOG") ?? join_path(hq_cache_dir(), "hooks.jsonl")
+}
+
+pub fn layer_of(cwd: Option<str>, hq_root: str) -> str needs { std.sys.Fs } {
+    let .Some(raw_c) = cwd else { return "other" }
+    if raw_c.len() == 0 { return "other" }
+    let base: str = current_cwd()
+    let c: str = norm_path_key(raw_c, base)
+    let hq: str = norm_path_key(hq_root, base)
+    let ops: str = "${hq}-ops"
+    if c == ops || c.starts_with("${ops}/") { return "ops" }
+    if c == hq || c.starts_with("${hq}/") { return "hq" }
+    "other"
+}
+
+pub fn log_hook_call(
+    hook: str,
+    layer: str,
+    out_label: str,
+    elapsed_ms: i64,
+    bytes: Option<u64>,
+    rule: Option<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let file: str = hook_log_file()
+    if file == "off" { return }
+    let ob: std.json.ObjectBuilder = std.json.object()
+    ob.push("ts", json_str_val(now_iso()))
+    ob.push("hook", json_str_val(hook))
+    ob.push("layer", json_str_val(layer))
+    ob.push("out", json_str_val(out_label))
+    ob.push("ms", json_i64_val(if elapsed_ms < 0 { 0 } else { elapsed_ms }))
+    match bytes {
+        .Some(b) => ob.push("bytes", json_i64_val(b.to_i64())),
+        .None => (),
+    }
+    match rule {
+        .Some(r) => if r.len() > 0 { ob.push("rule", json_str_val(r)) },
+        .None => (),
+    }
+    let line: str = "${std.json.encode(ob.finish())}\n"
+    ensure_parent_dir(file)
+    let existing: str = read_text_opt(file) ?? ""
+    let combined: str = "${existing}${line}"
+    let _: bool = try { std.sys.write_text(file, combined)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub struct HookLogRow {
+    pub ts: str,
+    pub hook: str,
+    pub layer: str,
+    pub out_label: str,
+    pub ms: i64,
+    pub bytes: Option<i64>,
+}
+
+pub fn cmd_hook_log(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let since_ms: i64 = match get_flag(args, "--since") {
+        .Some(s) => parse_iso_ms(s) ?? 0,
+        .None => 0,
+    }
+    let file: str = hook_log_file()
+    let raw: str = read_text_opt(file) ?? ""
+    let groups: Map<str, Vec<HookLogRow>> = Map.new()
+    let group_order: Vec<str> = []
+    for line in split_lines_crlf(raw) {
+        let t: str = line.trim()
+        if t.len() == 0 { continue }
+        let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(t)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(v) = parsed else { continue }
+        let ts: str = json_get(v, "ts").as_str() ?? ""
+        let ts_ms: i64 = parse_iso_ms(ts) ?? 0
+        if ts_ms < since_ms { continue }
+        let hook: str = json_get(v, "hook").as_str() ?? ""
+        let layer: str = json_get(v, "layer").as_str() ?? ""
+        let out_label: str = json_get(v, "out").as_str() ?? ""
+        let ms: i64 = json_get(v, "ms").as_i64() ?? 0
+        let bytes: Option<i64> = json_get(v, "bytes").as_i64()
+        let key: str = "${hook} ${layer}"
+        let row: HookLogRow = HookLogRow { ts, hook, layer, out_label, ms, bytes }
+        if !groups.contains(key) {
+            group_order.push(key.clone())
+            let list: Vec<HookLogRow> = []
+            list.push(move row)
+            groups.insert(key, move list)
+        } else {
+            let list: Vec<HookLogRow> = groups.remove(key) ?? []
+            list.push(move row)
+            groups.insert(key, move list)
+        }
+    }
+    if group_order.len() == 0 {
+        out_line("no hook calls in ${file}")
+        return 0
+    }
+    for key in group_order {
+        let ls: Vec<HookLogRow> = groups.lookup(key) ?? []
+        if ls.len() == 0 { continue }
+        let ms_vals: Vec<i64> = []
+        let outs: Map<str, i64> = Map.new()
+        let out_keys: Vec<str> = []
+        let bytes_sum: i64 = 0
+        let bytes_cnt: i64 = 0
+        let last_ts: str = ""
+        for r in ls {
+            ms_vals.push(r.ms)
+            if !outs.contains(r.out_label) {
+                out_keys.push(r.out_label.clone())
+                outs.insert(r.out_label.clone(), 1)
+            } else {
+                let prev: i64 = outs.lookup(r.out_label) ?? 0
+                outs.insert(r.out_label.clone(), prev + 1)
+            }
+            match r.bytes {
+                .Some(b) => {
+                    bytes_sum += b
+                    bytes_cnt += 1
+                },
+                .None => (),
+            }
+            last_ts = r.ts.clone()
+        }
+        ms_vals.sort()
+        let n: u64 = ms_vals.len()
+        let p50_idx: u64 = ((n * 50 + 99) / 100)
+        let p50_i: u64 = if p50_idx == 0 { 0 } else if p50_idx - 1 >= n { n - 1 } else { p50_idx - 1 }
+        let p99_idx: u64 = ((n * 99 + 99) / 100)
+        let p99_i: u64 = if p99_idx == 0 { 0 } else if p99_idx - 1 >= n { n - 1 } else { p99_idx - 1 }
+        let size_note: str = if bytes_cnt > 0 {
+            let avg_b: i64 = round_div_i64(bytes_sum, bytes_cnt)
+            ", avg ${avg_b} B"
+        } else {
+            ""
+        }
+        let out_parts: Vec<str> = []
+        for ok in out_keys {
+            let cnt: i64 = outs.lookup(ok) ?? 0
+            out_parts.push("${ok} ${cnt}")
+        }
+        let outs_str: str = std.text.join(out_parts, ", ")
+        out_line("${key}: ${n} calls, p50 ${ms_vals[p50_i]} ms, p99 ${ms_vals[p99_i]} ms${size_note}, ${outs_str}, last ${last_ts}")
+    }
+    0
+}

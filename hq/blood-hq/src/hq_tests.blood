@@ -1,0 +1,732 @@
+/// Comprehensive test suite for blood-hq (ledger, inbox, owners, workers, situational, guard, alert, t3_send, SQLite shim).
+namespace hq
+
+// ---------- Ledger tests ----------
+
+test "ledger parse and check valid asks with utf8 em-dashes" {
+    let md: str = "# Asks\nJon's asks proven done 1/2\n\n| # | Words | Owner | Status | Proof |\n|---|---|---|---|---|\n| 1 | Ship fast — no lag | worker-1 | proven | [commit](https://example.com/1) |\n| 2 | Keep [a|b](https://x.y) intact | worker-2 | out | |\n"
+    let asks: Vec<Ask> = parse_asks(md)
+    assert asks.len() == 2
+    assert asks[0].n == "1"
+    assert asks[1].words == "Keep [a|b](https://x.y) intact"
+    let probs: Vec<str> = check_asks(md)
+    assert probs.len() == 0
+}
+
+test "ledger catches headline mismatch and missing proof" {
+    let md: str = "Jon's asks proven done 2/2\n| 1 | Foo | w1 | proven | no-link |\n| 2 | Bar | w2 | closed | |\n"
+    let probs: Vec<str> = check_asks(md)
+    assert probs.len() == 3
+}
+
+test "ledger close_asks updates row and refuses proven" {
+    let md: str = "Jon's asks proven done 1/2\n| 1 | Done | w1 | proven | https://x |\n| 2 | Open | w2 | out | note |\n"
+    match close_asks(md, ["2"], "superseded") {
+        .Ok(next) => {
+            assert next.contains("| 2 | Open | w2 | closed | superseded. Earlier: note |")
+        },
+        .Err(e) => {
+            let _ = e
+            assert false
+        },
+    }
+    match close_asks(md, ["1"], "nope") {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.contains("already proven"),
+    }
+}
+
+test "ledger check_needs detects duplicates across case, punctuation, and utf8" {
+    let md: str = "- Decide pricing — tier A (ask 12)\n- decide pricing: tier a (ask 99)\n"
+    let probs: Vec<str> = check_needs(md)
+    assert probs.len() == 1
+}
+
+// ---------- Inbox tests ----------
+
+priv fn mk_post(ask: str, state: str, priority: str, summary: str, from: Option<str>, at: Option<str>) -> PostInput { PostInput { ask: ask.clone(), state: state.clone(), priority: priority.clone(), summary: summary.clone(), from: from.clone(), at: at.clone(), proof: .None, question: .None, why: .None } }
+priv fn with_proof(p: PostInput, proof: Option<str>) -> PostInput { let q: PostInput = p.clone(); q.proof = proof.clone(); q }
+priv fn with_question(p: PostInput, question: Option<str>) -> PostInput { let q: PostInput = p.clone(); q.question = question.clone(); q }
+
+test "inbox post dedupes, handles live prefix, stale, wake, resolve, clear" {
+    let inbox: Inbox = empty_inbox()
+    let r1: PostResult = match post_item(mut inbox, with_proof(mk_post("ask 70", "done", "digest", "  shipped   cleanly  ", .Some("t-1"), .Some("2026-12-23T10:00:00.000Z")), .Some("C:/proof.png")), "2026-12-23T10:00:00.000Z") {
+        .Ok(r) => r,
+        .Err(_) => { assert false; return },
+    }
+    assert r1.item.ask == "70"
+    assert r1.item.summary == "shipped cleanly"
+    assert r1.changed && !r1.replaced && !r1.should_wake
+
+    // Duplicate post
+    let r2: PostResult = match post_item(mut inbox, with_proof(mk_post("#70", "done", "digest", "shipped cleanly", .Some("t-1"), .Some("2026-12-23T10:01:00.000Z")), .Some("C:/proof.png")), "2026-12-23T10:01:00.000Z") {
+        .Ok(r) => r,
+        .Err(_) => { assert false; return },
+    }
+    assert !r2.changed && !r2.stale
+
+    // Stale post ignored
+    let r3: PostResult = match post_item(mut inbox, mk_post("70", "done", "digest", "older text", .Some("t-1"), .Some("2026-12-23T09:00:00.000Z")), "2026-12-23T09:00:00.000Z") {
+        .Ok(r) => r,
+        .Err(_) => { assert false; return },
+    }
+    assert r3.stale && !r3.changed
+
+    // Live post gets live- prefix
+    let r4: PostResult = match post_item(mut inbox, mk_post("70", "live", "digest", "live on prod", .Some("t-1"), .Some("2026-12-23T10:05:00.000Z")), "2026-12-23T10:05:00.000Z") {
+        .Ok(r) => r,
+        .Err(_) => { assert false; return },
+    }
+    assert r4.item.ask == "live-70"
+
+    // Wake without --why rejected
+    match post_item(mut inbox, mk_post("71", "broken", "wake", "down", .None, .None), "2026-12-23T10:06:00.000Z") {
+        .Ok(_) => assert false,
+        .Err(msg) => assert msg.contains("--why"),
+    }
+
+    // Question stays after mark_read + clear_read
+    let _ = post_item(mut inbox, with_question(mk_post("72", "question", "digest", "summary", .None, .Some("2026-12-23T10:07:00.000Z")), .Some("Pick A or B?")), "2026-12-23T10:07:00.000Z")
+
+    let digest: str = render_digest(inbox, true, true)
+    assert digest.contains("Went live since Jon last wrote")
+    assert digest.contains("Pick A or B?")
+    let sel: SelectedInbox = select_for_hq(inbox, true)
+    let all_shown: Vec<InboxItem> = []
+    for it in sel.live { all_shown.push(it.clone()) }
+    for it in sel.done { all_shown.push(it.clone()) }
+    for it in sel.questions { all_shown.push(it.clone()) }
+    let marked: u64 = mark_read(mut inbox, all_shown, "2026-12-23T10:10:00.000Z")
+    assert marked == 3
+    let cleared: u64 = clear_read(mut inbox)
+    assert cleared == 2
+    assert inbox.items.contains("72")
+    assert resolve_item(mut inbox, "ask 72")
+    assert inbox.items.len() == 0
+}
+
+// ---------- Owners tests ----------
+
+priv fn mk_seat(id: str, role: str, live: bool, archived: bool) -> Seat {
+    Seat { id: id.clone(), role: role.clone(), title: "Seat ${id}", live, archived, has_jon: role == "hq", created: "2026-12-23T00:00:00.000Z", turns: 0, busy: false }
+}
+
+priv fn mk_worker(id: str, state: str, status: str, sender: Option<str>) -> Worker {
+    Worker {
+        id: id.clone(),
+        title: "Work (ask 42)",
+        project: "hq",
+        state: state.clone(),
+        status: status.clone(),
+        since: "2026-12-23T10:00:00.000Z",
+        last_line: "done",
+        waiting_on: .None,
+        news: if state == "working" { .None } else { .Some("1:${status}") },
+        sender: sender.clone(),
+        run_id: .Some("run:${id}:1"),
+        run_ordinal: .Some(1),
+    }
+}
+
+test "owners rebalance, labels, quarters, and problems" {
+    let seats: Vec<Seat> = [mk_seat("hq-1", "hq", true, false)]
+    let w1: Worker = mk_worker("w-1", "working", "running", .Some("hq-1"))
+    let w2: Worker = mk_worker("w-2", "ended", "completed", .None)
+    let workers: Vec<Worker> = [w1.clone(), w2.clone()]
+    let reg: Registry = empty_registry()
+    let moves: Vec<Move> = rebalance_owners(mut reg, workers, seats, "2026-12-23T10:05:00.000Z")
+    assert moves.len() == 2
+    assert seat_load_quarters(seats[0], workers, reg, seats) == 5
+    assert format_quarters(5) == "1.25"
+    assert format_quarters(4) == "1"
+    assert format_quarters(6) == "1.5"
+    let probs: Vec<str> = owner_problems(reg, workers, seats, [], parse_iso_ms("2026-12-23T10:10:00.000Z") ?? 0)
+    assert probs.len() == 0
+
+    // Open helper thread triggers problem (HELPER_MAX == 0)
+    let seats_with_helper: Vec<Seat> = [mk_seat("hq-1", "hq", true, false), mk_seat("h-1", "helper", true, false)]
+    let probs2: Vec<str> = owner_problems(reg, workers, seats_with_helper, [], parse_iso_ms("2026-12-23T10:10:00.000Z") ?? 0)
+    assert probs2.len() == 1
+    assert probs2[0].contains("helper threads are open")
+}
+
+priv fn timed(id: str, title: str, state: str, since: str) -> Worker { let w: Worker = mk_worker(id, state, "running", .Some("hq-1")); w.title = title.clone(); w.since = since.clone(); w }
+
+test "owners and workers surface elapsed runtime and runaway badges (>35m and >60m)" {
+    let rc: RegexCache = RegexCache.new()
+    let now_val: i64 = parse_iso_ms("2026-12-23T11:25:00.000Z") ?? 0
+    let w_ok: Worker = timed("w-ok", "Fresh task", "working", "2026-12-23T11:10:00.000Z")
+    let w_long: Worker = timed("w-long", "Long build", "working", "2026-12-23T10:43:00.000Z")
+    let w_runaway: Worker = timed("w-runaway", "Whack-a-mole", "working", "2026-12-23T10:00:00.000Z")
+    let w_ask: Worker = timed("w-ask", "Waiting on Jon", "asking", "2026-12-23T10:00:00.000Z")
+    assert format_owner_worker_line(w_ok, now_val) == "    Fresh task | working 15m | w-ok"
+    assert format_owner_worker_line(w_long, now_val) == "    Long build | working 42m [>35m] | w-long"
+    assert format_owner_worker_line(w_runaway, now_val) == "    Whack-a-mole | working 85m [>60m runaway?] | w-runaway"
+    assert format_owner_worker_line(w_ask, now_val) == "    Waiting on Jon | asking 85m | w-ask"
+
+    let compact: str = render_compact(mut rc, [w_ok.clone(), w_long.clone(), w_runaway.clone(), w_ask.clone()], empty_told(), empty_family_board(), now_val)
+    assert compact.contains("working 15m |")
+    assert compact.contains("working 42m [>35m]")
+    assert compact.contains("working 85m [>60m runaway?]")
+    assert !compact.contains("asking 85m [>60m")
+
+    let full: str = render_workers(mut rc, [w_runaway], empty_told(), "env-1", now_val, [], empty_registry(), false, empty_family_board())
+    assert full.contains("working 85 min [>60m runaway?]")
+}
+
+// ---------- Situational tests ----------
+
+test "situational dead-waiting and HQ micro-hints" {
+    let rc: RegexCache = RegexCache.new()
+    let w_dead: Worker = mk_worker("w-dead", "ended", "completed", .Some("hq-1"))
+    w_dead.last_line = "Waiting for task-4 to complete"
+    let parked: Worker = w_dead.clone()
+    parked.parked = .Some(Parked { by: "an agent", reason: "", at: "" })
+    assert is_dead_waiting(mut rc, w_dead) && !is_dead_waiting(mut rc, parked)
+    let hints: str = situational_hints(mut rc, .Some("show me 3 redesign looks"), [w_dead], Set.new(), .Some("hq"), false)
+    assert hints.contains("[stuck-wait]")
+    assert hints.contains("[design]")
+}
+
+// ---------- Guard tests ----------
+
+test "guard secret paths, shell scope, and brief checks" {
+    let rc: RegexCache = RegexCache.new()
+    for p in ["C:/Users/me/Projects/hq/.env", "/home/u/.env.local", "C:/Users/me/.ssh/id_ed25519", "foo/server.pem"] { assert is_secret_path(p) }
+    assert !is_secret_path("C:/Users/me/Projects/hq/.env.example")
+
+    // HQ's shell reads anywhere, but writes, deletes and runs things only in its own folder, and prints no secret file.
+    let root: str = "C:/Users/me/Projects/hq"
+    let wrong: str = ""
+    for c in ["cat notes.md > ../OpenARK/src/x.ts", "echo hi > \"../OpenARK/x\"", "echo hi >>../OpenARK/x", "git log 2> ../OpenARK/err", "cat a &> C:/Users/me/Projects/OpenARK/a", "cd ../OpenARK && echo hi > README.md", "find ../OpenARK -delete", "find ../OpenARK -name x -exec rm {} +", "sort -o ../OpenARK/f f", "sort f --output=../OpenARK/f", "awk 'BEGIN{system(\"rm -rf ../x\")}'", "awk '{print > \"../x\"}' f", "git -C ../OpenARK branch -D main", "git -C ../OpenARK branch new-one", "git -C ../OpenARK tag -d v1", "git -C ../OpenARK tag v2", "cd ../OpenARK && git branch -D main", "git -C ../OpenARK diff --output=../OpenARK/x", "cd ../OpenARK && cat .env", "cat .env", "head -5 '.env.local'", "cat < .env", "cd ../OpenARK && grep KEY .env", "git -C ../OpenARK show HEAD:.env", "git -C ../OpenARK push", "echo $(whoami)", "cat C:/Users/me/Projects/hq/.env"] {
+        if allowed_command(mut rc, c, root, "C:/Users/me", root) { wrong = "$wrong\nallowed: $c" }
+    }
+    for c in ["cat ../OpenARK/README.md", "cat ../OpenARK/README.md 2>/dev/null | head -5", "git -C ../OpenARK log -n 5 2>&1 | tail -3", "git log > handoffs/log.txt", "cat x > /tmp/x", "echo 'a -> b'", "rg 'x => y' ../OpenARK/src", "find ../OpenARK -name '*.md'", "find ../OpenARK -name x -exec grep -l foo {} +", "sort ../OpenARK/f", "awk '$3 > 5' ../OpenARK/f", "awk '$3 > 5 {print $1}' ../OpenARK/f", "git -C ../OpenARK branch", "git -C ../OpenARK branch -a --contains main", "git -C ../OpenARK branch --list 'fix/*'", "git -C ../OpenARK branch --show-current", "git -C ../OpenARK tag --list 'v*'", "git -C ../OpenARK tag", "git branch -D old", "find . -name x -delete", "rg .env ../OpenARK/src", "jq .a.key ../OpenARK/x.json", "cat .env.example", "git commit -m 'never read .env > x'", "find ../OpenARK -name .env", "git -C ../OpenARK log -n 5", "bun tools/owners.ts --check", "hq owners --list", "sed 's|/a/|/b/|' ASKS.md"] {
+        if !allowed_command(mut rc, c, root, "C:/Users/me", root) { wrong = "$wrong\nrefused: $c" }
+    }
+    assert(wrong == "")
+
+    // Brief rules
+    let ro1: Option<str> = ruled_out(mut rc, "Wait until the servers are empty to deploy.")
+    assert ro1.is_some()
+    let ro2: Option<str> = ruled_out(mut rc, "Do not wait until the servers are empty to deploy.")
+    assert ro2.is_none()
+    let ro3: Option<str> = ruled_out(mut rc, "Someone said: \"wait until servers are empty\".")
+    assert ro3.is_none()
+    let ro4: Option<str> = ruled_out(mut rc, "Boot a real test server to verify.")
+    assert ro4.is_some()
+
+    // Sparse UI & queued correction
+    let send_in: std.json.ObjectBuilder = std.json.object()
+    send_in.push("mode", json_str_val("queue"))
+    let bc1: Option<str> = brief_check(mut rc, "mcp__t3-code__t3_thread_send", send_in.finish(), "Correction: change the outcome now.")
+    assert bc1.is_some()
+    let bc2: Option<str> = brief_check(mut rc, "mcp__t3-code__t3_thread_launch", std.json.object().finish(), "Redesign the dashboard with fewer numbers and hide the details a click deeper.")
+    assert bc2.is_some()
+}
+
+// ---------- Alert tests ----------
+
+test "a digest opens with what needs HQ, says it in whole plain sentences, and orders nothing" {
+    let rc: RegexCache = RegexCache.new()
+    for p in ["Needs HQ (2):\n- ...", "Finished, in their own words (1):\n- ...", "[T3 Code: foo] Worker alert (1): ..."] { assert is_alert_prompt(mut rc, .Some(p.clone())) }
+    assert !is_alert_prompt(mut rc, .Some("Hey Jon, what's up?"))
+    assert extract_not_tried(mut rc, "All unit tests pass.\nNot yet tested on live server.\n").is_some()
+
+    // Two real reports of 2026-12-25: one waits for the test rig, one is told by its commit and its paths.
+    let rig: str = "The capture runs through `truth-pack/record.ts` with `capture-all`. I added the line to [record.ts](file:///C:/x/record.ts).\n\nThe rig is not free right now: the server recorder (`t3/00000000`) holds the graphics card. Stopping here until the rig frees and you wake this chat."
+    let landed: str = "## Wave 52\n\nLanded **Wave 52** on `main` (`abc123abc123`, read back via `door`) at `def456def456`. Scored 126 of 223. It e.g. Reads C:/a/b/README.md: - one\n- **Blocked `bunfig.toml`** hijacking"
+    assert opening(mut rc, landed) == "Landed Wave 52 on main. Scored 126 of 223. It e.g. Reads README.md: - one."
+    assert stated_need(mut rc, landed) == "" && stated_need(mut rc, "Nothing is waiting on you. Waiting on `door` now.") == ""
+    provide { std.sys.Host } {
+        let inbox: Inbox = empty_inbox()
+        let w: Worker = mk_worker("w-1", "ended", "completed", .Some("hq-1"))
+        let held: AlertEntry = build_alert_entry(mut rc, w, inbox, rig, "/no-jobs")
+        let done: AlertEntry = build_alert_entry(mut rc, mk_worker("w-2", "ended", "completed", .Some("hq-1")), inbox, landed, "/no-jobs")
+        // A running door job is the worker's own work, whatever it says.
+        assert !is_interim_door_wait(done)
+        done.door_job = .Some(DoorJobInfo { id: "abc12345-6789", state: "running", note: .None })
+        assert is_interim_door_wait(done)
+        let msg: str = format_alert(mut rc, [done, held], [], ["[C](x)", "[D](y)"], ["P: scored 1 of 2."], "env-1")
+        assert msg == "Needs HQ (1):\n- [Work](t3-thread://v2/env-1/w-1): The rig is not free right now: the server recorder holds the graphics card. Stopping here until the rig frees and you wake this chat.\n\nFinished, in their own words (1):\n- [Work](t3-thread://v2/env-1/w-2): Landed Wave 52 on main. Scored 126 of 223. It e.g. Reads README.md: - one.\n\nCarried on by themselves: [C](x) and [D](y).\n\nScores:\n- P: scored 1 of 2."
+    }
+}
+
+// ---------- Handoff tests ----------
+
+test "handoff sanitizes ids, truncates at sentence/word boundaries, and saves untruncated report" {
+    assert safe_thread_id("mcp:launch:00000000/abc") == "mcp-launch-00000000-abc"
+    assert safe_thread_id("..weird::id..") == "weird-id"
+    assert safe_thread_id(":::") == "thread"
+
+    // Never cuts mid-word like `tokens-and-c…`
+    let long_no_period: str = "Updated documentation across multiple repositories including blood-hq, hq, openark, and tools plus rebuilt all Windows binaries and verified every single check passed without errors anywhere in the entire fleet today"
+    let cut: str = clean_summary_line(long_no_period, 100)
+    assert cut.ends_with("…")
+    assert !cut.contains("tokens-and-c…")
+    assert cut.len() <= 105 // UTF-8 ellipsis is 3 bytes
+
+    // Prefers complete first sentence when it fits within max_chars
+    let multi_sent: str = "Replaced truncated alert summaries with durable handoff.md files. This second sentence contains far too much extra detail about benchmarks, commits, hashes, and test matrices to fit inside a crisp one-line alert for HQ."
+    let s_cut: str = clean_summary_line(multi_sent, 180)
+    assert s_cut == "Replaced truncated alert summaries with durable handoff.md files."
+
+    // Does not stop at decimal version or abbreviation
+    let ver_sent: str = "Upgraded server to v1.0 cleanly across all regions e.g. EU and US with zero restarts during peak traffic hours and verified latency stayed flat for twenty minutes."
+    let v_cut: str = clean_summary_line(ver_sent, 120)
+    assert v_cut.contains("v1.0 cleanly")
+    assert !v_cut.ends_with("e.g.")
+
+    provide { std.sys.Host, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-handoff-test-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let hdir: str = join_path(td.path().clone(), "handoffs")
+        let rc: RegexCache = RegexCache.new()
+        let w: Worker = mk_worker("mcp:launch:abc123", "ended", "completed", .Some("hq-1"))
+        w.title = "Docs sweep (ask 130)"
+        w.run_id = .Some("run:abc:1")
+        // Build a >5000 char final message (larger than old 4000 char cap)
+        let tail_marker: str = "UNIQUE_UNTRUNCATED_TAIL_MARKER_98765"
+        let filler_parts: Vec<str> = []
+        for _i in 0..80 {
+            filler_parts.push("Detailed paragraph explaining benchmark metrics, files checked, and verification steps in tools.")
+        }
+        let full_report: str = "${std.text.join(filler_parts, " ")}\n\nNot tested on macOS yet.\n${tail_marker}"
+        let inbox: Inbox = empty_inbox()
+        let e: AlertEntry = build_alert_entry(mut rc, w, inbox, full_report, join_path(td.path().clone(), "no-door"))
+        assert !e.summary.contains("tokens-and-c…")
+        assert e.summary.ends_with("tools.") && char_count(e.summary) <= 300
+        let hp: str = ensure_alert_handoff(mut rc, e, full_report, .None, hdir, "2026-12-23T20:00:05.000Z", true)
+        assert hp.ends_with("mcp-launch-abc123.md")
+        let saved: str = read_text_opt(hp) ?? ""
+        assert saved.contains(tail_marker)
+        assert saved.contains("source: alert")
+
+        // Worker-authored handoff at canonical path must NOT be overwritten by a short closing message
+        let worker_body: str = "Rich worker-authored handoff with full metrics and proof links."
+        let worker_doc: HandoffDoc = HandoffDoc {
+            source: "worker",
+            thread_id: w.id.clone(),
+            run_id: "run:abc:1",
+            title: w.title.clone(),
+            project: w.project.clone(),
+            ask: "130",
+            status: "DONE",
+            at: "2026-12-23T19:59:00.000Z",
+            summary: "Worker summary",
+            proof: "C:/proof/130.png",
+            not_tried: "",
+            body: worker_body.clone(),
+        }
+        let _: bool = try { write_text_atomic(hp, render_handoff_markdown(worker_doc))?; true } catch { std.sys.IoError { .. } => false }
+        let hp2: str = ensure_alert_handoff(mut rc, e, "Done — handoff: ${hp}", .None, hdir, "2026-12-23T20:00:10.000Z", true)
+        assert hp2 == hp
+        assert (read_text_opt(hp2) ?? "").contains(worker_body)
+
+        // External existing handoff file referenced in message is linked directly
+        let ext_path: str = norm_slashes(join_path(td.path().clone(), "custom-handoff.md"))
+        let _: bool = try { write_text_atomic(ext_path, "# External handoff\nDetails here.\n")?; true } catch { std.sys.IoError { .. } => false }
+        let hp3: str = ensure_alert_handoff(mut rc, e, "All done — handoff: ${ext_path}", .None, hdir, "2026-12-23T20:01:00.000Z", true)
+        assert hp3 == ext_path
+        let clean_msg: str = strip_trailing_handoff_note(mut rc, "All done — handoff: ${ext_path}")
+        assert clean_msg == "All done"
+    }
+}
+
+priv fn nth_run(run: i64, news: str, ordinal: i64) -> Worker { let w: Worker = mk_worker("w-fact", "ended", "completed", .Some("hq-1")); w.news = .Some(news.clone()); w.run_id = .Some("run:w-fact:${run}"); w.run_ordinal = .Some(ordinal); w }
+
+test "alert idempotent run_id, and run_ordinal guards prevent duplicate alerts" {
+    let w1: Worker = nth_run(2, "2:completed", 2)
+    let state: AlertState = empty_alert_state()
+    assert !is_already_alerted(w1, state)
+    record_alerted(mut state, w1)
+    assert is_already_alerted(w1, state)
+
+    // Same run_id with altered news text still never fires twice.
+    let w1_same_id: Worker = nth_run(2, "99:completed", 99)
+    assert is_already_alerted(w1_same_id, state)
+
+    // Older or same ordinal never re-alerts, even with missing/different run_id.
+    let w1_older: Worker = nth_run(1, "1:completed", 1)
+    assert is_already_alerted(w1_older, state)
+
+    // Genuinely newer run ordinal IS unalerted.
+    let w1_newer: Worker = nth_run(3, "3:completed", 3)
+    assert !is_already_alerted(w1_newer, state)
+    assert unalerted_workers([w1_newer], state, .Some("hq-1"), Set.new()).len() == 1
+}
+
+// ---------- t3_send protocol tests ----------
+
+test "a signing its pack's own recorder asked for is filed, and any other notice from the signer is sent" {
+    let scorers: Vec<Scorer> = parse_scorers("{\"scorers\":[{\"product\":\"OpenARK server\",\"projects\":[],\"recorder\":\"rec-1\",\"run\":[\"cat\"]},{\"product\":\"OpenARK client\",\"projects\":[],\"recorder\":\"rec-client\",\"run\":null}]}", "/home/u")
+    let signed: str = "[truth signer] SIGNED openark-server serial 36 -> 37, 5 locked file(s) changed [M truth/score.ts]; branch recorder/same-place @ d7a7fac0f5; asked by rec-1. If you did not expect this signing, check it now."
+    let signed_client: str = "[truth signer] SIGNED openark-client serial 13 -> 14, 1 locked file(s) changed [M truth-pack/score.ts]; branch truth-pack-harden-scorer @ a07462c34a; asked by rec-client. If you did not expect this signing, check it now."
+    let signed_server: str = "[truth signer] SIGNED game-server serial 23 -> 24, 1 locked file(s) changed [M truth-pack/server/score.ts]; branch recorder/test @ afebbab9a7; asked by rec-1 on box2. If you did not expect this signing, check it now."
+    assert is_expected_signing(signed, scorers)
+    assert is_expected_signing(signed_client, scorers)
+    assert is_expected_signing(signed_server, scorers)
+    assert !is_expected_signing(signed.replace("asked by rec-1.", "asked by w-9."), scorers)
+    assert !is_expected_signing(signed.replace("asked by rec-1.", "asked by ."), scorers)
+    assert !is_expected_signing(signed_server.replace("on box2.", "on box2; asked by w-9."), scorers)
+    assert !is_expected_signing("[truth signer] List changed: added recorder rec-1; asked by rec-1. If you did not expect this, check it now.", scorers)
+    assert !is_expected_signing("Recorder here. ${signed}", scorers)
+}
+
+test "t3_send parses server-runtime, HTTP chunked, SSE MCP, and RFC 6455 WS frame" {
+    let rt_opt: Option<ServerRuntime> = parse_server_runtime("{\"host\":\"127.0.0.1\",\"port\":3773,\"origin\":\"http://127.0.0.1:3773\"}")
+    let .Some(rt) = rt_opt else { assert false; return }
+    assert rt.port == 3773u16
+    assert parse_ipv4(rt.host) == 0x7f00_0001u32
+    assert parse_ipv4("10.0.0.2") == 0x0a00_0002u32
+
+    let raw_http: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: sess-42\r\nTransfer-Encoding: chunked\r\n\r\n1f\r\nevent: message\r\ndata: {\"ok\":1}\r\n\r\n0\r\n\r\n"
+    match parse_http_response(std.bytes.of_str(raw_http).view_of()) {
+        .Ok(resp) => {
+            assert resp.status == 200
+            assert (resp.headers.lookup("mcp-session-id") ?? "") == "sess-42"
+            let payloads: Vec<std.json.Value> = extract_mcp_json_payloads(resp.body, resp.headers.lookup("content-type") ?? "")
+            assert payloads.len() == 1
+            assert (json_get(payloads[0], "ok").as_u64() ?? 0u64) == 1u64
+        },
+        .Err(_) => assert false,
+    }
+
+    // WS frame masking check
+    let mask: [u8; 4] = [0x11u8, 0x22u8, 0x33u8, 0x44u8]
+    let payload: Vec<u8> = std.bytes.of_str("hi")
+    let f: std.bytes.Bytes = ws_build_client_frame(1u8, payload.view_of(), mask)
+    let fv: [u8] = f.view_of()
+    assert fv.len == 8
+    assert fv[0] == 0x81u8
+    assert fv[1] == 0x82u8
+    assert (fv[6] ^ mask[0]) == 'h'
+    assert (fv[7] ^ mask[1]) == 'i'
+}
+
+// ---------- SQLite integration test ----------
+
+test "sqlite shim reads seats, board, layers, and notices from fixture DB" {
+    provide { std.sys.Host, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-sql-test-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let base_dir: str = td.path().clone()
+        let db_path: str = join_path(base_dir, "statev2.sqlite")
+        let hq_root: str = join_path(base_dir, "hq")
+        sql(db_path, SCHEMA)
+        sql(db_path, "insert into projection_projects values ('p-hq','HQ','${hq_root}',null); insert into projection_projects values ('p-app','App','/tmp/app',null);")
+        sql(db_path, "insert into orchestration_v2_projection_threads values ('hq-1','p-hq','HQ Main',null,'2026-12-23T08:00:00.000Z','2026-12-23T10:00:00.000Z',null,'{\"createdBy\":\"user\"}',0);")
+        sql(db_path, "insert into orchestration_v2_projection_messages(thread_id, role, created_at, payload_json) values ('hq-1','user','2026-12-23T08:01:00.000Z','{\"createdBy\":\"user\",\"text\":\"go\"}');")
+        sql(db_path, "insert into orchestration_v2_projection_threads values ('w-1','p-app','Build hq.exe (ask 126)',null,'2026-12-23T09:00:00.000Z','2026-12-23T10:05:00.000Z',null,'{\"createdBy\":\"agent\",\"updatedAt\":\"2026-12-23T10:05:00.000Z\"}',0);")
+        sql(db_path, "insert into orchestration_v2_projection_threads values ('w-settled-col','p-app','Settled Col',null,'2026-12-23T09:00:00.000Z','2026-12-23T10:05:00.000Z',null,'{\"createdBy\":\"agent\"}',1);")
+        sql(db_path, "insert into orchestration_v2_projection_threads values ('w-settled-at','p-app','Settled At',null,'2026-12-23T09:00:00.000Z','2026-12-23T10:05:00.000Z',null,'{\"createdBy\":\"agent\",\"settledAt\":\"2026-12-23T10:06:00.000Z\"}',0);")
+        sql(db_path, "insert into orchestration_v2_projection_threads values ('w-settled-ov','p-app','Settled Override',null,'2026-12-23T09:00:00.000Z','2026-12-23T10:05:00.000Z',null,'{\"createdBy\":\"agent\",\"settledOverride\":\"settled\"}',0);")
+        sql(db_path, "insert into orchestration_v2_projection_messages(thread_id, role, created_at, payload_json) values ('w-1','user','2026-12-23T09:00:01.000Z','{\"senderThreadId\":\"hq-1\",\"text\":\"build it\"}');")
+        sql(db_path, "insert into orchestration_v2_projection_messages(thread_id, role, created_at, payload_json) values ('w-1','assistant','2026-12-23T10:05:00.000Z','{\"text\":\"All tests pass\"}');")
+        sql(db_path, "insert into orchestration_v2_projection_runs values ('run:w-1:1','w-1',1,'completed','2026-12-23T09:00:02.000Z','2026-12-23T10:05:00.000Z');")
+        sql(db_path, "insert into orchestration_v2_projection_messages(message_id, thread_id, role, created_at, payload_json) values ('message:launch-notice:here:w-1:run:w-1:1','hq-1','user','2026-12-23T10:05:01.000Z','{}');")
+
+        let .Some(ro) = db_open_ro(db_path) else { assert false; return }
+        defer db_close(ro)
+        let now_val: i64 = parse_iso_ms("2026-12-23T10:10:00.000Z") ?? 0
+        let seats: Vec<Seat> = read_seats(ro, hq_root, now_val, base_dir)
+        assert seats.len() == 1
+        assert seats[0].id == "hq-1"
+        assert seats[0].role == "hq"
+        let workers: Vec<Worker> = read_board(ro, hq_root, now_val, base_dir, false)
+        assert workers.len() == 1
+        assert workers[0].id == "w-1"
+        assert workers[0].state == "ended"
+        assert workers[0].last_line == "All tests pass"
+        assert (workers[0].run_id ?? "") == "run:w-1:1"
+        assert (workers[0].run_ordinal ?? 0) == 1
+        assert !is_thread_settled(ro, "w-1")
+        // T3 already announced w-1's finish to hq-1, so hq alert stays quiet; an un-notified HQ or a later run still alerts.
+        assert has_native_notice(ro, "hq-1", workers[0])
+        assert !has_native_notice(ro, "hq-2", workers[0])
+        assert !has_native_notice(ro, "hq-1", mk_worker("w-2", "ended", "completed", .Some("hq-1")))
+        let later: Worker = workers[0].clone()
+        later.since = "2026-12-23T10:20:00.000Z"
+        assert !has_native_notice(ro, "hq-1", later)
+        assert is_thread_settled(ro, "w-settled-col")
+        assert is_thread_settled(ro, "w-settled-at")
+        assert is_thread_settled(ro, "w-settled-ov")
+        assert is_thread_settled(ro, "missing-thread")
+        let layers: LayerIds = read_layers(ro, hq_root, base_dir)
+        assert (layers.hq ?? "") == "hq-1"
+        // HQ started a chat in its own project and Jon answered it there, after he last wrote to HQ: HQ is still HQ.
+        sql(db_path, "insert into orchestration_v2_projection_threads values ('audit-1','p-hq','Audit',null,'2026-12-23T09:30:00.000Z','2026-12-23T10:08:00.000Z',null,'{\"createdBy\":\"agent\"}',0);")
+        sql(db_path, "insert into orchestration_v2_projection_messages(thread_id, role, created_at, payload_json) values ('audit-1','user','2026-12-23T09:30:01.000Z','{\"senderThreadId\":\"hq-1\",\"text\":\"look into it\"}');")
+        sql(db_path, "insert into orchestration_v2_projection_messages(thread_id, role, created_at, payload_json) values ('audit-1','user','2026-12-23T10:08:00.000Z','{\"createdBy\":\"user\",\"text\":\"fix this\"}');")
+        let after: Vec<Seat> = read_seats(ro, hq_root, now_val, base_dir)
+        assert after.len() == 2 && after[0].id == "hq-1" && after[1].id == "audit-1" && after[1].role == "helper"
+        assert (hq_seat(after) ?? after[1].clone()).id == "hq-1"
+    }
+}
+
+// ---------- Scores and packs ----------
+
+test "a full pack is flagged for its recorder, who is continued until it is big enough" {
+    assert !needs_growth(94, 100) && needs_growth(95, 100) && needs_growth(20, 20)
+    let book: ScoreBook = empty_score_book()
+    book.products.insert("OpenARK server", on_pack(12, 8, "p1"))
+    assert family_board([], [mk_scorer(.None)], book, false, 0).text.contains("GROW PACK, NO OWNER: record more real play; its recorder is rec-1")
+    assert family_board([], [mk_scorer(.None)], book, true, 0).text.contains("20 of 20: GROW PACK, NO OWNER")
+    let rec: Worker = mk_test_worker("rec-1", "Record ARK", "ended", "completed")
+    let job: Vec<FamilyClaim> = [mk_claim("OpenARK server", GROW_JOB, 38, 40)]
+    assert judge_stop(rec, .Some(job.clone()), .Some(Score { at: "", matched: 57, total: 60, families: [], pack: "p2" }), false).kind == "continue"
+    assert judge_stop(rec, .Some(job.clone()), .Some(Score { at: "", matched: 57, total: 90, families: [], pack: "p2" }), false).kind == "passing"
+    assert continue_message(judge_stop(rec, .Some(job), .Some(Score { at: "", matched: 57, total: 60, families: [], pack: "p2" }), false), true).contains("too few: 57 of 60 already match")
+}
+
+test "a score is verified only on the exact pack someone other than its recorder audited" {
+    let raw: str = "{\"scorers\":[{\"product\":\"P\",\"run\":[\"x\"],\"recorder\":\"rec-1\",\"audit\":{\"by\":\"auditor\",\"at\":\"t\",\"pack\":\"p1\"}}]}"
+    let audited: Scorer = parse_scorers(raw, "/h")[0].clone()
+    let now: Score = on_pack(3, 0, "p1")
+    assert score_line(audited, .Some(score_count(now)), .Ok(now.clone())).contains("verified 3 of 20.")
+    let line: str = score_line(mk_scorer(.None), .Some(score_count(now)), .Ok(now.clone()))
+    assert line.contains("scored 3 of 20") && !line.contains("verified")
+    // The pack changed since, its own recorder signed it, or it is a bare flag that names no pack.
+    assert score_word(audited, "p2") == "scored"
+    assert score_word(parse_scorers(raw.replace("auditor", "rec-1"), "/h")[0], "p1") == "scored"
+    assert score_word(parse_scorers(raw.replace("\"pack\":\"p1\"", "\"audited\":true"), "/h")[0], "") == "scored"
+}
+
+test "a changed pack or scorer is reported apart and is never a gain, a loss or a stall" {
+    let old: Score = on_pack(3, 0, "p1")
+    let moved: str = score_line(mk_scorer(.None), .Some(score_count(old)), .Ok(on_pack(9, 0, "p2")))
+    assert moved == "OpenARK server: scored 9 of 20."
+    // A different total is another pack even for a reading saved with no pack id.
+    assert score_line(mk_scorer(.None), .Some(Count { matched: 3, total: 12, pack: "" }), .Ok(old.clone())) == "OpenARK server: scored 3 of 20."
+    let w: Worker = mk_test_worker("w", "t", "ended", "completed")
+    let c: FamilyClaim = FamilyClaim { product: "P", family: "taming", matched: 3, total: 12, pack: "p1", stalled: 2 }
+    let v: StopVerdict = judge_stop(w, .Some([c]), .Some(on_pack(9, 0, "p2")), false)
+    assert v.kind == "continue" && v.families == "Its family: taming at 9 of 12."
+    // Its count restarts on the new pack; the stall count neither clears nor grows.
+    assert v.claims[0].matched == 9 && v.claims[0].stalled == 2
+    // Three hours without a move on the same recordings is going nowhere; a move or other recordings starts the clock again.
+    let book: ScoreBook = empty_score_book()
+    book.products.insert("P", on_pack(9, 0, "p2"))
+    let still: FamilyClaim = v.claims[0].clone()
+    assert still.moved_at == "2026-12-25T08:00:00.000Z" && nowhere_since([still.clone()], book).is_none()
+    still.moved_at = "2026-12-25T04:00:00.000Z"
+    assert nowhere_since([still.clone()], book).is_some()
+    still.matched = 8
+    assert nowhere_since([still], book).is_none()
+    assert judge_stop(w, .Some(v.claims), .Some(on_pack(9, 0, "p2")), false).claims[0].stalled == 3
+}
+
+// ---------- Landing again, and what stands ----------
+
+/// A chat's checkout: `origin/main` where it started and one commit of its own.
+priv fn checkout(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    put(join_path(dir, "base.txt"), "base")
+    git_ok(dir, ["init", "-q"])
+    git_ok(dir, ["add", "base.txt"])
+    git_ok(dir, ["commit", "-qm", "base"])
+    git_ok(dir, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+    put(join_path(dir, "work.txt"), "work")
+    git_ok(dir, ["add", "work.txt"])
+    git_ok(dir, ["commit", "-qm", "faster pings"])
+}
+
+priv fn stopped_in(db: str, id: str, title: str, dir: str, settled: str) needs { HqShim, std.sys.Clock } {
+    add_worker(db, id, title)
+    sql(db, "update orchestration_v2_projection_threads set payload_json = '{\"createdBy\":\"agent\",\"worktreePath\":\"${dir}\"${settled}}' where thread_id = '${id}';")
+    worker_stops(db, id, 1, "completed", format_iso_ms(now_ms() - 1_800_000), "Blocked: door is killed.")
+}
+
+/// Another worker finishes, so there is a digest to read.
+priv fn digest(dir: str, db: str, id: str) -> str needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, HqShim } {
+    add_worker(db, id, id.clone())
+    worker_stops(db, id, 1, "completed", format_iso_ms(now_ms()), "All landed.")
+    assert stop_event(dir, db).sent
+    take_sent(dir)
+}
+
+test "a stopped chat whose landing was killed is sent back once, and what HQ was told of it is not said again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        assert is_landing("git rebase origin/main && door") && is_landing("cd x\ndoor --fast 2>&1 | tail -5")
+        assert !is_landing("door plan") && !is_landing("door status 2>&1") && !is_landing("door --no-land") && !is_landing("cat door.json")
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-land-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = fixture(dir)
+            let tool: str = join_path(join_path(dir, ".door"), "tac")
+            let tool_file: str = join_path(join_path(join_path(tool, "tools"), "door"), "door.mjs")
+            put(tool_file, "routes to linux")
+            git_ok(tool, ["init", "-q"])
+            git_ok(tool, ["add", "."])
+            git_ok(tool, ["commit", "-qm", "door"])
+            let wk: str = join_path(dir, "wk")
+            for name in ["wk", "old-1", "old-2"] { checkout(join_path(dir, name)) }
+            stopped_in(db, "s-1", "Old", join_path(dir, "old-1"), ",\"settledAt\":\"2026-12-25T09:00:00.000Z\"")
+            stopped_in(db, "w-1", "Desktop", wk, "")
+            // Its last try is newer than everything it depends on.
+            let tried: i64 = now_ms() + 1_000
+            let kill: str = "{\"input\":\"door\",\"exitCode\":124,\"output\":\"[wall] killed at 5 minutes\"}"
+            item(db, "command_execution", "failed", tried - 600_000, kill)
+            item(db, "command_execution", "failed", tried, kill)
+            assert stop_event(dir, db).sent
+            let first: str = take_sent(dir)
+            assert !first.contains("TO w-1") && first.contains("killed at the time limit twice") && first.contains("1 settled chat still holds work")
+            let second: str = digest(dir, db, "w-2")
+            assert !second.contains("TO w-1") && !second.contains("settled chat") && !second.contains("Needs HQ")
+
+            std.time.sleep(std.time.millis(2_100))
+            put(tool_file, "routes to windows")
+            git_ok(tool, ["add", "."])
+            git_ok(tool, ["commit", "-qm", "door: windows tests run on windows"])
+            stopped_in(db, "s-2", "Older", join_path(dir, "old-2"), ",\"settledAt\":\"2026-12-25T09:00:00.000Z\"")
+            let third: str = digest(dir, db, "w-3")
+            assert third.contains("TO w-1\nThe landing tool has changed since your door was killed less than a minute ago, and 1 commit of yours is still not on trunk. Run door again, and if it still fails say what blocks it.\nEND\n")
+            assert third.contains("Carried on by themselves: [Desktop]") && !third.contains("Not running for") && !third.contains("killed at the time limit")
+            assert third.contains("2 settled chats still hold work")
+            // One note for one change, however often the digest looks and wherever trunk goes.
+            git_ok(wk, ["update-ref", "refs/remotes/origin/main", "HEAD~1"])
+            assert !stop_event(dir, db).sent && take_sent(dir) == ""
+        }
+    }
+}
+
+test "what stands is told when it starts and again only when it changes" {
+    let t3: Trouble = Trouble { worker: .None, kind: "t3", text: "T3 is behind.", fresh: false, key: "stale" }
+    let goal: Trouble = Trouble { worker: .None, kind: "goal", text: "No owner.", fresh: false, about: "g", key: "unowned" }
+    let one: Trouble = Trouble { worker: .None, kind: "settled", text: "1 holds work.", fresh: false, key: "a" }
+    let two: Trouble = Trouble { worker: .None, kind: "settled", text: "2 hold work.", fresh: false, key: "a|b" }
+    let said: Map<str, str> = Map.new()
+    assert told_now([t3.clone(), goal.clone(), one.clone()], mut said) == 3
+    assert told_now([t3.clone(), goal.clone(), one.clone()], mut said) == 0
+    // One more settled chat holds work; one fewer is no news. T3 restarted and fell behind again is.
+    assert told_now([goal.clone(), two], mut said) == 1
+    assert told_now([goal, one], mut said) == 0
+    assert told_now([t3], mut said) == 1
+}
+
+priv fn told_now(standing: Vec<Trouble>, mut said: Map<str, str>) -> u64 {
+    let wrong: Vec<Trouble> = []
+    add_standing(mut wrong, standing, [], mut said, [], 0)
+    wrong.len()
+}
+
+// ---------- Carrying on an open goal, and settling finished one-offs ----------
+
+priv fn goals(dir: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env.TestControl, HqShim } {
+    let db: str = fixture(dir)
+    put(join_path(dir, "hq/scorers.json"), "{\"scorers\":[{\"product\":\"OpenARK server\",\"goal\":true,\"projects\":[\"OpenARK\"],\"cwd\":\"${dir}\",\"run\":[\"cat\",\"score.txt\"],\"recorder\":\"rec-1\"},{\"product\":\"OpenARK client\",\"goal\":true,\"projects\":[],\"cwd\":\"\",\"run\":null}]}")
+    db
+}
+
+test "an owner of a family with no scorer, and a report short of its score, are carried on until blocked or stalled" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-goal-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = goals(dir)
+            add_worker(db, "w-1", "Client migration")
+            assert assign_family(join_path(dir, "hq"), mk_worker("w-1", "working", "running", .Some("hq-1")), "OpenARK client/menus", score_book_file()).is_ok()
+            // Nothing scores its product, and no wave or next step is named: it is sent back three times, then HQ hears.
+            for n in 1..5 {
+                worker_stops(db, "w-1", n.to_i64(), "completed", "2026-12-25T09:0${n}:00.000Z", "Moved the menus over, try ${n}.")
+                assert stop_event(dir, db).sent == (n == 4)
+                let s: str = take_sent(dir)
+                assert s.contains("TO w-1\n${OPEN_WAVE_MESSAGE}") == (n < 4)
+            }
+            // A score short of the whole is open work even beside "done"; a blocker is not carried on.
+            add_worker(db, "w-2", "Port blocks")
+            worker_stops(db, "w-2", 1, "completed", "2026-12-25T09:10:00.000Z", "Done and landed. Scored 151 of 169.")
+            assert !stop_event(dir, db).sent
+            assert take_sent(dir).contains("TO w-2\n")
+            worker_stops(db, "w-2", 2, "completed", "2026-12-25T09:11:00.000Z", "Scored 151 of 169. Blocked: the rig is taken.")
+            assert stop_event(dir, db).sent
+            assert !take_sent(dir).contains("TO w-2\n")
+        }
+    }
+}
+
+test "only a clean one-off that HQ heard of, with nothing left in its checkout, is settled" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-settle-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            let db: str = goals(dir)
+            let rc: RegexCache = RegexCache.new()
+            let workers: Vec<Worker> = []
+            let texts: Map<str, str> = Map.new()
+            let state: AlertState = empty_alert_state()
+            for row in [("one", "Fix a typo", "All landed."), ("flag", "Server family", "All landed."), ("rec-1", "Record ARK", "All landed."), ("asks", "Pick a name", "All landed."), ("short", "Audit", "Scored 151 of 169."), ("stop", "Docs", "Blocked on a key."), ("new", "Unheard", "All landed.")] {
+                let (id, title, said) = row
+                let w: Worker = mk_worker(id, "ended", "completed", .Some("hq-1"))
+                w.title = title.clone()
+                w.project = "OpenARK"
+                if id == "asks" { w.state = "asking" }
+                if id != "new" { record_alerted(mut state, w) }
+                texts.insert(id.clone(), said.clone())
+                workers.push(w)
+            }
+            let book: ScoreBook = empty_score_book()
+            book.claims.insert("flag", [FamilyClaim { product: "OpenARK server", family: "taming", matched: 12, total: 12, pack: "", stalled: 0 }])
+            let facts: SettleFacts = SettleFacts { hq_id: "hq-1", workers, texts, busy: Set.new(), state, book, scorers: read_scorers(join_path(dir, "hq")), inbox: empty_inbox() }
+            let picked: Vec<Worker> = settle_candidates(mut rc, facts, "/no-jobs")
+            assert picked.len() == 1 && picked[0].id == "one"
+
+            let wk: str = join_path(dir, "wk")
+            checkout(wk)
+            stopped_in(db, "one", "Fix a typo", wk, "")
+            assert settle_block(db, "one", .Some("run:one:1")) == .Some("its checkout holds 1 commit not on trunk")
+            // Squash-merged: trunk has the same content under another commit.
+            git_ok(wk, ["checkout", "-q", "-b", "trunk", "origin/main"])
+            git_ok(wk, ["merge", "-q", "--squash", "@{-1}"])
+            git_ok(wk, ["commit", "-qm", "squashed (#1)"])
+            git_ok(wk, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+            git_ok(wk, ["checkout", "-q", "@{-1}"])
+            assert settle_block(db, "one", .Some("run:one:1")) == .None
+            assert settle_block(db, "one", .Some("run:one:0")) == .Some(RAN_AGAIN)
+        }
+    }
+}
+
+// ---------- git read from files ----------
+
+test "a worktree's HEAD, refs and history are read from git's files, and git is asked again only after a change" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HqShim } {
+        let td: std.r#test.TempDir = try { std.r#test.TempDir.with_prefix("hq-gitfiles-")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { let _: bool = try { std.r#test.TempDir.close(move td)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir: str = norm_slashes(td.path().clone())
+        provide { std.sys.Env.Test } {
+            use_fixture_env(dir)
+            let main: str = join_path(dir, "main")
+            checkout(main)
+            git_ok(main, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"])
+            git_ok(main, ["worktree", "add", "-q", "-b", "side", "../wt", "origin/main"])
+            git_ok(main, ["pack-refs", "--all"])
+            let wt: str = join_path(dir, "wt")
+            // The same answers git gives, from loose and packed refs, a worktree's `.git` file and a subfolder.
+            assert head_id(wt) == git_in(wt, ["rev-parse", "HEAD"]).ok()
+            assert head_id(main) == git_in(main, ["rev-parse", "HEAD"]).ok()
+            put(join_path(wt, "sub/note.txt"), "x")
+            assert ref_id(join_path(wt, "sub"), "origin/main") == git_in(wt, ["rev-parse", "origin/main"]).ok()
+            assert origin_head(wt) == .Some("origin/main")
+            git_ok(wt, ["add", "."])
+            git_ok(wt, ["commit", "-qm", "sub"])
+            let log: Vec<(str, str)> = head_log(wt)
+            let (last, did) = log[log.len() - 1]
+            assert last == (head_id(wt) ?? "") && did.starts_with("commit")
+
+            assert work_held(join_path(dir, "git-cache"), wt, "run-1") == "1 commit not on trunk"
+            // An edit that neither commits nor stages is seen when the chat has run since, or when nothing is remembered.
+            put(join_path(wt, "base.txt"), "edited")
+            assert work_held(join_path(dir, "git-cache"), wt, "run-1") == "1 commit not on trunk"
+            assert work_held(join_path(dir, "git-cache"), wt, "run-2") == "1 changed file and 1 commit not on trunk"
+            git_ok(wt, ["add", "base.txt"])
+            assert work_held(join_path(dir, "git-cache"), wt, "run-1") == "1 changed file and 1 commit not on trunk"
+            // Landing moves trunk, which is a new question.
+            git_ok(wt, ["commit", "-qm", "edit"])
+            git_ok(wt, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+            assert work_held(join_path(dir, "git-cache"), wt, "run-1") == ""
+        }
+    }
+}
