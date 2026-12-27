@@ -34,6 +34,7 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import { InstaBoxThreadManager } from "../../../instabox/InstaBoxThreadManager.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
@@ -270,6 +271,10 @@ const launchesThread = McpToolAccess.startsThreads(
           : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
       const threadId = ThreadId.make(commandId);
       const messageId = MessageId.make(commandId);
+      if (input.executionHost !== undefined) {
+        const instaBox = yield* InstaBoxThreadManager;
+        yield* instaBox.setExecutionHost(threadId, input.executionHost);
+      }
       const attachments = input.attachments ?? [];
       if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
         return yield* new OrchestratorMcpFailure({

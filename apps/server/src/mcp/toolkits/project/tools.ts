@@ -255,6 +255,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    executionHost: Schema.optional(
+      Schema.Literals(["instabox", "local"]).annotate({
+        description:
+          "Override where the thread's provider runs on this server: 'instabox' (isolated InstaBox VM, default when configured) or 'local' (directly on this host).",
+      }),
+    ),
   }),
   success: Schema.Struct({
     threadId: ThreadId,

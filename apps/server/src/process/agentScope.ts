@@ -19,6 +19,7 @@ import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
+import { InstaBoxThreadManager, isInstaBoxUnit } from "../instabox/InstaBoxThreadManager.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
 import { type WindowsKillJob, windowsKillJob } from "./windowsJob.ts";
@@ -157,6 +158,7 @@ export const make = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const { hasOtherLiveOwner } = yield* ProviderProcesses.ProviderProcesses;
   const totalMemoryBytes = yield* HostProcess.TotalMemoryBytes;
+  const instaBox = yield* InstaBoxThreadManager;
   const ownedSlice = ownedAgentSlice(stateDir);
   const layerScope = yield* Effect.scope;
 
@@ -424,6 +426,10 @@ export const make = Effect.gen(function* () {
   );
 
   const stop = Effect.fn("AgentScope.stop")(function* (unit: string) {
+    if (isInstaBoxUnit(unit)) {
+      yield* instaBox.releaseUnit(unit);
+      return;
+    }
     if (!unit.startsWith("t3code-") || !unit.endsWith(".scope")) return;
     const scope = yield* systemd;
     if (scope === undefined) return;
@@ -456,6 +462,10 @@ export const make = Effect.gen(function* () {
   });
 
   const kill: AgentScopeShape["kill"] = Effect.fn("AgentScope.kill")(function* (threadId) {
+    if (instaBox.enabled) {
+      const suspended = yield* instaBox.suspendThread(threadId);
+      if (suspended) return true;
+    }
     const tracked = scopeByThread.get(threadId);
     if (tracked === undefined || tracked.shared) return false;
     const scope = yield* systemd;
@@ -542,6 +552,33 @@ export const make = Effect.gen(function* () {
       survivesRestart,
       shared,
     }) {
+      if (threadId !== undefined && instaBox.enabled) {
+        const useInstaBox = yield* instaBox.shouldUseInstaBox(threadId, env ?? hostEnvironment);
+        if (useInstaBox) {
+          const sshBin = (yield* resolve("ssh", env ?? hostEnvironment)) ?? "ssh";
+          return yield* instaBox
+            .wrapCommand({
+              threadId,
+              command,
+              args,
+              env: env ?? hostEnvironment,
+              shell,
+              sshBin,
+            })
+            .pipe(
+              Effect.catchTags({
+                InstaBoxApiError: (error) =>
+                  Effect.logError("InstaBox wrap failed for thread", {
+                    threadId,
+                    status: error.status,
+                    method: error.method,
+                    path: error.path,
+                    detail: error.detail,
+                  }).pipe(Effect.andThen(Effect.die(error))),
+              }),
+            );
+        }
+      }
       const resolved = yield* resolve(command, env ?? hostEnvironment);
       if (resolved === null) return { command, args };
       const scope = yield* systemd;
