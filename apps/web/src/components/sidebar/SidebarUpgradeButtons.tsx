@@ -1,13 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
-import { ProviderDriverKind, ThreadId } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import { ProviderDriverKind } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
 import { cn } from "~/lib/utils";
+import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useJonLabEnabled } from "~/hooks/useJonLabs";
 import { safeReloadWindow } from "~/lib/reloadSnapshot";
+import { useProjects } from "~/state/entities";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { useCheckProviderUpdates, useProviderUpdates } from "../ProviderUpdatesAction";
@@ -15,9 +16,17 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
-import { hubPost } from "../workspace-hub/hubApi";
-import { hubUpgradeStore } from "./hubUpgradeStore";
-import { runningUpgrade, type HubNightlyResult, type HubUpgradeJob } from "./sidebarUpgrade.logic";
+import { selfUpgradeStore } from "./selfUpgradeStore";
+
+/** The project whose chats work on this fork. */
+const T3_PROJECT = "T3 Code";
+const NIGHTLY_MERGE = `Bring the latest upstream T3 Code (upstream/main from pingdotgg/t3code) into our fork's trunk, feat/workspace-tabs.
+
+- Fetch upstream and merge upstream/main. Keep our customizations where they conflict, unless upstream fixed the same problem better.
+- Run the repo's fast checks (vp run check:changed) and fix what the merge broke.
+- Land it on trunk through a pull request.
+- Do not release or restart T3: I do that with the Upgrade T3 button.
+- Tell me in plain English what came in and anything you had to decide in a conflict.`;
 
 /** A small up arrow in the icon's lower-right corner, shared by the build icons. */
 function UpgradeArrow() {
@@ -137,23 +146,19 @@ export function SidebarUpgradeButtons() {
 
 function SidebarUpgradeRow() {
   const gt = useGT();
-  const navigate = useNavigate();
   const environmentId = useAtomValue(primaryEnvironmentIdAtom);
-  const status = useSyncExternalStore(hubUpgradeStore.subscribe, hubUpgradeStore.getSnapshot);
-  const [startingNightly, setStartingNightly] = useState(false);
+  const status = useSyncExternalStore(selfUpgradeStore.subscribe, selfUpgradeStore.getSnapshot);
+  const handleNewThread = useNewThreadHandler();
+  const t3Project = useProjects().find(
+    (p) => p.title === T3_PROJECT && p.environmentId === environmentId && !p.archivedAt,
+  );
   const [updatingProviders, setUpdatingProviders] = useState(false);
   const providerUpdates = useProviderUpdates();
   const checkProviderUpdates = useCheckProviderUpdates();
-  const running = runningUpgrade(status);
+  const running = status?.job?.state === "running" ? status.job : null;
 
   const toastFailure = (title: string, description: string) =>
     toastManager.add(stackedThreadToast({ type: "error", title, description }));
-
-  const onUpgradeFinished = (job: HubUpgradeJob) => {
-    // The server has restarted on the new build; the page has to load it.
-    if (job.state === "ok") void safeReloadWindow();
-    else toastFailure(gt`T3 upgrade failed`, job.message);
-  };
 
   const startUpgrade = async () => {
     const approved = await requestConfirmDialog(
@@ -161,41 +166,25 @@ function SidebarUpgradeRow() {
     );
     if (approved === false) return;
     try {
-      const res = await hubUpgradeStore.start(onUpgradeFinished);
-      if (!res.started) toastFailure(gt`An upgrade is already running`, res.job.message);
+      const started = await selfUpgradeStore.start(({ job }, upgraded) => {
+        // The server restarted on the new build; the page has to load it.
+        if (upgraded) void safeReloadWindow();
+        else if (job?.state === "ok")
+          toastManager.add(stackedThreadToast({ type: "info", title: job.message }));
+        else toastFailure(gt`T3 upgrade failed`, job?.message ?? "");
+      });
+      if (!started) toastFailure(gt`An upgrade is already running`, running?.message ?? "");
     } catch (error) {
-      toastFailure(gt`Customize hub unreachable`, errorText(error));
+      toastFailure(gt`The upgrade could not start`, errorText(error));
     }
   };
 
-  const startNightly = async () => {
-    if (startingNightly) return;
-    setStartingNightly(true);
-    const res = await hubPost<HubNightlyResult>("/api/t3/upgrade/nightly", {}).catch(
-      (error: unknown) => {
-        toastFailure(gt`Customize hub unreachable`, errorText(error));
-        return null;
-      },
-    );
-    setStartingNightly(false);
-    if (res === null) return;
-    if (!res.ok || !res.threadId) {
-      toastFailure(gt`Could not start the nightly merge`, res.error ?? gt`No thread was created.`);
-      return;
-    }
-    toastManager.add(
-      stackedThreadToast({
-        type: "success",
-        title: gt`Merging the T3 nightly`,
-        description: gt`An agent is bringing upstream's latest changes into your fork.`,
-      }),
-    );
-    if (environmentId) {
-      void navigate({
-        to: "/$environmentId/$threadId",
-        params: { environmentId, threadId: ThreadId.make(res.threadId) },
-      });
-    }
+  const openNightlyMerge = () => {
+    if (t3Project)
+      void handleNewThread(
+        { environmentId: t3Project.environmentId, projectId: t3Project.id },
+        { prompt: NIGHTLY_MERGE },
+      );
   };
 
   // The server refreshes provider versions on its own, so known updates install in one
@@ -224,24 +213,28 @@ function SidebarUpgradeRow() {
 
   return (
     <SidebarMenu data-sidebar-upgrade-buttons className="flex-row items-center">
-      <UpgradeButton
-        label={gt`Upgrade T3`}
-        busyLabel={running?.message ?? gt`Upgrading T3…`}
-        busy={running !== null}
-        disabled={running !== null}
-        onClick={() => void startUpgrade()}
-      >
-        <UpgradeIcon />
-      </UpgradeButton>
-      <UpgradeButton
-        label={gt`Merge the latest T3 nightly into your fork`}
-        busyLabel={gt`Starting the nightly merge…`}
-        busy={startingNightly}
-        disabled={startingNightly}
-        onClick={() => void startNightly()}
-      >
-        <NightlyMergeIcon />
-      </UpgradeButton>
+      {status?.revision ? (
+        <UpgradeButton
+          label={gt`Upgrade T3`}
+          busyLabel={running?.message ?? gt`Upgrading T3…`}
+          busy={running !== null}
+          disabled={running !== null}
+          onClick={() => void startUpgrade()}
+        >
+          <UpgradeIcon />
+        </UpgradeButton>
+      ) : null}
+      {t3Project ? (
+        <UpgradeButton
+          label={gt`New chat to merge the latest T3 nightly into your fork`}
+          busyLabel=""
+          busy={false}
+          disabled={false}
+          onClick={openNightlyMerge}
+        >
+          <NightlyMergeIcon />
+        </UpgradeButton>
+      ) : null}
       <UpgradeButton
         label={
           providerCount > 0
