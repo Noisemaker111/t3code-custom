@@ -815,7 +815,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     }
   });
   yield* Effect.sleep(TICK).pipe(Effect.andThen(tick), Effect.forever, Effect.forkIn(layerScope));
-  yield* fillPool.pipe(Effect.forkIn(layerScope));
+  // Again now and then, for a refreshed image or a box that could not be set up.
+  yield* fillPool.pipe(
+    Effect.andThen(Effect.sleep("5 minutes")),
+    Effect.forever,
+    Effect.forkIn(layerScope),
+  );
 
   // A server that stopped mid-run left boxes running; threads that continue reuse theirs first.
   const settle = Effect.suspend(() =>
