@@ -1,0 +1,31 @@
+name: server-build
+# The T3 server and its web page, built here for `pnpm t3:release`, which starts it and installs what it made.
+on:
+  workflow_dispatch:
+  push:
+    branches: [release-from-github]
+permissions:
+  contents: read
+concurrency:
+  group: server-build-${{ github.sha }}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts...
+      - run: vp run --filter t3 build
+      - run: python3 -B scripts/t3_release.py --pack "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server
+          path: ${{ runner.temp }}/release/*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
