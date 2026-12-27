@@ -225,6 +225,8 @@ function ensure(root, { gitDir, commonDir, config, exclude, head, untrusted }) {
     fs.mkdirSync(path.join(commonDir, "info"), { recursive: true });
     fs.writeFileSync(path.join(commonDir, "info/exclude"), Buffer.from(exclude, "base64"));
   } else if (!existed) {
+    // Its remotes are the agent's choice, so they open nothing on GitHub (BoxGitHub.ts).
+    spawnSync("git", ["--git-dir", commonDir, "config", "t3.madeinbox", "true"]);
     const listed = spawnSync("git", ["config", "-f", "-", "--no-includes", "-z", "--list"], { input: Buffer.from(config, "base64") });
     for (const entry of zlist(listed.stdout)) {
       const at = entry.indexOf("\n");

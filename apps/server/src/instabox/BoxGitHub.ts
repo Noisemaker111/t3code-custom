@@ -1,7 +1,7 @@
 /**
  * What a box may do on GitHub with this server's sign-in: anything in its thread's own repositories, and
  * reads of those its project names. For everything else GitHub sees no sign-in, so only public things open.
- * GraphQL is the exception: it names no repository in its address, so it still reaches all of them.
+ * GraphQL names no repository in its address, so it goes as a GitHub App limited to the own ones.
  */
 import { runProcess } from "./BoxSync.ts";
 
@@ -14,6 +14,7 @@ export interface BoxRepositories {
 export type GitHubAnswer =
   | { readonly as: "signedIn" }
   | { readonly as: "anonymous" }
+  | { readonly as: "app" }
   | { readonly as: "ifPublic"; readonly repository: string }
   | { readonly as: "byNumber"; readonly number: string; readonly rest: string }
   | { readonly as: "refused"; readonly reason: string };
@@ -40,6 +41,8 @@ export function gitHubAccess(
     as: "refused",
     reason: `this thread's box may not ${what}. It may change ${[...(allowed?.own ?? [])].join(" and ") || "no repository"}`,
   });
+  // "//graphql" reads here as the site's root, and goes to GitHub as it was written.
+  if (!/^\/(?![/\\])/.test(request.url)) return refused("use that address");
   // GitHub may decode a path once more than its reader here.
   if (/(^|[/\\])\.\.?([/\\]|$)/.test(path.replaceAll(/%2f/gi, "/").replaceAll(/%5c/gi, "\\"))) {
     return refused("use that address");
@@ -60,7 +63,7 @@ export function gitHubAccess(
   }
   if (host === "gist.github.com") return reads ? { as: "anonymous" } : refused("change a gist");
 
-  if (host === "api.github.com" && path === "/graphql") return { as: "signedIn" };
+  if (host === "api.github.com" && path === "/graphql") return { as: "app" };
   const numbered = NUMBERED.exec(path);
   if (numbered !== null) {
     return { as: "byNumber", number: numbered[1]!, rest: `${numbered[2] ?? ""}${url.search}` };
@@ -97,7 +100,8 @@ export async function repositoriesOf(root: string): Promise<BoxRepositories> {
       () => "",
     );
   const files = MANIFESTS.flatMap((name) => [`:(top)${name}`, `:(top)**/${name}`]);
-  const [remotes, named] = await Promise.all([
+  const [madeInBox, remotes, named] = await Promise.all([
+    git("config", "--get", "t3.madeinbox"),
     git("config", "--get-regexp", String.raw`^remote\..*\.(push)?url$`),
     git(
       "grep",
@@ -108,5 +112,7 @@ export async function repositoriesOf(root: string): Promise<BoxRepositories> {
       ...files,
     ),
   ]);
+  // The agent chose the remotes and refs of a checkout it made, so they give its box nothing.
+  if (madeInBox !== "") return { own: new Set(), read: new Set() };
   return { own: new Set(namesIn(remotes)), read: new Set(namesIn(named)) };
 }

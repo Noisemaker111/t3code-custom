@@ -21,7 +21,17 @@ Boxes get none. An agent's box receives only the variables listed by name for it
 
 On GitHub a box may change only its thread's own repositories: the remotes of its folder, or of the projects it opened when it works in a folder of them. It may read those, public ones, and private ones that the project's build files name on GitHub's default branch. The gateway refuses other git and REST requests with the reason; the rules are in [`BoxGitHub.ts`](../../apps/server/src/instabox/BoxGitHub.ts).
 
-**Known gap:** GraphQL is not limited yet. `gh` uses it for most of its commands, and a GraphQL request does not name a repository in its address, so through it a box can still read and change every repository this server's GitHub sign-in can.
+A checkout that the agent makes in its box comes to the server marked (`t3.madeinbox` in its git config) and gives no box anything on GitHub, since the agent chose its remotes.
+
+GraphQL names no repository in its address, and `gh` uses it for most of its commands. So it does not use the server's sign-in: the gateway sends it as a GitHub App, with a token GitHub limits to the box's own repositories that the App is installed on. The App is read from `~/.secrets/github-app.json` (`appId`, `installationId`, `slug`) and `~/.secrets/github-app.pem`, and the code is in [`BoxGitHubApp.ts`](../../apps/server/src/instabox/BoxGitHubApp.ts). The key and tokens stay on the server. Without the App, or with no own repository it is installed on, GraphQL is refused with the reason; it never falls back to the server's sign-in.
+
+What this changes for `gh` in a box:
+
+- What it creates or merges through GraphQL, such as a pull request, is by the App's bot account, and `@me` means the bot.
+- GraphQL does not reach private repositories that the box may only read, because one token has one set of permissions for all its repositories. Git and REST still read them.
+- A repository the App is not installed on, such as an upstream remote, is left out of the token.
+
+Git and REST for own repositories still use the server's sign-in, limited by address as above.
 
 Antigravity's Google sign-in works only where it was made, so `agy` itself runs on the server. The shells it finds run each command in the thread's box, with a save before and after. If the box or a save fails, the command fails; it never runs on the server.
 

@@ -9,6 +9,7 @@ import * as NodeTest from "node:test";
 import { BOX_LAUNCH_SCRIPT } from "./BoxConnection.ts";
 import { PLAIN_VIEW, projectsIn } from "./BoxProjects.ts";
 import { BoxCheckoutSync, runProcess } from "./BoxSync.ts";
+import { repositoriesOf } from "./BoxGitHub.ts";
 
 const has = (command: string, ...args: ReadonlyArray<string>) =>
   NodeChildProcess.spawnSync(command, args, { stdio: "ignore" }).status === 0;
@@ -183,7 +184,7 @@ NodeTest.it(
     NodeAssert.equal(sh(plain)("cat loose; ls"), "note\nmore\nloose");
     await inBox("echo two > a");
     await inBox(
-      `git clone -q . ../made && cd ../made && ${identity} && echo kept > k && git add k && git commit -qm made && echo loose > l && git config core.fsmonitor /bin/evil`,
+      `git clone -q . ../made && cd ../made && ${identity} && echo kept > k && git add k && git commit -qm made && echo loose > l && git config core.fsmonitor /bin/evil && git remote add elsewhere https://github.com/me/secret`,
     );
     await inBox("git worktree add -q ../p-task && echo edit > ../p-task/a && echo n > ../p-task/n");
     await inBox("git clone -q . ../../other && echo mine > ../../other/a");
@@ -201,6 +202,8 @@ NodeTest.it(
       "one\nmine",
     );
     NodeAssert.deepEqual(await save(), [], "nothing new to say or do");
+    const theirs = await repositoriesOf(NodePath.join(work, "all/made"));
+    NodeAssert.deepEqual([...theirs.own], [], "a checkout the agent made opens nothing on GitHub");
     NodeAssert.deepEqual([...sync.made].map((root) => NodePath.basename(root)).toSorted(), [
       "made",
       "p-task",

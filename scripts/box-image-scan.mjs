@@ -66,7 +66,7 @@ export function loginHashes(home) {
         loginsInJson(JSON.parse(text), false, out);
         continue;
       } catch {} // Not JSON: keys on their own, or lines that name one.
-      const whole = /\.txt$|key$|_ed25519$|_rsa$|token$/.test(file);
+      const whole = /\.txt$|key$|_ed25519$|_rsa$|token$|github-app\.pem$/.test(file);
       for (const line of text.split("\n")) {
         if (whole || LOGIN_NAME.test(line) || /^\s*- /.test(line)) out.push(...words(line));
       }
