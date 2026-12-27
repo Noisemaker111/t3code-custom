@@ -15,14 +15,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
           # .repos is 24,000 reference files no check reads.
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
-      - name: History, without old file contents
-        run: git fetch -q --unshallow --filter=blob:none origin "+refs/heads/feat/workspace-tabs:refs/remotes/origin/feat/workspace-tabs" "$GITHUB_SHA"
       - uses: ./.github/actions/setup-ci-deps
         with:
           install: "false"
