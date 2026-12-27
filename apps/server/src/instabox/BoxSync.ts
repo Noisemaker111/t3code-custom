@@ -272,32 +272,21 @@ export interface BoxSyncResult {
   readonly changed: boolean;
 }
 
-/** How the server lays this checkout out, for a box that has no folder there yet. */
-async function layoutOf(root: string) {
-  const [gitDir, commonDir] = (
-    await runProcess("git", [
-      "-C",
-      root,
-      "rev-parse",
-      "--path-format=absolute",
-      "--git-dir",
-      "--git-common-dir",
-    ])
-  )
-    .toString("utf8")
-    .trim()
-    .split("\n") as [string, string];
-  const text = (file: string) =>
-    NodeFS.existsSync(file) ? NodeFS.readFileSync(file).toString("base64") : "";
-  return {
-    gitDir,
-    commonDir,
-    config: text(NodePath.join(commonDir, "config")),
-    exclude: text(NodePath.join(commonDir, "info/exclude")),
-    head: text(NodePath.join(gitDir, "HEAD")),
-  };
+interface Found extends Places {
+  readonly root: string;
+  /** Something is checked out there, unlike the bare history an image carries. */
+  readonly used: boolean;
 }
 
+interface Layout {
+  readonly gitDir: string;
+  readonly commonDir: string;
+}
+
+/** Loose files of a folder without git; a checkout the agent made in the box. */
+type CheckoutKind = "plain" | "madeInBox";
+
+const PARALLEL_CHECKOUTS = 6;
 const checkoutTurns = new Map<string, Promise<void>>();
 
 export class BoxCheckoutSync {
@@ -305,6 +294,8 @@ export class BoxCheckoutSync {
   readonly link: BoxLink;
   readonly stateDir: string;
   readonly machine: string;
+  /** What `keepAside` last saved of each project. */
+  private readonly aside = new Map<string, string>();
 
   constructor(input: {
     readonly link: BoxLink;
@@ -361,6 +352,11 @@ export class BoxCheckoutSync {
     return this.box("reap", {}, unit);
   }
 
+  /** How many processes a launch still has in the box. */
+  left(unit: string): Promise<{ readonly left: number }> {
+    return this.box("left", {}, unit);
+  }
+
   async rsync(
     direction: "toBox" | "toServer",
     root: string,
@@ -399,9 +395,9 @@ export class BoxCheckoutSync {
    * Two boxes on one checkout take turns, so neither compares against a half-applied change.
    * `boxUntouched`: nothing has run in the box since its last sync, so only this side can differ.
    */
-  sync(root: string, boxUntouched = false): Promise<BoxSyncResult> {
+  sync(root: string, boxUntouched = false, kind?: CheckoutKind): Promise<BoxSyncResult> {
     const turn = (checkoutTurns.get(root) ?? Promise.resolve()).then(() =>
-      this.syncNow(root, boxUntouched),
+      this.syncNow(root, boxUntouched, kind),
     );
     checkoutTurns.set(
       root,
@@ -413,54 +409,200 @@ export class BoxCheckoutSync {
     return turn;
   }
 
-  private async syncNow(root: string, boxUntouched: boolean): Promise<BoxSyncResult> {
+  private places(root: string): readonly [string, string] {
     const key = root.replaceAll(/[^A-Za-z0-9]+/g, "-");
-    const serverState = NodePath.join(this.stateDir, "checkouts", key);
-    const boxState = `${this.link.stateDir}/checkouts/${key}`;
-    const scanning = this.server<ScanResult>("scan", { root, state: serverState });
+    return [
+      NodePath.join(this.stateDir, "checkouts", key),
+      `${this.link.stateDir}/checkouts/${key}`,
+    ];
+  }
+
+  /** Makes a checkout the agent created in the box exist here, as far as git history goes. */
+  private async layOnServer(
+    root: string,
+    serverState: string,
+    boxState: string,
+  ): Promise<[Scan, Scan]> {
+    const [made, box] = await Promise.all([
+      this.box<Layout>("layout", { root }).then((layout) =>
+        this.server<ScanResult>("scan", {
+          root,
+          state: serverState,
+          layout: { ...layout, untrusted: true },
+          afresh: true,
+        }),
+      ),
+      this.box<ScanResult>("scan", { root, state: boxState, afresh: true }),
+    ]);
+    if (box.missing)
+      throw new Error(`${root} was removed inside the box while it was being saved.`);
+    const server = await this.lay("toServer", root, serverState, box, made.refs);
+    // On another commit, no file here can be taken for the box's.
+    const clean = new Set(server.head === box.head ? box.clean : []);
+    const { refs, admin, index } = server;
+    return [
+      server,
+      {
+        ...box,
+        hadBase: true,
+        base: { refs, admin, index },
+        deleted: box.gone,
+        changed: Object.fromEntries(Object.entries(box.changed).filter(([rel]) => !clean.has(rel))),
+      },
+    ];
+  }
+
+  /** Fills a checkout that was only laid out, from the other side's history, and scans it. */
+  private async lay(
+    direction: "toBox" | "toServer",
+    root: string,
+    state: string,
+    from: Scan,
+    there: Record<string, string>,
+  ): Promise<Scan> {
+    const toBox = direction === "toBox";
+    const refs = [
+      ...Object.entries(from.refs).flatMap(([name, value]) =>
+        there[name] === value ? [] : [{ name, value }],
+      ),
+      // The server's other branches are its own; a box's copy of them is only old.
+      ...Object.keys(there).flatMap((name) =>
+        name in from.refs || !toBox ? [] : [{ name, value: null }],
+      ),
+    ].filter(({ name }) => toBox || !(name in there));
+    const request = Buffer.from(JSON.stringify({ root, state, refs, admin: from.admin }));
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(request.length);
+    const laid = await pipeline(
+      toBox ? this.serverCommand("pack") : this.boxCommand("pack"),
+      JSON.stringify({
+        root,
+        want: [...Object.values(from.refs), ...(from.head === null ? [] : [from.head])],
+        have: [...new Set(Object.values(there))],
+        index: false,
+      }),
+      toBox ? this.boxCommand("lay") : this.serverCommand("lay"),
+      Buffer.concat([size, request]),
+    );
+    const scan = JSON.parse(laid.toString("utf8")) as ScanResult;
+    if (scan.missing) throw new Error(`Could not lay out ${root}.`);
+    return scan;
+  }
+
+  /**
+   * Makes a folder the same on both sides: its checkout, or its loose files when it is not under git.
+   * Checkouts the agent made anywhere in the usual places come back too.
+   */
+  async syncFolder(
+    cwd: string,
+    boxUntouched: boolean,
+    projectFolders: ReadonlyArray<string>,
+  ): Promise<ReadonlyArray<string>> {
+    const own = await BoxCheckoutSync.rootOf(cwd);
+    const [here, there] = await Promise.all([
+      own === null ? this.server<ReadonlyArray<Found>>("checkouts", { folders: [cwd] }) : [],
+      boxUntouched
+        ? []
+        : this.box<ReadonlyArray<Found>>("checkouts", { folders: [...projectFolders, cwd] }),
+    ]);
+    if (here.length > 0) {
+      throw new Error(
+        `${cwd} is a folder of ${here.length} projects, which boxes cannot open yet. Start the thread in one of the projects inside it.`,
+      );
+    }
+    // Worktrees of one repository share its branches, so they take turns.
+    const groups = new Map<string, Array<() => Promise<ReadonlyArray<string>>>>();
+    const add = (group: string, work: () => Promise<ReadonlyArray<string>>) =>
+      groups.set(group, [...(groups.get(group) ?? []), work]);
+    const known = new Set([own ?? cwd]);
+    if (own === null) add(cwd, async () => (await this.sync(cwd, boxUntouched, "plain")).notes);
+    else add(own, async () => (await this.sync(own, boxUntouched)).notes);
+    const allowed = [...projectFolders, cwd].map((folder) => `${folder}/`);
+    const made = there.toSorted((a, b) => a.gitDir.length - b.gitDir.length);
+    for (const { root, commonDir, used } of made) {
+      if (!used || known.has(root)) continue;
+      if (!allowed.some((folder) => NodePath.normalize(root).startsWith(folder))) continue;
+      known.add(root);
+      const [serverState] = this.places(root);
+      const mine = NodeFS.existsSync(NodePath.join(serverState, "base.json"));
+      const group = groups.has(commonDir) || own === null ? commonDir : own;
+      add(group, async () =>
+        mine || !NodeFS.existsSync(NodePath.join(root, ".git"))
+          ? (await this.sync(root, false, "madeInBox")).notes
+          : this.keepAside(root),
+      );
+    }
+    const notes: Array<string> = [];
+    const failures: Array<string> = [];
+    const queue = [...groups.values()];
+    await Promise.all(
+      Array.from({ length: PARALLEL_CHECKOUTS }, async () => {
+        for (let group = queue.shift(); group !== undefined; group = queue.shift()) {
+          for (const work of group) {
+            await work().then(
+              (more) => notes.push(...more),
+              (cause: unknown) =>
+                failures.push(cause instanceof Error ? cause.message : String(cause)),
+            );
+          }
+        }
+      }),
+    );
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+    return notes;
+  }
+
+  /** The agent worked in a project this box was never given, so its version becomes a side branch. */
+  private async keepAside(root: string): Promise<ReadonlyArray<string>> {
+    const [, boxState] = this.places(root);
+    const [{ commit, content }, refs] = await Promise.all([
+      this.box<{ commit: string; content: string }>("capture", { root, state: boxState }),
+      this.server<Record<string, string>>("refs", { root }),
+    ]);
+    if (this.aside.get(root) === content || Object.values(refs).includes(commit)) return [];
+    const have = [...new Set(Object.values(refs))];
+    await this.pack("toServer", { root, want: [commit], have, index: false });
+    const name = `refs/t3-box/${this.machine}/${NodePath.basename(root)}`;
+    await runProcess("git", ["-C", root, "update-ref", name, commit]);
+    this.aside.set(root, content);
+    return [
+      `The agent changed ${root}, which is not this thread's folder. That is saved as ${name}; the folder on the server is as it was.`,
+    ];
+  }
+
+  private async syncNow(
+    root: string,
+    boxUntouched: boolean,
+    kind?: CheckoutKind,
+  ): Promise<BoxSyncResult> {
+    const plain = kind === "plain";
+    const madeInBox = kind === "madeInBox";
+    const [serverState, boxState] = this.places(root);
+    const scanning = this.server<ScanResult>("scan", { root, state: serverState, plain });
     if (boxUntouched && unchanged(await scanning)) return { notes: [], changed: false };
     const [scanned, firstBox] = await Promise.all([
       scanning,
-      layoutOf(root).then((layout) =>
-        this.box<ScanResult>("scan", { root, state: boxState, layout }),
-      ),
+      (madeInBox || plain
+        ? Promise.resolve(plain ? {} : undefined)
+        : this.server<Layout>("layout", { root })
+      ).then((layout) => this.box<ScanResult>("scan", { root, state: boxState, layout, plain })),
     ]);
-    if (scanned.missing) throw new Error(`${root} is no longer a git checkout on the server.`);
-    let server = scanned;
+    let server: Scan;
     let box = firstBox;
+    if (!scanned.missing) server = scanned;
+    else if (madeInBox && !box.missing) {
+      // Removed here since: it comes back only if the agent went on working in it.
+      if (scanned.hadBase && unchanged(box)) return { notes: [], changed: false };
+      [server, box] = await this.layOnServer(root, serverState, boxState);
+    } else throw new Error(`${root} is no longer there on the server; the box still has it.`);
     if (box.missing) {
+      if (box.hadBase && madeInBox) return { notes: [], changed: false };
       if (box.hadBase) {
         throw new Error(
           `${root} was removed inside the box. Nothing was changed on the server, and the box was kept.`,
         );
       }
-      const there = box.refs;
-      const refs = [
-        ...Object.entries(server.refs).flatMap(([name, value]) =>
-          there[name] === value ? [] : [{ name, value }],
-        ),
-        ...Object.keys(there).flatMap((name) =>
-          name in server.refs ? [] : [{ name, value: null }],
-        ),
-      ];
-      const request = Buffer.from(
-        JSON.stringify({ root, state: boxState, refs, admin: server.admin }),
-      );
-      const size = Buffer.alloc(4);
-      size.writeUInt32BE(request.length);
-      const laid = await pipeline(
-        this.serverCommand("pack"),
-        JSON.stringify({
-          root,
-          want: [...Object.values(server.refs), ...(server.head === null ? [] : [server.head])],
-          have: [...new Set(Object.values(there))],
-          index: false,
-        }),
-        this.boxCommand("lay"),
-        Buffer.concat([size, request]),
-      );
-      box = JSON.parse(laid.toString("utf8")) as ScanResult;
-      if (box.missing) throw new Error(`Could not lay out ${root} in the box.`);
+      box = await this.lay("toBox", root, boxState, server, box.refs);
       const clean = new Set(server.clean);
       server = {
         ...server,
@@ -569,6 +711,7 @@ export class BoxCheckoutSync {
 
     await this.server("apply", {
       root,
+      plain,
       state: serverState,
       refs: refsToServer,
       admin: plan.adminToServer,
@@ -580,6 +723,7 @@ export class BoxCheckoutSync {
     if (nothing(plan) && unchanged(box)) return { notes, changed: false };
     await this.box("apply", {
       root,
+      plain,
       state: boxState,
       refs: plan.refsToBox,
       admin: plan.adminToBox,

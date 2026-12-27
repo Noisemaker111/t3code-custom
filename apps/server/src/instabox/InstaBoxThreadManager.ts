@@ -22,6 +22,7 @@ import * as ServerConfig from "../config.ts";
 import { type BoxRun, makeBoxBudget, type StartReason } from "./BoxBudget.ts";
 import { BoxConnection, loopbackPortsIn } from "./BoxConnection.ts";
 import { type BoxGateway, openCodeKeyFiles, startBoxGateway } from "./BoxGateway.ts";
+import { type BoxShell, openBoxShell } from "./BoxShell.ts";
 import { BoxCheckoutSync } from "./BoxSync.ts";
 import {
   InstaBoxApiError,
@@ -174,7 +175,7 @@ export type ThreadBox = Pick<
   | "forward"
   | "launch"
   | "close"
-> & { readonly sync: Pick<BoxCheckoutSync, "reap"> };
+> & { readonly sync: Pick<BoxCheckoutSync, "reap" | "left"> };
 
 export interface MakeInstaBoxThreadManagerOptions {
   readonly stateDir: string;
@@ -192,6 +193,15 @@ export interface MakeInstaBoxThreadManagerOptions {
     readonly saved: boolean;
   }) => Effect.Effect<ThreadBox, InstaBoxApiError | BoxError>;
 }
+
+/** The one error a thread shows. A refusal, such as used-up credit, already says what to do. */
+const asBoxError = (error: InstaBoxApiError | BoxError) =>
+  error._tag === "BoxError"
+    ? error
+    : new BoxError({
+        step: "starting",
+        detail: error.status === 402 ? error.detail : error.message,
+      });
 
 const attempt = <A>(step: string, run: () => Promise<A>) =>
   Effect.tryPromise({
@@ -231,6 +241,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   const locks = new Map<string, Semaphore.Semaphore>();
   const boxes = new Map<string, ThreadBox>();
   const unitThreads = new Map<string, string>();
+  /** Agents that run on this server and only their commands in the box. */
+  const shells = new Map<string, BoxShell>();
   /** When each connected box last had a reason to be awake. */
   const wantedAt = new Map<string, number>();
   const viewers = new Map<string, number>();
@@ -238,6 +250,9 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   let awake: { readonly entry: PoolBox; readonly box: ThreadBox; at: number } | null = null;
   const runs = [...(persisted.runs ?? [])];
   let recentFolders = persisted.recentFolders ?? [];
+
+  const isWorking = (threadId: string, box: ThreadBox) =>
+    box.units.size > 0 || [...shells.keys()].some((unit) => unitThreads.get(unit) === threadId);
 
   const persist = () => {
     NodeFS.mkdirSync(stateDir, { recursive: true });
@@ -317,26 +332,59 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     return yield* new BoxError({ step: "starting", detail: "it did not start in three minutes" });
   });
 
+  /** Deletes the box used longest ago whose work is saved; its thread gets a new one when it returns. */
+  const makeRoom = Effect.gen(function* () {
+    for (let waited = 0; waited < START_WAITS; waited += 1) {
+      const saved = [...records.values()]
+        .filter((record) => record.machineId && record.image && record.saved)
+        .toSorted((a, b) => a.lastUsedAt.localeCompare(b.lastUsedAt));
+      for (const { threadId } of saved.filter((record) => !boxes.has(record.threadId))) {
+        const gone = yield* locked(
+          threadId,
+          Effect.gen(function* () {
+            // It may have started again while this waited.
+            if (boxes.has(threadId) || records.get(threadId)?.saved !== true) return false;
+            yield* discard(threadId);
+            return true;
+          }),
+        );
+        if (gone) return;
+      }
+      // None is paused, so one that only lingers after its turn is paused early.
+      const idle = saved.find(({ threadId }) => {
+        const box = boxes.get(threadId);
+        return box !== undefined && !isWorking(threadId, box);
+      });
+      if (idle !== undefined) {
+        yield* locked(
+          idle.threadId,
+          Effect.suspend(() => {
+            const box = boxes.get(idle.threadId);
+            return box === undefined || isWorking(idle.threadId, box)
+              ? Effect.void
+              : pause(idle.threadId, box);
+          }),
+        );
+      }
+      yield* Effect.sleep("1 second");
+    }
+    return yield* new BoxError({
+      step: "starting",
+      detail: "every box this plan has room for is busy; send the message again in a few minutes",
+    });
+  });
+
   const create = Effect.fn("InstaBoxThreadManager.create")(function* (
     reason: StartReason,
     onAccepted: (box: PoolBox) => void,
   ) {
     yield* budget.allowStart(reason);
-    while (!(yield* budget.diskFits)) {
-      const oldest =
-        reason === "needed"
-          ? [...records.values()]
-              .filter((record) => record.image && record.saved && !boxes.has(record.threadId))
-              .toSorted((a, b) => a.lastUsedAt.localeCompare(b.lastUsedAt))[0]
-          : undefined;
-      if (oldest === undefined) {
-        return yield* new BoxError({
-          step: "starting",
-          detail:
-            "the plan's disk is full of other threads' boxes; archive threads you are done with",
-        });
+    // Counted once: the account's own figure may lag behind a deletion, which must not cost another box.
+    for (let over = yield* budget.boxesOver; over > 0; over -= 1) {
+      if (reason === "extra") {
+        return yield* new BoxError({ step: "starting", detail: "no disk is free for a box ahead" });
       }
-      yield* discard(oldest.threadId);
+      yield* makeRoom;
     }
     const image = yield* client.resolveBaseImage();
     const machineName = `t3-${NodeCrypto.randomUUID().slice(0, 13)}`;
@@ -385,7 +433,17 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           yield* Effect.gen(function* () {
             const present = recentFolders.filter((folder) => NodeFS.existsSync(folder));
             for (const folder of present.slice(0, FOLDERS_AHEAD)) {
-              yield* attempt("bringing a project over", () => box.save(folder));
+              const kept = yield* attempt("bringing a project over", () => box.save(folder)).pipe(
+                Effect.as(true),
+                Effect.catch((error) =>
+                  Effect.logWarning("Leaving a folder out of boxes made ahead", {
+                    folder,
+                    detail: error.message,
+                  }).pipe(Effect.as(false)),
+                ),
+              );
+              // One bad folder must not cost every thread its waiting box.
+              if (!kept) recentFolders = recentFolders.filter((other) => other !== folder);
             }
             yield* client.exec(machineId, { cmd: WARM_SCRIPT, timeoutSeconds: 120 });
           }).pipe(Effect.ensuring(Effect.sync(() => box.close())));
@@ -573,55 +631,91 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
 
   const wrapCommand: InstaBoxThreadManagerShape["wrapCommand"] = Effect.fn(
     "InstaBoxThreadManager.wrapCommand",
-  )(function* ({ threadId, name, command, args, cwd, env, listenPort }) {
-    if (NodePath.basename(command) === "agy") {
-      return yield* new BoxError({
-        step: "starting",
-        detail:
-          "Antigravity's Google sign-in stays on the server, and running only its commands in the box is not built yet. Use another provider in this thread for now.",
-      });
-    }
-    if (cwd === undefined) {
-      return yield* new BoxError({
-        step: "starting",
-        detail: `${name} did not say which folder it works in`,
-      });
-    }
-    return yield* locked(
-      threadId,
-      Effect.gen(function* () {
-        const from = performance.now();
-        const box = yield* ready(threadId);
-        const readyMs = Math.round(performance.now() - from);
-        const unit = `${UNIT_PREFIX}${hashOf(threadId)}:${NodeCrypto.randomUUID().slice(0, 8)}`;
-        return yield* Effect.gen(function* () {
-          recentFolders = [cwd, ...recentFolders.filter((folder) => folder !== cwd)].slice(0, 10);
-          update(threadId, {
-            saved: false,
-            retired: undefined,
-            folders: [...new Set([...(records.get(threadId)?.folders ?? []), cwd])],
-          });
-          yield* report(threadId, yield* attempt("bringing its folder over", () => box.save(cwd)));
-          if (listenPort !== undefined) {
-            yield* attempt("opening its port", () => box.forward(listenPort));
-          }
-          yield* Effect.logInfo("A thread's box is ready", {
-            threadId,
-            name,
-            readyMs,
-            totalMs: Math.round(performance.now() - from),
-            ...box.timings,
-          });
-          const launch = box.launch({ unit, name, command, cwd, env });
-          unitThreads.set(unit, threadId);
-          return { command: launch.command, args: [...launch.args, ...args], unit };
-        }).pipe(
-          Effect.tapCause(() => (box.units.size === 0 ? pause(threadId, box) : Effect.void)),
-          Effect.ensuring(Effect.sync(() => wantedAt.set(threadId, nowMs()))),
-        );
-      }),
-    );
-  }, Effect.uninterruptible);
+  )(
+    function* ({ threadId, name, command, args, cwd, env, listenPort }) {
+      if (NodePath.basename(command) === "agy") {
+        return yield* new BoxError({
+          step: "starting",
+          detail: "Antigravity in a box is still being tested. Use another provider for now.",
+        });
+      }
+      if (cwd === undefined) {
+        return yield* new BoxError({
+          step: "starting",
+          detail: `${name} did not say which folder it works in`,
+        });
+      }
+      return yield* locked(
+        threadId,
+        Effect.gen(function* () {
+          const from = performance.now();
+          const box = yield* ready(threadId);
+          const readyMs = Math.round(performance.now() - from);
+          const unit = `${UNIT_PREFIX}${hashOf(threadId)}:${NodeCrypto.randomUUID().slice(0, 8)}`;
+          return yield* Effect.gen(function* () {
+            update(threadId, {
+              saved: false,
+              retired: undefined,
+              folders: [...new Set([...(records.get(threadId)?.folders ?? []), cwd])],
+            });
+            yield* report(
+              threadId,
+              yield* attempt("bringing its folder over", () => box.save(cwd)),
+            );
+            recentFolders = [cwd, ...recentFolders.filter((folder) => folder !== cwd)].slice(0, 10);
+            if (listenPort !== undefined) {
+              yield* attempt("opening its port", () => box.forward(listenPort));
+            }
+            yield* Effect.logInfo("A thread's box is ready", {
+              threadId,
+              name,
+              readyMs,
+              totalMs: Math.round(performance.now() - from),
+              ...box.timings,
+            });
+            unitThreads.set(unit, threadId);
+            if (NodePath.basename(command) === "agy") {
+              let count = 0;
+              const context = yield* Effect.context<never>();
+              const run = Effect.runPromiseWith(context);
+              const opened = yield* attempt("setting up its shell", () =>
+                openBoxShell(
+                  NodePath.join(stateDir, "boxes", "shells", hashOf(unit)),
+                  async (shell, from) => {
+                    count += 1;
+                    const started = await run(
+                      runInBox(threadId, cwd, `${unit}:${count}`, shell, from).pipe(
+                        Effect.mapError(asBoxError),
+                      ),
+                    );
+                    return {
+                      ...started,
+                      end: (stopped) => run(started.end(stopped).pipe(Effect.mapError(asBoxError))),
+                    };
+                  },
+                ),
+              );
+              shells.set(unit, opened);
+              const path = `${opened.folder}:${env.PATH ?? ""}`;
+              const shell = NodePath.join(opened.folder, "bash");
+              return {
+                command: "/usr/bin/env",
+                args: [`PATH=${path}`, `SHELL=${shell}`, command, ...args],
+                unit,
+              };
+            }
+            const launch = box.launch({ unit, name, command, cwd, env });
+            return { command: launch.command, args: [...launch.args, ...args], unit };
+          }).pipe(
+            Effect.tapCause(() => (box.units.size === 0 ? pause(threadId, box) : Effect.void)),
+            Effect.ensuring(Effect.sync(() => wantedAt.set(threadId, nowMs()))),
+          );
+        }),
+      );
+    },
+    Effect.mapError(asBoxError),
+    Effect.uninterruptible,
+  );
 
   const reap = (threadId: string, box: ThreadBox, unit: string) =>
     attempt("stopping its processes", () => box.sync.reap(unit)).pipe(
@@ -629,6 +723,50 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         Effect.logError("Could not stop a process in a box", { threadId, detail: error.message }),
       ),
     );
+
+  /** Runs one command of an agent that stays on this server, between two saves. */
+  const runInBox = Effect.fn("InstaBoxThreadManager.runInBox")(function* (
+    threadId: string,
+    folder: string,
+    unit: string,
+    shell: string,
+    cwd: string,
+  ) {
+    const box = yield* locked(
+      threadId,
+      Effect.gen(function* () {
+        const opened = yield* ready(threadId);
+        // The agent edits files here itself, so the box needs those first.
+        yield* report(
+          threadId,
+          yield* attempt("bringing its folder over", () => opened.save(folder)),
+        );
+        update(threadId, { saved: false });
+        return opened;
+      }),
+    );
+    const { command, args } = box.launch({
+      unit,
+      name: "shell",
+      command: shell,
+      cwd,
+      env: { PATH: hostEnv?.PATH },
+    });
+    const end = (stopped: boolean) =>
+      locked(
+        threadId,
+        Effect.gen(function* () {
+          const current = boxes.get(threadId) === box && box.alive ? box : yield* ready(threadId);
+          if (stopped) yield* attempt("stopping a command", () => current.sync.reap(unit));
+          const { left } = yield* attempt("looking at a command", () => current.sync.left(unit));
+          // Something it left running can still change files, so the box is not at rest yet.
+          if (left === 0) box.units.delete(unit);
+          yield* saveAll(threadId, current);
+          wantedAt.set(threadId, nowMs());
+        }),
+      );
+    return { command, args, end };
+  });
 
   const releaseUnit: InstaBoxThreadManagerShape["releaseUnit"] = Effect.fn(
     "InstaBoxThreadManager.releaseUnit",
@@ -639,10 +777,15 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       threadId,
       Effect.gen(function* () {
         if (!unitThreads.delete(unit)) return;
+        shells.get(unit)?.close();
+        shells.delete(unit);
         const box = boxes.get(threadId);
         if (box === undefined) return;
-        if (box.alive) yield* reap(threadId, box, unit);
-        box.units.delete(unit);
+        const mine = Array.from(box.units.keys()).filter((name) => name.startsWith(`${unit}:`));
+        for (const name of [unit, ...mine]) {
+          if (box.alive) yield* reap(threadId, box, name);
+          box.units.delete(name);
+        }
         if (box.units.size > 0) return;
         if (!box.alive) return yield* pause(threadId, box);
         yield* saveAll(threadId, box).pipe(
@@ -663,8 +806,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     "InstaBoxThreadManager.saveFolder",
   )(function* (cwd) {
     if (boxes.size === 0) return;
-    const root = yield* attempt("finding its folder", () => BoxCheckoutSync.rootOf(cwd));
-    if (root === null) return;
+    const root = (yield* attempt("finding its folder", () => BoxCheckoutSync.rootOf(cwd))) ?? cwd;
     for (const [threadId, box] of Array.from(boxes)) {
       for (const folder of Array.from(box.folders)) {
         if (folder !== root && !folder.startsWith(`${root}/`)) continue;
@@ -794,14 +936,14 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       yield* quietly("Could not pause an unused box", "none", sleepAwake);
     }
     for (const [threadId, box] of Array.from(boxes)) {
-      const idle =
-        box.units.size === 0 && now - (wantedAt.get(threadId) ?? 0) > lingerSeconds * 1000;
+      const working = isWorking(threadId, box);
+      const idle = !working && now - (wantedAt.get(threadId) ?? 0) > lingerSeconds * 1000;
       if (!exhausted && !idle) continue;
       yield* locked(
         threadId,
         Effect.gen(function* () {
           if (boxes.get(threadId) !== box) return;
-          if (box.units.size > 0) {
+          if (working) {
             if (!exhausted) return;
             yield* Effect.logError("Stopping a box: this month's credit is used up", { threadId });
             yield* saveAll(threadId, box).pipe(Effect.ignore);
@@ -854,6 +996,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   );
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
+      for (const shell of shells.values()) shell.close();
       for (const box of boxes.values()) box.close();
       awake?.box.close();
     }),

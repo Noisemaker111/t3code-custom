@@ -47,56 +47,62 @@ NodeTest.it(
   },
 );
 
+const identity = "git config user.name t && git config user.email t@t";
+
+/** A box whose `work` folder is another folder at the same path. */
+function fakeBox() {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-sync-"));
+  const work = NodePath.join(dir, "work");
+  const boxWork = NodePath.join(dir, "box-work");
+  const boxState = NodePath.join(dir, "box-state");
+  for (const folder of [work, boxWork, boxState]) NodeFS.mkdirSync(folder);
+  // Runs one script in the box; rsync calls it as: shell <host> <words of the remote command>.
+  const shell = NodePath.join(dir, "shell");
+  NodeFS.writeFileSync(
+    shell,
+    `#!/bin/sh
+shift
+exec ${namespace?.enter} sh -c 'mount --bind "${boxWork}" "${work}"; exec "$@"' b ${namespace?.leave} sh -c "$*"
+`,
+    { mode: 0o755 },
+  );
+  const command = (script: string) =>
+    [shell, ["box", script]] as readonly [string, ReadonlyArray<string>];
+  const sync = new BoxCheckoutSync({
+    link: {
+      command,
+      run: (script, stdin) => runProcess(...command(script), stdin),
+      remoteShell: shell,
+      host: "box",
+      stateDir: boxState,
+    },
+    stateDir: NodePath.join(dir, "server-state"),
+    machine: "m1",
+  });
+  NodeFS.copyFileSync(
+    NodePath.join(dir, "server-state/helper.mjs"),
+    NodePath.join(boxState, "helper.mjs"),
+  );
+  const sh = (cwd: string) => (script: string) =>
+    NodeChildProcess.execFileSync("sh", ["-c", script], { cwd, encoding: "utf8" }).trim();
+  return { dir, work, sync, command, sh };
+}
+
 NodeTest.it(
   "carries work both ways and never loses the server's",
   { skip: !canMount },
   async () => {
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-sync-"));
-    const work = NodePath.join(dir, "work");
-    const boxWork = NodePath.join(dir, "box-work");
-    const boxState = NodePath.join(dir, "box-state");
-    for (const folder of [work, boxWork, boxState]) NodeFS.mkdirSync(folder);
-    // Runs one script in the box; rsync calls it as: shell <host> <words of the remote command>.
-    const shell = NodePath.join(dir, "shell");
-    NodeFS.writeFileSync(
-      shell,
-      `#!/bin/sh
-shift
-exec ${namespace?.enter} sh -c 'mount --bind "${boxWork}" "${work}"; exec "$@"' b ${namespace?.leave} sh -c "$*"
-`,
-      { mode: 0o755 },
-    );
-    const command = (script: string) =>
-      [shell, ["box", script]] as readonly [string, ReadonlyArray<string>];
-    const inBox = async (script: string) =>
-      (await runProcess(...command(`cd '${root}' && ${script}`))).toString("utf8").trim();
-    const here = (script: string) =>
-      NodeChildProcess.execFileSync("sh", ["-c", script], { cwd: root, encoding: "utf8" }).trim();
-
+    const { dir, work, sync, command, sh } = fakeBox();
     const root = NodePath.join(work, "repo");
     NodeFS.mkdirSync(root);
-    const identity = "git config user.name t && git config user.email t@t";
+    const inBox = async (script: string) =>
+      (await runProcess(...command(`cd '${root}' && ${script}`))).toString("utf8").trim();
+    const here = sh(root);
     here(
       `git init -q -b main && ${identity} && echo one > a && echo keep > b && git add . && git commit -qm one`,
     );
     here("echo clean > same && echo gone > lost && git add . && git commit -qm more && rm lost");
     here("echo dirty >> a && echo new > untracked && echo staged > staged && git add staged");
-
-    const sync = new BoxCheckoutSync({
-      link: {
-        command,
-        run: (script, stdin) => runProcess(...command(script), stdin),
-        remoteShell: shell,
-        host: "box",
-        stateDir: boxState,
-      },
-      stateDir: NodePath.join(dir, "server-state"),
-      machine: "m1",
-    });
-    NodeFS.copyFileSync(
-      NodePath.join(dir, "server-state/helper.mjs"),
-      NodePath.join(boxState, "helper.mjs"),
-    );
 
     await sync.sync(root);
     NodeAssert.equal(
@@ -135,6 +141,69 @@ exec ${namespace?.enter} sh -c 'mount --bind "${boxWork}" "${work}"; exec "$@"' 
     await runProcess(...command(`rm -rf '${root}'`));
     await NodeAssert.rejects(sync.sync(root), /removed inside the box/);
     NodeAssert.equal(here("cat c"), "longer from the box");
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it(
+  "brings back loose files and the checkouts the agent made, but takes no folder of projects",
+  { skip: !canMount },
+  async () => {
+    const { dir, work, sync, command, sh } = fakeBox();
+    const cwd = NodePath.join(work, "all/p");
+    const inBox = async (script: string) =>
+      (await runProcess(...command(`cd '${cwd}' && ${script}`))).toString("utf8").trim();
+    const start = `git init -q -b main && ${identity} && echo one > a && git add . && git commit -qm one`;
+    for (const name of ["all/p", "all/q", "other"]) {
+      NodeFS.mkdirSync(NodePath.join(work, name), { recursive: true });
+      sh(NodePath.join(work, name))(start);
+    }
+    const here = sh(cwd);
+    const save = () => sync.syncFolder(cwd, false, [work]);
+    await NodeAssert.rejects(
+      sync.syncFolder(NodePath.join(work, "all"), true, [work]),
+      /folder of 2 projects/,
+    );
+    const plain = NodePath.join(work, "plain");
+    NodeFS.mkdirSync(NodePath.join(plain, "notes"), { recursive: true });
+    sh(plain)("echo note > loose && echo deep > notes/n");
+    await sync.syncFolder(plain, true, [work]);
+
+    await save();
+    await inBox("cd ../../plain && echo more >> loose && rm notes/n");
+    await sync.syncFolder(plain, false, []);
+    NodeAssert.equal(sh(plain)("cat loose; ls"), "note\nmore\nloose");
+    await inBox("echo two > a");
+    await inBox(
+      `git clone -q . ../made && cd ../made && ${identity} && echo kept > k && git add k && git commit -qm made && echo loose > l && git config core.fsmonitor /bin/evil`,
+    );
+    await inBox("git worktree add -q ../p-task && echo edit > ../p-task/a && echo n > ../p-task/n");
+    await inBox("git clone -q . ../../other && echo mine > ../../other/a");
+    NodeAssert.match((await save()).join(), /other, which is not this thread's folder/);
+    NodeAssert.equal(
+      here("cat a ../made/k ../made/l ../p-task/a ../p-task/n"),
+      "two\nkept\nloose\nedit\nn",
+    );
+    NodeAssert.equal(here("git -C ../made log -1 --format=%s"), "made");
+    NodeAssert.equal(here("git -C ../p-task branch --show-current"), "p-task");
+    NodeAssert.equal(here("git -C ../p-task status --short"), "M a\n?? n");
+    NodeAssert.equal(here("git -C ../made config --get core.fsmonitor || echo none"), "none");
+    NodeAssert.equal(
+      here("cat ../../other/a; git -C ../../other show refs/t3-box/m1/other:a"),
+      "one\nmine",
+    );
+    NodeAssert.deepEqual(await save(), [], "nothing new to say or do");
+
+    // One removed here comes back only when the agent goes on with it.
+    here("rm -rf ../made");
+    await save();
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(work, "all/made")), false);
+    await inBox("echo again > ../made/l");
+    await save();
+    NodeAssert.equal(here("cat ../made/k ../made/l"), "kept\nagain");
+    await inBox("rm -rf ../p-task");
+    await save();
+    NodeAssert.equal(here("cat ../p-task/a"), "edit");
     NodeFS.rmSync(dir, { recursive: true, force: true });
   },
 );
