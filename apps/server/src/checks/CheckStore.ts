@@ -9,6 +9,7 @@ import * as NodeZlib from "node:zlib";
 
 import {
   findPart,
+  flatParts,
   readRun,
   type CheckDetail,
   type CheckPart,
@@ -54,6 +55,40 @@ const toRun = (r: Row): CheckRun => ({
   detail: String(r["detail"]) as CheckRun["detail"],
 });
 
+export interface Score {
+  readonly repo: string;
+  /** What was scored, such as `ARK server`. */
+  readonly name: string;
+  readonly matched: number;
+  readonly total: number;
+  /** False when the run scored only some of the recordings. */
+  readonly whole: boolean;
+  readonly run: string;
+  readonly branch: string;
+  readonly at: number;
+}
+
+const scoresIn = (run: CheckDetail): Score[] =>
+  flatParts(run.parts).flatMap((p) => {
+    // Nothing matching means the product did not start there, which is no score.
+    if (p.kind !== "score" || !p.passed) return [];
+    return [
+      {
+        repo: run.repo,
+        name: p.name.replace(
+          /^(?:passed|did not pass) in [\d.]+ s: | *\[filtered.*?\]| score$/g,
+          "",
+        ),
+        matched: p.passed,
+        total: p.passed + (p.failed ?? 0),
+        whole: !/\[filtered|not the score/.test(`${p.name} ${p.note ?? ""}`),
+        run: run.id,
+        branch: run.branch,
+        at: run.startedAt,
+      },
+    ];
+  });
+
 export class CheckStore {
   private readonly db: NodeSqlite.DatabaseSync;
 
@@ -74,6 +109,9 @@ export class CheckStore {
       CREATE INDEX IF NOT EXISTS runs_check ON runs (repo, name, started_at DESC);
       CREATE TABLE IF NOT EXISTS logs (
         run TEXT NOT NULL, job INTEGER NOT NULL, text BLOB NOT NULL, PRIMARY KEY (run, job));
+      CREATE TABLE IF NOT EXISTS scores (
+        run TEXT NOT NULL, repo TEXT NOT NULL, name TEXT NOT NULL, whole INTEGER NOT NULL,
+        at INTEGER NOT NULL, score TEXT NOT NULL, PRIMARY KEY (run, name, whole));
       CREATE TABLE IF NOT EXISTS marks (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
   }
@@ -148,6 +186,37 @@ export class CheckStore {
         clock?.ms ?? 0,
         id,
       );
+    this.putScores(id);
+  }
+
+  private putScores(id: string): void {
+    const run = this.find(id);
+    if (!run) return;
+    const put = this.db.prepare(
+      "INSERT OR REPLACE INTO scores (run, repo, name, whole, at, score) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    for (const s of scoresIn(run))
+      put.run(s.run, s.repo, s.name, s.whole ? 1 : 0, s.at, JSON.stringify(s));
+  }
+
+  /** The newest score of each thing scored, of all its recordings when any run did that. */
+  scores(): Score[] {
+    // Runs read before scores were kept.
+    if (this.mark("scores-kept") === null) {
+      const old = this.db
+        .prepare("SELECT id FROM runs WHERE parts IS NOT NULL AND started_at > ?")
+        .all(Date.now() - 14 * DAY);
+      for (const r of old) this.putScores(String(r["id"]));
+      this.setMark("scores-kept", String(Date.now()));
+    }
+    return this.db
+      .prepare(
+        `SELECT score FROM (SELECT score, repo, name,
+            row_number() OVER (PARTITION BY repo, name ORDER BY whole DESC, at DESC) AS place
+          FROM scores) WHERE place = 1 ORDER BY repo, name`,
+      )
+      .all()
+      .map((r) => JSON.parse(String(r["score"])) as Score);
   }
 
   waiting(limit: number): CheckRun[] {

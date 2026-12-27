@@ -88,7 +88,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "checks-page",
     title: "Checks page",
     description:
-      "The Checks tab: every check and test run of every project, how long each took and where the time went, with parts to pick and copy for an agent. Also `checks` in a terminal.",
+      "The Checks tab: every check and test run of every project, how long each took and where the time went, with parts to pick and copy for an agent. Agents ask the same with `t3_checks`, or `checks` in a terminal.",
     offDescription:
       "The Checks menu entry disappears, and /checks shows a turned-off notice instead of the page. Runs are still collected once the page has been opened.",
     defaultEnabled: true,
