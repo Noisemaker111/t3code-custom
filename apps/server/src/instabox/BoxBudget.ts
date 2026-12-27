@@ -46,7 +46,7 @@ export function makeBoxBudget(options: {
 
   const read = Effect.fn("BoxBudget.read")(function* (maxAge: number) {
     const now = yield* Clock.currentTimeMillis;
-    if (report !== undefined && now - report.at <= maxAge) return report.usage;
+    if (report !== undefined && now - report.at < maxAge) return report.usage;
     const usage = yield* client.usage().pipe(
       // The last report plus this server's own count is still right; with no report, nothing is known.
       Effect.catch((error) => (report === undefined ? Effect.fail(error) : Effect.succeed(null))),
