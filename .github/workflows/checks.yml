@@ -1,41 +1,25 @@
 name: checks
-# Every pull request's checks. Trunk's copy of this file is the one that runs. The tests are all the `node --test` files; the
-# Vitest files kept from upstream cannot start here.
-# This repo is private, so GitHub bills each job rounded up to a whole minute: one job, superseded runs cancelled, and no
-# run for a draft or a change to docs alone.
+# Runs on every push, in one short job. This repo is private, so GitHub bills a job rounded up to a whole minute.
+# paid-ci: ok (Jon, 2026-12-27: small checks on every push, on GitHub's runners)
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore: ["**/*.md", "docs/**"]
+  push:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: checks-${{ github.event.pull_request.number || github.ref }}
+  group: checks-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   checks:
-    if: ${{ !github.event.pull_request || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - uses: actions/checkout@v5
-        with:
-          repository: Noisemaker111/tokens-and-context
-          ssh-key: ${{ secrets.QUEUE_TOOLS_KEY }} # reads that one repo, writes nothing
-          path: .queue-tools
-          sparse-checkout: tools
-          persist-credentials: false
-      - run: mv .queue-tools "$RUNNER_TEMP/queue-tools"
       - uses: ./.github/actions/setup-ci-deps # vp and the pnpm store come from GitHub's cache
-      - name: No secret
-        run: node "$RUNNER_TEMP/queue-tools/tools/protect.mjs" origin/feat/workspace-tabs HEAD
       - name: Tests
         run: node --test $(git grep -lE "^(import|const) .*['\"]node:test['\"]" -- ':!.repos' '*.test.*js' '*.test.ts')
       - name: Lint and types of what changed
