@@ -296,6 +296,12 @@ export type UnusedBox = "waiting" | "taken";
 
 const PARALLEL_CHECKOUTS = 6;
 
+/**
+ * Everything handed to rsync is already known to differ. Left to itself it skips a file of the same
+ * length written in the same second, and the other side silently keeps the old one.
+ */
+const ALWAYS_COPY = "--ignore-times";
+
 const checkoutTurns = new Map<string, Promise<void>>();
 
 export class BoxCheckoutSync {
@@ -386,6 +392,7 @@ export class BoxCheckoutSync {
       "-a",
       "--no-owner",
       "--no-group",
+      ALWAYS_COPY,
       // A box takes about 1 MB a second, far less than either end can pack.
       "--compress",
       `--rsync-path=${this.plainView} rsync`,
@@ -767,6 +774,7 @@ export class BoxCheckoutSync {
     if (plan.indexTo === "server") {
       const file = NodePath.join(serverState, "index");
       await runProcess("rsync", [
+        ALWAYS_COPY,
         `--rsync-path=${this.plainView} rsync`,
         "-e",
         this.link.remoteShell,
@@ -777,6 +785,7 @@ export class BoxCheckoutSync {
     } else if (plan.indexTo === "box" && NodeFS.existsSync(`${server.where.gitDir}/index`)) {
       const file = `${boxState}/index`;
       await runProcess("rsync", [
+        ALWAYS_COPY,
         `--rsync-path=${this.plainView} rsync`,
         "-e",
         this.link.remoteShell,

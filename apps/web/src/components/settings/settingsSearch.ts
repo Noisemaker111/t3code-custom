@@ -713,6 +713,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs custom fork compute cpu gpu ram pool tab")],
   },
   {
+    id: "jon-lab-checks-page",
+    title: msg("Checks page"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("jon labs custom fork checks tests ci runs duration breakdown tab")],
+  },
+  {
     id: "jon-lab-cross-project-delegation",
     title: msg("Cross-project delegation"),
     to: "/settings/labs",

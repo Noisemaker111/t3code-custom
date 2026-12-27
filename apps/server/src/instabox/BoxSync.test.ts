@@ -247,8 +247,10 @@ NodeTest.it(
     await inBox("chmod 755 p");
     await sync.sync(projects[0]!);
     NodeAssert.ok(sync.has(projects[0]!) && !sync.has(projects[1]!));
+    const second = Math.floor(NodeFS.statSync(NodePath.join(projects[0]!, "a")).mtimeMs / 1000);
     await inBox(
-      "cd p && echo two > a && git commit -qam two && echo n > n && echo more >> ../loose",
+      // As long as the old file and from the same second: only its contents tell them apart.
+      `cd p && echo two > a && git commit -qam two && touch -d @${second} a && echo n > n && echo more >> ../loose`,
     );
     NodeAssert.deepEqual(await save(), []);
     NodeAssert.equal(

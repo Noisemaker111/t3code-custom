@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./checkRuns": {
+      "types": "./src/checkRuns.ts",
+      "import": "./src/checkRuns.ts"
+    },
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
