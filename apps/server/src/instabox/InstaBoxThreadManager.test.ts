@@ -508,53 +508,53 @@ NodeTest.it("starts nothing past the included credit, and makes room on a full d
   NodeAssert.equal(spentSince([run], 3_600_000, 9e9).toFixed(3), "0.068");
 });
 
-NodeTest.it(
-  "makes room for a waiting box from a resting one, never from unsaved work",
-  async () => {
-    const stateDir = tempDir();
-    const { calls, machines, state, client, connect } = fakeBoxes();
-    const thread = (threadId: string, saved: boolean, lastUsedAt: string) => ({
-      threadId,
-      executionHost: "instabox",
-      machineId: threadId,
-      machineName: threadId,
-      image: "t3os-base-1",
-      saved,
-      lastUsedAt,
-    });
-    const threads = {
-      unsaved: thread("unsaved", false, "2026-12-01"),
-      // Made before boxes recorded their image; those are not the pool's to delete.
-      older: { ...thread("older", true, "2026-12-01"), image: undefined },
-      rested: thread("rested", true, "2026-12-02"),
-      recent: thread("recent", true, "2026-12-03"),
-    };
-    NodeFS.writeFileSync(
-      NodePath.join(stateDir, "instabox-threads.json"),
-      JSON.stringify({ version: 1, threads, pool: [] }),
+NodeTest.it("a spare box never takes the place of a thread's own", async () => {
+  const stateDir = tempDir();
+  const { calls, machines, state, client, connect } = fakeBoxes();
+  const rested = {
+    threadId: "rested",
+    executionHost: "instabox",
+    machineId: "rested",
+    machineName: "rested",
+    image: "t3os-base-1",
+    saved: true,
+    lastUsedAt: "2026-12-02",
+  };
+  NodeFS.writeFileSync(
+    NodePath.join(stateDir, "instabox-threads.json"),
+    JSON.stringify({ version: 1, threads: { rested }, pool: [] }),
+  );
+  machines.set("rested", { id: "rested", name: "rested", state: "suspended" });
+  state.diskGiB = 180;
+  // Asked again only after the first spare was turned down.
+  const refused = Promise.withResolvers<void>();
+  let looks = 0;
+  const resolveBaseImage: typeof client.resolveBaseImage = () =>
+    client.resolveBaseImage().pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          looks += 1;
+          if (looks === 3) refused.resolve();
+        }),
+      ),
     );
-    for (const id of Object.keys(threads)) machines.set(id, { id, name: id, state: "suspended" });
-    state.diskGiB = 120;
-    const made = Promise.withResolvers<void>();
-    const createMachine: typeof client.createMachine = (input) =>
-      client.createMachine(input).pipe(Effect.tap(() => Effect.sync(() => made.resolve())));
-    await Effect.gen(function* () {
-      yield* makeInstaBoxThreadManager({
-        stateDir,
-        client: { ...client, createMachine },
-        connect,
-        defaultEnabled: true,
-        poolSize: 2,
-        lingerSeconds: 180,
-        extraUsd: 0,
-      });
-      yield* Effect.promise(() => made.promise);
-    }).pipe(Effect.scoped, Effect.runPromise);
-    NodeAssert.deepEqual(calls.slice(0, 2), ["deleted rested", "running m1"]);
-    NodeAssert.deepEqual([...machines.keys()], ["unsaved", "older", "recent", "m1"]);
-    NodeFS.rmSync(stateDir, { recursive: true });
-  },
-);
+  await Effect.gen(function* () {
+    yield* makeInstaBoxThreadManager({
+      stateDir,
+      client: { ...client, resolveBaseImage },
+      connect,
+      defaultEnabled: true,
+      poolSize: 2,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    yield* Effect.promise(() => refused.promise);
+    yield* Effect.yieldNow;
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeAssert.deepEqual(calls, []);
+  NodeAssert.deepEqual([...machines.keys()], ["rested"]);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
 
 /** A pool of `poolSize` whose boxes are only accepted, and get no further, until `finish`. */
 const heldPool = (poolSize: number, fails: boolean) => {

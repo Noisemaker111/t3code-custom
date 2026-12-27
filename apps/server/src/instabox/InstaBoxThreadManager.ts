@@ -407,16 +407,11 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
 
   /**
    * Deletes the box used longest ago that is not working, saving it first when it holds anything new. Its
-   * thread gets another when it returns. False when none could go. With `resting`, only a paused box
-   * whose work is saved may go.
+   * thread gets another when it returns. False when none could go.
    */
-  const evictOne = Effect.fn("InstaBoxThreadManager.evictOne")(function* (resting: boolean) {
-    const isResting = (threadId: string) =>
-      records.get(threadId)?.saved === true && !boxes.has(threadId);
+  const evictOne = Effect.fn("InstaBoxThreadManager.evictOne")(function* () {
     const oldestFirst = [...records.values()]
-      .filter(
-        ({ threadId, machineId, image }) => machineId && image && (!resting || isResting(threadId)),
-      )
+      .filter(({ machineId, image }) => machineId && image)
       .toSorted(
         (a, b) =>
           Number(b.saved === true) - Number(a.saved === true) ||
@@ -430,7 +425,6 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       const gone = yield* locked(
         threadId,
         Effect.gen(function* () {
-          if (resting && !isResting(threadId)) return false;
           const current = boxes.get(threadId);
           if (current !== undefined) {
             // It may have started again while this waited.
@@ -479,7 +473,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     }
     for (let waited = 0; over > 0 && waited < ROOM_WAITS; waited += 1) {
       // The account's own figure may lag behind a deletion, which must not cost another box.
-      if (yield* evictOne(false)) over -= 1;
+      if (yield* evictOne()) over -= 1;
       else {
         yield* Effect.sleep("2 seconds");
         over = yield* budget.boxesOver;
@@ -514,10 +508,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     yield* Effect.gen(function* () {
       if (reason === "needed") yield* makeRoom;
       else {
-        let over = yield* budget.boxesOver;
-        // The next new thread would otherwise wait for a deletion and a creation.
-        while (over > 0 && pool.length === 0 && (yield* evictOne(true))) over -= 1;
-        if (over > 0) {
+        // A spare never costs a thread its box: that thread would set up everything again.
+        if ((yield* budget.boxesOver) > 0) {
           return yield* new BoxError({
             step: "starting",
             detail: "no disk is free for a box ahead",
