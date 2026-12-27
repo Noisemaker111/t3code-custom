@@ -2,8 +2,6 @@ name: server-build
 # The T3 server and its web page, built here for `pnpm t3:release`, which starts it and installs what it made.
 on:
   workflow_dispatch:
-  push:
-    branches: [release-from-github]
 permissions:
   contents: read
 concurrency:
