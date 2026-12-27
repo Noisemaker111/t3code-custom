@@ -70,7 +70,7 @@ const INSTABOX_SSH_WRAPPER_SCRIPT = [
   'ssh_bin="$1"; ssh_port="$2"; ssh_target="$3"; prelude="$4"; shift 4',
   'remote_args=""',
   'for arg in "$@"; do',
-  '  escaped=$(printf "%s" "$arg" | sed "s/\'/\'\\\\\'\'/g")',
+  String.raw`  escaped=$(printf "%s" "$arg" | sed "s/'/'\\\\''/g")`,
   "  remote_args=\"$remote_args '$escaped'\"",
   "done",
   'exec "$ssh_bin" -T -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -p "$ssh_port" "$ssh_target" "${prelude}${remote_args}"',
