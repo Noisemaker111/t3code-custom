@@ -1,8 +1,8 @@
-// Everything with a limit, most used first, grouped by who sells it.
+// Every plan limit, most used first.
 import { cn } from "../../../lib/utils";
 import { Dot, TONE_TEXT } from "../telemetry/bits";
-import { GroupHead, Meter } from "../wall/parts";
-import { GROUPS, type Limit } from "./model";
+import { Meter } from "../wall/parts";
+import type { Limit } from "./model";
 
 function LimitRow({
   limit,
@@ -13,7 +13,6 @@ function LimitRow({
   active: boolean;
   onSelect: () => void;
 }) {
-  const unused = limit.entry && !limit.entry.inUse;
   return (
     <button
       type="button"
@@ -27,14 +26,12 @@ function LimitRow({
     >
       <span className="flex min-w-0 items-center gap-1.5">
         <Dot tone={limit.tone} />
-        <span className={cn("truncate font-medium", unused && "text-muted-foreground")}>
-          {limit.name}
-        </span>
+        <span className="truncate font-medium">{limit.name}</span>
       </span>
       <span className={cn("text-right", TONE_TEXT[limit.tone])}>{limit.left}</span>
       <Meter ratio={limit.used} tone={limit.tone} className="ml-3" />
       <span className="max-w-56 truncate text-right text-3xs text-muted-foreground">
-        {limit.when || (unused ? "not in use" : "")}
+        {limit.when}
       </span>
     </button>
   );
@@ -71,25 +68,14 @@ export function LimitList({
           {down} used up · {near} running low
         </span>
       </button>
-      {GROUPS.map(([group, title]) => {
-        const rows = limits.filter((l) => l.group === group);
-        if (!rows.length) return null;
-        return (
-          <div key={group}>
-            <GroupHead>
-              {title} · {rows.length}
-            </GroupHead>
-            {rows.map((limit) => (
-              <LimitRow
-                key={limit.key}
-                limit={limit}
-                active={selected === limit.key}
-                onSelect={() => onSelect(limit.key)}
-              />
-            ))}
-          </div>
-        );
-      })}
+      {limits.map((limit) => (
+        <LimitRow
+          key={limit.key}
+          limit={limit}
+          active={selected === limit.key}
+          onSelect={() => onSelect(limit.key)}
+        />
+      ))}
     </div>
   );
 }

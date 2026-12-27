@@ -1,14 +1,15 @@
 // Joins the fleet report (window totals) with the fleet series (history) into one row per project.
-import type { FleetReportResponse } from "../hubApi";
-import { pct, sum, last } from "./format";
 import type {
+  FleetReportResponse,
   FleetSeries,
   ProjectSeries,
   RumSeries,
   SiteSeries,
   WorkerSeries,
   HourOp,
-} from "./types";
+} from "@t3tools/shared/telemetrySections";
+
+import { pct, sum, last } from "./format";
 
 const HOURS = 168;
 export const HOUR_MS = 3_600_000;

@@ -1,12 +1,7 @@
 // The page's one view of the data: the fleet section, with the open project's detail laid over it.
-import {
-  refresh,
-  telemetryPath,
-  useSection,
-  withDetail,
-  type FleetSection,
-  type ProjectSection,
-} from "./feed";
+import type { FleetSection, ProjectSection } from "@t3tools/shared/telemetrySections";
+
+import { refresh, telemetryPath, useSection, withDetail } from "./feed";
 import { buildFleet, type Fleet } from "./model";
 
 export function useFleet(selected: string | null) {

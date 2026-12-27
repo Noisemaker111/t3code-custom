@@ -1,4 +1,5 @@
 // The last things agents did, filterable; a row opens its thread.
+import type { WorkRun } from "@t3tools/shared/pageSections";
 import { useState } from "react";
 
 import { Input } from "../../ui/input";
@@ -6,14 +7,13 @@ import { Switch } from "../../ui/switch";
 import { ms, stampOf } from "../telemetry/format";
 import { Clamp, DataTable, type Column } from "../wall/parts";
 import { HubSegmented } from "../ui";
-import type { Run } from "./types";
 
 type Kind = "all" | "command_execution" | "dynamic_tool" | "file_change" | "reasoning" | "error";
 
-const failed = (run: Run) =>
+const failed = (run: WorkRun) =>
   run.status === "failed" || (run.exitCode !== null && run.exitCode !== 0);
 
-const TRACE_COLUMNS: ReadonlyArray<Column<Run>> = [
+const TRACE_COLUMNS: ReadonlyArray<Column<WorkRun>> = [
   {
     head: "When",
     width: "w-28",
@@ -37,7 +37,13 @@ const TRACE_COLUMNS: ReadonlyArray<Column<Run>> = [
   },
 ];
 
-export function Traces({ runs, onOpen }: { runs: Run[]; onOpen: (threadId: string) => void }) {
+export function Traces({
+  runs,
+  onOpen,
+}: {
+  runs: ReadonlyArray<WorkRun>;
+  onOpen: (threadId: string) => void;
+}) {
   const [kind, setKind] = useState<Kind>("all");
   const [issues, setIssues] = useState(false);
   const [search, setSearch] = useState("");

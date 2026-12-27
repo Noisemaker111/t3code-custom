@@ -1,15 +1,14 @@
-// The Token Control wall: limits, what was burned, what agents did with it and how work was routed,
-// all on screen at once.
+// The Token Control wall: limits, what was burned and what agents did with it, all on screen at once.
+import type { TokenSection, UsageModel, WorkReport } from "@t3tools/shared/pageSections";
 import { useDeferredValue } from "react";
 
 import { Board, Figure, Panel } from "../telemetry/bits";
 import { INK, Legend, Note, TimeChart } from "../telemetry/charts";
-import { ago, count, dayKey, ms, pct, stampOf, sum } from "../telemetry/format";
+import { count, dayKey, ms, pct, stampOf, sum } from "../telemetry/format";
 import { Clamp, DataTable, Flags, Tip, type Column, type Flag } from "../wall/parts";
 import { useOpenThread } from "../wall/useOpenThread";
-import { atZero, money, window as windowOf, type Limit } from "./model";
+import { money, window as windowOf, type Limit } from "./model";
 import { Traces } from "./Traces";
-import type { Insights, ModelRow, TokenSection } from "./types";
 
 const percent = (v: number | null | undefined) =>
   v === null || v === undefined ? "–" : pct(v / 100);
@@ -21,9 +20,11 @@ const PROVIDERS = [
 ] as const;
 const words = (id: string) => id.replaceAll("_", " ");
 
+type Counted = { -readonly [K in keyof UsageModel]: UsageModel[K] };
+
 /** The same model sold by two providers is one line. */
-function byName(rows: ModelRow[]) {
-  const out = new Map<string, ModelRow & { providers: string[] }>();
+function byName(rows: ReadonlyArray<UsageModel>) {
+  const out = new Map<string, NamedModel>();
   for (const row of rows) {
     const key = row.model.toLowerCase();
     const known = out.get(key);
@@ -41,20 +42,17 @@ function byName(rows: ModelRow[]) {
   return [...out.values()].toSorted((a, b) => b.totalTokens - a.totalTokens);
 }
 
-type NamedModel = ModelRow & { providers: string[] };
+type NamedModel = Counted & { providers: string[] };
 type ThoughtRow = { id: string; count: number; pct: number; totalMs: number };
-type RatePool = TokenSection["rates"]["pools"][string];
-type RateModel = TokenSection["rates"]["models"][number];
-
 const POOL_COLUMNS: ReadonlyArray<Column<Limit>> = [
-  { head: "Pool", cell: (l) => l.name },
-  { head: "Used", num: true, tone: (l) => l.tone, cell: (l) => percent(l.pool!.usedPct) },
-  { head: "An hour", num: true, cell: (l) => percent(l.pool!.burnPctPerH) },
-  { head: "Resets", num: true, cell: (l) => (l.pool!.resetsAt ? stampOf(l.pool!.resetsAt) : "–") },
+  { head: "Plan", cell: (l) => l.name },
+  { head: "Used", num: true, tone: (l) => l.tone, cell: (l) => percent(l.plan.usedPct) },
+  { head: "An hour", num: true, cell: (l) => percent(l.plan.burnPctPerH) },
+  { head: "Resets", num: true, cell: (l) => (l.plan.resetsAt ? stampOf(l.plan.resetsAt) : "–") },
   {
     head: "Runs out",
     num: true,
-    cell: (l) => (l.pool!.runsOutAt ? stampOf(l.pool!.runsOutAt) : "–"),
+    cell: (l) => (l.plan.runsOutAt ? stampOf(l.plan.runsOutAt) : "–"),
   },
 ];
 
@@ -78,7 +76,7 @@ const MODEL_COLUMNS: ReadonlyArray<Column<NamedModel>> = [
   { head: "Price", num: true, cell: (m) => money(m.costUsd) },
 ];
 
-const RUN_COLUMNS: ReadonlyArray<Column<Insights["slowestItems"][number]>> = [
+const RUN_COLUMNS: ReadonlyArray<Column<WorkReport["slowestItems"][number]>> = [
   {
     head: "Project · command",
     cell: (r) => <Clamp mono text={`${r.projectTitle} · ${r.input ?? r.toolName ?? r.type}`} />,
@@ -86,7 +84,7 @@ const RUN_COLUMNS: ReadonlyArray<Column<Insights["slowestItems"][number]>> = [
   { head: "Took", num: true, cell: (r) => ms(r.durationMs) },
 ];
 
-const PROJECT_BUDGET_COLUMNS: ReadonlyArray<Column<Insights["projectBudgets"][number]>> = [
+const PROJECT_BUDGET_COLUMNS: ReadonlyArray<Column<WorkReport["projects"][number]>> = [
   { head: "Project", cell: (p) => p.projectTitle },
   { head: "Threads", num: true, cell: (p) => count(p.threads) },
   { head: "Steps", num: true, cell: (p) => count(p.items) },
@@ -107,7 +105,7 @@ const PROJECT_BUDGET_COLUMNS: ReadonlyArray<Column<Insights["projectBudgets"][nu
   },
 ];
 
-const STAGE_COLUMNS: ReadonlyArray<Column<Insights["assemblyLine"][number]>> = [
+const STAGE_COLUMNS: ReadonlyArray<Column<WorkReport["stages"][number]>> = [
   {
     head: "Stage",
     cell: (s) => (
@@ -133,7 +131,7 @@ const STAGE_COLUMNS: ReadonlyArray<Column<Insights["assemblyLine"][number]>> = [
   { head: "Lost", num: true, cell: (s) => ms(s.wastedMs) },
 ];
 
-const TOOL_COLUMNS: ReadonlyArray<Column<Insights["toolStats"][number]>> = [
+const TOOL_COLUMNS: ReadonlyArray<Column<WorkReport["toolStats"][number]>> = [
   { head: "Command or tool", cell: (t) => <Clamp mono text={t.name} /> },
   { head: "Calls", num: true, cell: (t) => count(t.count) },
   {
@@ -148,7 +146,7 @@ const TOOL_COLUMNS: ReadonlyArray<Column<Insights["toolStats"][number]>> = [
   { head: "Total", num: true, cell: (t) => ms(t.totalMs) },
 ];
 
-const LEAD_COLUMNS: ReadonlyArray<Column<Insights["leads"][number]>> = [
+const LEAD_COLUMNS: ReadonlyArray<Column<WorkReport["leads"][number]>> = [
   {
     head: "Pattern",
     cell: (l) => (
@@ -169,7 +167,7 @@ const LEAD_COLUMNS: ReadonlyArray<Column<Insights["leads"][number]>> = [
   { head: "Lost", num: true, cell: (l) => ms(l.wastedMinutes * 60_000) },
 ];
 
-const HOTSPOT_COLUMNS: ReadonlyArray<Column<Insights["hotspots"][number]>> = [
+const HOTSPOT_COLUMNS: ReadonlyArray<Column<WorkReport["hotspots"][number]>> = [
   {
     head: "Where",
     cell: (h) => (
@@ -194,7 +192,7 @@ const HOTSPOT_COLUMNS: ReadonlyArray<Column<Insights["hotspots"][number]>> = [
   { head: "Lost", num: true, cell: (h) => ms(h.wastedMs) },
 ];
 
-const LOOP_COLUMNS: ReadonlyArray<Column<Insights["repeatedLoops"][number]>> = [
+const LOOP_COLUMNS: ReadonlyArray<Column<WorkReport["repeatedLoops"][number]>> = [
   {
     head: "Project · thread · command",
     cell: (l) => (
@@ -210,7 +208,7 @@ const LOOP_COLUMNS: ReadonlyArray<Column<Insights["repeatedLoops"][number]>> = [
   { head: "Time", num: true, cell: (l) => ms(l.totalMs) },
 ];
 
-const FAILURE_COLUMNS: ReadonlyArray<Column<Insights["failureFamilies"][number]>> = [
+const FAILURE_COLUMNS: ReadonlyArray<Column<WorkReport["failureFamilies"][number]>> = [
   {
     head: "Kind",
     cell: (f) => (
@@ -235,7 +233,7 @@ const THOUGHT_COLUMNS: ReadonlyArray<Column<ThoughtRow>> = [
   { head: "Time", num: true, cell: (t) => ms(t.totalMs) },
 ];
 
-const PHRASE_COLUMNS: ReadonlyArray<Column<Insights["phraseOutliers"][number]>> = [
+const PHRASE_COLUMNS: ReadonlyArray<Column<WorkReport["phraseOutliers"][number]>> = [
   {
     head: "Phrase",
     cell: (p) => (
@@ -253,7 +251,7 @@ const PHRASE_COLUMNS: ReadonlyArray<Column<Insights["phraseOutliers"][number]>> 
   { head: "Kind", num: true, cell: (p) => words(p.category).split(" ")[0] },
 ];
 
-const RELIABILITY_COLUMNS: ReadonlyArray<Column<Insights["modelReliability"][number]>> = [
+const RELIABILITY_COLUMNS: ReadonlyArray<Column<WorkReport["models"][number]>> = [
   {
     head: "Model",
     cell: (m) => (
@@ -272,111 +270,26 @@ const RELIABILITY_COLUMNS: ReadonlyArray<Column<Insights["modelReliability"][num
   { head: "A thread", num: true, cell: (m) => money(m.costPerThread) },
 ];
 
-const RATE_POOL_COLUMNS: ReadonlyArray<Column<RatePool>> = [
-  {
-    head: "Pool",
-    cell: (p) => (
-      <Tip text={p.models.join(", ")}>
-        <span>{p.pool}</span>
-      </Tip>
-    ),
-  },
-  { head: "Requests", num: true, cell: (p) => count(p.burst.requests) },
-  {
-    head: "Limit hits",
-    num: true,
-    tone: (p) => (p.burst.rateLimitHits ? "warn" : "none"),
-    cell: (p) => count(p.burst.rateLimitHits),
-  },
-  { head: "At once", num: true, cell: (p) => count(p.burst.recommendedSafeConcurrency) },
-  { head: "A minute", num: true, cell: (p) => count(p.burst.recommendedSafeRpm) },
-  {
-    head: "Week holds",
-    num: true,
-    cell: (p) => count(p.windows.week?.inferred100PctPromptTokens),
-  },
-];
-
-const RATE_MODEL_COLUMNS: ReadonlyArray<Column<RateModel>> = [
-  {
-    head: "Model",
-    cell: (m) => (
-      <Tip text={m.pool}>
-        <span>{m.model}</span>
-      </Tip>
-    ),
-  },
-  { head: "Turns", num: true, cell: (m) => count(m.turns) },
-  { head: "Prompt", num: true, cell: (m) => count(m.totalPromptTokens) },
-  { head: "Fresh", num: true, cell: (m) => count(m.uncachedTokens) },
-  { head: "Out", num: true, cell: (m) => count(m.outputTokens) },
-  { head: "Cache", num: true, cell: (m) => percent(m.cacheHitPct) },
-  { head: "A turn", num: true, cell: (m) => count(m.medianPromptPerTurn) },
-  { head: "Hits", num: true, cell: (m) => count(m.rateLimitHits) },
-];
-
-const LEDGER_COLUMNS: ReadonlyArray<Column<Limit, number>> = [
-  {
-    head: "Service",
-    width: "w-1/4",
-    cell: (l) => (
-      <>
-        {l.name}
-        {l.entry!.comingChanges?.length || l.entry!.unknownWhy ? (
-          <span className="block text-muted-foreground">
-            <Clamp
-              text={
-                l.entry!.unknownWhy ??
-                l.entry!.comingChanges!.map((c) => `${c.label}: ${c.runOutLabel}`).join(" · ")
-              }
-            />
-          </span>
-        ) : null}
-      </>
-    ),
-  },
-  { head: "Left", tone: (l) => l.tone, cell: (l) => l.left },
-  { head: "Comes back", cell: (l) => <Clamp text={l.entry!.cadenceLabel} /> },
-  { head: "Runs out", cell: (l) => l.entry!.runOutLabel },
-  {
-    head: "At zero",
-    tone: (l) => (l.entry!.atZero === "charges-real-money" ? "warn" : "none"),
-    cell: (l) => atZero(l.entry!),
-  },
-  { head: "Source", cell: (l) => <Clamp text={l.entry!.source} /> },
-  {
-    head: "Read",
-    num: true,
-    tone: (l) => (l.entry!.stale ? "warn" : "none"),
-    cell: (l, now) =>
-      l.entry!.readAt
-        ? `${ago(Date.parse(l.entry!.readAt), now)}${l.entry!.stale ? " old" : ""}`
-        : "never",
-  },
-];
-
 export function TokenWall({
   data,
   days,
   limits,
   flags,
-  now,
   onSelect,
 }: {
   data: TokenSection;
   days: number;
   limits: ReadonlyArray<Limit>;
   flags: Flag[];
-  now: number;
   onSelect: (key: string) => void;
 }) {
   const ready = useDeferredValue(true, false);
   const open = useOpenThread();
   const spent = windowOf(data, days);
-  const work = data.insights;
-  const hottest = limits.find((l) => l.pool);
+  const { work } = data;
+  const hottest = limits[0];
   const failRate =
-    work && work.totals.commands > 0 ? work.totals.failedCommands / work.totals.commands : null;
+    work.totals.commands > 0 ? work.totals.failedCommands / work.totals.commands : null;
 
   const dates = data.history.byDay.map((d) => d.day);
   const dayTimes = dates.map((d) => Date.parse(`${d}T12:00:00Z`));
@@ -397,9 +310,7 @@ export function TokenWall({
         <h2 className="text-base font-semibold tracking-tight">Everything</h2>
         <span className="text-2xs text-muted-foreground">
           last {days}d
-          {work
-            ? ` · ${count(work.threadsScanned)} threads, ${count(work.itemsScanned)} steps read`
-            : ""}
+          {` · ${count(work.threadsScanned)} threads, ${count(work.itemsScanned)} steps read`}
         </span>
       </div>
       <Flags flags={flags} />
@@ -418,40 +329,32 @@ export function TokenWall({
           tone={spent.cacheHit !== null && spent.cacheHit < 0.92 ? "warn" : "ok"}
         />
         <Figure
-          label="Hottest pool"
-          value={hottest?.used === null || !hottest ? "–" : `${Math.round(hottest.used * 100)}%`}
+          label="Fullest plan"
+          value={!hottest || hottest.used === null ? "–" : `${Math.round(hottest.used * 100)}%`}
           sub={hottest?.name}
           tone={hottest?.tone ?? "none"}
         />
         <Figure
           label="Cmds failed"
           value={pct(failRate)}
-          sub={
-            work
-              ? `${count(work.totals.failedCommands)} of ${count(work.totals.commands)}`
-              : undefined
-          }
+          sub={`${count(work.totals.failedCommands)} of ${count(work.totals.commands)}`}
           tone={failRate !== null && failRate >= 0.08 ? "warn" : "ok"}
         />
         <Figure
           label="Lost to retries"
-          value={ms(work?.retryWasteMs)}
-          sub={work ? `${percent(work.retryWastePct)} of agent time` : undefined}
+          value={ms(work.retryWasteMs)}
+          sub={`${percent(work.retryWastePct)} of agent time`}
         />
-        <Figure label="Lost to waiting" value={ms(work?.totals.waitSmellMs)} />
+        <Figure label="Lost to waiting" value={ms(work.totals.waitSmellMs)} />
         <Figure
           label="Agent time"
-          value={ms(work?.totals.totalDurationMs)}
-          sub={work ? `${count(work.totals.toolCalls)} tool calls` : undefined}
+          value={ms(work.totals.totalDurationMs)}
+          sub={`${count(work.totals.toolCalls)} tool calls`}
         />
         <Figure
           label="Files changed"
-          value={count(work?.totals.fileChanges)}
-          sub={
-            work
-              ? `${count(work.totals.compactions)} compactions · ${count(work.totals.interrupts)} stops · ${count(work.totals.errors)} errors`
-              : undefined
-          }
+          value={count(work.totals.fileChanges)}
+          sub={`${count(work.totals.compactions)} compactions · ${count(work.totals.interrupts)} stops · ${count(work.totals.errors)} errors`}
         />
       </div>
 
@@ -487,13 +390,13 @@ export function TokenWall({
 
       {ready ? (
         <Board>
-          <Panel title="Plan pools" right="used, pace and when it runs out">
+          <Panel title="Plan limits" right="used, pace and when it runs out">
             <DataTable
               signal="tokens.pools"
-              rows={limits.filter((l) => l.pool)}
+              rows={limits}
               rowKey={(l) => l.key}
               onRow={(l) => onSelect(l.key)}
-              empty={data.quotas.error ?? "No plan pool reading."}
+              empty={"No provider is switched on."}
               columns={POOL_COLUMNS}
             />
           </Panel>
@@ -506,18 +409,16 @@ export function TokenWall({
               columns={MODEL_COLUMNS}
             />
           </Panel>
-          {work ? <Work work={work} onOpen={open} /> : null}
-          <Observed data={data} />
+          <Work work={work} onOpen={open} />
         </Board>
       ) : null}
 
-      {ready && work ? <Traces runs={work.recentItems} onOpen={open} /> : null}
-      {ready ? <Ledger data={data} limits={limits} now={now} onSelect={onSelect} /> : null}
+      {ready ? <Traces runs={work.recentItems} onOpen={open} /> : null}
     </div>
   );
 }
 
-function Work({ work, onOpen }: { work: Insights; onOpen: (threadId: string) => void }) {
+function Work({ work, onOpen }: { work: WorkReport; onOpen: (threadId: string) => void }) {
   const times = work.timeline.map((t) => Date.parse(`${t.bucket}:00:00Z`));
   const thoughts = Object.entries(work.thoughtBreakdown)
     .map(([id, v]) => ({ id, ...v }))
@@ -569,7 +470,7 @@ function Work({ work, onOpen }: { work: Insights; onOpen: (threadId: string) => 
       <Panel title="By project" right={`${work.windowDays}d`}>
         <DataTable
           signal="tokens.projects"
-          rows={work.projectBudgets}
+          rows={work.projects}
           rowKey={(p) => p.projectId ?? p.projectTitle}
           columns={PROJECT_BUDGET_COLUMNS}
         />
@@ -577,7 +478,7 @@ function Work({ work, onOpen }: { work: Insights; onOpen: (threadId: string) => 
       <Panel title="Where agent time went">
         <DataTable
           signal="tokens.stages"
-          rows={work.assemblyLine}
+          rows={work.stages}
           rowKey={(s) => s.id}
           columns={STAGE_COLUMNS}
         />
@@ -627,7 +528,7 @@ function Work({ work, onOpen }: { work: Insights; onOpen: (threadId: string) => 
           signal="tokens.failures"
           rows={work.failureFamilies}
           rowKey={(f) => f.family}
-          onRow={(f) => onOpen(f.threadId ?? "")}
+          onRow={(f) => onOpen(f.threadId)}
           columns={FAILURE_COLUMNS}
         />
       </Panel>
@@ -669,80 +570,11 @@ function Work({ work, onOpen }: { work: Insights; onOpen: (threadId: string) => 
       <Panel title="How each model did" right={`${work.windowDays}d`}>
         <DataTable
           signal="tokens.reliability"
-          rows={work.modelReliability}
+          rows={work.models}
           rowKey={(m) => `${m.provider}${m.model}`}
           columns={RELIABILITY_COLUMNS}
         />
       </Panel>
     </>
-  );
-}
-
-function Observed({ data }: { data: TokenSection }) {
-  const pools = Object.values(data.rates.pools);
-  if (!pools.length) return null;
-  return (
-    <>
-      <Panel title="Where limits really bite" right={`${data.rates.days ?? "–"}d of requests`}>
-        <DataTable
-          signal="tokens.rates"
-          rows={pools.toSorted((a, b) => b.burst.requests - a.burst.requests)}
-          rowKey={(p) => p.pool}
-          columns={RATE_POOL_COLUMNS}
-        />
-        <Note>
-          Read from{" "}
-          {Object.entries(data.rates.sources)
-            .map(([name, n]) => `${count(n)} ${name}`)
-            .join(", ")}
-          .
-        </Note>
-      </Panel>
-      <Panel title="Prompt size by model" right={`${data.rates.days ?? "–"}d`}>
-        <DataTable
-          signal="tokens.rateModels"
-          rows={data.rates.models}
-          rowKey={(m) => `${m.pool}${m.model}`}
-          columns={RATE_MODEL_COLUMNS}
-        />
-      </Panel>
-    </>
-  );
-}
-
-function Ledger({
-  data,
-  limits,
-  now,
-  onSelect,
-}: {
-  data: TokenSection;
-  limits: ReadonlyArray<Limit>;
-  now: number;
-  onSelect: (key: string) => void;
-}) {
-  const cost = data.budget.selfCost;
-  const built = data.budget.generatedAt ? Date.parse(data.budget.generatedAt) : null;
-  return (
-    <section className="border-b border-border px-3 py-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 pb-1">
-        <h3 className="text-xs font-semibold">Every limit, credit and cap</h3>
-        <span className="text-3xs text-muted-foreground">
-          {data.budget.entries.length} tracked
-          {built ? ` · built ${ago(built, now)} ago` : ""}
-          {cost ? ` · building it took ${ms(cost.cpuMs)} of processor, ${money(cost.usd)}` : ""}
-        </span>
-      </div>
-      <DataTable
-        signal="tokens.ledger"
-        cap={16}
-        rows={limits.filter((l) => l.entry)}
-        rowKey={(l) => l.key}
-        onRow={(l) => onSelect(l.key)}
-        empty={data.budget.error ?? "Not built yet."}
-        columns={LEDGER_COLUMNS}
-        context={now}
-      />
-    </section>
   );
 }

@@ -4,7 +4,6 @@ import { useState } from "react";
 
 import { ago } from "./telemetry/format";
 import type { Fleet } from "./telemetry/model";
-import { Setup } from "./telemetry/Setup";
 import { buildSubject, type Range } from "./telemetry/subject";
 import { useFleet } from "./telemetry/useFleet";
 import { WallDetail, WallList, type WallProps } from "./telemetry/Wall";
@@ -34,7 +33,6 @@ function Freshness({ fleet, checkedAt }: { fleet: Fleet; checkedAt: number }) {
 }
 
 export function TelemetryAnalyticsPage() {
-  const [tab, setTab] = useState<"projects" | "setup">("projects");
   const [selected, setSelected] = useState<string | null>(() => query().get("project") || null);
   // On a phone the list is the first screen; a chosen project (or All) replaces it.
   const [opened, setOpened] = useState(() => query().has("project"));
@@ -58,18 +56,8 @@ export function TelemetryAnalyticsPage() {
       }
     : null;
 
-  const nav = (
-    <HubSegmented
-      value={tab}
-      onChange={setTab}
-      options={[
-        { value: "projects", label: "Projects" },
-        { value: "setup", label: "Setup" },
-      ]}
-    />
-  );
   const notices = [
-    ...(failed ? ["The telemetry data service on this computer is not answering."] : []),
+    ...(failed ? ["T3's server is not answering. These are saved numbers."] : []),
     ...(fleet?.generatedAt && fleet.now - fleet.generatedAt > OLD
       ? ["These numbers are old: the telemetry loop has not rebuilt the report in over 10 minutes."]
       : []),
@@ -80,7 +68,6 @@ export function TelemetryAnalyticsPage() {
     <WallPage
       page="telemetry"
       title="Telemetry"
-      nav={nav}
       controls={
         <HubSegmented
           value={range}
@@ -94,16 +81,12 @@ export function TelemetryAnalyticsPage() {
       }
       onRefresh={refresh}
       notices={notices}
-      list={tab === "projects" && props ? <WallList {...props} /> : undefined}
+      list={props ? <WallList {...props} /> : undefined}
       opened={opened}
       onBack={() => setOpened(false)}
-      footer={
-        tab === "projects" && fleet ? <Freshness fleet={fleet} checkedAt={checkedAt} /> : undefined
-      }
+      footer={fleet ? <Freshness fleet={fleet} checkedAt={checkedAt} /> : undefined}
     >
-      {tab === "setup" ? (
-        <Setup fleet={fleet} />
-      ) : props ? (
+      {props ? (
         <WallDetail key={props.selected ?? ""} {...props} />
       ) : (
         <p className="p-6 text-sm text-muted-foreground">Reading the fleet report…</p>
