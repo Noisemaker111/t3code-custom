@@ -14,6 +14,7 @@ import * as NodePath from "node:path";
 import type * as NodeStream from "node:stream";
 
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
+import { serveBoxFile } from "./BoxFiles.ts";
 import { type BoxRepositories, gitHubAccess } from "./BoxGitHub.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -397,9 +398,16 @@ export async function startBoxGateway(input: {
 
   const proxy = NodeHttp.createServer(async (request, response) => {
     const refuse = refusal(response);
-    if (request.method !== "POST" || request.url !== "/project") return refuse(405, "HTTPS only");
+    const files = request.url?.startsWith("/files/") === true;
+    if (!files && (request.method !== "POST" || request.url !== "/project")) {
+      return refuse(405, "HTTPS only");
+    }
     const machineId = issued.get(secretIn(request.headers.authorization));
-    if (machineId === undefined) return refuse(401, "this box's pass is missing");
+    if (machineId === undefined) {
+      response.setHeader("www-authenticate", 'Basic realm="T3 box gateway"');
+      return refuse(401, "this box's pass is missing");
+    }
+    if (files) return serveBoxFile(home, repositories.get(machineId), request, response);
     let root = "";
     for await (const part of request) root += String(part);
     return openProject(machineId, root).then(
