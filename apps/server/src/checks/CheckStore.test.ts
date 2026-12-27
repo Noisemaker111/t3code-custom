@@ -114,4 +114,6 @@ NodeTest.it("keeps a run, its log and what is copied", (t) => {
   NodeAssert.match(text, /game\/7/);
   NodeAssert.match(text, /1 min/);
   NodeAssert.equal(store.checks(0)[0]?.medianMs, 93_000);
+  const [score] = store.scores();
+  NodeAssert.deepEqual([score?.name, score?.matched, score?.total], ["ARK server", 664, 811]);
 });

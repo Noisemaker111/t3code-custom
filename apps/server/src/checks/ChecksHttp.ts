@@ -116,6 +116,13 @@ const layerRoute = HttpRouter.add(
   ),
 );
 
+/** The store for T3's own tools: the same one, kept fresh the same way. */
+export const openChecks = (baseDir: string): CheckStore => {
+  const from = open(baseDir);
+  keepCollecting(from);
+  return from;
+};
+
 /** A server whose page was opened before goes on collecting after a restart. */
 const layerCollector = Layer.effectDiscard(
   Effect.gen(function* () {
