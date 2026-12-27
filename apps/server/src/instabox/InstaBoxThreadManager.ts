@@ -23,7 +23,7 @@ import { type BoxRun, makeBoxBudget, type StartReason } from "./BoxBudget.ts";
 import { BoxConnection, loopbackPortsIn } from "./BoxConnection.ts";
 import { type BoxGateway, openCodeKeyFiles, startBoxGateway } from "./BoxGateway.ts";
 import { type BoxShell, openBoxShell } from "./BoxShell.ts";
-import { BoxCheckoutSync } from "./BoxSync.ts";
+import { BoxCheckoutSync, refuseProjects } from "./BoxSync.ts";
 import {
   InstaBoxApiError,
   type InstaBoxClient,
@@ -643,6 +643,9 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         threadId,
         Effect.gen(function* () {
           const from = performance.now();
+          yield* attempt("opening its folder", async () => {
+            if ((await BoxCheckoutSync.rootOf(cwd)) === null) refuseProjects(cwd);
+          });
           const box = yield* ready(threadId);
           const readyMs = Math.round(performance.now() - from);
           const unit = `${UNIT_PREFIX}${hashOf(threadId)}:${NodeCrypto.randomUUID().slice(0, 8)}`;
