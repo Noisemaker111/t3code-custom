@@ -73,7 +73,14 @@ NodeTest.it("names no login, and no whole family of variables, for a box", () =>
 function fakeBoxes() {
   const calls: Array<string> = [];
   const machines = new Map<string, InstaBoxMachine>();
-  const state = { failSaves: false, costUsd: 0, diskGiB: 0, madeSoFar: 0, made: new Set<string>() };
+  const state = {
+    failSaves: false,
+    costUsd: 0,
+    diskGiB: 0,
+    madeSoFar: 0,
+    folder: "/w",
+    made: new Set<string>(),
+  };
   const set = (id: string, machineState: string) =>
     Effect.sync(() => {
       calls.push(`${machineState} ${id}`);
@@ -112,17 +119,18 @@ function fakeBoxes() {
   const connect = () =>
     Effect.sync((): ThreadBox => {
       const units = new Map<string, BoxLaunch>();
-      const save = async () => {
+      const save = async (_folder?: string, rested = false) => {
         if (state.failSaves) throw new Error("disk full");
-        calls.push("saved");
+        calls.push(rested ? "looked here" : "saved");
         return [];
       };
       return {
         alive: true,
         timings: {},
         units,
-        folders: new Set<string>(),
+        folders: new Set([state.folder]),
         claim: () => {},
+        homeReady: Promise.resolve(),
         save,
         saveAll: save,
         forward: async (port) => void calls.push(`port ${port}`),
@@ -226,6 +234,39 @@ NodeTest.it("gives a new box the checkouts the agent made in its last one, once"
     calls.filter((call) => call.startsWith("brought")),
     [`brought ${NodePath.join(stateDir, "task")}`],
   );
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
+NodeTest.it("saves a finished run once, and waits for no other thread's box", async () => {
+  const stateDir = tempDir();
+  const { calls, state, client, connect } = fakeBoxes();
+  const cwd = stateDir;
+  state.folder = cwd;
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    yield* manager.wrapCommand({ ...launch, cwd, command: "claude" });
+    yield* manager.wrapCommand({ ...launch, cwd, threadId: "two", command: "claude" });
+    const saves = (...ask: Parameters<typeof manager.saveFolder>) =>
+      Effect.gen(function* () {
+        calls.length = 0;
+        yield* manager.saveFolder(...ask);
+        return calls.splice(0);
+      });
+    NodeAssert.deepEqual(yield* saves(cwd, { threadId: "none" }), []);
+    NodeAssert.deepEqual(yield* saves(cwd, { threadId: "one", ended: true }), ["saved"]);
+    NodeAssert.deepEqual(yield* saves(cwd, { threadId: "one" }), ["looked here"]);
+    NodeAssert.deepEqual(yield* saves(cwd), ["looked here", "saved"]);
+    yield* manager.working("one");
+    NodeAssert.deepEqual(yield* saves(cwd, { threadId: "one" }), ["saved"]);
+  }).pipe(Effect.scoped, Effect.runPromise);
   NodeFS.rmSync(stateDir, { recursive: true });
 });
 

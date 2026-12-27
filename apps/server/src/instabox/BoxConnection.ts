@@ -24,6 +24,7 @@ const SSH_QUIET = [
 ];
 const CONNECT_ATTEMPTS = 1200;
 const OPENCODE = "opencode";
+const UNUSED = "unused";
 const NOT_PREPARED = "t3box-not-prepared";
 
 /** Settings and programs a box takes from this server, relative to home. Logins are not in it. */
@@ -158,6 +159,8 @@ export class BoxConnection {
   private readonly prepare: string;
   private readonly version: string;
   private master: NodeChildProcess.ChildProcess | null = null;
+  /** Settings and programs are over. Every save waits for it, and an agent starts after one. */
+  homeReady: Promise<void> = Promise.resolve();
   private failure = "";
 
   private constructor(input: BoxConnectionInput) {
@@ -218,6 +221,11 @@ export class BoxConnection {
       await runProcess("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", input.keyFile]);
     }
     const connection = new BoxConnection(input);
+    // Marked at its first opening only: a box without the mark may hold an agent's work.
+    const opened = ["home", "seen.json"].some((name) =>
+      NodeFS.existsSync(NodePath.join(input.stateDir, name)),
+    );
+    if (!opened) connection.remember(UNUSED, "yes");
     // A box prepared before is ready to connect to, unless this server would now prepare it differently.
     if (!(await connection.timed("connect", connection.connect()))) {
       const mark = `printf %s ${connection.version} > ${quote(`${connection.control}/version`)}`;
@@ -226,12 +234,12 @@ export class BoxConnection {
         throw new Error("The box did not keep its setup.");
       }
     }
+    connection.homeReady = connection.timed("home", connection.bringHome());
+    // Whoever saves next hears of a failure; without the connection a later try starts afresh.
+    connection.homeReady.catch(() => connection.close());
     try {
-      await Promise.all([
-        // Anything an earlier server left running has nobody listening to it.
-        input.saved ? null : connection.timed("reap", connection.sync.reap("*")),
-        connection.timed("home", connection.bringHome()),
-      ]);
+      // Anything an earlier server left running has nobody listening to it.
+      if (!input.saved) await connection.timed("reap", connection.sync.reap("*"));
     } catch (cause) {
       connection.close();
       throw cause;
@@ -459,22 +467,28 @@ export class BoxConnection {
     NodeFS.renameSync(`${file}.new`, file);
   }
 
-  /** Makes a folder's work and chat files the same on both sides. */
-  async save(cwd: string): Promise<ReadonlyArray<string>> {
-    const boxUntouched = this.untouched;
+  /**
+   * Makes a folder's work and chat files the same on both sides. With `rested`, the caller knows the
+   * box has nothing new, so the box is only asked when this server's side changed.
+   */
+  async save(cwd: string, rested = false): Promise<ReadonlyArray<string>> {
+    const wasUntouched = this.untouched;
+    const boxUntouched = wasUntouched || rested;
     // Until this save is whole, the next one must look at both sides.
     this.untouched = false;
     const projects = ["Projects", ".t3/worktrees"].map((rel) =>
       NodePath.join(this.input.home, rel),
     );
+    const waiting = this.owner === null ? "waiting" : "taken";
+    const unused = this.seen.get(UNUSED) === "yes" ? waiting : undefined;
     const [notes] = await Promise.all([
-      this.timed("checkout", this.sync.syncFolder(cwd, boxUntouched, projects)),
+      this.timed("checkout", this.sync.syncFolder(cwd, boxUntouched, projects, unused)),
       this.timed("sessions", this.syncSessions(cwd, boxUntouched)),
-      this.timed("settings", this.bringHome("settings")),
+      this.homeReady.then(() => this.timed("settings", this.bringHome("settings"))),
       this.bringAttachments(),
     ]);
     this.folders.add(cwd);
-    this.untouched = boxUntouched && this.units.size === 0;
+    this.untouched = wasUntouched && this.units.size === 0;
     return notes;
   }
 
@@ -511,6 +525,7 @@ export class BoxConnection {
   launch(launch: BoxLaunch): { readonly command: string; readonly args: ReadonlyArray<string> } {
     const { home } = this.input;
     this.untouched = false;
+    this.remember(UNUSED, "no");
     if (launch.name.startsWith("opencode")) this.remember(OPENCODE, "ran");
     this.units.set(launch.unit, launch);
     const paths = [

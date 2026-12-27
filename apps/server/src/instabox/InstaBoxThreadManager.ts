@@ -134,8 +134,17 @@ export interface InstaBoxThreadManagerShape {
   readonly releaseUnit: (unit: string) => Effect.Effect<void>;
   /** Kills everything the thread runs in its box. Succeeds with whether there was anything. */
   readonly killThread: (threadId: string) => Effect.Effect<boolean>;
-  /** Makes this server's copy of a folder current with every box working in its checkout. */
-  readonly saveFolder: (cwd: string) => Effect.Effect<void, BoxError>;
+  /**
+   * Makes this server's copy of a folder current with every box working in its checkout, or with one
+   * thread's. After the save that `ended` a run, and until the thread is `working` again, only
+   * changes made on this server are looked for.
+   */
+  readonly saveFolder: (
+    cwd: string,
+    options?: { readonly threadId?: string | undefined; readonly ended?: boolean },
+  ) => Effect.Effect<void, BoxError>;
+  /** The thread's agent starts on a message, so its box may change again. */
+  readonly working: (threadId: string) => Effect.Effect<void>;
   /** Someone is looking at the thread until the scope closes, so a message may follow. */
   readonly viewing: (threadId: string) => Effect.Effect<void, never, Scope.Scope>;
   /** The thread's next command runs at once, with no box to wake or make. */
@@ -156,6 +165,7 @@ const disabledManager: InstaBoxThreadManagerShape = {
   releaseUnit: () => Effect.void,
   killThread: () => Effect.succeed(false),
   saveFolder: () => Effect.void,
+  working: () => Effect.void,
   viewing: () => Effect.void,
   isAwake: () => Effect.succeed(true),
   typing: () => Effect.void,
@@ -176,6 +186,7 @@ export type ThreadBox = Pick<
   | "folders"
   | "claim"
   | "save"
+  | "homeReady"
   | "saveAll"
   | "forward"
   | "launch"
@@ -250,6 +261,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   const shells = new Map<string, BoxShell>();
   /** When each connected box last had a reason to be awake. */
   const wantedAt = new Map<string, number>();
+  /** Threads whose last run's work is saved and that have not been given anything to do since. */
+  const settled = new Set<string>();
   const viewers = new Map<string, number>();
   let pool = persisted.pool ?? [];
   let awake: { readonly entry: PoolBox; readonly box: ThreadBox; at: number } | null = null;
@@ -479,6 +492,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
               // One bad folder must not cost every thread its waiting box.
               if (!kept) recentFolders = recentFolders.filter((other) => other !== folder);
             }
+            yield* attempt("bringing settings over", () => box.homeReady);
             yield* client.exec(machineId, { cmd: WARM_SCRIPT, timeoutSeconds: 120 });
           }).pipe(Effect.ensuring(Effect.sync(() => box.close())));
           yield* suspend(machineId);
@@ -725,6 +739,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
               ...box.timings,
             });
             unitThreads.set(unit, threadId);
+            settled.delete(threadId);
             if (NodePath.basename(command) === "agy") {
               let count = 0;
               const context = yield* Effect.context<never>();
@@ -799,6 +814,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       Effect.gen(function* () {
         const opened = yield* ready(threadId);
         // The agent edits files here itself, so the box needs those first.
+        settled.delete(threadId);
         yield* bring(threadId, opened, folder);
         update(threadId, { saved: false });
         return opened;
@@ -863,22 +879,32 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
 
   const saveFolder: InstaBoxThreadManagerShape["saveFolder"] = Effect.fn(
     "InstaBoxThreadManager.saveFolder",
-  )(function* (cwd) {
-    if (boxes.size === 0) return;
+  )(function* (cwd: string, options) {
+    const only = options?.threadId;
+    const ended = options?.ended === true;
+    if (only === undefined ? boxes.size === 0 : !boxes.has(only)) return;
     const root = (yield* attempt("finding its folder", () => BoxCheckoutSync.rootOf(cwd))) ?? cwd;
     for (const [threadId, box] of Array.from(boxes)) {
+      if (only !== undefined && threadId !== only) continue;
       for (const folder of Array.from(box.folders)) {
         if (folder !== root && !folder.startsWith(`${root}/`)) continue;
         yield* locked(
           threadId,
           Effect.gen(function* () {
             if (boxes.get(threadId) !== box) return;
-            yield* report(threadId, yield* attempt("saving its work", () => box.save(folder)));
+            const rested = !ended && settled.has(threadId);
+            yield* report(
+              threadId,
+              yield* attempt("saving its work", () => box.save(folder, rested)),
+            );
           }),
         );
       }
     }
+    if (ended && only !== undefined) settled.add(only);
   });
+
+  const working = (threadId: string) => Effect.sync(() => void settled.delete(threadId));
 
   /** Deletes a thread's box once its work is saved. The thread gets another if it runs again. */
   const discard: (threadId: string) => Effect.Effect<void, InstaBoxApiError | BoxError> = Effect.fn(
@@ -1087,6 +1113,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             );
       }),
     saveFolder,
+    working,
     isAwake: (threadId) =>
       Effect.sync(() => {
         const box = boxes.get(threadId) ?? (records.get(threadId)?.machineId ? null : awake?.box);
