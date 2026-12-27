@@ -1,22 +1,25 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 
+import { readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { installArgs } from "./ci-install-args.mjs";
 
-const none = () => [];
+const packages = readWorkspace();
+const skipped = (changed, importers = []) =>
+  installArgs(changed, packages, () => importers).map((arg) => arg.replace("--filter=!", ""));
 
-NodeTest.test("a web change skips every optional app", () => {
-  NodeAssert.equal(installArgs(["apps/web/src/a.tsx"], none).length, 5);
+NodeTest.test("a web change skips every app it cannot reach", () => {
+  NodeAssert.equal(skipped(["apps/web/src/a.tsx"]).length, 5);
 });
-NodeTest.test("a change in an app, or one that app imports, installs it", () => {
-  NodeAssert.ok(!installArgs(["apps/mobile/src/a.ts"], none).includes("--filter=!@t3tools/mobile"));
-  const args = installArgs(["packages/shared/src/model.ts"], (names) => {
-    NodeAssert.deepEqual(names, ["model"]);
-    return ["apps/mobile/src/b.ts"];
-  });
-  NodeAssert.ok(!args.includes("--filter=!@t3tools/mobile"));
-  NodeAssert.ok(args.includes("--filter=!@t3tools/docs"));
+NodeTest.test("an app is installed when it changed or imports what changed", () => {
+  NodeAssert.ok(!skipped(["apps/mobile/src/a.ts"]).includes("@t3tools/mobile"));
+  const shared = skipped(["packages/shared/src/model.ts"], ["apps/mobile/src/b.ts"]);
+  NodeAssert.ok(!shared.includes("@t3tools/mobile"));
+  NodeAssert.ok(shared.includes("t3code-relay"));
+  // The site is built from packages/shared, so its Astro check runs.
+  NodeAssert.ok(!shared.includes("@t3tools/marketing"));
 });
-NodeTest.test("a dependency change installs everything", () => {
-  NodeAssert.deepEqual(installArgs(["pnpm-lock.yaml"], none), []);
+NodeTest.test("a change that runs everything installs everything", () => {
+  NodeAssert.deepEqual(skipped(["pnpm-lock.yaml"]), []);
+  NodeAssert.deepEqual(skipped([".github/workflows/checks.yml"]), []);
 });
