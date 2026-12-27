@@ -104,8 +104,11 @@ const STATE_FILE_NAME = "instabox-threads.json";
 const UNIT_PREFIX = "instabox:";
 const SAVE_INTERVAL = "30 seconds";
 const TICK = "15 seconds";
-/** Waiting boxes with one of the projects used last in each; the others are blank. */
-const PROJECTS_AHEAD = 2;
+/**
+ * Waiting boxes with one of the projects used last in each; the others are blank. Blank ones serve
+ * several chats started together, whether in one project or in several.
+ */
+const PROJECTS_AHEAD = 1;
 /** T3 keeps an idle agent for two minutes first, so a box pauses about three minutes after a turn. */
 const LINGER_SECONDS = 60;
 /** The service's own limit is a week. */
