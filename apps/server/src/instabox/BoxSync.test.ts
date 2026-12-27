@@ -193,6 +193,10 @@ NodeTest.it(
       "one\nmine",
     );
     NodeAssert.deepEqual(await save(), [], "nothing new to say or do");
+    NodeAssert.deepEqual([...sync.made].map((root) => NodePath.basename(root)).toSorted(), [
+      "made",
+      "p-task",
+    ]);
 
     // One removed here comes back only when the agent goes on with it.
     here("rm -rf ../made");

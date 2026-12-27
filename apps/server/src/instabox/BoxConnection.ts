@@ -42,7 +42,7 @@ const HOME_FILES = [
   ".cache/opencode/models.json",
   ".gemini/GEMINI.md",
   ".gemini/config",
-  ".agents",
+  ".agents/skills",
   ".optmem/memory/RULES.txt",
   ".gitconfig",
   "cliproxyapi/access-key.txt",
@@ -53,26 +53,45 @@ const PROGRAM_FILES = [
   ".local/lib/node_modules",
   ".blood/bin",
   ".blood/default",
-  ".agents/skills",
   ".4thwall-githooks",
 ];
 
-/** Sent by name at launch, so a value never appears in a process list. */
-const SENT_ENVIRONMENT = [
-  "ANTHROPIC_*",
-  "CLAUDE_*",
-  "CLAUDECODE*",
-  "CODEX_*",
-  "OPENAI_*",
-  "OPENCODE_*",
-  "GEMINI_*",
-  "AGY_*",
-  "MCP_*",
-  "T3CODE_THREAD_ID",
-  "TOOL_OUTPUT_MASK_OFF",
+const SENT_ALWAYS = ["T3CODE_THREAD_ID", "TOOL_OUTPUT_MASK_OFF"];
+/**
+ * Every variable an agent gets in a box, by the name it is launched under. Exact names only, and no
+ * login: a box reaches models and sites through this server, with placeholders.
+ */
+const SENT_ENVIRONMENT: Readonly<Record<string, ReadonlyArray<string>>> = {
+  claude: [
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_AGENT_SDK_VERSION",
+    "CLAUDE_CODE_DISABLE_ADMIN_ENV_UNION",
+    "CLAUDE_CODE_ENABLE_CFC",
+    "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_PROMPT_CACHE_TTL",
+    "CLAUDE_CODE_QUESTION_PREVIEW_FORMAT",
+    "CLAUDE_CODE_SDK_READS_SESSION_STATE",
+    "CLAUDE_CODE_SDK_READS_STARTUP_MARKS",
+    "CLAUDE_CODE_SESSION_KIND",
+    "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL",
+    "CLAUDE_CODE_TASK_LIST_ID",
+    "CLAUDE_CONFIG_DIR",
+    "MCP_CONNECTION_NONBLOCKING",
+  ],
+  codex: ["CODEX_HOME", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"],
+  opencode: [
+    "OPENCODE_CONFIG_CONTENT",
+    "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX",
+    // Made up by T3 for this one server in the box; they open nothing else.
+    "OPENCODE_PASSWORD",
+    "OPENCODE_SERVER_PASSWORD",
+  ],
+};
+export const sentEnvironment = (agent: string): ReadonlyArray<string> => [
+  ...SENT_ALWAYS,
+  ...(SENT_ENVIRONMENT[agent] ?? []),
 ];
-const NEVER_SENT =
-  /^(PATH|HOME|PWD|OLDPWD|SHELL|USER|LOGNAME|TMPDIR|TMP|TEMP|HOSTNAME|SHLVL|_|XDG_.*|DBUS_.*|SYSTEMD_.*|INVOCATION_ID|JOURNAL_STREAM|MANAGERPID|NODE_.*|INSTABOX_.*|GH_TOKEN|GITHUB_TOKEN|T3CODE_HOME|T3CODE_INSTABOX.*|ELECTRON_.*)$/;
 
 export interface BoxAddress {
   readonly machineId: string;
@@ -97,8 +116,7 @@ export interface BoxLaunch {
 }
 
 // Quotes every argument, including those an SDK appends later, and leaves stdin, stdout and signals to ssh.
-export const BOX_LAUNCH_SCRIPT = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN GITHUB_TOKEN INSTABOX_API_KEY
-prelude="$1"; count="$2"; shift 2
+export const BOX_LAUNCH_SCRIPT = String.raw`prelude="$1"; count="$2"; shift 2
 i=0; remote=""
 for arg in "$@"; do
   shift; i=$((i + 1))
@@ -119,7 +137,6 @@ interface BoxConnectionInput {
   readonly loopbackPorts: ReadonlyArray<number>;
   readonly gateway: BoxGateway;
   readonly keyFiles: ReadonlyArray<string>;
-  readonly hostEnv: NodeJS.ProcessEnv;
   /** Nothing has run in the box since its work was last saved. */
   readonly saved: boolean;
 }
@@ -329,6 +346,9 @@ export class BoxConnection {
         "ExitOnForwardFailure=yes",
         "-o",
         "Compression=no",
+        // The shared connection drops any variable it was not told of; each command still names its own.
+        "-o",
+        "SendEnv=*",
         "-o",
         `ProxyCommand=${gateway.map(quote).join(" ").replaceAll("%", "%%")}`,
         ...loopbackPorts.flatMap((port) => ["-R", `127.0.0.1:${port}:127.0.0.1:${port}`]),
@@ -489,16 +509,10 @@ export class BoxConnection {
 
   /** The local command that runs an agent in the box; arguments added after it reach the agent. */
   launch(launch: BoxLaunch): { readonly command: string; readonly args: ReadonlyArray<string> } {
-    const { home, hostEnv } = this.input;
+    const { home } = this.input;
     this.untouched = false;
     if (launch.name.startsWith("opencode")) this.remember(OPENCODE, "ran");
     this.units.set(launch.unit, launch);
-    const own = Object.keys(launch.env).filter(
-      (name) =>
-        /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) &&
-        !NEVER_SENT.test(name) &&
-        launch.env[name] !== hostEnv[name],
-    );
     const paths = [
       `${this.control}/bin`,
       ...(launch.env.PATH ?? "").split(":"),
@@ -530,7 +544,7 @@ export class BoxConnection {
     const ssh = [
       "ssh",
       ...this.muxArgs,
-      ...[...SENT_ENVIRONMENT, ...own].flatMap((name) => ["-o", `SendEnv=${name}`]),
+      ...sentEnvironment(launch.name).flatMap((name) => ["-o", `SendEnv=${name}`]),
       "box",
     ];
     return {

@@ -11,11 +11,11 @@ On a Linux server with an InstaBox key, each thread's agent, its shell, tools an
 
 A box failure is an error in the thread. It never runs the agent on the server instead. If the same file changed on both sides, the box's version goes into the checkout and the server's is kept beside it; the log says where. Branches that both sides moved are kept under `refs/t3-box/`.
 
-A folder that holds several checkouts cannot use a box yet; its threads say so. When the plan's disk is full, the box used longest ago whose work is saved is deleted to make room, and its thread gets a new one when it returns. Installs and builds that git ignores stay on the machine that made them.
+A folder that holds several checkouts cannot use a box yet; its threads say so. When the plan's disk is full, the box used longest ago whose work is saved is deleted to make room, and its thread gets a new one, with every checkout its agent made, when it returns. That happens ahead of need when no box is waiting; a box with unsaved work is never deleted for it. Installs and builds that git ignores stay on the machine that made them.
 
 ## Logins
 
-Boxes get none. Local services on the server, such as the model proxy, answer at the same loopback ports inside a box. Keys that settings need for outside sites are replaced with placeholders, and a gateway on the server swaps in the real key for that site only.
+Boxes get none. An agent's box receives only the variables listed by name for it in [`BoxConnection.ts`](../../apps/server/src/instabox/BoxConnection.ts); any other that T3 sets for the agent stays on the server, and the log names it. Local services on the server, such as the model proxy, answer at the same loopback ports inside a box. Keys that settings need for outside sites are replaced with placeholders, and a gateway on the server swaps in the real key for that site only.
 
 Antigravity's Google sign-in works only where it was made, so `agy` itself runs on the server. The shells it finds run each command in the thread's box, with a save before and after. If the box or a save fails, the command fails; it never runs on the server.
 

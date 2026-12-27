@@ -9,7 +9,7 @@ import * as NodeTest from "node:test";
 import * as Effect from "effect/Effect";
 
 import { spentSince } from "./BoxBudget.ts";
-import type { BoxLaunch } from "./BoxConnection.ts";
+import { type BoxLaunch, sentEnvironment } from "./BoxConnection.ts";
 import {
   type InstaBoxClient,
   type InstaBoxMachine,
@@ -57,11 +57,23 @@ NodeTest.it("uses the newest ready image and fails without one", async () => {
   );
 });
 
+NodeTest.it("names no login, and no whole family of variables, for a box", () => {
+  // OpenCode's are made up by T3 for the one server they start.
+  const madeUp = new Set(["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"]);
+  for (const agent of ["claude", "codex", "opencode", "acp", "shell", "terminal", "new-agent"]) {
+    for (const name of sentEnvironment(agent)) {
+      NodeAssert.match(name, /^[A-Z][A-Z0-9_]*$/, `${agent}: ${name} is not one exact name`);
+      const login = /(KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?|AUTH|LOGIN|BEARER|COOKIE|HEADERS)$/;
+      NodeAssert.ok(madeUp.has(name) || !login.test(name), `${agent}: ${name} looks like a login`);
+    }
+  }
+});
+
 /** A fake InstaBox account and connection that write down what happens, in order. */
 function fakeBoxes() {
   const calls: Array<string> = [];
   const machines = new Map<string, InstaBoxMachine>();
-  const state = { failSaves: false, costUsd: 0, diskGiB: 0 };
+  const state = { failSaves: false, costUsd: 0, diskGiB: 0, madeSoFar: 0, made: new Set<string>() };
   const set = (id: string, machineState: string) =>
     Effect.sync(() => {
       calls.push(`${machineState} ${id}`);
@@ -82,7 +94,7 @@ function fakeBoxes() {
     resolveBaseImage: () => Effect.succeed({ snapshotId: "sn", snapshotName: "t3os-base-1" }),
     createMachine: ({ onAccepted }) =>
       Effect.suspend(() => {
-        const id = `m${machines.size + 1}`;
+        const id = `m${(state.madeSoFar += 1)}`;
         onAccepted?.(id);
         return set(id, "running");
       }),
@@ -125,6 +137,11 @@ function fakeBoxes() {
             return { left: 0 };
           },
           left: async () => ({ left: 0 }),
+          made: state.made,
+          sync: async (root) => {
+            calls.push(`brought ${root}`);
+            return { notes: [], changed: true };
+          },
         },
       };
     });
@@ -177,6 +194,40 @@ NodeTest.it(
     NodeFS.rmSync(stateDir, { recursive: true });
   },
 );
+
+NodeTest.it("gives a new box the checkouts the agent made in its last one, once", async () => {
+  const stateDir = tempDir();
+  const { calls, machines, state, client, connect } = fakeBoxes();
+  NodeFS.mkdirSync(NodePath.join(stateDir, "task/.git"), { recursive: true });
+  state.made.add(NodePath.join(stateDir, "task")).add(NodePath.join(stateDir, "removed-since"));
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const turn = Effect.gen(function* () {
+      const { unit } = yield* manager.wrapCommand({ ...launch, command: "claude" });
+      yield* manager.releaseUnit(unit!);
+    });
+    yield* turn;
+    yield* turn;
+    NodeAssert.ok(!calls.some((call) => call.startsWith("brought")));
+    yield* manager.retire("one", "archived");
+    NodeAssert.equal(machines.size, 0);
+    yield* turn;
+    yield* turn;
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeAssert.deepEqual(
+    calls.filter((call) => call.startsWith("brought")),
+    [`brought ${NodePath.join(stateDir, "task")}`],
+  );
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
 
 NodeTest.it("passes over a waiting box that no longer exists", async () => {
   const stateDir = tempDir();
@@ -249,6 +300,54 @@ NodeTest.it("starts nothing past the included credit, and makes room on a full d
   const run = { machineId: "m", from: 0, to: 3 * 3_600_000 };
   NodeAssert.equal(spentSince([run], 3_600_000, 9e9).toFixed(3), "0.068");
 });
+
+NodeTest.it(
+  "makes room for a waiting box from a resting one, never from unsaved work",
+  async () => {
+    const stateDir = tempDir();
+    const { calls, machines, state, client, connect } = fakeBoxes();
+    const thread = (threadId: string, saved: boolean, lastUsedAt: string) => ({
+      threadId,
+      executionHost: "instabox",
+      machineId: threadId,
+      machineName: threadId,
+      image: "t3os-base-1",
+      saved,
+      lastUsedAt,
+    });
+    const threads = {
+      unsaved: thread("unsaved", false, "2026-12-01"),
+      // Made before boxes recorded their image; those are not the pool's to delete.
+      older: { ...thread("older", true, "2026-12-01"), image: undefined },
+      rested: thread("rested", true, "2026-12-02"),
+      recent: thread("recent", true, "2026-12-03"),
+    };
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, "instabox-threads.json"),
+      JSON.stringify({ version: 1, threads, pool: [] }),
+    );
+    for (const id of Object.keys(threads)) machines.set(id, { id, name: id, state: "suspended" });
+    state.diskGiB = 120;
+    const made = Promise.withResolvers<void>();
+    const createMachine: typeof client.createMachine = (input) =>
+      client.createMachine(input).pipe(Effect.tap(() => Effect.sync(() => made.resolve())));
+    await Effect.gen(function* () {
+      yield* makeInstaBoxThreadManager({
+        stateDir,
+        client: { ...client, createMachine },
+        connect,
+        defaultEnabled: true,
+        poolSize: 2,
+        lingerSeconds: 180,
+        extraUsd: 0,
+      });
+      yield* Effect.promise(() => made.promise);
+    }).pipe(Effect.scoped, Effect.runPromise);
+    NodeAssert.deepEqual(calls.slice(0, 2), ["deleted rested", "running m1"]);
+    NodeAssert.deepEqual([...machines.keys()], ["unsaved", "older", "recent", "m1"]);
+    NodeFS.rmSync(stateDir, { recursive: true });
+  },
+);
 
 NodeTest.it("fails instead of running on the server, and honours the local setting", async () => {
   const stateDir = tempDir();
