@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // Refreshes the warm image every thread's box starts from. Run on the T3 server: `node scripts/box-snapshot.mjs`.
-// Starts a box from the newest image, brings the server's CLIs, toolchains and project git data up to date at the
-// same absolute paths, saves it as `t3os-base-<time>`, then removes the images it replaces except the previous one.
-// No login, key, chat history or working copy goes into the image.
+// Starts a box from the newest image, brings the server's CLIs, toolchains, settings and project git data up to date
+// at the same absolute paths, saves it as `t3os-base-<time>`, then removes the images it replaces except the previous
+// one. No login, key, chat history or working copy goes into the image; it is not saved if one is found.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+
+import { SERVER_ONLY, SETTINGS } from "../apps/server/src/instabox/boxHome.ts";
+import { loginHashes } from "./box-image-scan.mjs";
 
 const HOME = NodeOS.homedir();
 const API = process.env.INSTABOX_API_BASE_URL ?? "https://api.instabox.sh/v1";
@@ -58,7 +61,7 @@ const images = async () =>
     )
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 
-/** Home paths the image carries: programs only. Anything signed in to is left out by not being listed. */
+/** Programs the image carries. Anything signed in to is left out by not being listed. */
 function programs() {
   const out = [
     ".local/bin",
@@ -173,6 +176,10 @@ try {
 
   const jobs = [
     ...programs().map((rel) => ({ rel, args: ["--delete"] })),
+    ...SETTINGS.filter((rel) => NodeFS.existsSync(NodePath.join(HOME, rel))).map((rel) => ({
+      rel,
+      args: ["--delete", ...SERVER_ONLY.map((file) => `--exclude=/${file}`)],
+    })),
     ...repositories().map((rel) => ({ rel, args: REPOSITORY_ARGS })),
   ];
   log(`bringing ${jobs.length} folders up to date`);
@@ -220,7 +227,30 @@ try {
   }
   log(there);
 
-  remote("rm -rf ~/.t3box; sync");
+  remote(`rm -rf ~/.t3box ${SERVER_ONLY.map((rel) => `${HOME}/${rel}`).join(" ")}`);
+  log("looking for logins in the image");
+  const scanner = NodeFS.readFileSync(new URL("./box-image-scan.mjs", import.meta.url));
+  const places = [HOME, "/home", "/data/home", "/root", "/tmp", "/var/tmp", "/etc/environment"];
+  const found = JSON.parse(
+    NodeChildProcess.execFileSync(
+      ssh[0],
+      [
+        ...ssh.slice(1),
+        host,
+        `d=$(mktemp -d /dev/shm/scan.XXXX); echo ${scanner.toString("base64")} | base64 -d > $d/scan.mjs; node $d/scan.mjs scan ${places.join(" ")}; rm -rf $d`,
+      ],
+      {
+        encoding: "utf8",
+        input: JSON.stringify(loginHashes(HOME)),
+        stdio: ["pipe", "pipe", "inherit"],
+        maxBuffer: 1 << 26,
+      },
+    ),
+  );
+  if (found.length > 0) {
+    throw new Error(`Not saved: the image holds what looks like logins.\n  ${found.join("\n  ")}`);
+  }
+  remote("sync");
   cli(
     "snapshot",
     "save",

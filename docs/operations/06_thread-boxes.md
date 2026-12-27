@@ -4,7 +4,7 @@ On a Linux server with an InstaBox key, each thread's agent, its shell, tools an
 
 ## What happens to a thread
 
-- **Start.** T3 keeps two boxes set up and paused, with recently used projects already in them. Typing in the composer wakes one. A new thread takes it, and T3 makes a replacement in the background. A box that served one thread never serves another.
+- **Start.** T3 keeps three boxes set up and paused, with recently used projects already in them. A chat that finds none ready takes the next one being made. Typing in the composer wakes one. A new thread takes it, and T3 makes a replacement in the background. A box that served one thread never serves another.
 - **Work.** Folders have the same paths as on the server. Changes come back every 30 seconds, before each checkpoint, and before a run counts as finished. A run whose work could not be saved fails, and says so.
 - **Pause.** A box pauses about three minutes after a turn. Opening the thread or typing in it wakes the box.
 - **End.** Archiving or deleting a thread deletes its box once its work is saved. So do three days without use; the next message gets a new box.
@@ -36,7 +36,7 @@ A thread's execution host `local` runs that thread on the server.
 
 ## Refreshing the image
 
-New boxes start from the newest image, which holds the server's programs, settings and project history but no logins. Run this on the server after installing or updating a provider:
+New boxes start from the newest image, which holds the server's programs, settings and project history but no logins. The script looks for the server's logins by file name and by value, and does not save an image that holds one. Run this on the server after installing or updating a provider:
 
 ```sh
 node scripts/box-snapshot.mjs
