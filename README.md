@@ -6,7 +6,7 @@ Jon's custom fork of T3 Code (Node server, web, desktop, mobile). Releases, them
 
 Every fork feature is cataloged in [`packages/contracts/src/jonLabs.ts`](./packages/contracts/src/jonLabs.ts) (`JON_LAB_FEATURES`) and individually switchable in **Settings → Jon's Labs** or via `t3_jon_lab_list` / `t3_jon_lab_set`. All 24 currently default to **on**:
 
-- **Workspace tabs:** Dashboard, Telemetry & Analytics, Token Control, Checks and Whiteboard, all from the server's own records, on every device. Compute and Design still read a separate data service (`hub-remote-pages`).
+- **Workspace tabs:** Dashboard, Telemetry & Analytics, Token Control, Checks and Whiteboard, all from the server's own records, on every device.
 - **Sidebar & composer ergonomics:** Upgrade buttons (Backend, Frontend, T3 update, Providers), thread companion quick-asks, open-ask strips, subagent robot dock, swipe-to-sidebar, festive published themes, and mobile auto-updates.
 - **Ettin & delegation controls:** Ettin routing/planning (`ettin`, `ettin-planning`), next-move dialogue bar (`next-move-dialogue`), cross-project delegation, worker secret cards in the sending thread, 2-helpers-per-chat queue (`helper-cap`), stop handoffs (`stop-handoff`), and isolated agent preview.
 - **Run supervisor (`run-supervisor`):** Defaults to **on** on `feat/workspace-tabs` (steers/interrupts stalled or looping threads). Note: unmerged branch `rescue/main-checkout-features-2026-12-20` contains an observation-only, off-by-default variant — resolve before rebuilding.

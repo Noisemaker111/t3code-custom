@@ -45,11 +45,6 @@ export function bytes(value: number): string {
 export const usd = (value: number) => (value >= 1000 ? `$${count(value)}` : `$${value.toFixed(0)}`);
 
 const zone = "America/Detroit";
-const clock = new Intl.DateTimeFormat("en-US", {
-  timeZone: zone,
-  hour: "numeric",
-  minute: "2-digit",
-});
 const hourOnly = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric" });
 const dayOnly = new Intl.DateTimeFormat("en-US", {
   timeZone: zone,
@@ -64,7 +59,6 @@ const stamp = new Intl.DateTimeFormat("en-US", {
   minute: "2-digit",
 });
 
-export const timeOf = (at: number) => clock.format(at);
 export const hourOf = (at: number) => hourOnly.format(at);
 export const stampOf = (at: number) => stamp.format(at);
 /** A `YYYY-MM-DD` bucket, which is a UTC day, without shifting it a day back in Detroit. */
