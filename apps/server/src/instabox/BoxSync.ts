@@ -85,9 +85,9 @@ export interface SyncPlan {
 }
 
 /** What each side has to receive. Pure, so the rules can be checked without a box. */
-export function planSync(server: Scan, box: Scan): SyncPlan {
-  // A box that never synced has nothing of its own: whatever its image carried is only old.
-  const fresh = !box.hadBase;
+export function planSync(server: Scan, box: Scan, unused = false): SyncPlan {
+  // A box that never synced or was never used has nothing of its own: any difference is only old.
+  const fresh = unused || !box.hadBase;
   const boxChanged = fresh ? {} : box.changed;
   const boxDeleted = fresh ? [] : box.deleted;
   const boxDeletedSet = new Set(boxDeleted);
@@ -104,6 +104,11 @@ export function planSync(server: Scan, box: Scan): SyncPlan {
     if (rel in boxChanged) continue;
     if (fresh && box.changed[rel] === sign) continue;
     filesToBox.push(rel);
+  }
+  if (fresh && box.hadBase) {
+    // Copied while it was being edited here, so what the box got is not what was looked at.
+    const again = (rel: string) => !(rel in server.changed) && !server.deleted.includes(rel);
+    filesToBox.push(...Object.keys(box.changed).filter(again));
   }
   // A file one side deleted and the other edited is kept.
   const removeOnServer = boxDeleted.filter((rel) => !(rel in server.changed));
@@ -285,6 +290,8 @@ interface Layout {
 
 /** Loose files of a folder without git; a checkout the agent made in the box. */
 type CheckoutKind = "plain" | "madeInBox";
+/** A box nothing has ever run in: still waiting for a thread, or just taken by one. */
+export type UnusedBox = "waiting" | "taken";
 
 const PARALLEL_CHECKOUTS = 6;
 /** Bringing every project along would take minutes, so such a folder is refused before a box is used. */
@@ -418,9 +425,16 @@ export class BoxCheckoutSync {
    * Two boxes on one checkout take turns, so neither compares against a half-applied change.
    * `boxUntouched`: nothing has run in the box since its last sync, so only this side can differ.
    */
-  sync(root: string, boxUntouched = false, kind?: CheckoutKind): Promise<BoxSyncResult> {
+  sync(
+    root: string,
+    boxUntouched = false,
+    kind?: CheckoutKind,
+    unused?: UnusedBox,
+  ): Promise<BoxSyncResult> {
+    // Only reads this side, and what changes here meanwhile is seen when a thread takes the box.
+    if (unused === "waiting") return this.syncNow(root, true, kind, true);
     const turn = (checkoutTurns.get(root) ?? Promise.resolve()).then(() =>
-      this.syncNow(root, boxUntouched, kind),
+      this.syncNow(root, boxUntouched, kind, unused !== undefined),
     );
     checkoutTurns.set(
       root,
@@ -520,19 +534,27 @@ export class BoxCheckoutSync {
     cwd: string,
     boxUntouched: boolean,
     projectFolders: ReadonlyArray<string>,
+    unused?: UnusedBox,
   ): Promise<ReadonlyArray<string>> {
     const own = await BoxCheckoutSync.rootOf(cwd);
     if (own === null) refuseProjects(cwd);
-    const there = boxUntouched
-      ? []
-      : await this.box<ReadonlyArray<Found>>("checkouts", { folders: [...projectFolders, cwd] });
+    // Both ask the box, and a round trip to it takes half a second.
+    const mainly =
+      own === null
+        ? this.sync(cwd, boxUntouched, "plain", unused)
+        : this.sync(own, boxUntouched, undefined, unused);
+    const [there] = await Promise.all([
+      boxUntouched
+        ? []
+        : this.box<ReadonlyArray<Found>>("checkouts", { folders: [...projectFolders, cwd] }),
+      mainly.catch(() => {}),
+    ]);
     // Worktrees of one repository share its branches, so they take turns.
     const groups = new Map<string, Array<() => Promise<ReadonlyArray<string>>>>();
     const add = (group: string, work: () => Promise<ReadonlyArray<string>>) =>
       groups.set(group, [...(groups.get(group) ?? []), work]);
     const known = new Set([own ?? cwd]);
-    if (own === null) add(cwd, async () => (await this.sync(cwd, boxUntouched, "plain")).notes);
-    else add(own, async () => (await this.sync(own, boxUntouched)).notes);
+    add(own ?? cwd, async () => (await mainly).notes);
     const allowed = [...projectFolders, cwd].map((folder) => `${folder}/`);
     const made = there.toSorted((a, b) => a.gitDir.length - b.gitDir.length);
     for (const { root, commonDir, used } of made) {
@@ -590,7 +612,8 @@ export class BoxCheckoutSync {
   private async syncNow(
     root: string,
     boxUntouched: boolean,
-    kind?: CheckoutKind,
+    kind: CheckoutKind | undefined,
+    unused: boolean,
   ): Promise<BoxSyncResult> {
     const plain = kind === "plain";
     const madeInBox = kind === "madeInBox";
@@ -630,7 +653,7 @@ export class BoxCheckoutSync {
       };
     }
 
-    const plan = planSync(server, box);
+    const plan = planSync(server, box, unused);
     const notes: Array<string> = [];
     const moved = (updates: ReadonlyArray<RefUpdate>) =>
       updates.flatMap((update) => (update.value === null ? [] : [update.value]));

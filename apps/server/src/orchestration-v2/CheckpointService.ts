@@ -589,6 +589,7 @@ export const layer: Layer.Layer<
           yield* captureWorkspaceCheckpoint(
             {
               cwd: input.scope.cwd,
+              threadId: input.scope.threadId,
               checkpointRef,
               ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
             },
@@ -637,7 +638,7 @@ export const layer: Layer.Layer<
           const { cwd, id } = input.scope;
           // Usually the state its last run ended with, so most turns start without asking Git.
           if (repositoryStates.get(id)?.ordinal === input.ordinalWithinScope) return;
-          const cleanHead = yield* checkpointStore.resolveCleanHead(cwd);
+          const cleanHead = yield* checkpointStore.resolveCleanHead(cwd, input.scope.threadId);
           if (cleanHead === null) {
             const checkpointRef = yield* checkpointRefFor({
               scopeId: id,
@@ -647,6 +648,7 @@ export const layer: Layer.Layer<
             if (!(yield* checkpointStore.hasCheckpointRef({ cwd, checkpointRef }))) {
               yield* checkpointStore.captureCheckpoint({
                 cwd,
+                threadId: input.scope.threadId,
                 checkpointRef,
                 ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
               });
@@ -781,6 +783,7 @@ export const layer: Layer.Layer<
             input.cleanHead === undefined
               ? captureWorkspaceCheckpoint({
                   cwd: input.scope.cwd,
+                  threadId: input.scope.threadId,
                   checkpointRef,
                   ...(input.ordinalWithinScope > 0 ? { previousCheckpointRef } : {}),
                   ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
@@ -1158,7 +1161,7 @@ export const layer: Layer.Layer<
         cwd,
         Effect.gen(function* () {
           const cleanHead = yield* checkpointStore
-            .resolveCleanHead(cwd)
+            .resolveCleanHead(cwd, input.scope.threadId)
             .pipe(Effect.orElseSucceed(() => null));
           const stored = repositoryStates.get(id);
           const known = stored?.ordinal === baselineOrdinal ? stored : undefined;

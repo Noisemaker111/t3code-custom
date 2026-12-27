@@ -1,4 +1,4 @@
-import { type CheckpointRef, VcsRepositoryDetectionError } from "@t3tools/contracts";
+import { type CheckpointRef, type ThreadId, VcsRepositoryDetectionError } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12,7 +12,10 @@ import type {
 } from "../vcs/VcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 
-export type CaptureCheckpointInput = VcsCaptureCheckpointInput;
+export type CaptureCheckpointInput = VcsCaptureCheckpointInput & {
+  /** The thread whose work it records; another thread's box in the folder is then not waited for. */
+  readonly threadId?: ThreadId;
+};
 
 export type CheckpointRange = VcsCheckpointRange;
 
@@ -80,7 +83,10 @@ export class CheckpointStore extends Context.Service<
      * HEAD's commit when the folder matches it exactly: nothing staged, modified or untracked.
      * Null otherwise. One status, where a capture stages the whole worktree.
      */
-    readonly resolveCleanHead: (cwd: string) => Effect.Effect<string | null, CheckpointStoreError>;
+    readonly resolveCleanHead: (
+      cwd: string,
+      threadId?: ThreadId,
+    ) => Effect.Effect<string | null, CheckpointStoreError>;
 
     /** Snapshots a folder that was clean at `head` from that commit, without reading its files. */
     readonly captureHeadCheckpoint: (
@@ -119,9 +125,9 @@ export const make = Effect.gen(function* () {
   const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
   // A thread's box may be ahead of this folder, or need to follow a restore of it.
   const boxes = yield* InstaBoxThreadManager;
-  const saveBoxes = (operation: string, cwd: string) =>
+  const saveBoxes = (operation: string, cwd: string, threadId?: ThreadId) =>
     boxes
-      .saveFolder(cwd)
+      .saveFolder(cwd, { threadId })
       .pipe(
         Effect.mapError(
           (cause) =>
@@ -148,15 +154,15 @@ export const make = Effect.gen(function* () {
   const captureCheckpoint: CheckpointStore["Service"]["captureCheckpoint"] = Effect.fn(
     "captureCheckpoint",
   )(function* (input) {
-    yield* saveBoxes("CheckpointStore.captureCheckpoint", input.cwd);
+    yield* saveBoxes("CheckpointStore.captureCheckpoint", input.cwd, input.threadId);
     const checkpoints = yield* resolveCheckpoints(input.cwd);
     return yield* checkpoints.captureCheckpoint(input);
   });
 
   const resolveCleanHead: CheckpointStore["Service"]["resolveCleanHead"] = Effect.fn(
     "CheckpointStore.resolveCleanHead",
-  )(function* (cwd) {
-    yield* saveBoxes("CheckpointStore.resolveCleanHead", cwd);
+  )(function* (cwd, threadId) {
+    yield* saveBoxes("CheckpointStore.resolveCleanHead", cwd, threadId);
     const checkpoints = yield* resolveCheckpoints(cwd);
     return yield* checkpoints.resolveCleanHead(cwd);
   });

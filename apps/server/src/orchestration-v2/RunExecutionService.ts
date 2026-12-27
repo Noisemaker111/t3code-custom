@@ -1292,6 +1292,7 @@ export const layer: Layer.Layer<
             ),
           );
           yield* input.baseline ?? captureRunBaseline(input);
+          yield* boxes.working(input.run.threadId);
           if (
             input.shouldStartProviderTurn !== undefined &&
             !(yield* input.shouldStartProviderTurn())
@@ -1454,10 +1455,15 @@ export const layer: Layer.Layer<
           // Whoever waits for this run reads its files here, so its box is saved before it is done.
           const unsaved =
             reported.status === "completed"
-              ? yield* boxes.saveFolder(input.checkpointScope.cwd).pipe(
-                  Effect.as(null),
-                  Effect.catch((error) => Effect.succeed(error)),
-                )
+              ? yield* boxes
+                  .saveFolder(input.checkpointScope.cwd, {
+                    threadId: input.run.threadId,
+                    ended: true,
+                  })
+                  .pipe(
+                    Effect.as(null),
+                    Effect.catch((error) => Effect.succeed(error)),
+                  )
               : null;
           const terminal =
             unsaved === null

@@ -137,6 +137,15 @@ NodeTest.it(
     NodeAssert.equal(NodeFS.readFileSync(NodePath.join(kept, folder!, "c"), "utf8"), "server\n");
     NodeAssert.equal(notes.length, 1);
 
+    // A box nothing ran in yet only follows, whatever it holds.
+    here("echo newest > c && echo n > late");
+    await inBox("echo half-copied > c && echo half-copied > a");
+    await sync.sync(root, true, undefined, "waiting");
+    NodeAssert.equal(await inBox("cat c late a"), here("cat c late a"));
+    NodeAssert.equal(here("cat c"), "newest");
+    here("echo longer from the box > c");
+    await sync.sync(root, true, undefined, "taken");
+
     // A box that lost the checkout must not empty the server's.
     await runProcess(...command(`rm -rf '${root}'`));
     await NodeAssert.rejects(sync.sync(root), /removed inside the box/);
