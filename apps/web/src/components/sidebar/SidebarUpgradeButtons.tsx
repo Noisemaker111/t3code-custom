@@ -17,13 +17,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { hubPost } from "../workspace-hub/hubApi";
 import { hubUpgradeStore } from "./hubUpgradeStore";
-import {
-  runningUpgrade,
-  upgradeOutcome,
-  type HubNightlyResult,
-  type HubUpgradeJob,
-  type HubUpgradeKind,
-} from "./sidebarUpgrade.logic";
+import { runningUpgrade, type HubNightlyResult, type HubUpgradeJob } from "./sidebarUpgrade.logic";
 
 /** A small up arrow in the icon's lower-right corner, shared by the build icons. */
 function UpgradeArrow() {
@@ -35,7 +29,7 @@ function UpgradeArrow() {
   );
 }
 
-function BackendUpgradeIcon() {
+function UpgradeIcon() {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -49,33 +43,6 @@ function BackendUpgradeIcon() {
       <rect x="2.5" y="3" width="16" height="6.5" rx="1.75" />
       <path d="M2.5 13.5a1.75 1.75 0 0 1 1.75-1.75h7.5M4.25 21a1.75 1.75 0 0 1-1.75-1.75v-3" />
       <path d="M6 6.25h.01M6 16.75h.01" />
-      <UpgradeArrow />
-    </svg>
-  );
-}
-
-function FrontendUpgradeIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden
-    >
-      <path d="M12.5 16.5H4a1.5 1.5 0 0 1-1.5-1.5V4.5A1.5 1.5 0 0 1 4 3h15a1.5 1.5 0 0 1 1.5 1.5v6.5" />
-      <path d="M7.5 21h4.5M10 16.5V21" />
-      {/* Flower on the screen. */}
-      <g className="text-destructive" strokeWidth="1.5">
-        <circle cx="11.5" cy="7.75" r="1.1" fill="currentColor" stroke="none" />
-        <path
-          d="M11.5 6.65a1.5 1.5 0 1 1 1.3-2.25 1.5 1.5 0 1 1 .7 2.7 1.5 1.5 0 1 1-2 1.9 1.5 1.5 0 1 1-2-1.9 1.5 1.5 0 1 1 .7-2.7 1.5 1.5 0 0 1 1.3 2.25"
-          stroke="currentColor"
-        />
-      </g>
-      <path d="M11.5 8.9v3" strokeWidth="1.5" className="text-success" />
       <UpgradeArrow />
     </svg>
   );
@@ -182,35 +149,20 @@ function SidebarUpgradeRow() {
   const toastFailure = (title: string, description: string) =>
     toastManager.add(stackedThreadToast({ type: "error", title, description }));
 
-  const onBuildFinished = (job: HubUpgradeJob) => {
-    const outcome = upgradeOutcome(job);
-    if (outcome === "reload") void safeReloadWindow();
-    else if (outcome === "restarting") {
-      toastManager.add(
-        stackedThreadToast({
-          type: "success",
-          title: gt`Backend installed`,
-          description: gt`T3 restarts in a few seconds.`,
-        }),
-      );
-    } else if (outcome === "failed") {
-      toastFailure(
-        job.kind === "frontend" ? gt`Frontend upgrade failed` : gt`Backend upgrade failed`,
-        job.message,
-      );
-    }
+  const onUpgradeFinished = (job: HubUpgradeJob) => {
+    // The server has restarted on the new build; the page has to load it.
+    if (job.state === "ok") void safeReloadWindow();
+    else toastFailure(gt`T3 upgrade failed`, job.message);
   };
 
-  const startBuild = async (kind: HubUpgradeKind) => {
-    if (kind === "backend") {
-      const approved = await requestConfirmDialog(
-        gt`Build and install the newest backend, then restart T3? Running threads stop for the restart and pick up again after it.`,
-      );
-      if (approved === false) return;
-    }
+  const startUpgrade = async () => {
+    const approved = await requestConfirmDialog(
+      gt`Upgrade T3 to the newest build? T3 restarts; running threads stop and pick up again after it.`,
+    );
+    if (approved === false) return;
     try {
-      const res = await hubUpgradeStore.start(kind, onBuildFinished);
-      if (!res.started) toastFailure(gt`Another upgrade is running`, res.job.message);
+      const res = await hubUpgradeStore.start(onUpgradeFinished);
+      if (!res.started) toastFailure(gt`An upgrade is already running`, res.job.message);
     } catch (error) {
       toastFailure(gt`Customize hub unreachable`, errorText(error));
     }
@@ -273,22 +225,13 @@ function SidebarUpgradeRow() {
   return (
     <SidebarMenu data-sidebar-upgrade-buttons className="flex-row items-center">
       <UpgradeButton
-        label={gt`Upgrade backend`}
-        busyLabel={running?.kind === "backend" ? running.message : gt`Upgrading backend…`}
-        busy={running?.kind === "backend"}
+        label={gt`Upgrade T3`}
+        busyLabel={running?.message ?? gt`Upgrading T3…`}
+        busy={running !== null}
         disabled={running !== null}
-        onClick={() => void startBuild("backend")}
+        onClick={() => void startUpgrade()}
       >
-        <BackendUpgradeIcon />
-      </UpgradeButton>
-      <UpgradeButton
-        label={gt`Upgrade frontend`}
-        busyLabel={running?.kind === "frontend" ? running.message : gt`Upgrading frontend…`}
-        busy={running?.kind === "frontend"}
-        disabled={running !== null}
-        onClick={() => void startBuild("frontend")}
-      >
-        <FrontendUpgradeIcon />
+        <UpgradeIcon />
       </UpgradeButton>
       <UpgradeButton
         label={gt`Merge the latest T3 nightly into your fork`}

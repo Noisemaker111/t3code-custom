@@ -37,8 +37,8 @@ pub struct Parked {
 }
 
 pub struct Trouble {
-    pub worker: Option<Worker>, // none: a goal, T3 itself, or the settled chats
-    pub kind: str,              // "stuck" | "unread" | "rig" | "nowhere" wake HQ; "parked" | "idle" | "settled" | "goal" | "t3" ride along
+    pub worker: Option<Worker>, // none: a goal or the settled chats
+    pub kind: str,              // "stuck" | "unread" | "rig" | "nowhere" wake HQ; "parked" | "idle" | "settled" | "goal" ride along
     pub text: str,
     pub fresh: bool,            // waking kinds: HQ has not been told of this episode
     pub about: str = "",        // standing kinds: the chat or goal it is about
@@ -423,7 +423,7 @@ priv struct Held {
 
 priv fn looked_file() -> str needs { std.sys.Env } { join_path(hq_cache_dir(), "left-work.json") }
 
-/// What git last said of each checkout and of T3. Asking takes a few git processes per checkout, a minute on a busy PC, so
+/// What git last said of each checkout. Asking takes a few git processes per checkout, a minute on a busy PC, so
 /// `hq refresh` and the digest ask, and `hq status` reads.
 priv fn read_looked() -> std.json.Value needs { std.sys.Env, std.sys.Fs } {
     try { std.json.Value.parse(read_text_opt(looked_file()) ?? "")? } catch { std.json.Bad { .. } => std.json.Value.Null }
@@ -462,7 +462,6 @@ priv fn held_work(homes: Vec<Home>, running: Set<str>, now_val: i64, ask: bool) 
         let root: std.json.ObjectBuilder = std.json.object()
         root.push("at", json_str_val(if good { kept_at } else { format_iso_ms(now_val) }))
         root.push("chats", known.finish())
-        root.push("t3", json_str_val(t3_not_live(now_val)))
         // Without the file the next look asks git again.
         let _: bool = try { write_text_atomic(looked_file(), std.json.encode(root.finish()))?; true } catch { std.sys.IoError { .. } => false }
     }
@@ -602,16 +601,14 @@ pub fn send_back_to_land(db_path: str, failed: Vec<FailedLanding>, workers: Vec<
 // ---- what stands, said once ----
 
 /// Puts on the digest's lines what stands and HQ has not been told: a parking, a chat left holding work, a goal with no
-/// owner, a stale T3, each when it starts; the settled chats when one more holds work. `said` is what HQ will have been
+/// owner, each when it starts; the settled chats when one more holds work. `said` is what HQ will have been
 /// told once this digest is sent; a chat whose work is gone is forgotten there, so that new work is news again. Nothing is
 /// said about the unlanded work of a chat sent back since the last digest.
 pub fn add_standing(mut wrong: Vec<Trouble>, standing: Vec<Trouble>, workers: Vec<Worker>, mut said: Map<str, str>, sent_back: Vec<str>, now_val: i64) {
     let holding: Set<str> = Set.new()
-    let stale_t3: bool = false
     let settled: str = ""
     for t in standing {
         if t.kind == "idle" { let _ = holding.insert(t.about.clone()) }
-        if t.kind == "t3" { stale_t3 = true }
         if t.kind == "settled" {
             settled = t.key.clone()
             let before: Vec<str> = (said.lookup("settled") ?? "").split("|")
@@ -630,10 +627,9 @@ pub fn add_standing(mut wrong: Vec<Trouble>, standing: Vec<Trouble>, workers: Ve
     for w in workers {
         if is_idle(w) && now_val - (parse_iso_ms(w.since) ?? now_val) >= IDLE_MIN_MS && !holding.contains(w.id) { let _ = said.remove("said idle ${w.id}") }
     }
-    if !stale_t3 { let _ = said.remove("said t3 ") }
 }
 
-// ---- goals and T3 itself ----
+// ---- goals ----
 
 /// A goal has an owner while an open worker nobody stopped holds a family of it or records its pack.
 pub fn unowned_goals(scorers: Vec<Scorer>, workers: Vec<Worker>, book: ScoreBook) -> Vec<str> {
@@ -649,39 +645,6 @@ pub fn unowned_goals(scorers: Vec<Scorer>, workers: Vec<Worker>, book: ScoreBook
         if !owned { out.push(s.product.clone()) }
     }
     out
-}
-
-/// Changes on T3's trunk that the T3 now running was built without. The build in use is the newest one made before it started.
-priv fn t3_not_live(now_val: i64) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, HqShim } {
-    let raw: str = read_text_opt(join_path(userdata_dir(), "server-runtime.json")) ?? ""
-    let v: std.json.Value = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => return "" }
-    let started: str = json_get(v, "startedAt").as_str() ?? ""
-    let started_ms: i64 = parse_iso_ms(started) ?? 0
-    let releases: str = join_path(join_path(env_non_empty("LOCALAPPDATA") ?? "", "CustomT3"), "releases")
-    let built: i64 = 0
-    let rev: str = ""
-    let dirs: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(releases)? } catch { std.sys.IoError { .. } => [] }
-    for d in dirs {
-        let file: str = join_path(join_path(releases, d.name), "revision.txt")
-        let at: i64 = HqShim.file_mtime_ms(file)
-        if at > built && at < started_ms { built = at; rev = (read_text_opt(file) ?? "").trim() }
-    }
-    if rev.len() == 0 { return "" }
-    let repo: str = join_path(join_path(home_dir(), "Projects"), "t3code-custom")
-    let conf: std.json.Value = try { std.json.Value.parse(read_text_opt(join_path(repo, "door.json")) ?? "")? } catch { std.json.Bad { .. } => return "" }
-    let trunk: str = json_get(conf, "trunk").as_str() ?? "main"
-    let there: str = ref_id(repo, "origin/${trunk}") ?? "origin/${trunk}"
-    let .Ok(log) = git_by_ids(git_cache(), repo, ["log", "--format=%cI %s", "${rev}..${there}", "--", "apps/server", "apps/web", "apps/desktop", "packages"], [there]) else { return "" }
-    let n: u64 = 0
-    let oldest: str = ""
-    for line in log.lines() {
-        let at: str = line.split(" ")[0].clone()
-        if line[at.len()..line.len()].trim().starts_with("style:") { continue }
-        n += 1
-        oldest = at
-    }
-    if n == 0 { return "" }
-    "The running T3, started ${since(started, now_val)} ago, was built without ${plural(n, "change")} that ha${if n == 1 { "s" } else { "ve" }} landed since, the oldest ${since(oldest, now_val)} ago."
 }
 
 // ---- all of it ----
@@ -705,7 +668,7 @@ pub fn waking_troubles(rigs: Vec<Trouble>, homes: Vec<Home>, workers: Vec<Worker
     out
 }
 
-/// What stands until somebody deals with it. `look` asks git about the checkouts and T3 now and keeps the answers; without it
+/// What stands until somebody deals with it. `look` asks git about the checkouts now and keeps the answers; without it
 /// they are as last looked at, and each settled chat holding work is listed instead of counted.
 pub fn standing_troubles(homes: Vec<Home>, workers: Vec<Worker>, scorers: Vec<Scorer>, book: ScoreBook, told: Map<str, str>, env_id: str, now_val: i64, look: bool) -> Vec<Trouble> needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, HqShim } {
     let out: Vec<Trouble> = []
@@ -730,8 +693,6 @@ pub fn standing_troubles(homes: Vec<Home>, workers: Vec<Worker>, scorers: Vec<Sc
         let long: str = match told.lookup("goal ${g}") { .Some(at) => " for ${since(at, now_val)}", .None => "" }
         out.push(Trouble { worker: .None, kind: "goal", text: "The goal \"${g}\" has had no owner${long}.", fresh: false, about: g.clone(), key: "unowned" })
     }
-    let t3: str = json_get(read_looked(), "t3").as_str() ?? ""
-    if t3.len() > 0 { out.push(Trouble { worker: .None, kind: "t3", text: t3, fresh: false, key: "stale" }) }
     if settled.len() > 0 {
         let head: str = "${plural(settled.len(), "settled chat")} still hold${if settled.len() == 1 { "s" } else { "" }} work that is not on trunk, idle for ${since(settled[0].home.stopped_at, now_val)} to ${since(settled[settled.len() - 1].home.stopped_at, now_val)}."
         if !look { for h in settled { head = "${head}\n  - ${thread_link(mut rc, h.home.title, env_id, h.home.id)}: ${h.work}, idle for ${since(h.home.stopped_at, now_val)}." } }
