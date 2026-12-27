@@ -28,8 +28,6 @@ const OPENCODE = "opencode";
 const UNUSED = "unused";
 const NOT_PREPARED = "t3box-not-prepared";
 
-/** Settings, and what they read. Provider logins are not in it. */
-const HOME_FILES = [...SETTINGS, "cliproxyapi/access-key.txt"];
 /** Gigabytes the image already has, so only what changed here since then is worth looking at. */
 const PROGRAM_FILES = [
   ".local/bin",
@@ -300,9 +298,9 @@ export class BoxConnection {
 
   /** False when the box has to be prepared first. */
   private async connect(): Promise<boolean> {
-    const { address, keyFile, loopbackPorts } = this.input;
+    const { address, gateway, keyFile, loopbackPorts } = this.input;
     NodeFS.rmSync(this.socket, { force: true });
-    const gateway = [
+    const route = [
       "ssh",
       ...SSH_QUIET,
       "-o",
@@ -340,8 +338,11 @@ export class BoxConnection {
         "-o",
         "SendEnv=*",
         "-o",
-        `ProxyCommand=${gateway.map(quote).join(" ").replaceAll("%", "%%")}`,
-        ...loopbackPorts.flatMap((port) => ["-R", `127.0.0.1:${port}:127.0.0.1:${port}`]),
+        `ProxyCommand=${route.map(quote).join(" ").replaceAll("%", "%%")}`,
+        ...loopbackPorts.flatMap((port) => [
+          "-R",
+          `127.0.0.1:${port}:127.0.0.1:${gateway.target(port)}`,
+        ]),
         "t3@box",
       ],
       { stdio: ["ignore", "ignore", "pipe"] },
@@ -382,7 +383,7 @@ export class BoxConnection {
     const present = (files: ReadonlyArray<string>) =>
       files.filter((rel) => NodeFS.existsSync(NodePath.join(home, rel)));
     const settings =
-      before === null ? present(HOME_FILES) : changedSince(home, present(HOME_FILES), before);
+      before === null ? present(SETTINGS) : changedSince(home, present(SETTINGS), before);
     const programs =
       scope === "all" ? changedSince(home, present(PROGRAM_FILES), before ?? imageTime) : [];
     const files = [...settings, ...programs].filter((rel) => !SERVER_ONLY.includes(rel));

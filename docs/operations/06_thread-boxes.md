@@ -15,7 +15,7 @@ A folder that holds several checkouts cannot use a box yet; its threads say so. 
 
 ## Logins
 
-Boxes get none. An agent's box receives only the variables listed by name for it in [`BoxConnection.ts`](../../apps/server/src/instabox/BoxConnection.ts); any other that T3 sets for the agent stays on the server, and the log names it. Local services on the server, such as the model proxy, answer at the same loopback ports inside a box. Keys that settings need for outside sites are replaced with placeholders, and a gateway on the server swaps in the real key for that site only.
+Boxes get none. An agent's box receives only the variables listed by name for it in [`BoxConnection.ts`](../../apps/server/src/instabox/BoxConnection.ts); any other that T3 sets for the agent stays on the server, and the log names it. Local services on the server answer at the same loopback ports inside a box. The key file of the sign-in hub holds a pass made for that one box, which the server swaps for the real key and which ends when the box is deleted; the real key opens nothing from inside a box. Keys that settings need for outside sites are replaced with placeholders, and a gateway on the server swaps in the real key for that site only.
 
 Antigravity's Google sign-in works only where it was made, so `agy` itself runs on the server. The shells it finds run each command in the thread's box, with a save before and after. If the box or a save fails, the command fails; it never runs on the server.
 
