@@ -285,7 +285,8 @@ const commands = {
 
   checkouts: () => checkoutsUnder(request().folders).map((found) => ({
     ...found,
-    used: fs.existsSync(path.join(found.gitDir, "index")),
+    // Written since this box was set up; anything older came with its image.
+    used: (lstat(path.join(found.gitDir, "index"))?.mtimeMs ?? 0) > (lstat(path.join(path.dirname(process.argv[1]), "host_key"))?.mtimeMs ?? 0),
   })),
 
   layout() {

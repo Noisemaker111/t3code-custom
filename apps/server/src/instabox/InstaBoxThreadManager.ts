@@ -633,12 +633,6 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     "InstaBoxThreadManager.wrapCommand",
   )(
     function* ({ threadId, name, command, args, cwd, env, listenPort }) {
-      if (NodePath.basename(command) === "agy") {
-        return yield* new BoxError({
-          step: "starting",
-          detail: "Antigravity in a box is still being tested. Use another provider for now.",
-        });
-      }
       if (cwd === undefined) {
         return yield* new BoxError({
           step: "starting",

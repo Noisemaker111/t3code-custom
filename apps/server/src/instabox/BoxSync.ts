@@ -274,7 +274,7 @@ export interface BoxSyncResult {
 
 interface Found extends Places {
   readonly root: string;
-  /** Something is checked out there, unlike the bare history an image carries. */
+  /** Git has written there since the box was set up, so it is not just what the image carried. */
   readonly used: boolean;
 }
 
