@@ -32,6 +32,8 @@ const UNUSED = "unused";
 const KEPT_FREE_BYTES = 1 << 30;
 /** How the files and folders of one Claude chat start. */
 const CLAUDE_CHAT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
+/** Less than this and saving a box fails half way. */
+const FULL_MIB = 512;
 const NOT_PREPARED = "t3box-not-prepared";
 
 /** Gigabytes the image already has, so only what changed here since then is worth looking at. */
@@ -326,6 +328,8 @@ export class BoxConnection {
       `${address.token}@${address.host}`,
       [
         `cd ${this.control} 2>/dev/null && [ "$(cat version 2>/dev/null)" = ${this.version} ] || { echo ${NOT_PREPARED} >&2; exit 1; }`,
+        // A full disk takes no files, so nothing could be saved from it. Caches rebuild themselves.
+        `[ "$(df --output=avail -m ${quote(this.input.home)} | tail -1)" -gt ${FULL_MIB} ] || rm -rf ${quote(this.input.home)}/.cache/*`,
         // A dropped connection would otherwise hold the forwarded ports until it times out.
         `old=$(cat sshd.pid 2>/dev/null) && kill "$old" 2>/dev/null && sleep 0.3`,
         "echo $$ > sshd.pid",
