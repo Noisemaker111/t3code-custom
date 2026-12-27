@@ -4,7 +4,7 @@ On a Linux server with an InstaBox key, each thread's agent, its shell, tools an
 
 ## What happens to a thread
 
-- **Start.** T3 keeps three boxes set up and paused, with recently used projects already in them. A chat that finds none ready takes the next one being made. Typing in the composer wakes one. A new thread takes it, and T3 makes a replacement in the background. A box that served one thread never serves another.
+- **Start.** T3 keeps three boxes set up and paused, with recently used projects already in them. A chat that finds none ready takes the next one being made. Typing in the composer wakes one. A thread that nobody typed for, such as one an agent starts, wakes its box as soon as it is asked for, and then the next one, since agents start several. A new thread takes it, and T3 makes a replacement in the background. A box that served one thread never serves another.
 - **Work.** Folders have the same paths as on the server. Changes come back every 30 seconds, before each checkpoint, and before a run counts as finished. A run whose work could not be saved fails, and says so.
 - **Pause.** A box pauses about three minutes after a turn. Opening the thread or typing in it wakes the box.
 - **End.** Archiving or deleting a thread deletes its box once its work is saved. So do three days without use; the next message gets a new box.

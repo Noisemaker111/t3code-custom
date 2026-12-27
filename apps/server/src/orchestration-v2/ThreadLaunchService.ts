@@ -71,6 +71,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
+import { InstaBoxThreadManager } from "../instabox/InstaBoxThreadManager.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -363,6 +364,7 @@ const make = Effect.gen(function* () {
     strategy.type === "root" && strategy.branch === undefined
       ? git.currentBranch(workspaceRoot).pipe(Effect.orElseSucceed(() => null))
       : Effect.succeed(strategy.branch ?? null);
+  const boxes = yield* InstaBoxThreadManager;
   const preparationScope = yield* Scope.make("sequential");
   const scheduledLaunches = yield* Ref.make<ReadonlySet<CommandId>>(new Set());
   yield* Effect.addFinalizer(() => Scope.close(preparationScope, Exit.void));
@@ -1492,6 +1494,7 @@ const make = Effect.gen(function* () {
     // Hold before forking, so a message sent once the launch returns sees the pending worktree.
     const holdsWorkspace =
       input.workspaceStrategy.type === "worktree" || input.reusedWorktree !== undefined;
+    if (runId !== null) yield* boxes.preparing(threadId, input.askedByAgent !== undefined);
     const releaseWorkspace = holdsWorkspace
       ? yield* setupTracker.holdWorkspace(threadId)
       : Effect.void;
