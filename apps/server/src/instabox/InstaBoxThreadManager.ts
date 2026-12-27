@@ -151,6 +151,8 @@ export interface InstaBoxThreadManagerShape {
     readonly env: NodeJS.ProcessEnv;
     /** A port the agent listens on that this server connects to. */
     readonly listenPort?: number | undefined;
+    /** The agent's own id of the chat it continues, when it says so at its start. */
+    readonly continues?: string | undefined;
   }) => Effect.Effect<AgentScopeCommand, InstaBoxApiError | BoxError>;
   readonly releaseUnit: (unit: string) => Effect.Effect<void>;
   /** Kills everything the thread runs in its box. Succeeds with whether there was anything. */
@@ -211,6 +213,7 @@ export type ThreadBox = Pick<
   | "timings"
   | "units"
   | "folders"
+  | "chats"
   | "claim"
   | "save"
   | "homeReady"
@@ -863,7 +866,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   const wrapCommand: InstaBoxThreadManagerShape["wrapCommand"] = Effect.fn(
     "InstaBoxThreadManager.wrapCommand",
   )(
-    function* ({ threadId, name, command, args, cwd, env, listenPort }) {
+    function* ({ threadId, name, command, args, cwd, env, listenPort, continues }) {
       if (cwd === undefined) {
         return yield* new BoxError({
           step: "starting",
@@ -885,6 +888,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           const unit = `${UNIT_PREFIX}${hashOf(threadId)}:${NodeCrypto.randomUUID().slice(0, 8)}`;
           return yield* Effect.gen(function* () {
             update(threadId, { retired: undefined });
+            if (continues !== undefined) box.chats.add(continues);
             yield* bring(threadId, box, cwd);
             update(threadId, {
               saved: false,

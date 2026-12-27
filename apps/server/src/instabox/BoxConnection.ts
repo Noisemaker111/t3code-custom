@@ -30,6 +30,8 @@ const OPENCODE = "opencode";
 const UNUSED = "unused";
 /** Left free in a box, for builds, after a project of a folder comes over. */
 const KEPT_FREE_BYTES = 1 << 30;
+/** How the files and folders of one Claude chat start. */
+const CLAUDE_CHAT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 const NOT_PREPARED = "t3box-not-prepared";
 
 /** Gigabytes the image already has, so only what changed here since then is worth looking at. */
@@ -130,6 +132,8 @@ export class BoxConnection {
   private readonly input: BoxConnectionInput;
   readonly units = new Map<string, BoxLaunch>();
   readonly folders = new Set<string>();
+  /** Claude's own ids of the chats the thread continues. The folder's other chats stay on the server. */
+  readonly chats = new Set<string>();
   /** Milliseconds each step of opening and of the last save took, for the log. */
   readonly timings: Record<string, number> = {};
   readonly sync: BoxCheckoutSync;
@@ -411,8 +415,16 @@ export class BoxConnection {
   private async syncSessions(cwd: string, boxUntouched: boolean): Promise<void> {
     const { home } = this.input;
     const claude = `.claude/projects/${cwd.replaceAll(/[^a-zA-Z0-9]/g, "-")}`;
+    const names = () => {
+      const folder = NodePath.join(home, claude);
+      if (!NodeFS.existsSync(folder)) return [];
+      return NodeFS.readdirSync(folder).filter((name) => {
+        const chat = CLAUDE_CHAT.exec(name)?.[0];
+        return chat === undefined || this.chats.has(chat);
+      });
+    };
     const here = () => [
-      ...(NodeFS.existsSync(NodePath.join(home, claude)) ? [claude] : []),
+      ...names().map((name) => `${claude}/${name}`),
       ...codexSessionsFor(NodePath.join(home, ".codex/sessions"), cwd).map(
         (rel) => `.codex/sessions/${rel}`,
       ),

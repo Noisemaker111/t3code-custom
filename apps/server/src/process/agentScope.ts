@@ -554,6 +554,7 @@ export const make = Effect.gen(function* () {
       shared,
       cwd,
       listenPort,
+      continues,
       onSlowStart,
     }) {
       if (threadId !== undefined && instaBox.enabled) {
@@ -570,6 +571,7 @@ export const make = Effect.gen(function* () {
               cwd,
               env: env ?? hostEnvironment,
               listenPort,
+              continues,
             })
             .pipe(
               Effect.tapError((error) =>

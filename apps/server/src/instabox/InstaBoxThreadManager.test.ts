@@ -132,6 +132,7 @@ function fakeBoxes() {
         timings: {},
         units,
         folders: new Set([state.folder]),
+        chats: new Set(),
         claim: () => {},
         homeReady: Promise.resolve(),
         save,
