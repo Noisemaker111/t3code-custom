@@ -35,7 +35,8 @@ jobs:
           node scripts/ci-plan.mjs "$base" | tee -a "$GITHUB_OUTPUT"
       # No package cache: unpacking a saved copy takes longer than downloading what is needed.
       - name: Install dependencies
-        run: vp install ${{ steps.need.outputs.install }}
+        # Lint, types and these tests read no compiled module, and the phone app's install scripts download for 20 s.
+        run: vp install --ignore-scripts ${{ steps.need.outputs.install }}
       - name: Tests, with lint and types of what changed
         run: |
           node scripts/check-changed.ts origin/feat/workspace-tabs --compact --budget 200 --only 'check,unused patches,graphql,astro check' > "$RUNNER_TEMP/lint.log" 2>&1 & lint=$!

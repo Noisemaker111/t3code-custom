@@ -4,7 +4,7 @@ Jon's fork of T3 Code (Node server, web, desktop, mobile) on branch `feat/worksp
 
 - Check: `vp run check:changed` or `vp run check <paths>` (`vp` lives in `~/.local/share/vite-plus/bin`). Never run plain `vp lint`.
 - No Vitest, Playwright or smoke suites, and don't add `*.test.ts` or `*.browser.test.*` files: Vitest refuses to start. Guard behaviour with a type, a lint rule, an explicit runtime error or a small `node --test` file.
-- Land: a pull request into `feat/workspace-tabs` (`gh pr create --fill`). When `gh pr checks` is green, `gh pr merge --squash`; never `--auto`, which merges unchecked here. Its checks run every `node --test` file and the lint and types of what you changed.
+- Land: a pull request into `feat/workspace-tabs` (`gh pr create --fill`). Then `gh pr merge --squash --auto`: it merges when the required check passes. Its checks run every `node --test` file and the lint and types of what you changed.
 - Worktree `node_modules` link into a shared tree (`~/.cache/t3-worktree-deps`). Before `pnpm add`/`remove` there, run `pnpm install`: it switches that worktree to a private copy.
 - Don't touch `~/.t3/userdata`, never set `VITE_HTTP_URL`/`VITE_WS_URL`, never `pkill -f`.
 
