@@ -157,7 +157,7 @@ function resolveProjectGroupingMode(
 }
 
 function deriveRepositoryScopedKey(
-  project: Pick<EnvironmentProject, "workspaceRoot" | "repositoryIdentity">,
+  project: Pick<EnvironmentProject, "workspaceRoot" | "repositoryIdentity" | "hasCustomTitle">,
   groupingMode: SidebarProjectGroupingMode,
 ): string | null {
   const canonicalKey = project.repositoryIdentity
@@ -168,11 +168,12 @@ function deriveRepositoryScopedKey(
     return null;
   }
 
-  if (groupingMode === "repository") {
+  const relativeProjectPath = deriveRepositoryRelativeProjectPath(project);
+  // A subfolder someone named is a project of its own, listed under that name.
+  if (groupingMode === "repository" && !(project.hasCustomTitle && relativeProjectPath)) {
     return canonicalKey;
   }
 
-  const relativeProjectPath = deriveRepositoryRelativeProjectPath(project);
   if (relativeProjectPath === null) {
     return canonicalKey;
   }
@@ -185,7 +186,7 @@ function deriveRepositoryScopedKey(
 function deriveLogicalProjectKey(
   project: Pick<
     EnvironmentProject,
-    "environmentId" | "id" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
+    "environmentId" | "id" | "workspaceRoot" | "repositoryIdentity" | "isScratch" | "hasCustomTitle"
   >,
   options?: {
     readonly groupingMode?: SidebarProjectGroupingMode;
@@ -208,7 +209,7 @@ function deriveLogicalProjectKey(
 export function deriveLogicalProjectKeyFromSettings(
   project: Pick<
     EnvironmentProject,
-    "environmentId" | "id" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
+    "environmentId" | "id" | "workspaceRoot" | "repositoryIdentity" | "isScratch" | "hasCustomTitle"
   >,
   settings: ProjectGroupingSettings,
   options?: { readonly groupScratchProjects?: boolean },
@@ -241,7 +242,12 @@ export function resolveScratchProjectScopeKey(
   projects: ReadonlyArray<
     Pick<
       EnvironmentProject,
-      "environmentId" | "id" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
+      | "environmentId"
+      | "id"
+      | "workspaceRoot"
+      | "repositoryIdentity"
+      | "isScratch"
+      | "hasCustomTitle"
     >
   >,
   settings: ProjectGroupingSettings = {
