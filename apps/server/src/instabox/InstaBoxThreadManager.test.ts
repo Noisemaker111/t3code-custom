@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
 import * as Fiber from "effect/Fiber";
 
 import { spentSince } from "./BoxBudget.ts";
@@ -376,6 +377,53 @@ NodeTest.it("gives a thread a box of its own project or a blank one, never anoth
     NodeAssert.equal(yield* boxOf("two"), "blank");
     NodeAssert.equal(yield* boxOf("three"), "m1", "made for it, with two others waiting");
     NodeAssert.equal(yield* boxOf("four", "/other"), "other");
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
+NodeTest.it("keeps another project's waiting box when a chat takes one", async () => {
+  const stateDir = tempDir();
+  const old = NodePath.join(stateDir, "old");
+  const now = NodePath.join(stateDir, "now");
+  for (const folder of [old, now]) NodeFS.mkdirSync(folder);
+  const box = (machineId: string, project: string | null) => ({
+    machineId,
+    machineName: machineId,
+    image: "t3os-base-1",
+    ready: true,
+    project,
+  });
+  const pool = [box("a", null), box("b", null), box("c", old)];
+  NodeFS.writeFileSync(
+    NodePath.join(stateDir, "instabox-threads.json"),
+    JSON.stringify({ version: 1, threads: {}, pool, recentFolders: [old] }),
+  );
+  const { calls, machines, client, connect } = fakeBoxes();
+  for (const { machineId: id } of pool) machines.set(id, { id, name: id, state: "suspended" });
+  await Effect.gen(function* () {
+    const refills = yield* Queue.unbounded<void>();
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client: {
+        ...client,
+        exec: () => Effect.succeed({ exitCode: 0 } as InstaBoxExecResult),
+        createMachine: (input) =>
+          client.createMachine(input).pipe(Effect.tap(() => Queue.offer(refills, undefined))),
+      },
+      connect,
+      defaultEnabled: true,
+      poolSize: 3,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    for (const threadId of ["one", "two"]) {
+      yield* manager.wrapCommand({ ...launch, threadId, cwd: now, command: "claude" });
+      // The refill for that one is under way.
+      yield* Queue.take(refills);
+    }
+    yield* manager.wrapCommand({ ...launch, threadId: "three", cwd: old, command: "claude" });
+    NodeAssert.equal((yield* manager.getThreadRecord("three"))?.machineId, "c");
+    NodeAssert.equal(calls.includes("deleted c"), false);
   }).pipe(Effect.scoped, Effect.runPromise);
   NodeFS.rmSync(stateDir, { recursive: true });
 });

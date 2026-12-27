@@ -605,51 +605,60 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     );
   });
 
-  /** Tops the pool up on the newest image. */
-  const fillPool = poolLock
-    .withPermits(1)(
-      Effect.gen(function* () {
-        if (poolSize === 0) return;
-        const image = yield* client.resolveBaseImage();
-        for (const entry of pool) {
-          if (inHand.has(entry.machineId)) continue;
-          if (entry.ready && entry.image === image.snapshotName && entry.project !== undefined)
-            continue;
-          if (awake?.entry.machineId === entry.machineId) continue;
-          yield* dropWaiting(entry);
-        }
-        // Side by side, and without holding up the next look: chats may take several in a row.
-        const present = recentFolders.filter((folder) => NodeFS.existsSync(folder));
-        const recent = new Set(yield* Effect.forEach(present, projectOf));
-        const wanted: Array<string | null> = [...recent].slice(
-          0,
-          Math.min(PROJECTS_AHEAD, poolSize - 1),
-        );
-        while (wanted.length < poolSize) wanted.push(null);
-        const have = [
-          ...pool.filter((entry) => entry.ready && !inHand.has(entry.machineId)),
-          ...making,
-        ];
-        const extra = have.filter((one) => {
-          const at = one.project === undefined ? -1 : wanted.indexOf(one.project);
-          if (at === -1) return true;
-          wanted.splice(at, 1);
-          return false;
-        });
-        for (const project of wanted) {
-          // One of a project not used lately makes way. No thread ever used it.
-          const old = extra.pop();
-          if (old !== undefined) {
-            if (!("machineId" in old) || awake?.entry.machineId === old.machineId) continue;
-            yield* dropWaiting(old);
+  /**
+   * Tops the pool up on the newest image. Only with `tidy` does a box of a project not used lately make
+   * way: right after a chat took a box, another chat may be about to ask for that one.
+   */
+  const fillPool = (tidy: boolean) =>
+    poolLock
+      .withPermits(1)(
+        Effect.gen(function* () {
+          if (poolSize === 0) return;
+          const image = yield* client.resolveBaseImage();
+          for (const entry of pool) {
+            if (inHand.has(entry.machineId)) continue;
+            if (entry.ready && entry.image === image.snapshotName && entry.project !== undefined)
+              continue;
+            if (awake?.entry.machineId === entry.machineId) continue;
+            yield* dropWaiting(entry);
           }
-          const one: MakingBox = { project, blank: true };
-          making.push(one);
-          yield* makeAhead(one).pipe(Effect.catch(notFull), Effect.forkIn(layerScope));
-        }
-      }),
-    )
-    .pipe(Effect.catch(notFull));
+          // Side by side, and without holding up the next look: chats may take several in a row.
+          const present = recentFolders.filter((folder) => NodeFS.existsSync(folder));
+          const recent = new Set(yield* Effect.forEach(present, projectOf));
+          const wanted: Array<string | null> = [...recent].slice(
+            0,
+            Math.min(PROJECTS_AHEAD, poolSize - 1),
+          );
+          // Blank ones first, since any chat can use them.
+          while (wanted.length < poolSize) wanted.unshift(null);
+          const have = [
+            ...pool.filter((entry) => entry.ready && !inHand.has(entry.machineId)),
+            ...making,
+          ];
+          const extra = have.filter((one) => {
+            const at = one.project === undefined ? -1 : wanted.indexOf(one.project);
+            if (at === -1) return true;
+            wanted.splice(at, 1);
+            return false;
+          });
+          const calm = tidy && making.length === 0;
+          const missing = calm
+            ? wanted
+            : wanted.slice(0, Math.max(0, wanted.length - extra.length));
+          for (const project of missing) {
+            // One of a project not used lately makes way. No thread ever used it.
+            const old = calm ? extra.pop() : undefined;
+            if (old !== undefined) {
+              if (!("machineId" in old) || awake?.entry.machineId === old.machineId) continue;
+              yield* dropWaiting(old);
+            }
+            const one: MakingBox = { project, blank: true };
+            making.push(one);
+            yield* makeAhead(one).pipe(Effect.catch(notFull), Effect.forkIn(layerScope));
+          }
+        }),
+      )
+      .pipe(Effect.catch(notFull));
 
   /** The waiting box to give a thread of this project: its own before a blank one. */
   const waitingFor = (project: string | undefined) => {
@@ -770,7 +779,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           return { box: live?.box ?? null, machineId: entry.machineId };
         }),
       );
-      yield* fillPool.pipe(Effect.forkIn(layerScope));
+      yield* fillPool(false).pipe(Effect.forkIn(layerScope));
       if (claimed === null) {
         // One already on its way is always closer than one from nothing.
         const able = making.filter((one) => mayGet(one, project)).length;
@@ -1231,7 +1240,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   });
   yield* Effect.sleep(TICK).pipe(Effect.andThen(tick), Effect.forever, Effect.forkIn(layerScope));
   // Again now and then, for a refreshed image or a box that could not be set up.
-  yield* fillPool.pipe(
+  yield* fillPool(true).pipe(
     Effect.andThen(Effect.sleep("5 minutes")),
     Effect.forever,
     Effect.forkIn(layerScope),
