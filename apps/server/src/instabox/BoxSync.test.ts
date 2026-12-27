@@ -79,7 +79,8 @@ exec ${namespace?.enter} sh -c 'mount --bind "${boxWork}" "${work}"; exec "$@"' 
     here(
       `git init -q -b main && ${identity} && echo one > a && echo keep > b && git add . && git commit -qm one`,
     );
-    here("echo dirty >> a && echo new > untracked");
+    here("echo clean > same && echo gone > lost && git add . && git commit -qm more && rm lost");
+    here("echo dirty >> a && echo new > untracked && echo staged > staged && git add staged");
 
     const sync = new BoxCheckoutSync({
       link: {
@@ -111,6 +112,14 @@ exec ${namespace?.enter} sh -c 'mount --bind "${boxWork}" "${work}"; exec "$@"' 
     NodeAssert.equal(here("git branch --show-current"), "feature");
     NodeAssert.equal(here("git status --short"), "D b\n?? c");
     NodeAssert.equal(here("git fsck --no-dangling 2>&1"), "");
+
+    // Only this side can differ when nothing ran in the box, so a server edit still arrives.
+    NodeAssert.equal((await sync.sync(root, true)).changed, false);
+    here("echo later >> same");
+    await sync.sync(root, true);
+    NodeAssert.equal(await inBox("cat same"), "clean\nlater");
+    await inBox("git checkout -q same");
+    await sync.sync(root);
 
     // The same file changes on both sides: the box's stays, the server's is set aside.
     here("echo server > c");

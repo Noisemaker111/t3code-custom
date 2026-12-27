@@ -72,9 +72,25 @@ export interface BoxGateway {
   readonly port: number;
   /** The authority that signs what the proxy presents; boxes trust it for these programs only. */
   readonly certificate: string;
-  readonly secretFor: (threadId: string) => string;
-  readonly placeholder: (threadId: string, key: "github" | { readonly file: string }) => string;
+  readonly secretFor: (machineId: string) => string;
+  readonly placeholder: (machineId: string, key: "github" | { readonly file: string }) => string;
   readonly close: () => void;
+}
+
+/** Boxes keep this address in their setup, so it stays the same across restarts when it can. */
+async function listenOn(server: NodeHttp.Server, portFile: string): Promise<number> {
+  const listen = (port: number) =>
+    new Promise<number>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve((server.address() as NodeNet.AddressInfo).port);
+      });
+    });
+  const before = NodeFS.existsSync(portFile) ? Number(NodeFS.readFileSync(portFile, "utf8")) : 0;
+  const port = await listen(before).catch(() => listen(0));
+  NodeFS.writeFileSync(portFile, String(port));
+  return port;
 }
 
 const isPublic = (address: string) =>
@@ -85,7 +101,6 @@ const isPublic = (address: string) =>
 export async function startBoxGateway(input: {
   readonly stateDir: string;
   readonly home: string;
-  readonly port: number;
 }): Promise<BoxGateway> {
   const { stateDir, home } = input;
   NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -96,8 +111,8 @@ export async function startBoxGateway(input: {
     NodeFS.writeFileSync(file("secret"), NodeCrypto.randomBytes(32), { mode: 0o600 });
   }
   const master = NodeFS.readFileSync(file("secret"));
-  const secretFor = (threadId: string) =>
-    NodeCrypto.createHmac("sha256", master).update(threadId).digest("hex");
+  const secretFor = (machineId: string) =>
+    NodeCrypto.createHmac("sha256", master).update(machineId).digest("hex");
   const issued = new Set<string>();
 
   if (!NodeFS.existsSync(file("ca.pem"))) {
@@ -251,8 +266,8 @@ export async function startBoxGateway(input: {
     const login = /^Basic (.+)$/i.exec(request.headers["proxy-authorization"] ?? "")?.[1] ?? "";
     const secret = Buffer.from(login, "base64").toString("utf8").split(":")[1] ?? "";
     if (!issued.has(secret)) return refuse("407 Proxy Authentication Required");
-    const [host = "", port] = String(request.url).split(":");
-    if (port !== "443") return refuse("403 Forbidden");
+    const [host = "", target] = String(request.url).split(":");
+    if (target !== "443") return refuse("403 Forbidden");
     loadKeys();
     const hosts = siteHosts();
     if (hosts.includes(host)) {
@@ -278,21 +293,17 @@ export async function startBoxGateway(input: {
   proxy.on("connect", (request, socket, head) => {
     onConnect(request, socket, head).catch(() => socket.destroy());
   });
-  await new Promise<void>((resolve, reject) => {
-    proxy.once("error", reject);
-    proxy.listen(input.port, "127.0.0.1", resolve);
-  });
-  const address = proxy.address();
+  const port = await listenOn(proxy, file("port"));
   return {
-    port: typeof address === "object" && address !== null ? address.port : input.port,
+    port,
     certificate: NodeFS.readFileSync(file("ca.pem"), "utf8"),
-    secretFor: (threadId) => {
-      const secret = secretFor(threadId);
+    secretFor: (machineId) => {
+      const secret = secretFor(machineId);
       issued.add(secret);
       return secret;
     },
-    placeholder: (threadId, key) => {
-      const secret = secretFor(threadId);
+    placeholder: (machineId, key) => {
+      const secret = secretFor(machineId);
       issued.add(secret);
       return `t3box_${secret}_${key === "github" ? "github" : idOf(key.file)}`;
     },

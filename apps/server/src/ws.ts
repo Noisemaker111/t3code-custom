@@ -156,6 +156,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
+import { InstaBoxThreadManager } from "./instabox/InstaBoxThreadManager.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
@@ -2254,6 +2255,7 @@ export const layerServerConfigWsRpc = (options: {
       const remoteOpenTargets = yield* RemoteOpenTargets.RemoteOpenTargets;
       const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+      const boxes = yield* InstaBoxThreadManager;
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -2499,6 +2501,10 @@ export const layerServerConfigWsRpc = (options: {
                 { concurrency: "unbounded", discard: true },
               );
               return { providers: [] };
+            }
+            // The composer asks for its folder's skills as someone starts to type there.
+            if (input.cwd !== undefined && input.instanceId !== undefined) {
+              yield* boxes.typing(input.cwd);
             }
             if (input.refreshModels) {
               yield* providerRegistry.invalidateModelCaches({
@@ -2966,6 +2972,7 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const threadViewers = yield* ThreadViewers.ThreadViewers;
+    const boxes = yield* InstaBoxThreadManager;
     const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
     // Rows the shell can omit, read with the same snapshot sequence the shell uses.
     const readOmittableShellRows = Effect.fn("ws.orchestrationV2.readOmittableShellRows")(
@@ -3112,6 +3119,7 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
         Stream.unwrap(
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(threadViewers.view(input.threadId)),
+            Effect.andThen(boxes.viewing(input.threadId)),
             Effect.andThen(subscribeOrchestrationV2Thread(input)),
           ),
         ),

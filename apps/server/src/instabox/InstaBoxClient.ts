@@ -10,9 +10,9 @@ import * as Schema from "effect/Schema";
 export const INSTABOX_DEFAULT_BASE_URL = "https://api.instabox.sh/v1";
 export const INSTABOX_DEFAULT_SNAPSHOT_NAME = "t3os-base";
 const INSTABOX_API_KEY_RELATIVE_PATH = NodePath.join(".secrets", "instabox-api-key.txt");
-const OPERATION_POLL_INTERVAL_MS = 400;
+const OPERATION_POLL_INTERVAL_MS = 100;
 // A box from an image this account just saved has taken over a minute to start.
-const OPERATION_POLL_MAX_ATTEMPTS = 600;
+const OPERATION_POLL_MAX_ATTEMPTS = 1500;
 
 const JsonStringCodec = Schema.fromJsonString(Schema.Unknown);
 const encodeJson = Schema.encodeSync(JsonStringCodec);
@@ -87,7 +87,20 @@ export interface InstaBoxClientConfig {
   readonly pollIntervalMs?: number | undefined;
 }
 
+/** InstaBox's own count, which runs up to about an hour behind. */
+export interface InstaBoxUsage {
+  readonly costUsd: number;
+  readonly includedUsd: number;
+  /** Epoch milliseconds up to which `costUsd` counts. */
+  readonly countedUntil: number;
+  readonly allocatedDiskGiB: number;
+  readonly includedDiskGiB: number;
+  /** Share of the included starts left, in the tightest window; past it each one costs extra. */
+  readonly startsLeftShare: number;
+}
+
 export interface InstaBoxClient {
+  readonly usage: () => Effect.Effect<InstaBoxUsage, InstaBoxApiError>;
   readonly resolveBaseImage: () => Effect.Effect<InstaBoxBaseImage, InstaBoxApiError>;
   readonly createMachine: (input: {
     readonly name: string;
@@ -306,6 +319,31 @@ export function makeInstaBoxClient(config: InstaBoxClientConfig): InstaBoxClient
     },
   );
 
+  const usage: InstaBoxClient["usage"] = () =>
+    request<{
+      readonly cost: {
+        readonly costUSD: number;
+        readonly allowanceUSD: number;
+        readonly ratedUntil: string;
+        readonly allocatedDiskGiB: number;
+        readonly includedDiskGiB: number;
+        readonly starts: {
+          readonly windows: ReadonlyArray<{ readonly included: number; readonly used: number }>;
+        };
+      };
+    }>("GET", "/usage").pipe(
+      Effect.map(({ cost }) => ({
+        costUsd: cost.costUSD,
+        includedUsd: cost.allowanceUSD,
+        countedUntil: Date.parse(cost.ratedUntil),
+        allocatedDiskGiB: cost.allocatedDiskGiB,
+        includedDiskGiB: cost.includedDiskGiB,
+        startsLeftShare: Math.min(
+          ...cost.starts.windows.map(({ included, used }) => (included - used) / included),
+        ),
+      })),
+    );
+
   const createSshToken: InstaBoxClient["createSshToken"] = (machineId) =>
     request<InstaBoxSshToken>("POST", `/machines/${machineId}/ssh-tokens`, {
       body: {},
@@ -318,6 +356,7 @@ export function makeInstaBoxClient(config: InstaBoxClientConfig): InstaBoxClient
     });
 
   return {
+    usage,
     resolveBaseImage,
     createMachine,
     getMachine,

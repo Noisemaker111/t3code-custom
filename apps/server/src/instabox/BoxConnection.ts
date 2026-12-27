@@ -4,6 +4,7 @@
  * Agents, git, rsync and the way back to this server's loopback services share that one connection.
  */
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -21,7 +22,8 @@ const SSH_QUIET = [
   "-o",
   "LogLevel=ERROR",
 ];
-const CONNECT_ATTEMPTS = 150;
+const CONNECT_ATTEMPTS = 1200;
+const NOT_PREPARED = "t3box-not-prepared";
 
 /** Settings and programs a box takes from this server, relative to home. Logins are not in it. */
 const HOME_FILES = [
@@ -78,6 +80,13 @@ export interface BoxAddress {
   readonly token: string;
 }
 
+/** The thread a box serves. A box waiting for a thread has none. */
+export interface BoxOwner {
+  readonly threadId: string;
+  /** This thread's folder on the server, kept when its box is replaced. */
+  readonly threadDir: string;
+}
+
 export interface BoxLaunch {
   readonly unit: string;
   readonly name: string;
@@ -98,15 +107,12 @@ done
 exec "$@" "$prelude$remote"`;
 
 interface BoxConnectionInput {
-  readonly threadId: string;
   readonly address: BoxAddress;
   readonly home: string;
   /** When the box's image began to be filled; the image has this server's programs from then. */
   readonly imageTime: number;
   /** This box's folder on the server. */
   readonly stateDir: string;
-  /** This thread's folder on the server, kept when its box is replaced. */
-  readonly threadDir: string;
   readonly attachmentsDir: string;
   readonly keyFile: string;
   readonly loopbackPorts: ReadonlyArray<number>;
@@ -124,13 +130,21 @@ export class BoxConnection {
   readonly sync: BoxCheckoutSync;
   private readonly control: string;
   private readonly socket: string;
+  private owner: BoxOwner | null = null;
+  /** Nothing has run in the box since every folder was last saved. */
+  private untouched = false;
+  private readonly seen = new Map<string, string>();
+  private readonly prepare: string;
+  private readonly version: string;
   private master: NodeChildProcess.ChildProcess | null = null;
   private failure = "";
 
   private constructor(input: BoxConnectionInput) {
     this.input = input;
     this.control = `${input.home}/.t3box`;
-    this.socket = NodePath.join(input.threadDir, "s");
+    this.socket = NodePath.join(input.stateDir, "s");
+    this.prepare = this.prepareScript();
+    this.version = NodeCrypto.createHash("sha256").update(this.prepare).digest("hex").slice(0, 16);
     this.sync = new BoxCheckoutSync({
       link: this.link,
       stateDir: input.stateDir,
@@ -172,8 +186,14 @@ export class BoxConnection {
       await runProcess("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", input.keyFile]);
     }
     const connection = new BoxConnection(input);
-    await connection.timed("prepare", runInBox(connection.prepareScript()));
-    await connection.timed("connect", connection.connect());
+    // A box prepared before is ready to connect to, unless this server would now prepare it differently.
+    if (!(await connection.timed("connect", connection.connect()))) {
+      const mark = `printf %s ${connection.version} > ${quote(`${connection.control}/version`)}`;
+      await connection.timed("prepare", runInBox(`${connection.prepare}\n${mark}`));
+      if (!(await connection.timed("connect", connection.connect()))) {
+        throw new Error("The box did not keep its setup.");
+      }
+    }
     try {
       // Anything an earlier server left running has nobody listening to it.
       await Promise.all([
@@ -187,12 +207,17 @@ export class BoxConnection {
     return connection;
   }
 
-  /** Written on every connection, so a box made from any image, or by an older server, is current. */
+  /** Its earlier OpenCode chats, if it has any, come over with the next save. */
+  claim(owner: BoxOwner): void {
+    this.owner = owner;
+    this.seen.clear();
+  }
+
   private prepareScript(): string {
-    const { home, gateway, threadId, keyFile, keyFiles } = this.input;
-    const secret = gateway.secretFor(threadId);
+    const { home, gateway, address, keyFile, keyFiles } = this.input;
+    const secret = gateway.secretFor(address.machineId);
     const proxy = `http://box:${secret}@127.0.0.1:${gateway.port}`;
-    const github = gateway.placeholder(threadId, "github");
+    const github = gateway.placeholder(address.machineId, "github");
     const dir = this.control;
     const files: Record<string, string> = {
       [`${dir}/authorized_keys`]: NodeFS.readFileSync(`${keyFile}.pub`, "utf8"),
@@ -233,7 +258,10 @@ export class BoxConnection {
         "",
       ].join("\n"),
       ...Object.fromEntries(
-        keyFiles.map((file) => [`${home}/${file}`, gateway.placeholder(threadId, { file })]),
+        keyFiles.map((file) => [
+          `${home}/${file}`,
+          gateway.placeholder(address.machineId, { file }),
+        ]),
       ),
     };
     return [
@@ -244,8 +272,6 @@ export class BoxConnection {
           `mkdir -p ${quote(NodePath.dirname(file))}; printf %s ${Buffer.from(content).toString("base64")} | base64 -d > ${quote(file)}`,
       ),
       `chmod 700 ${quote(`${dir}/bin/gh`)}`,
-      // A dropped connection would otherwise hold the forwarded ports until it times out.
-      `if [ -f ${quote(`${dir}/sshd.pid`)} ]; then kill "$(cat ${quote(`${dir}/sshd.pid`)})" 2>/dev/null || true; rm -f ${quote(`${dir}/sshd.pid`)}; sleep 0.3; fi`,
       `cat /etc/ssl/certs/ca-certificates.crt ${quote(`${dir}/ca.pem`)} > ${quote(`${dir}/bundle.pem`)}`,
       `test -f ${quote(`${dir}/host_key`)} || ssh-keygen -q -t ed25519 -N '' -f ${quote(`${dir}/host_key`)}`,
       // Skips Claude's first-run questions; it holds no account.
@@ -253,7 +279,8 @@ export class BoxConnection {
     ].join("\n");
   }
 
-  private async connect(): Promise<void> {
+  /** False when the box has to be prepared first. */
+  private async connect(): Promise<boolean> {
     const { address, keyFile, loopbackPorts } = this.input;
     NodeFS.rmSync(this.socket, { force: true });
     const gateway = [
@@ -266,7 +293,13 @@ export class BoxConnection {
       "-p",
       String(address.port),
       `${address.token}@${address.host}`,
-      `echo $$ > ${this.control}/sshd.pid; exec /usr/sbin/sshd -i -f ${this.control}/sshd_config`,
+      [
+        `cd ${this.control} 2>/dev/null && [ "$(cat version 2>/dev/null)" = ${this.version} ] || { echo ${NOT_PREPARED} >&2; exit 1; }`,
+        // A dropped connection would otherwise hold the forwarded ports until it times out.
+        `old=$(cat sshd.pid 2>/dev/null) && kill "$old" 2>/dev/null && sleep 0.3`,
+        "echo $$ > sshd.pid",
+        `exec /usr/sbin/sshd -i -f ${this.control}/sshd_config`,
+      ].join("; "),
     ];
     const master = NodeChildProcess.spawn(
       "ssh",
@@ -301,10 +334,11 @@ export class BoxConnection {
     });
     for (let attempt = 0; attempt < CONNECT_ATTEMPTS; attempt += 1) {
       if (master.exitCode !== null || master.signalCode !== null) break;
-      if (NodeFS.existsSync(this.socket)) return;
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      if (NodeFS.existsSync(this.socket)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 25));
     }
     this.close();
+    if (this.failure.includes(NOT_PREPARED)) return false;
     throw new Error(`Could not connect to the box: ${this.failure.trim() || "it did not answer"}`);
   }
 
@@ -317,62 +351,60 @@ export class BoxConnection {
     this.master = null;
   }
 
-  private async bringHome(): Promise<void> {
+  /** All settings the first time, then what changed here since; programs only since the image. */
+  private async bringHome(scope: "all" | "settings" = "all"): Promise<void> {
     const { home, stateDir, imageTime } = this.input;
-    const stamp = NodePath.join(stateDir, "programs");
+    const stamp = NodePath.join(stateDir, "home");
     const from = Date.now();
-    const since = NodeFS.existsSync(stamp) ? Number(NodeFS.readFileSync(stamp, "utf8")) : imageTime;
-    const there = (files: ReadonlyArray<string>) =>
+    const before = NodeFS.existsSync(stamp) ? Number(NodeFS.readFileSync(stamp, "utf8")) : null;
+    const present = (files: ReadonlyArray<string>) =>
       files.filter((rel) => NodeFS.existsSync(NodePath.join(home, rel)));
-    await Promise.all([
-      this.sync.rsync("toBox", home, there(HOME_FILES), ["-r"]),
-      this.sync.rsync("toBox", home, changedSince(home, there(PROGRAM_FILES), since)),
-    ]);
-    NodeFS.writeFileSync(stamp, String(from));
+    const settings =
+      before === null ? present(HOME_FILES) : changedSince(home, present(HOME_FILES), before);
+    const programs =
+      scope === "all" ? changedSince(home, present(PROGRAM_FILES), before ?? imageTime) : [];
+    await this.sync.rsync("toBox", home, [...settings, ...programs], ["-r"]);
+    // A settings-only look must not hide a program change from the next full one.
+    if (scope === "all") NodeFS.writeFileSync(stamp, String(from));
   }
 
   /** A thread's own chat files, both ways; the newer copy of each wins, and both only ever grow. */
-  private async syncSessions(cwd: string): Promise<void> {
-    const { home, threadDir } = this.input;
+  private async syncSessions(cwd: string, boxUntouched: boolean): Promise<void> {
+    const { home } = this.input;
     const claude = `.claude/projects/${cwd.replaceAll(/[^a-zA-Z0-9]/g, "-")}`;
-    const here = [
+    const here = () => [
       ...(NodeFS.existsSync(NodePath.join(home, claude)) ? [claude] : []),
       ...codexSessionsFor(NodePath.join(home, ".codex/sessions"), cwd).map(
         (rel) => `.codex/sessions/${rel}`,
       ),
     ];
+    if (boxUntouched && this.seen.get(cwd) === fileState(home, here())) return;
+    const copied = ".t3box/opencode.db";
     const list = `cd ${quote(home)}; for p in ${quote(claude)} .codex/sessions; do [ ! -e "$p" ] || echo "$p"; done
 db=.local/share/opencode/opencode.db
-if [ -f "$db" ]; then sqlite3 "$db" ".backup .t3box/opencode.db"; echo .t3box/opencode.db; fi`;
+if [ -f "$db" ]; then sqlite3 "$db" ".backup ${copied}" && echo ${copied}; fi`;
     const there = (await this.link.run(list)).toString("utf8").trim().split("\n").filter(Boolean);
-    const database = there.includes(".t3box/opencode.db");
-    await this.sync.rsync("toBox", home, here, ["-r", "--update"]);
+    await this.sync.rsync("toBox", home, here(), ["-r", "--update"]);
     await this.sync.rsync(
       "toServer",
       home,
-      there.filter((rel) => rel !== ".t3box/opencode.db"),
+      there.filter((rel) => rel !== copied),
       ["-r", "--update"],
     );
     // OpenCode keeps every chat in one database, so a thread's own copy stays beside its box.
-    const saved = NodePath.join(threadDir, "opencode.db");
-    if (database) {
-      await runProcess("rsync", [
-        "-a",
-        "-e",
-        this.link.remoteShell,
-        `box:${home}/.t3box/opencode.db`,
-        saved,
-      ]);
-    } else if (NodeFS.existsSync(saved)) {
-      await this.link.run(`mkdir -p ${quote(`${home}/.local/share/opencode`)}`);
-      await runProcess("rsync", [
-        "-a",
-        "-e",
-        this.link.remoteShell,
-        saved,
-        `box:${home}/.local/share/opencode/opencode.db`,
-      ]);
+    if (this.owner !== null) {
+      const saved = NodePath.join(this.owner.threadDir, "opencode.db");
+      const copy = (from: string, to: string) =>
+        runProcess("rsync", ["-a", "-e", this.link.remoteShell, from, to]);
+      if (there.includes(copied)) {
+        NodeFS.mkdirSync(this.owner.threadDir, { recursive: true, mode: 0o700 });
+        await copy(`box:${home}/${copied}`, saved);
+      } else if (NodeFS.existsSync(saved)) {
+        await this.link.run(`mkdir -p ${quote(`${home}/.local/share/opencode`)}`);
+        await copy(saved, `box:${home}/.local/share/opencode/opencode.db`);
+      }
     }
+    this.seen.set(cwd, fileState(home, here()));
   }
 
   /** Makes a folder's checkout and chat files the same on both sides. */
@@ -383,28 +415,37 @@ if [ -f "$db" ]; then sqlite3 "$db" ".backup .t3box/opencode.db"; echo .t3box/op
         `${cwd} is not a git checkout, so its work could not be brought back from a box. Run this thread on the server itself (execution host "local").`,
       );
     }
-    this.folders.add(cwd);
-    const { attachmentsDir, home, threadId } = this.input;
-    const mine = toSafeThreadAttachmentSegment(threadId);
-    if (mine !== null && NodeFS.existsSync(attachmentsDir)) {
-      const files = NodeFS.readdirSync(attachmentsDir).filter((name) => name.startsWith(mine));
-      const folder = NodePath.relative(home, attachmentsDir);
-      await this.sync.rsync(
-        "toBox",
-        home,
-        files.map((name) => `${folder}/${name}`),
-      );
-    }
+    const boxUntouched = this.untouched && this.folders.has(cwd);
     const [{ notes }] = await Promise.all([
-      this.timed("checkout", this.sync.sync(root)),
-      this.timed("sessions", this.syncSessions(cwd)),
+      this.timed("checkout", this.sync.sync(root, boxUntouched)),
+      this.timed("sessions", this.syncSessions(cwd, boxUntouched)),
+      this.timed("settings", this.bringHome("settings")),
+      this.bringAttachments(),
     ]);
+    this.folders.add(cwd);
     return notes;
   }
 
+  private async bringAttachments(): Promise<void> {
+    const { attachmentsDir, home } = this.input;
+    const mine = this.owner === null ? null : toSafeThreadAttachmentSegment(this.owner.threadId);
+    if (mine === null || !NodeFS.existsSync(attachmentsDir)) return;
+    const folder = NodePath.relative(home, attachmentsDir);
+    const files = NodeFS.readdirSync(attachmentsDir)
+      .filter((name) => name.startsWith(mine))
+      .map((name) => `${folder}/${name}`);
+    const state = fileState(home, files);
+    if (this.seen.get(folder) === state) return;
+    await this.sync.rsync("toBox", home, files);
+    this.seen.set(folder, state);
+  }
+
   async saveAll(): Promise<ReadonlyArray<string>> {
+    const still = this.units.size === 0;
     const notes: Array<string> = [];
-    for (const cwd of this.folders) notes.push(...(await this.save(cwd)));
+    for (const cwd of Array.from(this.folders)) notes.push(...(await this.save(cwd)));
+    // Only a save of everything, with nothing running from start to end, proves the box is still.
+    if (still && this.units.size === 0) this.untouched = true;
     return notes;
   }
 
@@ -416,7 +457,8 @@ if [ -f "$db" ]; then sqlite3 "$db" ".backup .t3box/opencode.db"; echo .t3box/op
 
   /** The local command that runs an agent in the box; arguments added after it reach the agent. */
   launch(launch: BoxLaunch): { readonly command: string; readonly args: ReadonlyArray<string> } {
-    const { home, hostEnv, gateway, threadId } = this.input;
+    const { home, hostEnv, gateway, address } = this.input;
+    this.untouched = false;
     this.units.set(launch.unit, launch);
     const own = Object.keys(launch.env).filter(
       (name) =>
@@ -439,7 +481,7 @@ if [ -f "$db" ]; then sqlite3 "$db" ".backup .t3box/opencode.db"; echo .t3box/op
       // Its model keys belong to sites, so only the gateway can use them.
       ...(launch.name.startsWith("opencode")
         ? {
-            HTTPS_PROXY: `http://box:${gateway.secretFor(threadId)}@127.0.0.1:${gateway.port}`,
+            HTTPS_PROXY: `http://box:${gateway.secretFor(address.machineId)}@127.0.0.1:${gateway.port}`,
             NO_PROXY: "127.0.0.1,localhost",
             NODE_EXTRA_CA_CERTS: `${this.control}/ca.pem`,
           }
@@ -473,6 +515,20 @@ if [ -f "$db" ]; then sqlite3 "$db" ".backup .t3box/opencode.db"; echo .t3box/op
   }
 }
 
+/** Names, sizes and times of files and of everything under folders; equal text means no change. */
+function fileState(home: string, files: ReadonlyArray<string>): string {
+  const out: Array<string> = [];
+  const visit = (rel: string) => {
+    const info = NodeFS.lstatSync(NodePath.join(home, rel), { throwIfNoEntry: false });
+    if (info === undefined) return;
+    if (info.isDirectory()) {
+      for (const name of NodeFS.readdirSync(NodePath.join(home, rel))) visit(`${rel}/${name}`);
+    } else out.push(`${rel} ${info.size} ${info.mtimeMs}`);
+  };
+  files.forEach(visit);
+  return out.join("\n");
+}
+
 /** Change time, not modification time: installers keep the latter from their archives. */
 export function changedSince(
   home: string,
@@ -503,17 +559,26 @@ export function loopbackPortsIn(files: ReadonlyArray<string>): ReadonlyArray<num
   return [...new Set([...found].map((match) => Number(match[1])))];
 }
 
-/** Codex names a chat file by date, so its first line has to say which folder it belongs to. */
+const codexFolders = new Map<string, string>();
+
+/** Codex names a chat file by date; its first line says which folder it belongs to, and never changes. */
 export function codexSessionsFor(root: string, cwd: string): ReadonlyArray<string> {
   if (!NodeFS.existsSync(root)) return [];
-  const needle = `"cwd":${JSON.stringify(cwd)}`;
   const buffer = Buffer.alloc(4096);
   return NodeFS.readdirSync(root, { recursive: true, encoding: "utf8" }).filter((rel) => {
     if (!rel.endsWith(".jsonl")) return false;
-    const file = NodeFS.openSync(NodePath.join(root, rel), "r");
+    const path = NodePath.join(root, rel);
+    const known = codexFolders.get(path);
+    if (known !== undefined) return known === cwd;
+    const file = NodeFS.openSync(path, "r");
     try {
       const length = NodeFS.readSync(file, buffer, 0, buffer.length, 0);
-      return buffer.toString("utf8", 0, length).includes(needle);
+      const quoted = /"cwd":("(?:[^"\\]|\\.)*")/.exec(buffer.toString("utf8", 0, length))?.[1];
+      // Still being written: look again next time.
+      if (quoted === undefined) return false;
+      const folder = JSON.parse(quoted) as string;
+      codexFolders.set(path, folder);
+      return folder === cwd;
     } finally {
       NodeFS.closeSync(file);
     }

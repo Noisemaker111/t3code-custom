@@ -136,7 +136,15 @@ const commands = {
     const changed = {};
     for (const [rel, sign] of Object.entries(now.files)) if (base?.files[rel] !== sign) changed[rel] = sign;
     const deleted = base === null ? [] : Object.keys(base.files).filter((rel) => !(rel in now.files) && lstat(path.join(root, rel)) === null);
+    // What a checkout of HEAD would not give: only asked for before the box has one.
+    const dirty = base === null
+      ? zlist(git(root, ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"])).map((entry) => entry.slice(3))
+      : [];
+    const tracked = base === null ? zlist(git(root, ["ls-files", "-z"])) : [];
+    const unclean = new Set(dirty);
     return {
+      clean: tracked.filter((rel) => !unclean.has(rel)),
+      gone: dirty.filter((rel) => lstat(path.join(root, rel)) === null),
       missing: false, hadBase: base !== null, where, changed, deleted, left: now.left,
       count: Object.keys(now.files).length, head: headOf(root), elsewhere: elsewhere(root),
       refs: now.refs, admin: now.admin, index: now.index,
@@ -163,6 +171,26 @@ const commands = {
       fs.writeFileSync(path.join(root, ".git"), "gitdir: " + gitDir + "\n");
     }
     fs.writeFileSync(path.join(gitDir, "HEAD"), Buffer.from(head, "base64"));
+    return {};
+  },
+
+  /** Fills an empty checkout from its own git history, which leaves only the other side's edits to send. */
+  lay() {
+    const { root, state, refs, admin } = request();
+    const where = places(root);
+    if (where === null) fail(root + " is not a git checkout");
+    if (refs.length > 0) {
+      const lines = refs.map(({ name, value }) => value === null ? "delete " + name : "update " + name + " " + value);
+      git(root, ["update-ref", "--stdin", "--no-deref"], { input: lines.join("\n") + "\n" });
+    }
+    fs.writeFileSync(path.join(where.gitDir, "HEAD"), Buffer.from(admin.HEAD, "base64"));
+    if (headOf(root) !== null) git(root, ["-c", "core.hooksPath=/dev/null", "reset", "-q", "--hard"]);
+    for (const [rel, content] of Object.entries(admin)) {
+      fs.mkdirSync(path.dirname(path.join(where.gitDir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(where.gitDir, rel), Buffer.from(content, "base64"));
+    }
+    const now = describe(root, where);
+    writeJson(path.join(state, "base.json"), now);
     return {};
   },
 
@@ -258,9 +286,10 @@ const commands = {
 
   /** Ends everything a launch left running, wherever it moved itself. */
   reap() {
-    const marker = "T3CODE_BOX_UNIT=" + argument;
+    const marker = "T3CODE_BOX_UNIT=" + (argument === "*" ? "" : argument);
+    const marked = (entry) => argument === "*" ? entry.startsWith(marker) : entry === marker;
     const find = () => fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid).filter((pid) => {
-      try { return fs.readFileSync("/proc/" + pid + "/environ", "latin1").split("\0").includes(marker); } catch { return false; }
+      try { return fs.readFileSync("/proc/" + pid + "/environ", "latin1").split("\0").some(marked); } catch { return false; }
     });
     const signal = (name) => { for (const pid of find()) try { process.kill(Number(pid), name); } catch {} };
     signal("SIGTERM");

@@ -38,6 +38,9 @@ interface Scan {
   readonly deleted: ReadonlyArray<string>;
   readonly left: ReadonlyArray<string>;
   readonly count: number;
+  /** Before the first sync only: tracked files as HEAD has them, and tracked files deleted here. */
+  readonly clean: ReadonlyArray<string>;
+  readonly gone: ReadonlyArray<string>;
   readonly head: string | null;
   /** Branches other worktrees of the same repository have checked out. */
   readonly elsewhere: ReadonlyArray<string>;
@@ -150,6 +153,21 @@ export function planSync(server: Scan, box: Scan): SyncPlan {
     adminToServer,
     indexTo,
   };
+}
+
+/** Nothing on this side differs from the last sync. */
+function unchanged(scan: ScanResult): boolean {
+  if (scan.missing || scan.base === null) return false;
+  const same = (now: Record<string, string>, before: Record<string, string>) =>
+    Object.keys(now).length === Object.keys(before).length &&
+    Object.entries(now).every(([name, value]) => before[name] === value);
+  return (
+    Object.keys(scan.changed).length === 0 &&
+    scan.deleted.length === 0 &&
+    scan.index === scan.base.index &&
+    same(scan.refs, scan.base.refs) &&
+    same(scan.admin, scan.base.admin)
+  );
 }
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -268,6 +286,23 @@ export class BoxCheckoutSync {
     return JSON.parse((await runProcess(bin, args, JSON.stringify(request))).toString("utf8")) as A;
   }
 
+  private pack(
+    direction: "toBox" | "toServer",
+    request: {
+      readonly root: string;
+      readonly want: ReadonlyArray<string>;
+      readonly have: ReadonlyArray<string>;
+      readonly index: boolean;
+    },
+  ): Promise<void> {
+    const toBox = direction === "toBox";
+    return pipeline(
+      toBox ? this.serverCommand("pack") : this.boxCommand("pack"),
+      JSON.stringify(request),
+      toBox ? this.boxCommand("unpack", request.root) : this.serverCommand("unpack", request.root),
+    );
+  }
+
   reap(unit: string): Promise<{ readonly left: number }> {
     return this.box("reap", {}, unit);
   }
@@ -306,9 +341,14 @@ export class BoxCheckoutSync {
     );
   }
 
-  /** Two boxes on one checkout take turns, so neither compares against a half-applied change. */
-  sync(root: string): Promise<BoxSyncResult> {
-    const turn = (checkoutTurns.get(root) ?? Promise.resolve()).then(() => this.syncNow(root));
+  /**
+   * Two boxes on one checkout take turns, so neither compares against a half-applied change.
+   * `boxUntouched`: nothing has run in the box since its last sync, so only this side can differ.
+   */
+  sync(root: string, boxUntouched = false): Promise<BoxSyncResult> {
+    const turn = (checkoutTurns.get(root) ?? Promise.resolve()).then(() =>
+      this.syncNow(root, boxUntouched),
+    );
     checkoutTurns.set(
       root,
       turn.then(
@@ -319,15 +359,18 @@ export class BoxCheckoutSync {
     return turn;
   }
 
-  private async syncNow(root: string): Promise<BoxSyncResult> {
+  private async syncNow(root: string, boxUntouched: boolean): Promise<BoxSyncResult> {
     const key = root.replaceAll(/[^A-Za-z0-9]+/g, "-");
     const serverState = NodePath.join(this.stateDir, "checkouts", key);
     const boxState = `${this.link.stateDir}/checkouts/${key}`;
-    const [server, firstBox] = await Promise.all([
-      this.server<ScanResult>("scan", { root, state: serverState }),
+    const scanning = this.server<ScanResult>("scan", { root, state: serverState });
+    if (boxUntouched && unchanged(await scanning)) return { notes: [], changed: false };
+    const [scanned, firstBox] = await Promise.all([
+      scanning,
       this.box<ScanResult>("scan", { root, state: boxState }),
     ]);
-    if (server.missing) throw new Error(`${root} is no longer a git checkout on the server.`);
+    if (scanned.missing) throw new Error(`${root} is no longer a git checkout on the server.`);
+    let server = scanned;
     let box = firstBox;
     if (box.missing) {
       if (box.hadBase) {
@@ -347,8 +390,33 @@ export class BoxCheckoutSync {
         exclude: common("info/exclude"),
         head: server.admin.HEAD,
       });
+      const mirror = await this.box<ScanResult>("scan", { root, state: boxState });
+      if (mirror.missing) throw new Error(`Could not lay out ${root} in the box.`);
+      const refs = [
+        ...Object.entries(server.refs).flatMap(([name, value]) =>
+          mirror.refs[name] === value ? [] : [{ name, value }],
+        ),
+        ...Object.keys(mirror.refs).flatMap((name) =>
+          name in server.refs ? [] : [{ name, value: null }],
+        ),
+      ];
+      await this.pack("toBox", {
+        root,
+        want: [...Object.values(server.refs), ...(server.head === null ? [] : [server.head])],
+        have: [...new Set(Object.values(mirror.refs))],
+        index: false,
+      });
+      await this.box("lay", { root, state: boxState, refs, admin: server.admin });
       box = await this.box<ScanResult>("scan", { root, state: boxState });
       if (box.missing) throw new Error(`Could not lay out ${root} in the box.`);
+      const clean = new Set(server.clean);
+      server = {
+        ...server,
+        deleted: server.gone,
+        changed: Object.fromEntries(
+          Object.entries(server.changed).filter(([rel]) => !clean.has(rel)),
+        ),
+      };
     }
 
     const plan = planSync(server, box);
@@ -370,13 +438,7 @@ export class BoxCheckoutSync {
       have: has(box),
       index: plan.indexTo === "box",
     };
-    if (packToBox.want.length > 0 || packToBox.index) {
-      await pipeline(
-        this.serverCommand("pack"),
-        JSON.stringify(packToBox),
-        this.boxCommand("unpack", root),
-      );
-    }
+    if (packToBox.want.length > 0 || packToBox.index) await this.pack("toBox", packToBox);
     const packToServer = {
       root,
       want: [
@@ -388,11 +450,7 @@ export class BoxCheckoutSync {
       index: plan.indexTo === "server",
     };
     if (packToServer.want.length > 0 || packToServer.index) {
-      await pipeline(
-        this.boxCommand("pack"),
-        JSON.stringify(packToServer),
-        this.serverCommand("unpack", root),
-      );
+      await this.pack("toServer", packToServer);
     }
 
     const refsToServer = [...plan.refsToServer];

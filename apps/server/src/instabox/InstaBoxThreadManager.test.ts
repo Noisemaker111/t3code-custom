@@ -8,6 +8,7 @@ import * as NodeTest from "node:test";
 
 import * as Effect from "effect/Effect";
 
+import { spentSince } from "./BoxBudget.ts";
 import type { BoxLaunch } from "./BoxConnection.ts";
 import {
   type InstaBoxClient,
@@ -60,7 +61,7 @@ NodeTest.it("uses the newest ready image and fails without one", async () => {
 function fakeBoxes() {
   const calls: Array<string> = [];
   const machines = new Map<string, InstaBoxMachine>();
-  const state = { failSaves: false };
+  const state = { failSaves: false, costUsd: 0, diskGiB: 0 };
   const set = (id: string, machineState: string) =>
     Effect.sync(() => {
       calls.push(`${machineState} ${id}`);
@@ -69,6 +70,15 @@ function fakeBoxes() {
       return machine;
     });
   const client: InstaBoxClient = {
+    usage: () =>
+      Effect.sync(() => ({
+        costUsd: state.costUsd,
+        includedUsd: 5,
+        countedUntil: Number.MAX_SAFE_INTEGER,
+        allocatedDiskGiB: state.diskGiB + machines.size * 20,
+        includedDiskGiB: 200,
+        startsLeftShare: 1,
+      })),
     resolveBaseImage: () => Effect.succeed({ snapshotId: "sn", snapshotName: "t3os-base-1" }),
     createMachine: ({ onAccepted }) =>
       Effect.suspend(() => {
@@ -100,6 +110,7 @@ function fakeBoxes() {
         timings: {},
         units,
         folders: new Set<string>(),
+        claim: () => {},
         save,
         saveAll: save,
         forward: async (port) => void calls.push(`port ${port}`),
@@ -122,41 +133,38 @@ function fakeBoxes() {
 const launch = { threadId: "one", name: "claude", args: ["-p"], cwd: "/w", env: {} } as const;
 
 NodeTest.it(
-  "saves before it pauses, resumes the same box, and deletes only saved work",
+  "keeps a box awake after a turn, and deletes it only once its work is saved",
   async () => {
     const stateDir = tempDir();
     const { calls, machines, state, client, connect } = fakeBoxes();
-    const start = makeInstaBoxThreadManager({
+    const options = {
       stateDir,
       client,
       connect,
       defaultEnabled: true,
-      keepSpare: false,
-    });
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    };
     await Effect.gen(function* () {
-      const manager = yield* start;
+      const manager = yield* makeInstaBoxThreadManager(options);
       const first = yield* manager.wrapCommand({ ...launch, command: "claude", listenPort: 9 });
       NodeAssert.deepEqual(first.args, ["/w", "claude", "-p"]);
       yield* manager.releaseUnit(first.unit!);
-      NodeAssert.deepEqual(calls.splice(0), [
-        "running m1",
-        "saved",
-        "port 9",
-        "reaped",
-        "saved",
-        "closed",
-        "suspended m1",
-      ]);
+      NodeAssert.deepEqual(calls.splice(0), ["running m1", "saved", "port 9", "reaped", "saved"]);
+      const next = yield* manager.wrapCommand({ ...launch, command: "claude" });
+      NodeAssert.deepEqual(calls.splice(0), ["saved"], "a follow-up starts nothing");
+      yield* manager.releaseUnit(next.unit!);
     }).pipe(Effect.scoped, Effect.runPromise);
 
+    await Effect.runPromise(client.suspendMachine("m1"));
+    calls.length = 0;
     await Effect.gen(function* () {
       // A new server finds the box from its record.
-      const manager = yield* start;
-      const second = yield* manager.wrapCommand({ ...launch, command: "claude" });
-      NodeAssert.equal(calls.splice(0)[0], "running m1");
+      const manager = yield* makeInstaBoxThreadManager(options);
+      yield* manager.wrapCommand({ ...launch, command: "claude" });
+      NodeAssert.deepEqual(calls.splice(0), ["running m1", "saved"]);
       state.failSaves = true;
-      yield* manager.releaseUnit(second.unit!);
-      NodeAssert.equal(machines.get("m1")?.state, "suspended");
       yield* manager.retire("one", "deleted");
       NodeAssert.ok(machines.has("m1"), "unsaved work keeps its box");
       state.failSaves = false;
@@ -169,6 +177,50 @@ NodeTest.it(
   },
 );
 
+NodeTest.it("starts nothing past the included credit, and makes room on a full disk", async () => {
+  const stateDir = tempDir();
+  const { machines, state, client, connect } = fakeBoxes();
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    state.costUsd = 4.9;
+    const refused = yield* Effect.flip(manager.wrapCommand({ ...launch, command: "claude" }));
+    NodeAssert.match(refused.message, /credit is used up/);
+    NodeAssert.equal(machines.size, 0);
+  }).pipe(Effect.scoped, Effect.runPromise);
+
+  state.costUsd = 0;
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    state.diskGiB = 180;
+    const one = yield* manager.wrapCommand({ ...launch, command: "claude" });
+    const full = yield* Effect.flip(
+      manager.wrapCommand({ ...launch, threadId: "two", command: "claude" }),
+    );
+    NodeAssert.match(full.message, /disk is full/, "a box in use is never taken");
+    yield* manager.releaseUnit(one.unit!);
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+
+  const run = { machineId: "m", from: 0, to: 3 * 3_600_000 };
+  NodeAssert.equal(spentSince([run], 3_600_000, 9e9).toFixed(3), "0.068");
+});
+
 NodeTest.it("fails instead of running on the server, and honours the local setting", async () => {
   const stateDir = tempDir();
   const { machines, state, client, connect } = fakeBoxes();
@@ -179,7 +231,9 @@ NodeTest.it("fails instead of running on the server, and honours the local setti
       client,
       connect,
       defaultEnabled: true,
-      keepSpare: false,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
     });
     const error = yield* Effect.flip(manager.wrapCommand({ ...launch, command: "claude" }));
     NodeAssert.match(error.message, /disk full/);
