@@ -84,7 +84,8 @@ const SAVE_INTERVAL = "30 seconds";
 const TICK = "15 seconds";
 /** Follow-ups within this time after a turn, or after opening the thread, find the box awake. */
 const FOLDERS_AHEAD = 3;
-const LINGER_SECONDS = 180;
+/** T3 keeps an idle agent for two minutes first, so a box pauses about three minutes after a turn. */
+const LINGER_SECONDS = 60;
 /** The service's own limit is a week. */
 const TOKEN_KEPT_MS = 24 * 60 * 60_000;
 /** How long an awake pool box waits for the new thread someone began to type. */
@@ -484,7 +485,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       });
       machineId = undefined;
     }
-    const machine = machineId === undefined ? null : yield* client.getMachine(machineId);
+    let machine = machineId === undefined ? null : yield* client.getMachine(machineId);
     if (machineId !== undefined && machine === null) {
       if (existing?.saved === false) {
         yield* Effect.logError("A box disappeared before its last work was saved", {
@@ -494,8 +495,9 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       }
       machineId = undefined;
     }
+    if (machineId === undefined) machine = null;
     let box: ThreadBox | null = null;
-    if (machineId === undefined) {
+    while (box === null && machine === null) {
       // One being woken is closer to ready than any other, so this waits for it.
       const claimed = yield* awakeLock.withPermits(1)(
         Effect.sync(() => {
@@ -504,12 +506,17 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           if (live !== null) awake = null;
           if (entry === undefined) return null;
           assign(threadId, entry);
-          return { box: live?.box ?? null };
+          return { box: live?.box ?? null, machineId: entry.machineId };
         }),
       );
-      if (claimed === null) yield* create("needed", (entry) => assign(threadId, entry));
-      else box = claimed.box;
       yield* fillPool.pipe(Effect.forkIn(layerScope));
+      if (claimed === null) {
+        yield* create("needed", (entry) => assign(threadId, entry));
+        break;
+      }
+      box = claimed.box;
+      // One that no longer exists held nothing, so the next one serves.
+      if (box === null) machine = yield* client.getMachine(claimed.machineId);
     }
     const record = records.get(threadId)!;
     if (box === null) {

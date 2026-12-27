@@ -177,6 +177,30 @@ NodeTest.it(
   },
 );
 
+NodeTest.it("passes over a waiting box that no longer exists", async () => {
+  const stateDir = tempDir();
+  const waiting = { machineId: "gone", machineName: "t3-gone", image: "base-1", ready: true };
+  NodeFS.writeFileSync(
+    NodePath.join(stateDir, "instabox-threads.json"),
+    JSON.stringify({ version: 1, threads: {}, pool: [waiting] }),
+  );
+  const { machines, client, connect } = fakeBoxes();
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    yield* manager.wrapCommand({ ...launch, command: "claude" });
+    NodeAssert.deepEqual([...machines.keys()], ["m1"]);
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
 NodeTest.it("starts nothing past the included credit, and makes room on a full disk", async () => {
   const stateDir = tempDir();
   const { machines, state, client, connect } = fakeBoxes();
