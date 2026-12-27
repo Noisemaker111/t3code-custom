@@ -14,6 +14,7 @@ import {
   resolveThreadListStatus,
   type ThreadListStatusInput,
   waitsOnlyOnUserAction,
+  workingHelperCount,
 } from "@t3tools/client-runtime/state/thread-status";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
@@ -1336,6 +1337,7 @@ export function resolveThreadStatusPill(input: {
 
   if (
     thread.remoteWorking ||
+    workingHelperCount(thread) > 0 ||
     (thread.runtime?.status === "running" && thread.blockedOnThreadWait !== true) ||
     thread.runtime?.status === "waiting"
   ) {
