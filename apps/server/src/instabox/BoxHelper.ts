@@ -13,6 +13,7 @@ const ADMIN_FILES = ["HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "CHERRY_PI
 const ADMIN_FOLDERS = ["rebase-merge", "rebase-apply", "sequencer"];
 const IGNORED_FOLDER_BYTES = 20 * 1024 * 1024;
 const IGNORED_FOLDER_FILES = 2000;
+const CHECKOUT_DEPTH = 4;
 
 const fail = (text) => { process.stderr.write(text + "\n"); process.exit(1); };
 const run = (root, args, options = {}) => spawnSync("git", ["-C", root, ...args], { maxBuffer: 1 << 30, ...options });
@@ -88,6 +89,54 @@ function ignoredFolder(root, rel, files) {
   return true;
 }
 
+/** Loose files of a folder that is not a checkout. The checkouts inside it are described one by one. */
+function describePlain(root) {
+  const files = {};
+  const left = [];
+  for (const top of fs.readdirSync(root)) {
+    const found = [];
+    let bytes = 0;
+    const queue = [top];
+    while (queue.length > 0) {
+      const rel = queue.pop();
+      const file = path.join(root, rel);
+      const info = lstat(file);
+      if (info?.isDirectory()) {
+        if (path.basename(rel) === "node_modules" || lstat(path.join(file, ".git")) !== null) continue;
+        for (const name of fs.readdirSync(file)) queue.push(rel + "/" + name);
+        continue;
+      }
+      const sign = info && signature(file, info);
+      if (!sign) continue;
+      bytes += info.size;
+      found.push([rel, sign]);
+      if (bytes > IGNORED_FOLDER_BYTES || found.length > IGNORED_FOLDER_FILES) break;
+    }
+    if (bytes > IGNORED_FOLDER_BYTES || found.length > IGNORED_FOLDER_FILES) { left.push(top); continue; }
+    for (const [name, sign] of found) files[name] = sign;
+  }
+  return { files, left, refs: {}, admin: {}, index: "" };
+}
+
+/** Checkouts under some folders, without looking inside one for more. */
+function checkoutsUnder(folders) {
+  const found = [];
+  const queue = folders.map((dir) => [dir, 0]);
+  while (queue.length > 0) {
+    const [dir, depth] = queue.pop();
+    if (lstat(path.join(dir, ".git")) !== null) {
+      const where = places(dir);
+      if (where !== null && where.top === dir) found.push({ root: dir, ...where });
+      continue;
+    }
+    if (depth === CHECKOUT_DEPTH) continue;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch {}
+    for (const entry of entries) if (entry.isDirectory() && entry.name !== "node_modules") queue.push([path.join(dir, entry.name), depth + 1]);
+  }
+  return found;
+}
+
 function refsOf(root) {
   const refs = {};
   for (const line of git(root, ["for-each-ref", "--format=%(objectname) %(symref) %(refname)", "refs/heads", "refs/tags", "refs/remotes", "refs/stash"]).toString("utf8").split("\n")) {
@@ -149,16 +198,33 @@ const elsewhere = (root) => {
 
 const headOf = (root) => { const r = run(root, ["rev-parse", "--verify", "-q", "HEAD"]); return r.status === 0 ? r.stdout.toString().trim() : null; };
 
-/** Lays out an empty checkout that points at the same git folder as the other machine's. */
-function ensure(root, { gitDir, commonDir, config, exclude, head }) {
-  if (!fs.existsSync(path.join(commonDir, "HEAD"))) {
+/**
+ * Lays out an empty checkout that points at the same git folder as the other machine's. A box's settings
+ * are not trusted here (git runs programs its config names), so only its remotes and branches count.
+ */
+function ensure(root, { gitDir, commonDir, config, exclude, head, untrusted }) {
+  const existed = fs.existsSync(path.join(commonDir, "HEAD"));
+  if (untrusted && (path.basename(commonDir) !== ".git" || (gitDir === commonDir ? gitDir !== path.join(root, ".git") : path.dirname(gitDir) !== path.join(commonDir, "worktrees")))) {
+    fail(root + " keeps its git data in an unusual place, so it stays in the box");
+  }
+  if (!existed) {
     fs.mkdirSync(path.dirname(commonDir), { recursive: true });
     const r = spawnSync("git", ["init", "-q", ...(commonDir.endsWith("/.git") ? [path.dirname(commonDir)] : ["--bare", commonDir])]);
     if (r.status !== 0) fail("git init: " + r.stderr);
   }
-  fs.writeFileSync(path.join(commonDir, "config"), Buffer.from(config, "base64"));
-  fs.mkdirSync(path.join(commonDir, "info"), { recursive: true });
-  fs.writeFileSync(path.join(commonDir, "info/exclude"), Buffer.from(exclude, "base64"));
+  if (!untrusted) {
+    fs.writeFileSync(path.join(commonDir, "config"), Buffer.from(config, "base64"));
+    fs.mkdirSync(path.join(commonDir, "info"), { recursive: true });
+    fs.writeFileSync(path.join(commonDir, "info/exclude"), Buffer.from(exclude, "base64"));
+  } else if (!existed) {
+    const listed = spawnSync("git", ["config", "-f", "-", "--no-includes", "-z", "--list"], { input: Buffer.from(config, "base64") });
+    for (const entry of zlist(listed.stdout)) {
+      const at = entry.indexOf("\n");
+      if (/^(remote\..+\.(url|fetch)|branch\..+\.(remote|merge))$/.test(entry.slice(0, at))) {
+        spawnSync("git", ["--git-dir", commonDir, "config", "--add", entry.slice(0, at), entry.slice(at + 1)]);
+      }
+    }
+  }
   fs.mkdirSync(root, { recursive: true });
   if (gitDir !== commonDir) {
     fs.mkdirSync(gitDir, { recursive: true });
@@ -169,30 +235,37 @@ function ensure(root, { gitDir, commonDir, config, exclude, head }) {
   fs.writeFileSync(path.join(gitDir, "HEAD"), Buffer.from(head, "base64"));
 }
 
-function scanOf({ root, state, layout }) {
-  const base = readJson(path.join(state, "base.json"));
-  const where = fs.existsSync(root) ? places(root) : null;
+function scanOf({ root, state, layout, plain, afresh }) {
+  const base = afresh ? null : readJson(path.join(state, "base.json"));
+  if (plain && layout) fs.mkdirSync(root, { recursive: true });
+  const exists = fs.existsSync(root);
+  let where = !exists ? null : plain ? { top: root, gitDir: "", commonDir: "" } : places(root);
+  if (where !== null && where.top !== root) where = null;
+  // An image carries projects' git history with nothing checked out.
+  if (!plain && where !== null && base === null && layout && !fs.existsSync(path.join(where.gitDir, "index"))) where = null;
   if (where === null) {
+    if (layout?.untrusted && exists && fs.readdirSync(root).some((name) => name !== ".git")) fail(root + " was made in the box, but the server has something else there");
     if (base !== null || !layout) return { missing: true, hadBase: base !== null, refs: {} };
     ensure(root, layout);
     return { missing: true, hadBase: false, refs: refsOf(root) };
   }
-  const now = describe(root, where);
+  const now = plain ? describePlain(root) : describe(root, where);
   writeJson(path.join(state, "scan.json"), now);
   const changed = {};
   for (const [rel, sign] of Object.entries(now.files)) if (base?.files[rel] !== sign) changed[rel] = sign;
   const deleted = base === null ? [] : Object.keys(base.files).filter((rel) => !(rel in now.files) && lstat(path.join(root, rel)) === null);
   // What a checkout of HEAD would not give: only asked for before the box has one.
-  const dirty = base === null
+  const first = base === null && !plain;
+  const dirty = first
     ? zlist(git(root, ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"])).map((entry) => entry.slice(3))
     : [];
-  const tracked = base === null ? zlist(git(root, ["ls-files", "-z"])) : [];
+  const tracked = first ? zlist(git(root, ["ls-files", "-z"])) : [];
   const unclean = new Set(dirty);
   return {
     clean: tracked.filter((rel) => !unclean.has(rel)),
     gone: dirty.filter((rel) => lstat(path.join(root, rel)) === null),
     missing: false, hadBase: base !== null, where, changed, deleted, left: now.left,
-    count: Object.keys(now.files).length, head: headOf(root), elsewhere: elsewhere(root),
+    count: Object.keys(now.files).length, head: plain ? null : headOf(root), elsewhere: plain ? [] : elsewhere(root),
     refs: now.refs, admin: now.admin, index: now.index,
     base: base === null ? null : { refs: base.refs, admin: base.admin, index: base.index },
   };
@@ -200,6 +273,38 @@ function scanOf({ root, state, layout }) {
 
 const commands = {
   scan: () => scanOf(request()),
+
+  checkouts: () => checkoutsUnder(request().folders).map((found) => ({
+    ...found,
+    used: fs.existsSync(path.join(found.gitDir, "index")),
+  })),
+
+  layout() {
+    const { root } = request();
+    const { gitDir, commonDir } = places(root) ?? fail(root + " is not a git checkout");
+    const text = (file) => fs.existsSync(file) ? fs.readFileSync(file).toString("base64") : "";
+    return {
+      gitDir, commonDir, config: text(path.join(commonDir, "config")),
+      exclude: text(path.join(commonDir, "info/exclude")), head: text(path.join(gitDir, "HEAD")),
+    };
+  },
+
+  refs: () => refsOf(request().root),
+
+  /** Everything in a checkout as one commit, without touching its index or branches. */
+  capture() {
+    const { root, state } = request();
+    const head = headOf(root);
+    fs.mkdirSync(state, { recursive: true });
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(state, "capture-index"), GIT_AUTHOR_NAME: "t3", GIT_AUTHOR_EMAIL: "t3@box", GIT_COMMITTER_NAME: "t3", GIT_COMMITTER_EMAIL: "t3@box" };
+    git(root, head === null ? ["read-tree", "--empty"] : ["read-tree", "HEAD"], { env });
+    git(root, ["add", "-A"], { env });
+    const tree = git(root, ["write-tree"], { env }).toString().trim();
+    if (head !== null && git(root, ["rev-parse", "HEAD^{tree}"]).toString().trim() === tree) return { commit: head, content: head };
+    const parents = head === null ? [] : ["-p", head];
+    const commit = git(root, ["commit-tree", tree, ...parents, "-m", "Work from a thread's box"], { env }).toString().trim();
+    return { commit, content: head + " " + tree };
+  },
 
   /**
    * Fills an empty checkout from git history, which leaves only the other side's edits to send. Takes the
@@ -245,8 +350,8 @@ const commands = {
   },
 
   apply() {
-    const { root, state, refs, admin, index, remove, received } = request();
-    const where = places(root);
+    const { root, state, refs, admin, index, remove, received, plain } = request();
+    const where = plain ? { gitDir: root } : places(root);
     if (where === null) fail(root + " is not a git checkout");
     if (refs.length > 0) {
       const lines = refs.map(({ name, value, old }) => value === null ? "delete " + name + " " + old : "update " + name + " " + value + (old === undefined ? "" : " " + (old ?? "0".repeat(value.length))));
@@ -259,7 +364,7 @@ const commands = {
       fs.writeFileSync(file + ".t3new", Buffer.from(content, "base64"));
       fs.renameSync(file + ".t3new", file);
     }
-    for (const rel of ADMIN_FOLDERS) try { if (fs.readdirSync(path.join(where.gitDir, rel)).length === 0) fs.rmdirSync(path.join(where.gitDir, rel)); } catch {}
+    if (!plain) for (const rel of ADMIN_FOLDERS) try { if (fs.readdirSync(path.join(where.gitDir, rel)).length === 0) fs.rmdirSync(path.join(where.gitDir, rel)); } catch {}
     for (const rel of remove) {
       const file = path.resolve(root, rel);
       if (!file.startsWith(root + path.sep)) fail("refusing to delete outside the checkout: " + rel);
@@ -283,7 +388,7 @@ const commands = {
     // Built from the scan, not from the disk now, so an edit made since the scan is seen by the next one.
     delete next.left;
     writeJson(path.join(state, "base.json"), next);
-    return { head: headOf(root) };
+    return {};
   },
 
   pack() {

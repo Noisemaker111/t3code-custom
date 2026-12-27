@@ -439,19 +439,16 @@ export class BoxConnection {
     NodeFS.renameSync(`${file}.new`, file);
   }
 
-  /** Makes a folder's checkout and chat files the same on both sides. */
+  /** Makes a folder's work and chat files the same on both sides. */
   async save(cwd: string): Promise<ReadonlyArray<string>> {
-    const root = await BoxCheckoutSync.rootOf(cwd);
-    if (root === null) {
-      throw new Error(
-        `${cwd} is not a git checkout, so its work could not be brought back from a box. Run this thread on the server itself (execution host "local").`,
-      );
-    }
     const boxUntouched = this.untouched;
     // Until this save is whole, the next one must look at both sides.
     this.untouched = false;
-    const [{ notes }] = await Promise.all([
-      this.timed("checkout", this.sync.sync(root, boxUntouched)),
+    const projects = ["Projects", ".t3/worktrees"].map((rel) =>
+      NodePath.join(this.input.home, rel),
+    );
+    const [notes] = await Promise.all([
+      this.timed("checkout", this.sync.syncFolder(cwd, boxUntouched, projects)),
       this.timed("sessions", this.syncSessions(cwd, boxUntouched)),
       this.timed("settings", this.bringHome("settings")),
       this.bringAttachments(),

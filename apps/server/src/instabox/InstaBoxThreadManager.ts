@@ -663,8 +663,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     "InstaBoxThreadManager.saveFolder",
   )(function* (cwd) {
     if (boxes.size === 0) return;
-    const root = yield* attempt("finding its folder", () => BoxCheckoutSync.rootOf(cwd));
-    if (root === null) return;
+    const root = (yield* attempt("finding its folder", () => BoxCheckoutSync.rootOf(cwd))) ?? cwd;
     for (const [threadId, box] of Array.from(boxes)) {
       for (const folder of Array.from(box.folders)) {
         if (folder !== root && !folder.startsWith(`${root}/`)) continue;
