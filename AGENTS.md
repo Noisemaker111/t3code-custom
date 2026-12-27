@@ -16,6 +16,10 @@ Jon's fork of T3 Code (Node server, web, desktop, mobile) on branch `feat/worksp
 - New fork features get a switch in `JON_LAB_FEATURES` (`docs/t3-mods.md`).
 - The sidebar upgrade buttons and custom-tab data come from the Hub, which is still in `~/Projects/customize`.
 
+## The PC app
+
+"T3 Code" on Jon's PC is `scripts/server-window`: one window onto dev-box's T3, with no server of its own. Install or update it with `node scripts/server-window/install.mjs --swap`. The PC's own T3 is "Old PC chats" in the Start menu; the release scripts update that one and must never bring back a second app named T3.
+
 ## Landed is not live
 
 The PC app runs a frozen copy: web UI and server both load from the newest folder under `%LOCALAPPDATA%\CustomT3\releases`. Editing, building or landing here changes nothing that is running.

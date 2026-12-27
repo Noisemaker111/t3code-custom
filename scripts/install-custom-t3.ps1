@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $liveGuard = if ($env:LIVE_GUARD_SCRIPT) { $env:LIVE_GUARD_SCRIPT } else { Join-Path $env:USERPROFILE 'Projects\tokens-and-context\tools\live-guard.ts' }
 $desktop = [Environment]::GetFolderPath('Desktop')
-$liveTargetExe = "$desktop\T3 Code.exe"
+$liveTargetExe = "$env:LOCALAPPDATA\CustomT3\Old PC chats.exe"
 $liveRev = ''
 if (Test-Path -LiteralPath $liveTargetExe) {
     $liveHash = (Get-FileHash -LiteralPath $liveTargetExe).Hash
@@ -91,7 +91,7 @@ $previous = $shortcut.TargetPath
 if ($previous -and $previous -ne $legacy -and !$previous.StartsWith("$env:LOCALAPPDATA\CustomT3\releases\", [StringComparison]::OrdinalIgnoreCase)) {
     throw "T3 Code shortcut belongs to a different installation: $previous"
 }
-$target = "$desktop\T3 Code.exe"
+$target = "$env:LOCALAPPDATA\CustomT3\Old PC chats.exe"
 if (Test-Path -LiteralPath $target) {
     $hash = (Get-FileHash -LiteralPath $target).Hash
     $owned = Get-ChildItem "$env:LOCALAPPDATA\CustomT3\releases\*\Custom T3.exe" -File |

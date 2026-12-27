@@ -30,7 +30,7 @@ $logDir = Join-Path $root 'restart-logs'
 $t3Repo = $RepoRoot
 $liveGuard = if ($env:LIVE_GUARD_SCRIPT) { $env:LIVE_GUARD_SCRIPT } else { Join-Path $env:USERPROFILE 'Projects\tokens-and-context\tools\live-guard.ts' }
 $t3GuardChecked = $null
-$launcher = Join-Path ([Environment]::GetFolderPath('Desktop')) 'T3 Code.exe'
+$launcher = Join-Path $env:LOCALAPPDATA 'CustomT3\Old PC chats.exe'
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 if (!$LogPath) { $LogPath = Join-Path $logDir "restart-$stamp.log" }
