@@ -30,6 +30,7 @@ import { Route as ChatNewRouteImport } from './routes/_chat.new'
 import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
 import { Route as ChatDesignRouteImport } from './routes/_chat.design'
 import { Route as ChatComputeRouteImport } from './routes/_chat.compute'
+import { Route as ChatChecksRouteImport } from './routes/_chat.checks'
 import { Route as ChatAnalyticsRouteImport } from './routes/_chat.analytics'
 import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
@@ -166,6 +167,11 @@ const ChatDesignRoute = ChatDesignRouteImport.update({
 const ChatComputeRoute = ChatComputeRouteImport.update({
   id: '/compute',
   path: '/compute',
+  getParentRoute: () => ChatRoute,
+} as any)
+const ChatChecksRoute = ChatChecksRouteImport.update({
+  id: '/checks',
+  path: '/checks',
   getParentRoute: () => ChatRoute,
 } as any)
 const ChatAnalyticsRoute = ChatAnalyticsRouteImport.update({
@@ -352,6 +358,7 @@ export interface FileRoutesByFullPath {
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/analytics': typeof ChatAnalyticsRoute
+  '/checks': typeof ChatChecksRoute
   '/compute': typeof ChatComputeRoute
   '/design': typeof ChatDesignRoute
   '/issues': typeof ChatIssuesRoute
@@ -406,6 +413,7 @@ export interface FileRoutesByTo {
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/analytics': typeof ChatAnalyticsRoute
+  '/checks': typeof ChatChecksRoute
   '/compute': typeof ChatComputeRoute
   '/design': typeof ChatDesignRoute
   '/issues': typeof ChatIssuesRoute
@@ -463,6 +471,7 @@ export interface FileRoutesById {
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/_chat/analytics': typeof ChatAnalyticsRoute
+  '/_chat/checks': typeof ChatChecksRoute
   '/_chat/compute': typeof ChatComputeRoute
   '/_chat/design': typeof ChatDesignRoute
   '/_chat/issues': typeof ChatIssuesRoute
@@ -521,6 +530,7 @@ export interface FileRouteTypes {
     | '/pair'
     | '/welcome'
     | '/analytics'
+    | '/checks'
     | '/compute'
     | '/design'
     | '/issues'
@@ -575,6 +585,7 @@ export interface FileRouteTypes {
     | '/pair'
     | '/welcome'
     | '/analytics'
+    | '/checks'
     | '/compute'
     | '/design'
     | '/issues'
@@ -631,6 +642,7 @@ export interface FileRouteTypes {
     | '/pair'
     | '/welcome'
     | '/_chat/analytics'
+    | '/_chat/checks'
     | '/_chat/compute'
     | '/_chat/design'
     | '/_chat/issues'
@@ -838,6 +850,13 @@ declare module '@tanstack/react-router' {
       path: '/compute'
       fullPath: '/compute'
       preLoaderRoute: typeof ChatComputeRouteImport
+      parentRoute: typeof ChatRoute
+    }
+    '/_chat/checks': {
+      id: '/_chat/checks'
+      path: '/checks'
+      fullPath: '/checks'
+      preLoaderRoute: typeof ChatChecksRouteImport
       parentRoute: typeof ChatRoute
     }
     '/_chat/analytics': {
@@ -1142,6 +1161,7 @@ const ChatSettingsRouteWithChildren = ChatSettingsRoute._addFileChildren(
 
 interface ChatRouteChildren {
   ChatAnalyticsRoute: typeof ChatAnalyticsRoute
+  ChatChecksRoute: typeof ChatChecksRoute
   ChatComputeRoute: typeof ChatComputeRoute
   ChatDesignRoute: typeof ChatDesignRoute
   ChatIssuesRoute: typeof ChatIssuesRoute
@@ -1162,6 +1182,7 @@ interface ChatRouteChildren {
 
 const ChatRouteChildren: ChatRouteChildren = {
   ChatAnalyticsRoute: ChatAnalyticsRoute,
+  ChatChecksRoute: ChatChecksRoute,
   ChatComputeRoute: ChatComputeRoute,
   ChatDesignRoute: ChatDesignRoute,
   ChatIssuesRoute: ChatIssuesRoute,

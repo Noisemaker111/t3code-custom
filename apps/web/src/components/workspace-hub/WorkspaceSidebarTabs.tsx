@@ -4,6 +4,7 @@ import {
   CpuIcon,
   DatabaseIcon,
   HomeIcon,
+  ListChecksIcon,
   PenToolIcon,
 } from "lucide-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -19,6 +20,7 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
   const tokenControlEnabled = useJonLabEnabled("token-control-page");
   const designEnabled = useJonLabEnabled("design-page");
   const computeEnabled = useJonLabEnabled("compute-page");
+  const checksEnabled = useJonLabEnabled("checks-page");
   const telemetryEnabled = useJonLabEnabled("telemetry-page");
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const { isMobile, setOpenMobile } = useSidebarMobile();
@@ -81,6 +83,20 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
             onClick: () => {
               closeIfMobile();
               void navigate({ to: "/compute" });
+            },
+          },
+        ]
+      : []),
+    ...(checksEnabled
+      ? [
+          {
+            id: "checks",
+            label: "Checks",
+            icon: ListChecksIcon,
+            active: pathname === "/checks",
+            onClick: () => {
+              closeIfMobile();
+              void navigate({ to: "/checks" });
             },
           },
         ]
