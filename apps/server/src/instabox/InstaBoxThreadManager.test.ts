@@ -124,6 +124,7 @@ function fakeBoxes() {
             calls.push("reaped");
             return { left: 0 };
           },
+          left: async () => ({ left: 0 }),
         },
       };
     });
@@ -203,7 +204,7 @@ NodeTest.it("passes over a waiting box that no longer exists", async () => {
 
 NodeTest.it("starts nothing past the included credit, and makes room on a full disk", async () => {
   const stateDir = tempDir();
-  const { machines, state, client, connect } = fakeBoxes();
+  const { calls, machines, state, client, connect } = fakeBoxes();
   await Effect.gen(function* () {
     const manager = yield* makeInstaBoxThreadManager({
       stateDir,
@@ -231,13 +232,17 @@ NodeTest.it("starts nothing past the included credit, and makes room on a full d
       lingerSeconds: 180,
       extraUsd: 0,
     });
-    state.diskGiB = 180;
-    const one = yield* manager.wrapCommand({ ...launch, command: "claude" });
-    const full = yield* Effect.flip(
-      manager.wrapCommand({ ...launch, threadId: "two", command: "claude" }),
+    const busy = yield* manager.wrapCommand({ ...launch, command: "claude" });
+    const done = yield* manager.wrapCommand({ ...launch, threadId: "two", command: "claude" });
+    yield* manager.releaseUnit(done.unit!);
+    state.diskGiB = 160;
+    yield* manager.wrapCommand({ ...launch, threadId: "three", command: "claude" });
+    NodeAssert.deepEqual(
+      calls.filter((call) => call.startsWith("deleted")),
+      ["deleted m2"],
     );
-    NodeAssert.match(full.message, /disk is full/, "a box in use is never taken");
-    yield* manager.releaseUnit(one.unit!);
+    NodeAssert.equal((yield* manager.getThreadRecord("two"))?.machineId, undefined);
+    yield* manager.releaseUnit(busy.unit!);
   }).pipe(Effect.scoped, Effect.runPromise);
   NodeFS.rmSync(stateDir, { recursive: true });
 

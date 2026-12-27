@@ -146,11 +146,11 @@ NodeTest.it(
 );
 
 NodeTest.it(
-  "brings back every project in a folder, and the ones the agent made",
+  "brings back loose files and the checkouts the agent made, but takes no folder of projects",
   { skip: !canMount },
   async () => {
     const { dir, work, sync, command, sh } = fakeBox();
-    const cwd = NodePath.join(work, "all");
+    const cwd = NodePath.join(work, "all/p");
     const inBox = async (script: string) =>
       (await runProcess(...command(`cd '${cwd}' && ${script}`))).toString("utf8").trim();
     const start = `git init -q -b main && ${identity} && echo one > a && git add . && git commit -qm one`;
@@ -159,45 +159,51 @@ NodeTest.it(
       sh(NodePath.join(work, name))(start);
     }
     const here = sh(cwd);
-    here("echo note > loose && mkdir notes && echo deep > notes/n");
-    const save = (untouched = false) => sync.syncFolder(cwd, untouched, [work]);
-
-    await save(true);
-    NodeAssert.equal(await inBox("cat loose notes/n p/a q/a"), "note\ndeep\none\none");
-    await inBox("echo more >> loose && rm notes/n && echo two > p/a");
-    await inBox(
-      `git clone -q p made && cd made && ${identity} && echo kept > k && git add k && git commit -qm made && echo loose > l && git config core.fsmonitor /bin/evil`,
+    const save = () => sync.syncFolder(cwd, false, [work]);
+    await NodeAssert.rejects(
+      sync.syncFolder(NodePath.join(work, "all"), true, [work]),
+      /folder of 2 projects/,
     );
-    await inBox("git -C q worktree add -q ../q-task && echo edit > q-task/a && echo n > q-task/n");
-    await inBox(`git clone -q p ../other && echo mine > ../other/a`);
+    const plain = NodePath.join(work, "plain");
+    NodeFS.mkdirSync(NodePath.join(plain, "notes"), { recursive: true });
+    sh(plain)("echo note > loose && echo deep > notes/n");
+    await sync.syncFolder(plain, true, [work]);
+
+    await save();
+    await inBox("cd ../../plain && echo more >> loose && rm notes/n");
+    await sync.syncFolder(plain, false, []);
+    NodeAssert.equal(sh(plain)("cat loose; ls notes"), "note\nmore");
+    await inBox("echo two > a");
+    await inBox(
+      `git clone -q . ../made && cd ../made && ${identity} && echo kept > k && git add k && git commit -qm made && echo loose > l && git config core.fsmonitor /bin/evil`,
+    );
+    await inBox("git worktree add -q ../p-task && echo edit > ../p-task/a && echo n > ../p-task/n");
+    await inBox("git clone -q . ../../other && echo mine > ../../other/a");
     NodeAssert.match((await save()).join(), /other, which is not this thread's folder/);
     NodeAssert.equal(
-      here("cat loose p/a made/k made/l q-task/a q-task/n"),
-      "note\nmore\ntwo\nkept\nloose\nedit\nn",
+      here("cat a ../made/k ../made/l ../p-task/a ../p-task/n"),
+      "two\nkept\nloose\nedit\nn",
     );
-    NodeAssert.equal(NodeFS.existsSync(NodePath.join(cwd, "notes/n")), false);
+    NodeAssert.equal(here("git -C ../made log -1 --format=%s"), "made");
+    NodeAssert.equal(here("git -C ../p-task branch --show-current"), "p-task");
+    NodeAssert.equal(here("git -C ../p-task status --short"), "M a\n?? n");
+    NodeAssert.equal(here("git -C ../made config --get core.fsmonitor || echo none"), "none");
     NodeAssert.equal(
-      here("git -C made log -1 --format=%s; git -C q-task branch --show-current"),
-      "made\nq-task",
-    );
-    NodeAssert.equal(here("git -C q-task status --short"), "M a\n?? n");
-    NodeAssert.equal(here("git -C made config --get core.fsmonitor || echo none"), "none");
-    NodeAssert.equal(
-      here("cat ../other/a; git -C ../other show refs/t3-box/m1/other:a"),
+      here("cat ../../other/a; git -C ../../other show refs/t3-box/m1/other:a"),
       "one\nmine",
     );
     NodeAssert.deepEqual(await save(), [], "nothing new to say or do");
 
     // One removed here comes back only when the agent goes on with it.
-    here("rm -rf made");
+    here("rm -rf ../made");
     await save();
-    NodeAssert.equal(NodeFS.existsSync(NodePath.join(cwd, "made")), false);
-    await inBox("echo again > made/l");
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(work, "all/made")), false);
+    await inBox("echo again > ../made/l");
     await save();
-    NodeAssert.equal(here("cat made/k made/l"), "kept\nagain");
-    await inBox("rm -rf q-task");
+    NodeAssert.equal(here("cat ../made/k ../made/l"), "kept\nagain");
+    await inBox("rm -rf ../p-task");
     await save();
-    NodeAssert.equal(here("cat q-task/a"), "edit");
+    NodeAssert.equal(here("cat ../p-task/a"), "edit");
     NodeFS.rmSync(dir, { recursive: true, force: true });
   },
 );

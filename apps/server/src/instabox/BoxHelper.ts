@@ -271,6 +271,15 @@ function scanOf({ root, state, layout, plain, afresh }) {
   };
 }
 
+/** Processes of a launch, wherever they moved themselves; of every launch for "*". */
+function processesOf(unit) {
+  const marker = "T3CODE_BOX_UNIT=" + (unit === "*" ? "" : unit);
+  const marked = (entry) => unit === "*" ? entry.startsWith(marker) : entry === marker;
+  return fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid).filter((pid) => {
+    try { return fs.readFileSync("/proc/" + pid + "/environ", "latin1").split("\0").some(marked); } catch { return false; }
+  });
+}
+
 const commands = {
   scan: () => scanOf(request()),
 
@@ -433,13 +442,11 @@ const commands = {
     return undefined;
   },
 
+  left: () => ({ left: processesOf(argument).length }),
+
   /** Ends everything a launch left running, wherever it moved itself. */
   reap() {
-    const marker = "T3CODE_BOX_UNIT=" + (argument === "*" ? "" : argument);
-    const marked = (entry) => argument === "*" ? entry.startsWith(marker) : entry === marker;
-    const find = () => fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid).filter((pid) => {
-      try { return fs.readFileSync("/proc/" + pid + "/environ", "latin1").split("\0").some(marked); } catch { return false; }
-    });
+    const find = () => processesOf(argument);
     const signal = (name) => { for (const pid of find()) try { process.kill(Number(pid), name); } catch {} };
     signal("SIGTERM");
     for (let i = 0; i < 30 && find().length > 0; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);

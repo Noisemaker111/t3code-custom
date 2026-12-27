@@ -283,8 +283,8 @@ interface Layout {
   readonly commonDir: string;
 }
 
-/** Loose files of a folder; a checkout inside the thread's folder; one the agent made in the box. */
-type CheckoutKind = "plain" | "inside" | "madeInBox";
+/** Loose files of a folder without git; a checkout the agent made in the box. */
+type CheckoutKind = "plain" | "madeInBox";
 
 const PARALLEL_CHECKOUTS = 6;
 const checkoutTurns = new Map<string, Promise<void>>();
@@ -350,6 +350,11 @@ export class BoxCheckoutSync {
 
   reap(unit: string): Promise<{ readonly left: number }> {
     return this.box("reap", {}, unit);
+  }
+
+  /** How many processes a launch still has in the box. */
+  left(unit: string): Promise<{ readonly left: number }> {
+    return this.box("left", {}, unit);
   }
 
   async rsync(
@@ -485,8 +490,8 @@ export class BoxCheckoutSync {
   }
 
   /**
-   * Makes a folder the same on both sides: its checkout or, for a folder of projects, every checkout in
-   * it and its loose files. Checkouts the agent made anywhere in the usual places come back too.
+   * Makes a folder the same on both sides: its checkout, or its loose files when it is not under git.
+   * Checkouts the agent made anywhere in the usual places come back too.
    */
   async syncFolder(
     cwd: string,
@@ -500,16 +505,18 @@ export class BoxCheckoutSync {
         ? []
         : this.box<ReadonlyArray<Found>>("checkouts", { folders: [...projectFolders, cwd] }),
     ]);
+    if (here.length > 0) {
+      throw new Error(
+        `${cwd} is a folder of ${here.length} projects, which boxes cannot open yet. Start the thread in one of the projects inside it.`,
+      );
+    }
     // Worktrees of one repository share its branches, so they take turns.
     const groups = new Map<string, Array<() => Promise<ReadonlyArray<string>>>>();
     const add = (group: string, work: () => Promise<ReadonlyArray<string>>) =>
       groups.set(group, [...(groups.get(group) ?? []), work]);
-    const known = new Set([own ?? cwd, ...here.map(({ root }) => root)]);
+    const known = new Set([own ?? cwd]);
     if (own === null) add(cwd, async () => (await this.sync(cwd, boxUntouched, "plain")).notes);
     else add(own, async () => (await this.sync(own, boxUntouched)).notes);
-    for (const { root, commonDir } of here) {
-      add(commonDir, async () => (await this.sync(root, boxUntouched, "inside")).notes);
-    }
     const allowed = [...projectFolders, cwd].map((folder) => `${folder}/`);
     const made = there.toSorted((a, b) => a.gitDir.length - b.gitDir.length);
     for (const { root, commonDir, used } of made) {
@@ -570,7 +577,6 @@ export class BoxCheckoutSync {
   ): Promise<BoxSyncResult> {
     const plain = kind === "plain";
     const madeInBox = kind === "madeInBox";
-    const inside = kind === "inside";
     const [serverState, boxState] = this.places(root);
     const scanning = this.server<ScanResult>("scan", { root, state: serverState, plain });
     if (boxUntouched && unchanged(await scanning)) return { notes: [], changed: false };
@@ -584,13 +590,13 @@ export class BoxCheckoutSync {
     let server: Scan;
     let box = firstBox;
     if (!scanned.missing) server = scanned;
-    else if ((madeInBox || inside) && !box.missing) {
+    else if (madeInBox && !box.missing) {
       // Removed here since: it comes back only if the agent went on working in it.
       if (scanned.hadBase && unchanged(box)) return { notes: [], changed: false };
       [server, box] = await this.layOnServer(root, serverState, boxState);
     } else throw new Error(`${root} is no longer there on the server; the box still has it.`);
     if (box.missing) {
-      if (box.hadBase && (inside || madeInBox)) return { notes: [], changed: false };
+      if (box.hadBase && madeInBox) return { notes: [], changed: false };
       if (box.hadBase) {
         throw new Error(
           `${root} was removed inside the box. Nothing was changed on the server, and the box was kept.`,

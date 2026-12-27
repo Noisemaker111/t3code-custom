@@ -82,9 +82,11 @@ export function makeBoxBudget(options: {
         return yield* refuse("the plan's included box starts are used up for now; try again later");
       }
     }),
-    /** Whether one more box's disk fits in what the plan includes. */
-    diskFits: read(0).pipe(
-      Effect.map((usage) => usage.allocatedDiskGiB + BOX_DISK_GIB <= usage.includedDiskGiB),
+    /** How many boxes have to go before one more fits in the disk the plan includes. */
+    boxesOver: read(0).pipe(
+      Effect.map((usage) =>
+        Math.ceil((usage.allocatedDiskGiB + BOX_DISK_GIB - usage.includedDiskGiB) / BOX_DISK_GIB),
+      ),
     ),
     /** Nothing may keep running: the credit is about to end. */
     exhausted: read(REPORT_AGE).pipe(
