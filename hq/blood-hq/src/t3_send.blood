@@ -562,13 +562,14 @@ pub fn dispatch_via_ws_rpc(rt: ServerRuntime, bearer_token: str, command: std.js
     .Err("ws RPC timed out waiting for Exit")
 }
 
-// ---------- Native CustomT3 CLI discovery (ZERO pwsh Get-CimInstance!) ----------
+// ---------- T3 CLI discovery ----------
 
 pub struct T3CliTarget {
     pub node: str,
     pub entry: str,
 }
 
+/// The CLI of this machine's T3. Only a server has one; elsewhere HQ reaches a chat through its server (`servers.blood`).
 pub fn resolve_t3_cli_target() -> Option<T3CliTarget> needs { std.sys.Env, std.sys.Fs } {
     match (env_non_empty("T3_ACP_MCP_NODE"), env_non_empty("T3_ACP_MCP_ENTRYPOINT")) {
         (.Some(n), .Some(e)) => if file_exists(n) && file_exists(e) {
@@ -576,56 +577,20 @@ pub fn resolve_t3_cli_target() -> Option<T3CliTarget> needs { std.sys.Env, std.s
         },
         _ => (),
     }
-    if !std.os.windows() {
-        // On a server `t3` is a small shell script that starts the installed build.
-        let t3: str = join_path(join_path(join_path(home_dir(), ".local"), "bin"), "t3")
-        return if file_exists(t3) { .Some(T3CliTarget { node: "/bin/sh", entry: t3 }) } else { .None }
-    }
-    let local_app: str = env_non_empty("LOCALAPPDATA") ?? join_path(join_path(home_dir(), "AppData"), "Local")
-    let releases_root: str = join_path(join_path(local_app, "CustomT3"), "releases")
-    if !file_exists(releases_root) { return .None }
-    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(releases_root)? } catch { std.sys.IoError { .. } => [] }
-    let names: Vec<str> = []
-    for e in entries { names.push(e.name.clone()) }
-    names.sort_by { a, b =>
-        if b < a { Ordering.Less } else if b > a { Ordering.Greater } else { Ordering.Equal }
-    }
-    let found_node: Option<str> = .None
-    let found_entry: Option<str> = .None
-    for d in names {
-        let dir: str = join_path(releases_root, d)
-        if found_node.is_none() {
-            let n: str = join_path(join_path(dir, "runtime"), "electron.exe")
-            if file_exists(n) { found_node = .Some(n) }
-        }
-        if found_entry.is_none() {
-            let e: str = join_path(join_path(join_path(join_path(dir, "apps"), "server"), "dist"), "bin.mjs")
-            if file_exists(e) { found_entry = .Some(e) }
-        }
-        if found_node.is_some() && found_entry.is_some() { break }
-    }
-    match (found_node, found_entry) {
-        (.Some(node), .Some(entry)) => .Some(T3CliTarget { node, entry }),
-        _ => .None,
-    }
+    // `t3` is a small shell script that starts the installed build.
+    let t3: str = join_path(join_path(join_path(home_dir(), ".local"), "bin"), "t3")
+    if file_exists(t3) { .Some(T3CliTarget { node: "/bin/sh", entry: t3 }) } else { .None }
 }
 
 priv fn build_t3_cli_env() -> Vec<str> needs { std.sys.Env } {
     let entries: Vec<std.sys.EnvEntryBytes> = std.sys.Env.vars_bytes()
-    let out: Vec<str> = Vec.with_capacity(entries.len() + 1)
-    let saw_run_as_node: bool = false
+    let out: Vec<str> = Vec.with_capacity(entries.len())
     for e in entries {
         let k: str = std.text.from_utf8_lossy(e.key.view_of())
         let v: str = std.text.from_utf8_lossy(e.value.view_of())
         if eq_ascii_icase(k, "T3_ACP_MCP_AUTHORIZATION") { continue }
-        if eq_ascii_icase(k, "ELECTRON_RUN_AS_NODE") {
-            out.push("ELECTRON_RUN_AS_NODE=1")
-            saw_run_as_node = true
-            continue
-        }
         if k.len() > 0 { out.push("${k}=${v}") }
     }
-    if !saw_run_as_node { out.push("ELECTRON_RUN_AS_NODE=1") }
     out
 }
 
@@ -668,7 +633,7 @@ priv fn mint_session_token() -> Option<str> needs { std.sys.Env, std.sys.Fs, std
 
 pub fn send_via_t3_cli_fallback(thread_id: str, message: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let .Some(target) = resolve_t3_cli_target() else {
-        return .Err("CustomT3 CLI binary not found")
+        return .Err("no T3 CLI on this machine")
     }
     let cmd: std.sys.Command = std.sys.command(target.node)
     std.sys.arg(mut cmd, target.entry)
@@ -682,7 +647,7 @@ pub fn send_via_t3_cli_fallback(thread_id: str, message: str) -> Result<str, str
     let res: Result<std.sys.BytesOutput, str> = try {
         .Ok(std.sys.run_bytes(cmd, 65536u64)?)
     } catch {
-        std.sys.IoError { .. } => .Err("failed to spawn CustomT3 CLI"),
+        std.sys.IoError { .. } => .Err("failed to spawn the T3 CLI"),
     }
     let .Ok(out) = res else {
         return match res { .Err(e) => .Err(e), .Ok(_) => .Err("spawn failed") }

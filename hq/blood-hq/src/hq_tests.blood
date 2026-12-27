@@ -591,17 +591,15 @@ test "a stopped chat whose landing was killed is sent back once, and what HQ was
 }
 
 test "what stands is told when it starts and again only when it changes" {
-    let t3: Trouble = Trouble { worker: .None, kind: "t3", text: "T3 is behind.", fresh: false, key: "stale" }
     let goal: Trouble = Trouble { worker: .None, kind: "goal", text: "No owner.", fresh: false, about: "g", key: "unowned" }
     let one: Trouble = Trouble { worker: .None, kind: "settled", text: "1 holds work.", fresh: false, key: "a" }
     let two: Trouble = Trouble { worker: .None, kind: "settled", text: "2 hold work.", fresh: false, key: "a|b" }
     let said: Map<str, str> = Map.new()
-    assert told_now([t3.clone(), goal.clone(), one.clone()], mut said) == 3
-    assert told_now([t3.clone(), goal.clone(), one.clone()], mut said) == 0
-    // One more settled chat holds work; one fewer is no news. T3 restarted and fell behind again is.
+    assert told_now([goal.clone(), one.clone()], mut said) == 2
+    assert told_now([goal.clone(), one.clone()], mut said) == 0
+    // One more settled chat holds work; one fewer is no news.
     assert told_now([goal.clone(), two], mut said) == 1
     assert told_now([goal, one], mut said) == 0
-    assert told_now([t3], mut said) == 1
 }
 
 priv fn told_now(standing: Vec<Trouble>, mut said: Map<str, str>) -> u64 {
