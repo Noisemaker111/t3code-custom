@@ -13,7 +13,7 @@ A thread may also work in a folder that holds many projects. Its box shows all o
 
 A box failure is an error in the thread. It never runs the agent on the server instead. If the same file changed on both sides, the box's version goes into the checkout and the server's is kept beside it; the log says where. Branches that both sides moved are kept under `refs/t3-box/`.
 
-When the plan's disk is full, the box used longest ago whose work is saved is deleted to make room, and its thread gets a new one, with every checkout its agent made, when it returns. That happens ahead of need when no box is waiting; a box with unsaved work is never deleted for it. Installs and builds that git ignores stay on the machine that made them.
+When the plan's disk is full, the box used longest ago whose work is saved is deleted to make room, and its thread gets a new one, with every checkout its agent made, when it returns. Boxes made ahead never take a thread's place: with the plan full, none are made. Installs and builds that git ignores stay on the machine that made them.
 
 ## Logins
 
