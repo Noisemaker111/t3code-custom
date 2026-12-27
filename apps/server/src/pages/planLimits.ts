@@ -20,10 +20,23 @@ function whyNone(limits: ServerProviderUsageLimits): string {
   );
 }
 
+const NOT_READ = {
+  windows: [],
+  binding: null,
+  usedPct: null,
+  resetsAt: null,
+  burnPctPerH: null,
+  projectedPct: null,
+  runsOutAt: null,
+  readAt: null,
+  problem: "T3 has not read this plan's limits yet.",
+};
+
 function planLimit(
   plan: Pick<PlanLimit, "id" | "name" | "provider">,
-  limits: ServerProviderUsageLimits,
+  limits: ServerProviderUsageLimits | undefined,
 ): PlanLimit {
+  if (!limits) return { ...plan, ...NOT_READ };
   const readAt = Date.parse(limits.checkedAt);
   const binding = limits.windows.toSorted((a, b) => b.usedPercent - a.usedPercent)[0];
   const resetsAt = binding?.resetsAt ? Date.parse(binding.resetsAt) : null;
@@ -56,7 +69,7 @@ export function planLimits(
   sources: ReadonlyArray<UsageLimitSourceSnapshot>,
 ): ReadonlyArray<PlanLimit> {
   const own = providers.flatMap((p) =>
-    p.enabled && p.usageLimits
+    p.enabled
       ? [
           planLimit(
             { id: p.instanceId, name: p.displayName ?? p.instanceId, provider: p.driver },

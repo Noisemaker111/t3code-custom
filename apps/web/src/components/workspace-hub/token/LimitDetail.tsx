@@ -60,7 +60,7 @@ export function LimitDetail({
           <Facts
             items={[
               ["Fullest window", plan.binding ?? "–"],
-              ["Read", `${ago(plan.readAt, now)} ago`],
+              ["Read", plan.readAt ? `${ago(plan.readAt, now)} ago` : "never"],
             ]}
           />
         </Panel>

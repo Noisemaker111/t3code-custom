@@ -213,7 +213,7 @@ export interface PlanLimit {
   /** Where the window ends at that pace. */
   readonly projectedPct: number | null;
   readonly runsOutAt: number | null;
-  readonly readAt: number;
+  readonly readAt: number | null;
   /** Why there is no number, in the provider's or T3's words. */
   readonly problem: string | null;
 }
