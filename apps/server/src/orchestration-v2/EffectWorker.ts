@@ -1,4 +1,5 @@
 import { CommandId, type RunId } from "@t3tools/contracts";
+import { isBoxFailure, knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -130,7 +131,7 @@ export const layerExecutor: Layer.Layer<
     ) =>
       providerTurnStart.start({ threadId: effect.threadId, runId, willRetry }).pipe(
         Effect.catchCauseIf(
-          (cause) => !willRetry && !Cause.hasInterruptsOnly(cause),
+          (cause) => (!willRetry || isBoxFailure(cause)) && !Cause.hasInterruptsOnly(cause),
           (cause) =>
             Effect.logWarning(
               "Last run start attempt failed",
@@ -154,6 +155,7 @@ export const layerExecutor: Layer.Layer<
                     runId,
                     attemptId: failure.attemptId,
                     rootNodeId: failure.rootNodeId,
+                    message: knownProviderFailureMessage(failure),
                   });
                 }),
               ),

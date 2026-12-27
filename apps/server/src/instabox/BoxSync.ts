@@ -287,6 +287,25 @@ interface Layout {
 type CheckoutKind = "plain" | "madeInBox";
 
 const PARALLEL_CHECKOUTS = 6;
+/** Bringing every project along would take minutes, so such a folder is refused before a box is used. */
+export function refuseProjects(folder: string): void {
+  if (!NodeFS.existsSync(folder)) return;
+  const isCheckout = (path: string) => NodeFS.existsSync(NodePath.join(path, ".git"));
+  const inside = (path: string) =>
+    NodeFS.readdirSync(path, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory() ? [NodePath.join(path, entry.name)] : [],
+    );
+  const children = inside(folder);
+  const count = [
+    ...children,
+    ...children.filter((path) => !isCheckout(path)).flatMap(inside),
+  ].filter(isCheckout).length;
+  if (count === 0) return;
+  throw new Error(
+    `${folder} is a folder of ${count} projects, which boxes cannot open yet. Start the thread in one of the projects inside it.`,
+  );
+}
+
 const checkoutTurns = new Map<string, Promise<void>>();
 
 export class BoxCheckoutSync {
@@ -499,17 +518,10 @@ export class BoxCheckoutSync {
     projectFolders: ReadonlyArray<string>,
   ): Promise<ReadonlyArray<string>> {
     const own = await BoxCheckoutSync.rootOf(cwd);
-    const [here, there] = await Promise.all([
-      own === null ? this.server<ReadonlyArray<Found>>("checkouts", { folders: [cwd] }) : [],
-      boxUntouched
-        ? []
-        : this.box<ReadonlyArray<Found>>("checkouts", { folders: [...projectFolders, cwd] }),
-    ]);
-    if (here.length > 0) {
-      throw new Error(
-        `${cwd} is a folder of ${here.length} projects, which boxes cannot open yet. Start the thread in one of the projects inside it.`,
-      );
-    }
+    if (own === null) refuseProjects(cwd);
+    const there = boxUntouched
+      ? []
+      : await this.box<ReadonlyArray<Found>>("checkouts", { folders: [...projectFolders, cwd] });
     // Worktrees of one repository share its branches, so they take turns.
     const groups = new Map<string, Array<() => Promise<ReadonlyArray<string>>>>();
     const add = (group: string, work: () => Promise<ReadonlyArray<string>>) =>

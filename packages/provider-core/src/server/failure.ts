@@ -41,6 +41,7 @@ export class ContextHandoffBackgroundWorkError extends Schema.TaggedError<Contex
 export const MAX_PROVIDER_FAILURE_MESSAGE_LENGTH = 4_096;
 const MAX_PROVIDER_FAILURE_CODE_LENGTH = 128;
 
+const BOX_ERROR = "BoxError";
 const DEFAULT_PROVIDER_FAILURE_MESSAGE = "Provider turn failed.";
 
 // Gateways answer an oversized body with a 413 page; resending the same history fails identically.
@@ -110,6 +111,7 @@ const PROVIDER_FAILURE_REASONS: Record<ProviderAdapterFailureReason, string> = {
  * `category` is the generic message of the innermost provider wrapper seen.
  */
 function curatedCauseMessages(cause: unknown): {
+  readonly tag?: string;
   readonly known: string | undefined;
   readonly category: string | undefined;
 } {
@@ -140,7 +142,7 @@ function curatedCauseMessages(cause: unknown): {
             category: categoryMessage(),
           };
         case "AcpModelSelectionError":
-        case "BoxError":
+        case BOX_ERROR:
         case "ClaudeBackgroundWorkBlocksQueryReplacementError":
         case "ClaudeAppendSystemPromptFileError":
         case "ClaudeAppendSystemPromptMissingValueError":
@@ -156,7 +158,7 @@ function curatedCauseMessages(cause: unknown): {
         case "ProviderSetupError":
         case "ProviderAdapterThreadInUseError":
         case "ProviderCompactionUnsupportedError":
-          return { known: stringField(cause, "message"), category: categoryMessage() };
+          return { tag, known: stringField(cause, "message"), category: categoryMessage() };
         case "CodexAppServerRequestError": {
           // Only Codex's fixed-shape goal validation and managed-requirements
           // text is actionable and safe to show; other request error text stays hidden.
@@ -267,6 +269,11 @@ function processExitStatus(exited: object): string {
  */
 export function knownProviderFailureMessage(cause: unknown): string | undefined {
   return curatedCauseMessages(cause).known;
+}
+
+/** The thread's box refused or failed. Its runtime already waited, so starting again at once is no help. */
+export function isBoxFailure(cause: unknown): boolean {
+  return curatedCauseMessages(cause).tag === BOX_ERROR;
 }
 
 function stringField(value: unknown, key: "message" | "code"): string | undefined {
