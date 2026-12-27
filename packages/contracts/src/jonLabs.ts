@@ -44,7 +44,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "upgrade-buttons",
     title: "Upgrade buttons",
     description:
-      "Three buttons at the bottom of the sidebar: Upgrade T3 (release the newest build to the server, then reload), T3 update (start an agent that merges the latest upstream T3 nightly into the fork), and Providers (update Codex, Claude and OpenCode). The first two need the local Customize hub.",
+      "Three buttons at the bottom of the sidebar: Upgrade T3 (release the newest build to the server, then reload), T3 nightly (open a chat in the T3 Code project that asks an agent to merge the latest upstream T3 into the fork), and Providers (update Codex, Claude and OpenCode). Upgrade T3 shows where T3 runs as an installed release.",
     offDescription:
       "The upgrade row disappears from the sidebar. Builds, releases and provider updates still work from their scripts and Settings.",
     defaultEnabled: true,
