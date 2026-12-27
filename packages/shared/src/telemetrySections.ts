@@ -1,4 +1,5 @@
-// GET /api/telemetry/fleet-series, built by tokens-and-context tools/telemetry/series.ts.
+// What T3's server sends its Telemetry & Analytics page: the files a telemetry loop on the same
+// machine keeps in ~/.local/share/fleet-telemetry/out (or T3_TELEMETRY_DIR).
 export type Ranked = Array<[label: string, count: number]>;
 
 /** `ms` columns are null for an hour with no samples; counts are zero. */
@@ -133,4 +134,82 @@ export interface FleetSeries {
     rum: RumSeries[];
   } | null;
   notes: string[];
+}
+
+export interface FleetLatencyStats {
+  n: number;
+  errors: number;
+  errorRate: number;
+  perHour: number;
+  p25: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+}
+
+export interface FleetReportResponse {
+  generatedAt: string | null;
+  proberAt: string | null;
+  proberCpuSecondsPerHour?: number | null;
+  notes: string[];
+  projects: Array<{
+    project: string;
+    repo: string | null;
+    inT3: boolean;
+    latency: Array<{
+      op: string;
+      source: string;
+      lastAt: string;
+      windows: Partial<Record<"1h" | "24h" | "7d", FleetLatencyStats>>;
+      row?: boolean;
+    }>;
+    uptime: {
+      up: boolean;
+      since: string;
+      lastProbeAt: string;
+      targets: Array<{ name: string; up: boolean; detail: string; ms?: number | null }>;
+      windows: Record<
+        "24h" | "7d" | "30d",
+        { pct: number; watchedSeconds: number; complete: boolean }
+      >;
+      outages: Array<{
+        target: string;
+        start: string;
+        end: string | null;
+        seconds: number;
+        reason: string;
+      }>;
+      foundDown: Array<{ target: string; since: string; until: string | null; reason: string }>;
+    } | null;
+    retired: Array<{ address: string; why: string }>;
+    deploy: { at: string; version: string; how: string } | null;
+    usage: Array<{ label: string; count: number }>;
+    errors: Array<{ label: string; count: number }>;
+    spend: Array<{ feature: string; usd: number; window: string }>;
+    reasons: Partial<Record<"latency" | "uptime" | "deploy", string>>;
+  }>;
+}
+
+/** An open problem, and how often it was seen. */
+export interface Alert {
+  from: string;
+  text: string;
+  count: number;
+}
+
+/** The list and the all-projects view. */
+export interface FleetSection {
+  report: FleetReportResponse;
+  series: FleetSeries;
+  alerts: Alert[];
+}
+
+/** Everything about one project. */
+export interface ProjectSection {
+  report: FleetReportResponse["projects"][number];
+  series: ProjectSeries | null;
+  workers: WorkerSeries[];
+  sites: SiteSeries[];
+  rum: RumSeries[];
 }

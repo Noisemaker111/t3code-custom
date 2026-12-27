@@ -3,9 +3,11 @@
 // The list of signals comes from the live feeds, so a new field fails here until it has a home.
 //
 //   node scripts/telemetry-page-check.mjs --base http://127.0.0.1:<webPort> --base-dir <dev .t3>
-//     [--repo <checkout serving --base>] [--hub http://127.0.0.1:3775] [--themes dark,light]
+//     [--repo <checkout serving --base>] [--themes dark,light]
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { inspect, settled, sweep } from "./wall-page-inspect.mjs";
@@ -20,15 +22,17 @@ if (!base || !baseDir) {
   process.exit(2);
 }
 const repo = NodePath.resolve(args.get("repo") ?? NodePath.join(import.meta.dirname, ".."));
-const hub = args.get("hub") ?? "http://127.0.0.1:3775";
+const files =
+  process.env.T3_TELEMETRY_DIR ??
+  NodePath.join(NodeOS.homedir(), ".local/share/fleet-telemetry/out");
 const themes = (args.get("themes") ?? "dark").split(",");
 const { chromium } = NodeModule.createRequire(NodePath.join(repo, "apps/server/package.json"))(
   "playwright-core",
 );
 
-const feed = async (path) => (await fetch(hub + path)).json();
-const report = await feed("/api/telemetry/fleet-report");
-const series = await feed("/api/telemetry/fleet-series");
+const feed = (name) => JSON.parse(NodeFS.readFileSync(NodePath.join(files, name), "utf8"));
+const report = feed("report.json");
+const series = feed("series.json");
 const cf = series.cloudflare ?? { workers: [], sites: [], rum: [] };
 
 const AXIS = "axis or bucket edges of other signals";
@@ -105,7 +109,7 @@ const FIELDS = [
 ];
 
 // A week of hours is already fewer points than a chart has pixels. Longer history has to be thinned
-// by the hub, keeping the spikes, before it reaches the page.
+// by the server, keeping the spikes, before it reaches the page.
 const MAX_POINTS = 200;
 const long = new Map();
 

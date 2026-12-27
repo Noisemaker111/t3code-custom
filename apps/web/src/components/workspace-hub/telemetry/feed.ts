@@ -1,12 +1,13 @@
 // Everything the wall pages read. A page is one section (the Telemetry page's projects each add one
-// while open). What is kept shows at once; the hub answers with nothing, a patch or the section;
+// while open). What is kept shows at once; the server answers with nothing, a patch or the section;
 // nothing is asked while the page is hidden or closed.
+import type { FleetSection, ProjectSection } from "@t3tools/shared/telemetrySections";
 import { useSyncExternalStore } from "react";
 
-import { getHubApiBase, hubRequestInit, type FleetReportResponse } from "../hubApi";
+import { companionRequest } from "../../chat/ThreadCompanionApi";
+import { getHubApiBase, hubRequestInit } from "../hubApi";
 import { applyPatch, type Patch } from "./patch";
 import { recall, remember } from "./store";
-import type { FleetSeries, ProjectSeries, RumSeries, SiteSeries, WorkerSeries } from "./types";
 
 /** The collectors rewrite about once a minute, so asking sooner only finds nothing. */
 export const REFRESH_MS = 60_000;
@@ -16,34 +17,14 @@ const QUIET_SLOWDOWN = 5;
 /** A page that moves every few seconds is saved no more often than this. */
 const KEEP_EVERY_MS = 50_000;
 
-export interface Alert {
-  from: string;
-  text: string;
-  count: number;
-}
-
-export interface FleetSection {
-  report: FleetReportResponse;
-  series: FleetSeries;
-  alerts: Alert[];
-}
-
-export interface ProjectSection {
-  report: FleetReportResponse["projects"][number];
-  series: ProjectSeries | null;
-  workers: WorkerSeries[];
-  sites: SiteSeries[];
-  rum: RumSeries[];
-}
-
 export interface Snapshot {
   value: unknown;
-  /** When the hub last confirmed this value; 0 before there is one. */
+  /** When the server last confirmed this value; 0 before there is one. */
   checkedAt: number;
   /** The clock when this snapshot was made. */
   now: number;
   failed: boolean;
-  /** The hub answered, but does not serve this page: it is older than the app. */
+  /** The server answered, but does not serve this page: it is older than the app. */
   missing: boolean;
 }
 
@@ -74,6 +55,14 @@ function publish(entry: Entry, next: Partial<Snapshot>): void {
   for (const listener of entry.listeners) listener();
 }
 
+/** T3's own pages come from the server this app is signed in to; Compute still asks the hub. */
+const read = (path: string) =>
+  path.startsWith("/api/pages/")
+    ? companionRequest(path.split("?")[0]!, {
+        searchParams: Object.fromEntries(new URLSearchParams(path.split("?")[1])),
+      })
+    : fetch(`${getHubApiBase()}${path}`, { cache: "no-store", ...hubRequestInit() });
+
 async function ask(key: string, entry: Entry): Promise<void> {
   if (entry.pending) return;
   entry.pending = true;
@@ -81,10 +70,7 @@ async function ask(key: string, entry: Entry): Promise<void> {
   entry.askedAt = Date.now();
   const have = entry.rev ? `${key.includes("?") ? "&" : "?"}have=${entry.rev}` : "";
   try {
-    const response = await fetch(`${getHubApiBase()}${key}${have}`, {
-      cache: "no-store",
-      ...hubRequestInit(),
-    });
+    const response = await read(`${key}${have}`);
     if (response.status === 204) {
       entry.unchanged += 1;
       publish(entry, { checkedAt: Date.now(), failed: false, missing: false });
@@ -110,7 +96,7 @@ async function ask(key: string, entry: Entry): Promise<void> {
       }
     } else {
       publish(entry, { missing: response.status === 404 });
-      throw new Error(`hub ${response.status}`);
+      throw new Error(`page ${response.status}`);
     }
   } catch {
     // Start over next time: a half-applied revision must not be patched again.
@@ -172,7 +158,7 @@ function entryFor(key: string, everyMs = REFRESH_MS): Entry {
 }
 
 /** Keeps a section current for as long as someone watches it. */
-export function watchSection(key: string, listener: () => void, everyMs = REFRESH_MS): () => void {
+function watchSection(key: string, listener: () => void, everyMs = REFRESH_MS): () => void {
   const entry = entryFor(key, everyMs);
   entry.everyMs = everyMs;
   entry.listeners.add(listener);
@@ -212,9 +198,7 @@ const subscriberFor = (key: string, everyMs: number) => {
   return known;
 };
 
-export const sectionSnapshot = (key: string): Snapshot => entryFor(key).snapshot;
-
-/** A section by its path on the hub, null for nothing. */
+/** A section by its path, null for nothing. */
 export function useSection(key: string | null, everyMs = REFRESH_MS): Snapshot {
   return useSyncExternalStore(
     key === null ? none : subscriberFor(key, everyMs),
@@ -225,7 +209,7 @@ export function useSection(key: string | null, everyMs = REFRESH_MS): Snapshot {
 
 /** The whole fleet, or one project's detail. */
 export const telemetryPath = (project: string) =>
-  project ? `/api/telemetry/page?${new URLSearchParams({ project })}` : "/api/telemetry/page";
+  project ? `/api/pages/telemetry?${new URLSearchParams({ project })}` : "/api/pages/telemetry";
 
 /** The fleet with one project's full detail in place of its summary. */
 export function withDetail(fleet: FleetSection, detail: ProjectSection | null): FleetSection {

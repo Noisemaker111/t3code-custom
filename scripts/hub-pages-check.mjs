@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-// Checks Token Control, Compute, Design, and the new-thread dashboard against PAGES and layout rules.
-//   node scripts/hub-pages-check.mjs --base <webUrl> --base-dir <dev .t3> [--hub <url>] [--themes a,b] [--shots <dir>]
+// Checks Token Control and the new-thread dashboard against PAGES and layout rules.
+//   node scripts/hub-pages-check.mjs --base <webUrl> --base-dir <dev .t3> [--themes a,b] [--shots <dir>]
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
-import * as NodeZlib from "node:zlib";
 
 import { inspect, settled, sweep } from "./wall-page-inspect.mjs";
 
@@ -19,7 +18,6 @@ if (!base || !baseDir) {
   process.exit(2);
 }
 const repo = NodePath.resolve(NodePath.join(import.meta.dirname, ".."));
-const hub = args.get("hub") ?? "http://127.0.0.1:3775";
 const themes = (args.get("themes") ?? "dark").split(",");
 const onlyPages = args.get("pages") ? new Set(args.get("pages").split(",")) : null;
 const shots = args.get("shots");
@@ -28,183 +26,51 @@ const { chromium } = NodeModule.createRequire(NodePath.join(repo, "apps/server/p
   "playwright-core",
 );
 
-async function section(name) {
-  const response = await fetch(`${hub}/api/page/${name}`);
-  if (!response.ok) throw new Error(`hub ${response.status} for /api/page/${name}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  // fetch undoes gzip itself unless a stand-in hub sent it without saying so.
-  return JSON.parse(bytes[0] === 0x1f ? NodeZlib.gunzipSync(bytes) : bytes).full;
-}
-
 const has = (list) => Boolean(list?.length);
-const owned = (p) => ["pc", "vps", "fleet"].includes(p.kind);
 
-// Each page: the address, the fields the hub sends, and the views with what each must show.
+// Each page: the address, the fields T3 sends, and the views with what each must show.
 const PAGES = {
   tokens: {
     path: "/token-control",
-    fields: ["quotas", "credits", "budget", "history", "insights", "rates"],
+    fields: ["limits", "history", "work"],
     views: (d) => {
-      const work = d.insights;
+      const { work } = d;
       const all = {
         "tokens.limits": true,
         "tokens.figures": true,
         "tokens.daily": has(d.history.byDay),
         "tokens.cost": has(d.history.byDay),
-        "tokens.pools": has(d.quotas.pools),
+        "tokens.pools": has(d.limits),
         "tokens.models": has(d.history.byModel),
-        "tokens.ledger": has(d.budget.entries),
-        "tokens.rates": has(Object.keys(d.rates.pools)),
-        "tokens.rateModels": has(d.rates.models),
-        "tokens.timeline": has(work?.timeline),
-        "tokens.projects": has(work?.projectBudgets),
-        "tokens.stages": has(work?.assemblyLine),
-        "tokens.tools": has(work?.toolStats),
-        "tokens.leads": has(work?.leads),
-        "tokens.hotspots": has(work?.hotspots),
-        "tokens.loops": has(work?.repeatedLoops),
-        "tokens.failures": has(work?.failureFamilies),
-        "tokens.waits": has(work?.waitSmells),
-        "tokens.slowest": has(work?.slowestItems),
-        "tokens.thoughts": Boolean(work),
-        "tokens.phrases": has(work?.phraseOutliers),
-        "tokens.reliability": has(work?.modelReliability),
-        "tokens.traces": has(work?.recentItems),
+        "tokens.timeline": has(work.timeline),
+        "tokens.projects": has(work.projects),
+        "tokens.stages": has(work.stages),
+        "tokens.tools": has(work.toolStats),
+        "tokens.leads": has(work.leads),
+        "tokens.hotspots": has(work.hotspots),
+        "tokens.loops": has(work.repeatedLoops),
+        "tokens.failures": has(work.failureFamilies),
+        "tokens.waits": has(work.waitSmells),
+        "tokens.slowest": has(work.slowestItems),
+        "tokens.thoughts": true,
+        "tokens.phrases": has(work.phraseOutliers),
+        "tokens.reliability": has(work.models),
+        "tokens.traces": has(work.recentItems),
       };
       const views = [{ name: "all", expect: all }];
-      const pool = d.quotas.pools.find((p) => has(p.windows));
+      const pool = d.limits.find((p) => has(p.windows));
       if (pool)
         views.push({
           name: "pool",
           open: pool.name,
           expect: { "tokens.limitFigures": true, "tokens.windows": true },
         });
-      const entry = (key, signal) => {
-        const found = d.budget.entries.find((e) => has(e[key]));
-        if (found)
-          views.push({
-            name: key,
-            open: found.name,
-            expect: { "tokens.entryFacts": true, [signal]: true },
-          });
-      };
-      entry("grants", "tokens.grants");
-      entry("comingChanges", "tokens.changes");
       return views;
     },
-  },
-  compute: {
-    path: "/compute",
-    fields: [
-      "error",
-      "live",
-      "snapshotAt",
-      "resources",
-      "places",
-      "nodes",
-      "running",
-      "recent",
-      "events",
-      "queue",
-      "expiring",
-      "trends",
-      "routing",
-      "guard",
-      "guardMetrics",
-      "gpuLeases",
-      "colab",
-      "processes",
-      "cloud",
-    ],
-    views: (d) => {
-      const all = {
-        "compute.places": has(d.places),
-        "compute.figures": true,
-        "compute.load": d.places.some(owned),
-        "compute.cores": d.places.some((p) => has(p.coreUtilPct)),
-        "compute.history": d.places.some((p) => owned(p) && p.history.ts.length > 2),
-        "compute.processes": has(d.processes),
-        "compute.jobs": has(d.running),
-        "compute.cloud": d.places.some((p) => !owned(p)),
-        "compute.cloudSummary": Boolean(d.cloud),
-        "compute.expiring": has(d.expiring),
-        "compute.colab": has(d.colab),
-        "compute.leases": has(d.gpuLeases),
-        "compute.totals": Boolean(d.resources),
-        "compute.routing": Boolean(d.routing),
-        "compute.guard": Boolean(d.guard),
-        "compute.hoursDaily": has(d.trends?.days),
-        "compute.jobsDaily": has(d.trends?.days),
-        "compute.byPlace": has(d.trends?.byPlaceTotals),
-        "compute.byProject": has(d.trends?.byProjectTotals),
-        "compute.commands": has(d.trends?.topCommands),
-        "compute.queue": has(d.queue.jobs),
-        "compute.billed": has(d.recent),
-      };
-      const views = [{ name: "all", expect: all }];
-      for (const place of d.places.filter(owned)) {
-        const node = d.nodes.find((n) => n.id === place.fleetNodeId);
-        views.push({
-          name: placeLabel(place.id),
-          open: place.id,
-          expect: {
-            "compute.load": true,
-            "compute.capabilities": Boolean(place.capabilities),
-            "compute.hardware": Boolean(node),
-            "compute.telemetry": Boolean(node?.telemetry),
-            "compute.limits": Boolean(node),
-            "compute.facts": Boolean(node?.facts),
-          },
-        });
-      }
-      return views;
-    },
-  },
-  design: {
-    path: "/design",
-    fields: [
-      "engine",
-      "installed",
-      "built",
-      "installDir",
-      "homeDir",
-      "running",
-      "managedPid",
-      "url",
-      "previewUrl",
-      "mcpUrl",
-      "health",
-      "error",
-      "projects",
-    ],
-    views: (d) => [
-      {
-        name: "all",
-        expect: {
-          "design.boards": true,
-          "design.server": !d.running,
-          "design.mcp": !d.running,
-          "design.table": !d.running && has(d.projects),
-        },
-      },
-    ],
   },
   home: {
     path: "/",
-    fields: [
-      "sites",
-      "siteTotals",
-      "siteDays",
-      "workers",
-      "workerTotals",
-      "anomalies",
-      "errors",
-      "quotas",
-      "days",
-      "insights",
-      "audit",
-      "threads",
-    ],
+    fields: ["limits", "history", "work", "threads", "web"],
     // The strip sits under the composer, whose screen is blank above it by design.
     spacious: true,
     views: (d) => [
@@ -213,19 +79,19 @@ const PAGES = {
         expect: {
           "home.figures": true,
           "home.threads": has(d.threads),
-          "home.pools": has(d.quotas.pools),
-          "home.tokens": has(d.days),
-          "home.cost": has(d.days),
-          "home.activity": has(d.insights?.timeline),
-          "home.failed": Boolean(d.insights?.timeline.some((t) => t.failedCommands)),
-          "home.stages": has(d.insights?.assemblyLine),
-          "home.leads": has(d.insights?.leads),
-          "home.loops": has(d.insights?.repeatedLoops),
-          "home.sites": has(d.sites),
-          "home.requests": has(d.siteDays),
-          "home.views": has(d.siteDays),
-          "home.workers": has(d.workers),
-          "home.projects": has(d.audit?.projects),
+          "home.pools": has(d.limits),
+          "home.tokens": has(d.history.byDay),
+          "home.cost": has(d.history.byDay),
+          "home.activity": has(d.work.timeline),
+          "home.failed": Boolean(d.work.timeline.some((t) => t.failedCommands)),
+          "home.stages": has(d.work.stages),
+          "home.leads": has(d.work.leads),
+          "home.loops": has(d.work.repeatedLoops),
+          "home.sites": has(d.web?.sites),
+          "home.requests": has(d.web?.days),
+          "home.views": has(d.web?.days),
+          "home.workers": has(d.web?.workers),
+          "home.projects": has(d.work.projects),
         },
       },
     ],
@@ -236,12 +102,6 @@ const EMPTY_LIMIT = 0.2;
 const NODE_LIMIT = 20_000;
 const failures = [];
 const data = {};
-console.log(`fetching sections from ${hub}`);
-for (const [name, page] of Object.entries(PAGES)) {
-  data[name] = await section(name);
-  for (const key of Object.keys(data[name]))
-    if (!page.fields.includes(key)) failures.push({ kind: "unmapped", where: name, what: key });
-}
 console.log("launching chromium");
 const browser = await chromium.launch();
 console.log("minting pair token");
@@ -258,6 +118,13 @@ const login = await context.newPage();
 await login.goto(`${base}/pair#token=${token}`);
 await login.waitForURL((url) => !url.pathname.startsWith("/pair"), { timeout: 60_000 });
 const state = await context.storageState();
+for (const [name, page] of Object.entries(PAGES)) {
+  const response = await context.request.get(`${base}/api/pages/${name}?days=7`);
+  if (!response.ok()) throw new Error(`${response.status()} for ${name}`);
+  data[name] = (await response.json()).full;
+  for (const key of Object.keys(data[name]))
+    if (!page.fields.includes(key)) failures.push({ kind: "unmapped", where: name, what: key });
+}
 await context.close();
 console.log("signed in");
 

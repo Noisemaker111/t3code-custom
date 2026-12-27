@@ -1,5 +1,13 @@
 // What a detail pane draws: one project, or every project added together. Counts add across
 // owners; percentiles never do, so anything timed keeps its own owner's name.
+import type {
+  Edge,
+  FleetEventRow,
+  RumSeries,
+  SiteSeries,
+  WorkerSeries,
+} from "@t3tools/shared/telemetrySections";
+
 import { last, sum } from "./format";
 import type { Mark } from "./charts";
 import {
@@ -11,7 +19,6 @@ import {
   type Hours,
   type Row,
 } from "./model";
-import type { Edge, FleetEventRow, RumSeries, SiteSeries, WorkerSeries } from "./types";
 
 export type Range = 24 | 72 | 168;
 

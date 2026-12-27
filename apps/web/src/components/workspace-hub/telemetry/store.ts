@@ -15,7 +15,7 @@ export interface Kept {
 
 const STORE = "sections";
 /** Raise when a section changes shape: what an older page kept is then thrown away, not drawn. */
-const SHAPE = 2;
+const SHAPE = 3;
 
 let database: Promise<IDBDatabase | null> | undefined;
 

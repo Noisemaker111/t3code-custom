@@ -3,6 +3,14 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./pageSections": {
+      "types": "./src/pageSections.ts",
+      "import": "./src/pageSections.ts"
+    },
+    "./telemetrySections": {
+      "types": "./src/telemetrySections.ts",
+      "import": "./src/telemetrySections.ts"
+    },
     "./checkRuns": {
       "types": "./src/checkRuns.ts",
       "import": "./src/checkRuns.ts"

@@ -39,11 +39,16 @@ export function buildPromotedQuickAnswerPrompt(card: QuickAnswerCard): string {
   return `Follow-up from a quick check ("${card.question}"):\n${card.answer}\n\nPlease take a look and handle this in the main chat.`;
 }
 
-/** Reads this T3 server's own routes, signed in the way this window is. */
-export async function companionFetch<T>(
+interface CompanionRequest {
+  readonly searchParams?: Record<string, string>;
+  readonly init?: RequestInit;
+}
+
+/** Asks one of this T3 server's own routes, signed in the way this window is. */
+export async function companionRequest(
   pathname: string,
-  options: { readonly searchParams?: Record<string, string>; readonly init?: RequestInit } = {},
-): Promise<T> {
+  options: CompanionRequest = {},
+): Promise<Response> {
   const url = resolvePrimaryEnvironmentHttpUrl(pathname, options.searchParams);
   const init = options.init ?? {};
   const headers = new Headers(init.headers);
@@ -60,12 +65,20 @@ export async function companionFetch<T>(
     }
   }
 
-  const res = await fetch(url, {
+  return fetch(url, {
     ...init,
     headers,
     credentials,
     cache: "no-store",
   });
+}
+
+/** The same, for a route that answers with JSON. */
+export async function companionFetch<T>(
+  pathname: string,
+  options: CompanionRequest = {},
+): Promise<T> {
+  const res = await companionRequest(pathname, options);
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }

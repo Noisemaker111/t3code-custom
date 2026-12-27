@@ -14,7 +14,7 @@ Jon's fork of T3 Code (Node server, web, desktop, mobile) on branch `feat/worksp
 - Themes: edit `themes/<id>.css`, `pnpm theme sync <id> --stage`, `pnpm theme preview <id> --both`; apply with `t3_theme_set` when asked. Roles and selectors: `docs/t3-theming.md`.
 - New fork features get a switch in `JON_LAB_FEATURES` (`docs/t3-mods.md`).
 - Checks page (`/checks`), the `t3_checks` tool and `node scripts/checks.ts` show every check run and score of every project from one store, `<T3 home>/checks/checks.sqlite`. How a log becomes parts is only in `packages/shared/src/checkRuns.ts`: teach it a new test runner there, and add a line of its output to `apps/server/src/checks/CheckStore.test.ts`.
-- The sidebar's **Upgrade T3** button and the custom tabs' data come from the Hub on Jon's PC, which is still in `~/Projects/customize`.
+- Dashboard, Token Control and Telemetry read `/api/pages/*` (`apps/server/src/pages/`): the server's own store, provider limits, usage scan, and the telemetry loop's files. The sidebar's **Upgrade T3** button and the Compute and Design tabs still come from the Hub on Jon's PC, in `~/Projects/customize`.
 
 ## The PC app
 

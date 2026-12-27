@@ -1,4 +1,5 @@
-// Everything with a limit on the left; the wall, or one limit, on the right.
+// Every plan limit on the left; the wall, or one limit, on the right.
+import type { TokenSection } from "@t3tools/shared/pageSections";
 import { useState } from "react";
 
 import { refresh } from "./telemetry/feed";
@@ -7,9 +8,8 @@ import { LimitDetail } from "./token/LimitDetail";
 import { LimitList } from "./token/LimitList";
 import { flags, limits } from "./token/model";
 import { TokenWall } from "./token/TokenWall";
-import type { TokenSection } from "./token/types";
 import { HubSegmented } from "./ui";
-import { usePage } from "./wall/usePage";
+import { pagePath, usePage } from "./wall/usePage";
 import { WallPage } from "./wall/WallPage";
 
 const RANGES = [1, 3, 7, 14, 30] as const;
@@ -19,7 +19,9 @@ export function TokenControlPage() {
   const [selected, setSelected] = useState<string | null>(null);
   // On a phone the list is the first screen; a chosen limit (or Everything) replaces it.
   const [opened, setOpened] = useState(false);
-  const { data, notices, checkedAt, now } = usePage<TokenSection>(`/api/page/tokens?days=${days}`);
+  const { data, notices, checkedAt, now } = usePage<TokenSection>(
+    pagePath("tokens", { days: String(days) }),
+  );
   const list = data ? limits(data) : [];
   const limit = list.find((l) => l.key === selected) ?? null;
   const select = (key: string | null) => {
@@ -43,19 +45,7 @@ export function TokenControlPage() {
       list={data ? <LimitList limits={list} selected={selected} onSelect={select} /> : undefined}
       opened={opened}
       onBack={() => setOpened(false)}
-      footer={
-        data ? (
-          <>
-            <span>checked {ago(checkedAt, now)} ago</span>
-            <span>
-              limits ledger{" "}
-              {data.budget.generatedAt
-                ? `${ago(Date.parse(data.budget.generatedAt), now)} ago`
-                : "never"}
-            </span>
-          </>
-        ) : undefined
-      }
+      footer={data ? <span>checked {ago(checkedAt, now)} ago</span> : undefined}
     >
       {!data ? (
         <p className="p-6 text-sm text-muted-foreground">Reading limits and usage…</p>
@@ -67,7 +57,6 @@ export function TokenControlPage() {
           days={days}
           limits={list}
           flags={flags(data, list, select)}
-          now={now}
           onSelect={select}
         />
       )}

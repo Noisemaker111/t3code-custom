@@ -61,7 +61,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "telemetry-page",
     title: "Telemetry & Analytics page",
     description:
-      "The Telemetry & Analytics tab: speed, traffic, errors, uptime, visitors, shipping and spend for every project, reached from the sidebar tabs, /telemetry or /analytics.",
+      "The Telemetry & Analytics tab: speed, traffic, errors, uptime, visitors, shipping and spend for every project, collected on T3's server and reached from the sidebar tabs, /telemetry or /analytics.",
     offDescription:
       "The Telemetry & Analytics menu entry disappears, and /telemetry and /analytics show a turned-off notice. Telemetry is still collected.",
     defaultEnabled: true,
@@ -70,7 +70,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "hub-remote-pages",
     title: "Jon's pages on phone and other computers",
     description:
-      "A phone or another browser signed in to this T3 server can load the data behind Telemetry & Analytics, Token Control, Compute, Design and the new-thread dashboard, read-only, through the server.",
+      "A phone or another browser signed in to this T3 server can load the data behind Compute and Design, read-only, through the server.",
     offDescription:
       "Only a browser on this computer can load that data; elsewhere the pages stay empty.",
     defaultEnabled: true,
@@ -97,7 +97,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "token-control-page",
     title: "Token Control page",
     description:
-      "The Token Control tab for everything tokens and agents: plan quotas, GCP credits, model burn, per-project output, bottlenecks, and trace inspection.",
+      "The Token Control tab for everything tokens and agents, from T3's own records: plan limits, model burn, per-project output, bottlenecks, and trace inspection.",
     offDescription:
       "The Token Control tab disappears, and /token-control shows a turned-off notice instead of the page.",
     defaultEnabled: true,
@@ -115,9 +115,8 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "dashboard-strip",
     title: "New-thread dashboard",
     description:
-      "Under the composer of a new thread: running threads, plan limits, token burn, where agent time goes, sites, workers and projects, read from the local Customize hub.",
-    offDescription:
-      "A new thread shows only the composer, and nothing is read from the hub for it.",
+      "Under the composer of a new thread: running threads, plan limits, token burn, where agent time goes, projects, sites and workers, from T3's own records.",
+    offDescription: "A new thread shows only the composer, and nothing is read for it.",
     defaultEnabled: true,
   },
   {

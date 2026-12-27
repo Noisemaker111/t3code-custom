@@ -1,5 +1,6 @@
 // The Telemetry wall: every signal is a chart or a ranked list on screen at once, packed in columns
 // so nothing waits behind a tab.
+import type { Alert } from "@t3tools/shared/telemetrySections";
 import { useDeferredValue } from "react";
 
 import { cn } from "../../../lib/utils";
@@ -18,7 +19,6 @@ import {
 } from "./bits";
 import { BarList, Columns, INK, Legend, Note, Spark, Strip, TimeChart } from "./charts";
 import { ago, bytes, count, dayKey, hourOf, last, ms, pct, stampOf, sum, usd } from "./format";
-import type { Alert } from "./feed";
 import type { Fleet, Row } from "./model";
 import { slice, uptimeCells, watchedSpan, type Range, type Subject } from "./subject";
 
