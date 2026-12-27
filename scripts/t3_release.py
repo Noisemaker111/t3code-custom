@@ -412,12 +412,7 @@ print(json.dumps({"revision":manifest["revision"],"files":manifest["files"]}))
 
 
 def installed_release():
-    desktop = Path(
-        output(
-            "pwsh", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"
-        )
-    )
-    launcher = sha(desktop / "T3 Code.exe")
+    launcher = sha(Path(os.environ["LOCALAPPDATA"]) / "CustomT3/Old PC chats.exe")
     releases = Path(os.environ["LOCALAPPDATA"]) / "CustomT3/releases"
     installed = next(
         (
