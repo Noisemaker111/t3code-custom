@@ -393,6 +393,8 @@ export class BoxCheckoutSync {
       "--no-owner",
       "--no-group",
       ALWAYS_COPY,
+      // A file that went away since the scan, such as a setup marker, is the next sync's deletion.
+      "--ignore-missing-args",
       // A box takes about 1 MB a second, far less than either end can pack.
       "--compress",
       `--rsync-path=${this.plainView} rsync`,
@@ -404,7 +406,7 @@ export class BoxCheckoutSync {
       ...(direction === "toBox" ? [here, there] : [there, here]),
     ];
     await runProcess("rsync", args, `${files.join("\0")}\0`).catch((cause: { code?: number }) => {
-      // 24: a file was deleted after the scan, which the next sync sees.
+      // 24: a file was deleted while rsync was at it, which the next sync sees.
       if (cause.code !== 24) throw cause;
     });
   }

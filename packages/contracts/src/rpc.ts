@@ -804,6 +804,7 @@ export const WS_METHODS = {
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
+  subscribeThreadBoxes: "subscribeThreadBoxes",
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -2737,6 +2738,22 @@ const WsSubscribeResourceTelemetryRpc = Rpc.make(WS_METHODS.subscribeResourceTel
   stream: true,
 });
 
+/** Which cloud box each thread runs in, for servers that give every thread its own. */
+export const ThreadBoxes = Schema.Struct({
+  /** By thread: its box's name, or null when the thread runs on the server itself. */
+  names: Schema.Record(Schema.String, Schema.NullOr(Schema.String)),
+  /** What to call where any other thread runs; null when that is the server itself. */
+  others: Schema.NullOr(Schema.String),
+});
+export type ThreadBoxes = typeof ThreadBoxes.Type;
+
+const WsSubscribeThreadBoxesRpc = Rpc.make(WS_METHODS.subscribeThreadBoxes, {
+  payload: Schema.Struct({}),
+  success: ThreadBoxes,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
@@ -2999,6 +3016,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
+  WsSubscribeThreadBoxesRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,

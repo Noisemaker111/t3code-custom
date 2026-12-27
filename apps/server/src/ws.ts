@@ -1243,6 +1243,7 @@ const SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS = [
   WS_METHODS.serverGetResourceTelemetryHistory,
   WS_METHODS.serverRetryResourceTelemetry,
   WS_METHODS.subscribeResourceTelemetry,
+  WS_METHODS.subscribeThreadBoxes,
 ] as const;
 export const ServerLifecycleAndTelemetryWsRpcGroup = pickServerWsRpcGroup(
   SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
@@ -2820,6 +2821,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
     Effect.gen(function* () {
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+      const boxes = yield* InstaBoxThreadManager;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
@@ -2874,6 +2876,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
               return Stream.concat(rpcInitialItems(snapshotEvents), liveEvents);
             }),
           ),
+        [WS_METHODS.subscribeThreadBoxes]: (_input) => boxes.names,
         [WS_METHODS.subscribeResourceTelemetry]: (_input) =>
           Stream.unwrap(
             Effect.map(resourceTelemetry.subscribe, ({ latest, changes }) =>

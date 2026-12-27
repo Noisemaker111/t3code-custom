@@ -77,3 +77,32 @@ NodeTest.test("a box reaches the hub with its own pass only, until it is deleted
   NodeAssert.deepEqual(seen, reached);
   NodeAssert.equal((await ask({ authorization: `Bearer ${other}` }))[0], 200);
 });
+
+NodeTest.test("the proxy says how to sign in to it", async (t) => {
+  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "box-gateway-"));
+  const gateway = await startBoxGateway({
+    stateDir: NodePath.join(home, "gateway"),
+    home,
+    hubPort: 1,
+  });
+  t.after(() => {
+    gateway.close();
+    NodeFS.rmSync(home, { recursive: true, force: true });
+  });
+  const answer = await new Promise<NodeHttp.IncomingMessage>((resolve, reject) => {
+    const request = NodeHttp.request({
+      host: "127.0.0.1",
+      port: gateway.port,
+      method: "CONNECT",
+      path: "github.com:443",
+    });
+    request.on("connect", (response, socket) => {
+      socket.destroy();
+      resolve(response);
+    });
+    request.on("error", reject);
+    request.end();
+  });
+  NodeAssert.equal(answer.statusCode, 407);
+  NodeAssert.match(String(answer.headers["proxy-authenticate"]), /^Basic /);
+});

@@ -2288,6 +2288,10 @@ export function createServerEnvironmentAtoms<R, E>(
         );
       }),
     }),
+    threadBoxes: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:thread-boxes",
+      tag: WS_METHODS.subscribeThreadBoxes,
+    }),
     resourceTelemetry: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:resource-telemetry",
       tag: WS_METHODS.subscribeResourceTelemetry,
