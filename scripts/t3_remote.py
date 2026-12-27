@@ -267,6 +267,19 @@ def working():
     )
 
 
+def quiet():
+    """Exits 5 while a restart would cut a turn or a helper. A helper outlives the turn that
+    started it; one silent for half an hour was left behind by an earlier restart."""
+    helpers = rows(
+        "select 1 from orchestration_v2_projection_subagents where status = 'running'"
+        " and julianday(updated_at) > julianday('now', '-30 minutes')"
+    )
+    turns = working()
+    if turns or helpers:
+        print(f"{len(turns)} chats and {len(helpers)} helpers are working", flush=True)
+        raise SystemExit(5)
+
+
 def resumed(run, since):
     """The turn finished by itself, was sent again, or a continuation of it is under way.
     A cut turn still reads "running" until the new server has looked at it, hence `since`."""
@@ -422,4 +435,4 @@ def send_deps():
             tar.add(dest / part, arcname=part)
 
 
-{"ready": ready, "stage": stage, "activate": activate, "rollback": rollback, "deps": send_deps}[action]()
+{"ready": ready, "quiet": quiet, "stage": stage, "activate": activate, "rollback": rollback, "deps": send_deps}[action]()

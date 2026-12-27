@@ -99,6 +99,24 @@ def seed_dependencies(source, host, release, helper):
         run(*remote(host, f"mkdir -p .cache && cat > .cache/{release}.deps.tar.gz"), stdin=packed)
 
 
+QUIET_WAIT = 60 * 60
+
+
+def wait_until_quiet(hosts, release, helper):
+    """Switching restarts T3, which cuts every turn and helper, so it waits for a moment without
+    any. Where the work never stops, it goes ahead after QUIET_WAIT."""
+    deadline = time.monotonic() + QUIET_WAIT
+    for host in hosts:
+        while time.monotonic() < deadline:
+            try:
+                helper_call(host, release, "quiet", helper)
+                break
+            except subprocess.CalledProcessError as error:
+                if error.returncode != 5:
+                    raise
+            time.sleep(30)
+
+
 def activate_fleet(hosts, release, helper):
     """One host at a time, the builder (it also runs the live game servers) last. Each must be
     healthy with its threads resumed before the next. If one fails, all go back; if one is
@@ -354,6 +372,7 @@ def main():
         stage_fleet(hosts, release, helper, archive)
     if args.stage:
         return
+    wait_until_quiet(hosts, release, helper)
     activate_fleet(hosts, release, helper)
     for host in hosts:
         if remote_t3_revision(host) != revision:
