@@ -193,6 +193,8 @@ def stage():
                 tmp,
             ],
             cwd=home / "Projects",
+            # Its data folder is thrown away, so boxes it made would be forgotten.
+            env={**os.environ, "T3CODE_INSTABOX": "0"},
             stdout=subprocess.DEVNULL,
         )
         try:
