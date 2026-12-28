@@ -1223,7 +1223,7 @@ export const finishProviderBatch = Effect.fnUntraced(function* (
   );
   if (batch.projectedSequence !== undefined)
     writes.push(yield* recordProjectedSequence(sql, batch.projectedSequence));
-  yield* sql.batch(writes);
+  yield* NodeSqliteClient.sendWithNext(sql, sql.batch(writes));
 });
 
 function upsertById<T extends { readonly id: string }>(items: ReadonlyArray<T>, next: T): Array<T> {
@@ -4038,7 +4038,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const batch = yield* ProviderBatchProjectionState;
         if (batch !== undefined) batch.projectedSequence = last.sequence;
         else writes.push(yield* recordProjectedSequence(sql, last.sequence));
-        yield* sql.batch(writes).pipe(
+        yield* NodeSqliteClient.sendWithNext(sql, sql.batch(writes)).pipe(
           Effect.mapError(
             (cause) =>
               new ProjectionStoreApplyEventError({
