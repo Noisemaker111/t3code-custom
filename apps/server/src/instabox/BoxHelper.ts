@@ -440,15 +440,17 @@ const commands = {
       const unmerged = zlist(git(root, ["ls-files", "--unmerged", "-z"])).map((line) => line.split(" ")[1]);
       for (const sha of new Set([...raw, ...unmerged])) if (!/^0+$/.test(sha)) blobs.push(sha);
     }
-    const known = (list) => {
+    const known = (list, env = process.env) => {
       if (list.length === 0) return [];
-      const out = git(root, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: list.join("\n") + "\n" }).toString("utf8").trim().split("\n");
+      const out = git(root, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: list.join("\n") + "\n", env }).toString("utf8").trim().split("\n");
       return out.filter((line) => !line.endsWith(" missing")).map((line) => line.split(" ")[0]);
     };
     const wanted = known([...want, ...blobs]);
     if (wanted.length === 0) return process.exit(0);
     const child = spawn("git", ["-C", root, "pack-objects", "--revs", "--thin", "--stdout", "--delta-base-offset", "-q"], { stdio: ["pipe", "inherit", "inherit"] });
-    child.stdin.end([...wanted, "--not", ...known(have)].join("\n") + "\n");
+    // In a partial clone git downloads what it is asked about and lacks: the whole history, once for every commit only
+    // the other side has. Those say nothing about what to leave out here, so they stay unknown.
+    child.stdin.end([...wanted, "--not", ...known(have, { ...process.env, GIT_NO_LAZY_FETCH: "1" })].join("\n") + "\n");
     child.on("close", (code) => process.exit(code ?? 1));
     return undefined;
   },
