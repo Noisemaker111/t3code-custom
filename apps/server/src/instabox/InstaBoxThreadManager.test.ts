@@ -870,7 +870,7 @@ NodeTest.it("extra box money ends on its date instead of coming back every month
   const usage = {
     costUsd: 20,
     includedUsd: 5,
-    countedUntil: Date.now(),
+    countedUntil: 0,
     allocatedDiskGiB: 0,
     includedDiskGiB: 200,
     startsLeftShare: 1,
@@ -884,9 +884,9 @@ NodeTest.it("extra box money ends on its date instead of coming back every month
       persist: () => {},
     });
   await Effect.gen(function* () {
-    yield* budget(Date.now() + 60_000).allowStart("needed");
+    yield* budget(Number.MAX_SAFE_INTEGER).allowStart("needed");
     yield* budget(undefined).allowStart("needed");
-    NodeAssert.equal(yield* budget(Date.now() - 1).exhausted, true);
+    NodeAssert.equal(yield* budget(1).exhausted, true);
     NodeAssert.equal(yield* budget(Number.NaN).exhausted, true);
   }).pipe(Effect.runPromise);
 });
