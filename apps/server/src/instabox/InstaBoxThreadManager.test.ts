@@ -86,6 +86,9 @@ function fakeBoxes() {
     madeSoFar: 0,
     folder: "/w",
     made: new Set<string>(),
+    /** The connection is up. Off, whatever runs through it has ended. */
+    connected: true,
+    killsForMemory: 0,
   };
   const set = (id: string, machineState: string) =>
     Effect.sync(() => {
@@ -124,6 +127,7 @@ function fakeBoxes() {
   };
   const connect = () =>
     Effect.sync((): ThreadBox => {
+      state.connected = true;
       const units = new Map<string, BoxLaunch>();
       const save = async (_folder?: string, rested = false) => {
         if (state.failSaves) throw new Error("disk full");
@@ -131,7 +135,11 @@ function fakeBoxes() {
         return [];
       };
       return {
-        alive: true,
+        get alive() {
+          return state.connected;
+        },
+        sshSaid: "Timeout, server not responding.",
+        probe: async () => (state.connected ? state.killsForMemory : null),
         timings: {},
         units,
         folders: new Set([state.folder]),
@@ -554,6 +562,99 @@ NodeTest.it("a spare box never takes the place of a thread's own", async () => {
   }).pipe(Effect.scoped, Effect.runPromise);
   NodeAssert.deepEqual(calls, []);
   NodeAssert.deepEqual([...machines.keys()], ["rested"]);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
+NodeTest.it("making room never deletes a waiting box that a chat has just taken", async () => {
+  const stateDir = tempDir();
+  const pool = ["first", "second"].map((machineId) => ({
+    machineId,
+    machineName: machineId,
+    image: "t3os-base-1",
+    ready: true,
+    project: `/${machineId}`,
+  }));
+  NodeFS.writeFileSync(
+    NodePath.join(stateDir, "instabox-threads.json"),
+    JSON.stringify({ version: 1, threads: {}, pool }),
+  );
+  const { calls, machines, state, client, connect } = fakeBoxes();
+  for (const { machineId: id } of pool) machines.set(id, { id, name: id, state: "suspended" });
+  // Two boxes over: both waiting ones would have to go.
+  state.diskGiB = 180;
+  const deleting = Promise.withResolvers<void>();
+  const taken = Promise.withResolvers<void>();
+  const deleteMachine: InstaBoxClient["deleteMachine"] = (id) =>
+    client.deleteMachine(id).pipe(
+      Effect.tap(() => {
+        if (id !== "first") return Effect.void;
+        deleting.resolve();
+        return Effect.promise(() => taken.promise);
+      }),
+    );
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client: { ...client, deleteMachine },
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const needy = yield* manager
+      .wrapCommand({ ...launch, threadId: "needy", cwd: "/w", command: "claude" })
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Effect.promise(() => deleting.promise);
+    yield* manager.wrapCommand({ ...launch, threadId: "taker", cwd: "/second", command: "claude" });
+    NodeAssert.equal((yield* manager.getThreadRecord("taker"))?.machineId, "second");
+    state.diskGiB = 0;
+    taken.resolve();
+    yield* Fiber.join(needy);
+    NodeAssert.ok(machines.has("second"), "the box an agent works in was deleted");
+    NodeAssert.ok(!calls.includes("deleted second"));
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
+NodeTest.it("tells an agent whose box was lost from one that ended by itself", async () => {
+  const stateDir = tempDir();
+  const { calls, state, client, connect } = fakeBoxes();
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const start = () => manager.wrapCommand({ ...launch, command: "claude" });
+    const own = yield* start();
+    NodeAssert.equal(yield* manager.lostAgent("one", "exited with code 1"), undefined);
+    yield* manager.releaseUnit(own.unit!);
+
+    // Either may be first to notice: the run's end, or the release of its process.
+    for (const releasedFirst of [true, false]) {
+      const cut = yield* start();
+      calls.length = 0;
+      state.connected = false;
+      if (releasedFirst) yield* manager.releaseUnit(cut.unit!);
+      NodeAssert.match((yield* manager.lostAgent("one", "")) ?? "", /connection .* was lost/);
+      if (!releasedFirst) yield* manager.releaseUnit(cut.unit!);
+      NodeAssert.deepEqual(calls, [], "the box stays as it is for the agent that continues");
+      const next = yield* start();
+      NodeAssert.deepEqual(calls.splice(0), ["closed", "saved"], "it reconnects to the same box");
+      NodeAssert.equal(yield* manager.lostAgent("one", "exited with code 1"), undefined);
+      yield* manager.releaseUnit(next.unit!);
+    }
+
+    yield* start();
+    state.killsForMemory = 1;
+    NodeAssert.match((yield* manager.lostAgent("one", "exited with code 255")) ?? "", /memory/);
+    NodeAssert.equal(yield* manager.lostAgent("one", "exited with code 1"), undefined);
+  }).pipe(Effect.scoped, Effect.runPromise);
   NodeFS.rmSync(stateDir, { recursive: true });
 });
 

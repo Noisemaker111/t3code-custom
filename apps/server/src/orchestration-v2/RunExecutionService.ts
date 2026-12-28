@@ -856,6 +856,8 @@ export const layer: Layer.Layer<
         readonly terminal: ProviderTerminalEvent;
         readonly completedAt?: DateTime.Utc;
         readonly failureItemPersisted: boolean;
+        // The agent was taken from this run rather than ending it, so the thread goes on by itself.
+        readonly agentLost?: boolean;
         readonly refreshAfterTurn: Effect.Effect<void>;
         readonly writeIfRunCurrent?: {
           readonly activeAttemptId: RunAttemptId;
@@ -942,6 +944,11 @@ export const layer: Layer.Layer<
                 ? undefined
                 : yield* input.loadRunInterruptReason()) ?? input.terminal.reason)
             : undefined;
+        const endReason =
+          input.terminal.status === "completed" ||
+          (input.terminal.status === "cancelled" && input.agentLost === true)
+            ? input.terminal.reason
+            : undefined;
         const open = input.openRunOwnedSubagents ?? emptyOpenRunOwnedSubagentProjection();
         const hasOpenSubagentProjection =
           open.subagents.size > 0 ||
@@ -1009,6 +1016,20 @@ export const layer: Layer.Layer<
                 scopeId: input.checkpointScope.id,
               },
             },
+            ...(input.agentLost === true
+              ? [
+                  {
+                    id: `effect:restart-continuation:${input.run.id}`,
+                    commandId: CommandId.make(`command:agent-lost-continuation:${input.run.id}`),
+                    threadId: input.run.threadId,
+                    request: {
+                      type: "provider-runtime.continue" as const,
+                      sourceRunId: input.run.id,
+                      cause: "provider_exit" as const,
+                    },
+                  },
+                ]
+              : []),
           ],
           events: [
             ...cascadedSubagentEvents,
@@ -1064,7 +1085,7 @@ export const layer: Layer.Layer<
                 ]
               : []),
             // Codex reports a hook that stops the turn as completed; keep its reason visible.
-            ...(input.terminal.status === "completed" && input.terminal.reason !== undefined
+            ...(endReason !== undefined
               ? [
                   {
                     id: yield* allocateEventId(),
@@ -1088,13 +1109,16 @@ export const layer: Layer.Layer<
                       parentItemId: null,
                       ordinal: input.run.ordinal * 100 + 98,
                       status: "completed" as const,
-                      title: "Stopped by the provider",
+                      title:
+                        input.agentLost === true
+                          ? "The agent was cut off"
+                          : "Stopped by the provider",
                       startedAt: completedAt,
                       completedAt,
                       updatedAt: completedAt,
                       type: "system_notice" as const,
                       level: "warning" as const,
-                      message: input.terminal.reason,
+                      message: endReason,
                     },
                   },
                 ]
@@ -1445,6 +1469,38 @@ export const layer: Layer.Layer<
             ? Effect.succeed(false)
             : input.hasWorkspaceMoved(),
         );
+        let agentLost = false;
+        /**
+         * A run whose agent was lost with its box ends as one that a server restart cut off, and
+         * continues the same way. A failure of the agent's own is left as it is.
+         */
+        const endLostRun = Effect.fnUntraced(function* (failed: ProviderTerminalEvent) {
+          if (
+            failed.status !== "failed" ||
+            failed.failure.class === "usage_limit" ||
+            failed.failure.class === "permission_error" ||
+            failed.failure.class === "validation_error"
+          )
+            return failed;
+          const reason = yield* boxes.lostAgent(input.run.threadId, failed.failure.message);
+          if (reason === undefined) return failed;
+          agentLost = true;
+          return {
+            type: "turn.terminal",
+            driver: failed.driver,
+            providerThreadId: failed.providerThreadId,
+            providerTurnId: failed.providerTurnId,
+            runOrdinal: failed.runOrdinal,
+            status: "cancelled",
+            failure: null,
+            reason,
+            threadDisposition: "reusable",
+            ...(failed.promptDropped === true ? { promptDropped: true } : {}),
+            ...(failed.retainedRuntimeRequestIds === undefined
+              ? {}
+              : { retainedRuntimeRequestIds: failed.retainedRuntimeRequestIds }),
+          } satisfies ProviderTerminalEvent;
+        });
         const finalizeRootRun = Effect.fn("RunExecutionService.finalizeRootRun")(function* (
           reported: ProviderTerminalEvent,
           abandonedProviderTurn?: OrchestrationV2ProviderTurn,
@@ -1517,6 +1573,7 @@ export const layer: Layer.Layer<
                 ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
                 terminal: settledTerminal,
                 failureItemPersisted: settledTerminal.status === "failed" && unsaved === null,
+                agentLost: agentLost && settledTerminal.status === "cancelled",
                 refreshAfterTurn,
               });
             },
@@ -2295,7 +2352,12 @@ export const layer: Layer.Layer<
               event.type === "idle_flush"
                 ? flushIdleSnapshots(event.at)
                 : Effect.gen(function* () {
-                    yield* ingestEvent(yield* routeEvent(event));
+                    const routed = yield* routeEvent(event);
+                    yield* ingestEvent(
+                      routed.accepted && routed.event.type === "turn.terminal"
+                        ? { ...routed, event: yield* endLostRun(routed.event) }
+                        : routed,
+                    );
                   }),
             Effect.gen(function* () {
               if (yield* agentTurnsSettled) yield* endPreviewActivity;
@@ -2492,8 +2554,27 @@ export const layer: Layer.Layer<
                         ),
                       )
                     : [];
+                  const runTerminal = yield* endLostRun({
+                    ...makeFailedTerminalEvent(
+                      makeProviderFailure({
+                        cause: squashed,
+                        message:
+                          knownProviderFailureMessage(squashed) ??
+                          userFacingDatabaseErrorMessage(squashed),
+                        class: "unknown",
+                      }),
+                      latestItemOrdinal + 1,
+                    ),
+                    ...(droppedPrompt ? { promptDropped: true as const } : {}),
+                  });
+                  const endedTurn =
+                    agentLost &&
+                    abandonedProviderTurn !== null &&
+                    abandonedProviderTurn.status !== "completed"
+                      ? { ...abandonedProviderTurn, status: "cancelled" as const }
+                      : abandonedProviderTurn;
                   let nextRetryWarningAt = completedAt;
-                  const writeFailedRun = (snapshot: typeof abandonedProviderTurn) =>
+                  const writeFailedRun = (snapshot: typeof endedTurn) =>
                     writeFinalRunEvents({
                       run: input.run,
                       rootNode: input.rootNode,
@@ -2511,28 +2592,16 @@ export const layer: Layer.Layer<
                         : { restoredHandoffs: recoveredHandoffs }),
                       lostToolCalls,
                       completedAt,
-                      terminal: {
-                        ...makeFailedTerminalEvent(
-                          makeProviderFailure({
-                            cause: squashed,
-                            message:
-                              knownProviderFailureMessage(squashed) ??
-                              userFacingDatabaseErrorMessage(squashed),
-                            class: "unknown",
-                          }),
-                          latestItemOrdinal + 1,
-                        ),
-                        ...(droppedPrompt ? { promptDropped: true as const } : {}),
-                      },
+                      terminal: runTerminal,
                       failureItemPersisted: false,
+                      agentLost,
                       refreshAfterTurn,
                     });
-                  yield* writeFailedRun(abandonedProviderTurn).pipe(
+                  yield* writeFailedRun(endedTurn).pipe(
                     // A unique violation repeats on every retry, and the turn snapshot is the one
                     // row keyed by provider data: settle without it, and stop if that still collides.
                     Effect.catchCauseIf(
-                      (writeCause) =>
-                        abandonedProviderTurn !== null && hasUniqueViolation(writeCause),
+                      (writeCause) => endedTurn !== null && hasUniqueViolation(writeCause),
                       () => writeFailedRun(null),
                     ),
                     // Storage failures can be defects; retry both failure channels.

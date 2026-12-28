@@ -18,14 +18,19 @@ import { PLAIN_VIEW, projectsIn, showProjects } from "./BoxProjects.ts";
 import { BoxCheckoutSync, type BoxLink, runProcess } from "./BoxSync.ts";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
-const SSH_QUIET = [
+const SSH_OPTIONS = [
   "-T",
   ...["BatchMode=yes", "StrictHostKeyChecking=no", "UserKnownHostsFile=/dev/null"].flatMap(
     (option) => ["-o", option],
   ),
-  "-o",
-  "LogLevel=ERROR",
 ];
+const SSH_QUIET = [...SSH_OPTIONS, "-o", "LogLevel=ERROR"];
+/** Says why a connection ended, which the quiet level leaves out. */
+const SSH_TELLING = [...SSH_OPTIONS, "-o", "LogLevel=INFO"];
+/** A box that answers nothing for this long, once an agent in it ended, is out of reach. */
+const PROBE_MS = 10_000;
+/** How often this box killed something for want of memory. A container counts its own. */
+const OUT_OF_MEMORY = `awk '$1=="oom_kill"{n=$2} END{print n+0}' "$(ls /sys/fs/cgroup/memory.events /proc/vmstat 2>/dev/null | sort -r | head -1)"`;
 const CONNECT_ATTEMPTS = 1200;
 const OPENCODE = "opencode";
 const UNUSED = "unused";
@@ -318,7 +323,7 @@ export class BoxConnection {
     NodeFS.rmSync(this.socket, { force: true });
     const route = [
       "ssh",
-      ...SSH_QUIET,
+      ...SSH_TELLING,
       "-o",
       "ServerAliveInterval=15",
       "-o",
@@ -339,7 +344,7 @@ export class BoxConnection {
     const master = NodeChildProcess.spawn(
       "ssh",
       [
-        ...SSH_QUIET,
+        ...SSH_TELLING,
         "-M",
         "-N",
         "-S",
@@ -380,11 +385,39 @@ export class BoxConnection {
     }
     this.close();
     if (this.failure.includes(NOT_PREPARED)) return false;
-    throw new Error(`Could not connect to the box: ${this.failure.trim() || "it did not answer"}`);
+    throw new Error(`Could not connect to the box: ${this.sshSaid || "it did not answer"}`);
   }
 
   get alive(): boolean {
     return this.master !== null && this.master.exitCode === null && this.master.signalCode === null;
+  }
+
+  /** What ssh said since it began to connect, such as why it ended. */
+  get sshSaid(): string {
+    const lines = this.failure.split("\n").filter((line) => !line.includes("Permanently added"));
+    return lines.join("\n").trim();
+  }
+
+  /**
+   * Asked once an agent in the box ended: times the box has killed something for want of memory, or
+   * null when the box can no longer be reached. ssh exits the same way for a lost connection and for
+   * an agent killed in the box, and may not have noticed yet that its connection is gone.
+   */
+  async probe(): Promise<number | null> {
+    if (!this.alive) return null;
+    let timer: NodeJS.Timeout | undefined;
+    const silence = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), PROBE_MS);
+    });
+    const answer = this.link.run(OUT_OF_MEMORY).then(
+      (out) => Number(out.toString()),
+      () => null,
+    );
+    const kills = await Promise.race([answer, silence]);
+    clearTimeout(timer);
+    // The next command then connects anew instead of waiting on this one.
+    if (kills === null) this.close();
+    return kills;
   }
 
   close(): void {

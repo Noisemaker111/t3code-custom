@@ -19853,6 +19853,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
                     if (latestStartedRun(runs)?.id !== run.id) return;
                   }
+                  // A run that lost its agent goes on first; what waits behind it is for after that.
+                  if (run.status === "cancelled" && (yield* awaitsRestartContinuation(run))) {
+                    return yield* startQueueAfterContinuation(run);
+                  }
                   yield* startNextQueuedRun(threadId, {
                     endedRunId: run.id,
                     ...(run.status === "failed" ? { failedRunId: run.id } : {}),
@@ -19900,6 +19904,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // A failed capture writes no run update, so react again once it gives up; a successful one
   // repeats the update itself.
   const failedCaptureWaits = yield* FiberMap.make<RunId>();
+
+  const continuationWaits = yield* FiberMap.make<RunId>();
+  /** With a continuation running this does nothing: the queue moves when that run ends. */
+  const startQueueAfterContinuation = (run: OrchestrationV2Run): Effect.Effect<void> =>
+    effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(
+      Effect.andThen(
+        threadDispatch.withLock(
+          run.threadId,
+          startNextQueuedRun(run.threadId, { endedRunId: run.id }),
+        ),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to start queued work after a lost run", {
+          threadId: run.threadId,
+          runId: run.id,
+          cause,
+        }),
+      ),
+      FiberMap.run(continuationWaits, run.id, { onlyIfMissing: true }),
+      Effect.asVoid,
+    );
 
   // One quiet-flush timer per held wave delivery. The timer owns its retry loop: it
   // re-offers under the same locks the other offer callers take, and re-offers again
