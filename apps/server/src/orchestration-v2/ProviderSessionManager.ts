@@ -73,6 +73,7 @@ import {
 } from "../mcp/mcpEnvironmentReferences.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import { InstaBoxThreadManager } from "../instabox/InstaBoxThreadManager.ts";
+import { OutsideWaits } from "../instabox/OutsideWaits.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -562,6 +563,7 @@ export const layerWithOptions = (
       const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const boxes = yield* InstaBoxThreadManager;
+      const outsideWaits = yield* OutsideWaits;
       const agentScope = yield* AgentScope;
       const portDiscovery = yield* Effect.serviceOption(PortScanner.PortDiscovery);
       const hasListeningAgentServerFor = (threadIds: ReadonlySet<ThreadId>) =>
@@ -1987,6 +1989,20 @@ export const layerWithOptions = (
           ),
         );
 
+      /** Lets T3 do the waiting when that is all a thread still does in its box. */
+      const handOverWaits = Effect.fn("ProviderSessionManager.handOverWaits")(function* (
+        entry: LiveSessionEntry,
+      ) {
+        const [threadId, ...others] = entry.attachedThreadIds;
+        const folder = entry.runtime.providerSession.cwd;
+        if (threadId === undefined || others.length > 0 || folder == null) return false;
+        if ((yield* boxes.getThreadRecord(threadId))?.machineId === undefined) return false;
+        const waits = yield* entry.runtime.pendingWaits ?? Effect.succeed(null);
+        if (waits === null || waits.length === 0) return false;
+        if (yield* hasListeningAgentServerFor(entry.attachedThreadIds)) return false;
+        return yield* outsideWaits.hold({ threadId, folder, waits });
+      });
+
       const releaseIfStillIdle = Effect.fn("ProviderSessionManager.releaseIfStillIdle")(
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
@@ -2017,17 +2033,18 @@ export const layerWithOptions = (
           const hasListeningAgentServer = runtimeProcessBound
             ? false
             : yield* hasListeningAgentServerFor(entry.attachedThreadIds);
-          const hasPendingWork =
-            hasPendingRuntimeWork ||
-            hasListeningAgentServer ||
-            // Closing now would skip the archive of a child whose parent has not taken its result.
-            Option.isSome(
-              yield* Effect.findFirst(entry.idleThreadUnloads.values(), ({ threadId }) =>
-                delegatedChildArchive(threadId).pipe(
-                  Effect.map((child) => child === "awaiting_delivery"),
-                ),
+          // Closing now would skip the archive of a child whose parent has not taken its result.
+          const awaitsDelivery = Option.isSome(
+            yield* Effect.findFirst(entry.idleThreadUnloads.values(), ({ threadId }) =>
+              delegatedChildArchive(threadId).pipe(
+                Effect.map((child) => child === "awaiting_delivery"),
               ),
-            );
+            ),
+          );
+          const handedOver =
+            hasPendingRuntimeWork && !awaitsDelivery && (yield* handOverWaits(entry));
+          const hasPendingWork =
+            (hasPendingRuntimeWork && !handedOver) || hasListeningAgentServer || awaitsDelivery;
           if (hasPendingWork) {
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
@@ -2090,6 +2107,10 @@ export const layerWithOptions = (
               }),
             ),
           );
+          // A turn that began meanwhile keeps the agent, whose own commands then go on waiting.
+          if (handedOver && (yield* Ref.get(sessions)).get(key)?.runtime === probedRuntime) {
+            yield* Effect.forEach(entry.attachedThreadIds, outsideWaits.forget, { discard: true });
+          }
         },
       );
 

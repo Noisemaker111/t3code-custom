@@ -61,6 +61,7 @@ import { fixPath } from "./os-jank.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as BoxRetirement from "./instabox/BoxRetirement.ts";
+import * as OutsideWaits from "./instabox/OutsideWaits.ts";
 import * as GitHubGateway from "./github/GitHubGateway.ts";
 import * as GitHubLinkHttp from "./github/GitHubLinkHttp.ts";
 import * as InstaBoxThreadManager from "./instabox/InstaBoxThreadManager.ts";
@@ -842,6 +843,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
   BoxRetirement.layer,
+  OutsideWaits.layerWaker,
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
@@ -1498,7 +1500,11 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(FetchHttpClient.layer),
       Layer.provide(VcsProcess.layer),
       Layer.provideMerge(AgentScopeLive.layer),
-      Layer.provideMerge(InstaBoxThreadManager.layer.pipe(Layer.provideMerge(GitHubGateway.layer))),
+      Layer.provideMerge(
+        Layer.merge(InstaBoxThreadManager.layer, OutsideWaits.layer).pipe(
+          Layer.provideMerge(GitHubGateway.layer),
+        ),
+      ),
       Layer.provideMerge(layerPlatformServices),
       Layer.provideMerge(FeatureFlags.layer),
       Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),

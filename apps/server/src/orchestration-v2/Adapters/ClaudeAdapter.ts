@@ -198,6 +198,8 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { InstaBoxThreadManager } from "../../instabox/InstaBoxThreadManager.ts";
+import { refusedWait } from "../../instabox/outsideWait.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import {
   claudeProgramReader,
@@ -2870,7 +2872,7 @@ function finishedBackgroundOutput(read: ClaudeTaskOutput) {
 // Claude Code defers most MCP tools behind ToolSearch, and the system prompt tells it when
 // to reach for t3_background_wait.
 const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
-Do not detach, split or poll a command to get past a time limit. Background work and subagents wake you when they end, so keep working on whatever does not need their result. Only when nothing is left to do, hand a background command to \`t3_background_wait\` and end your turn.
+Do not detach, split or poll a command to get past a time limit. Background work and subagents wake you when they end, so keep working on whatever does not need their result. Only when nothing is left to do, hand a background command to \`t3_background_wait\` and end your turn. That also goes for a command that only waits for GitHub or for time: T3 then waits in its place, so that a waiting chat holds no box.
 `;
 
 // The T3 MCP server leaves rarely used tools out of Claude's tool list.
@@ -2921,6 +2923,7 @@ export function makeClaudeQueryOptions(input: {
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
   readonly onStop?: HookCallback;
+  readonly onBash?: HookCallback;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
@@ -3098,7 +3101,10 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(deviceInstructions || browserInstructions || input.onStop !== undefined
+    ...(deviceInstructions ||
+    browserInstructions ||
+    input.onStop !== undefined ||
+    input.onBash !== undefined
       ? {
           hooks: {
             ...(deviceInstructions || browserInstructions
@@ -3120,6 +3126,9 @@ export function makeClaudeQueryOptions(input: {
                 }
               : {}),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
+            ...(input.onBash === undefined
+              ? {}
+              : { PreToolUse: [{ matcher: "Bash", hooks: [input.onBash] }] }),
           },
         }
       : {}),
@@ -6861,6 +6870,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   adapterOptions: ClaudeAdapterOptions,
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const boxes = yield* InstaBoxThreadManager;
   const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
     mcpSessions
       .read(threadId)
@@ -7542,7 +7552,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // will start a turn by itself, and Claude keeps one pending wakeup per session. It stays
         // out of pendingBackgroundTasksByNativeThread because a wakeup must not refuse a model or
         // mode change; replacing the process cancels it, and that clears this record too.
-        const scheduleWakeupCalls = new Set<string>();
+        const scheduleWakeupCalls = new Map<string, string>();
+        const scheduledWakeupPrompts = new Map<string, string>();
+        /** When each background command was first seen, in epoch milliseconds. */
+        const backgroundTaskStartedAt = new Map<string, number>();
         const scheduledWakeupsByNativeThread = new Map<string, number>();
         // CronCreate and /loop jobs live only in the Claude process; each turn's Stop hook reports
         // the full list, so the latest one replaces this record.
@@ -7587,12 +7600,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             return;
           }
           for (const toolUse of claudeToolUseBlocksFromAssistantMessage(message)) {
-            if (toolUse.name === "ScheduleWakeup") scheduleWakeupCalls.add(toolUse.id);
+            if (toolUse.name !== "ScheduleWakeup") continue;
+            const prompt = Predicate.isObject(toolUse.input)
+              ? Reflect.get(toolUse.input, "prompt")
+              : undefined;
+            scheduleWakeupCalls.set(toolUse.id, typeof prompt === "string" ? prompt : "");
           }
           if (message.type !== "user") return;
-          const returned = claudeToolResultBlocksFromUserMessage(message).filter((toolResult) =>
-            scheduleWakeupCalls.delete(toolResult.tool_use_id),
-          );
+          const returned = claudeToolResultBlocksFromUserMessage(message).flatMap((toolResult) => {
+            const prompt = scheduleWakeupCalls.get(toolResult.tool_use_id);
+            scheduleWakeupCalls.delete(toolResult.tool_use_id);
+            return prompt === undefined ? [] : [prompt];
+          });
           if (returned.length === 0) return;
           const result = message.tool_use_result;
           const scheduledFor =
@@ -7604,6 +7623,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           possibleEarlyWakeNativeThreads.delete(nativeThreadId);
           if (typeof scheduledFor === "number" && scheduledFor > 0) {
             scheduledWakeupsByNativeThread.set(nativeThreadId, scheduledFor);
+            scheduledWakeupPrompts.set(nativeThreadId, returned[0] ?? "");
           } else {
             scheduledWakeupsByNativeThread.delete(nativeThreadId);
           }
@@ -7782,6 +7802,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           moveMapKey(appliedSessionTitles, fromId, toId);
           moveMapKey(settledTurnByNativeThread, fromId, toId);
           moveMapKey(scheduledWakeupsByNativeThread, fromId, toId);
+          moveMapKey(scheduledWakeupPrompts, fromId, toId);
           moveMapKey(modelLedgers, fromId, toId);
           if (sessionCronNativeThreads.delete(fromId)) sessionCronNativeThreads.add(toId);
           if (possibleEarlyWakeNativeThreads.delete(fromId)) {
@@ -8546,6 +8567,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             nativeThreadId: string,
             task: OrchestrationV2PendingBackgroundTask,
           ) {
+            if (!backgroundTaskStartedAt.has(task.taskId)) {
+              backgroundTaskStartedAt.set(task.taskId, DateTime.toEpochMillis(yield* DateTime.now));
+            }
             const startedWait = yield* Ref.modify(
               pendingBackgroundTasksByNativeThread,
               (current) => {
@@ -15669,6 +15693,29 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );
+          const inBox = boxes.enabled && (yield* boxes.shouldUseInstaBox(turnInput.threadId));
+          const onBash: HookCallback = async (hookInput) => {
+            if (
+              hookInput.hook_event_name !== "PreToolUse" ||
+              !Predicate.isObject(hookInput.tool_input)
+            )
+              return {};
+            // A subagent has no turn of its own to end.
+            if (hookInput.agent_id !== undefined) return {};
+            const command = Reflect.get(hookInput.tool_input, "command");
+            const inBackground = Reflect.get(hookInput.tool_input, "run_in_background") === true;
+            const reason =
+              typeof command === "string" ? refusedWait(command, inBackground) : undefined;
+            return reason === undefined
+              ? {}
+              : {
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse",
+                    permissionDecision: "deny",
+                    permissionDecisionReason: reason,
+                  },
+                };
+          };
           const mcpOverrides = claudeMcpQueryOverrides({
             mcpSession,
             readOnlySandbox:
@@ -15958,6 +16005,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onUserDialog,
             onElicitation,
             onStop,
+            ...(inBox ? { onBash } : {}),
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
@@ -17139,6 +17187,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
 
         // Untraced: the run's event stream calls this once per provider event.
+        /** Work besides background commands and a wakeup, which can end without T3 knowing how. */
+        const hasOtherPendingWork = Effect.gen(function* () {
+          if (sessionCronNativeThreads.size > 0 || heldTurnNotificationsByNativeThread.size > 0) {
+            return true;
+          }
+          for (const subagent of (yield* Ref.get(sessionSubagentsByTaskId)).values()) {
+            if (subagent.task.status === "running") return true;
+          }
+          return [...(yield* Ref.get(wakeBuffers)).values()].some(({ messages }) =>
+            messages.some(
+              ({ type }) => type === "user" || type === "assistant" || type === "result",
+            ),
+          );
+        });
+
         const hasPendingBackgroundWorkForThread = Effect.fnUntraced(function* (
           providerThread: OrchestrationV2ProviderThread,
           options?: { readonly includeSubagents?: boolean },
@@ -17569,37 +17632,39 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           backgroundTasksEndWithProcess: true,
           hasPendingBackgroundWork: Effect.gen(function* () {
             // A wakeup can be up to an hour out, past the idle timeout, and dies with the process.
-            if (
-              scheduledWakeupsByNativeThread.size > 0 ||
-              sessionCronNativeThreads.size > 0 ||
-              heldTurnNotificationsByNativeThread.size > 0
-            ) {
-              return true;
-            }
+            if (scheduledWakeupsByNativeThread.size > 0) return true;
             for (const roster of (yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()) {
-              if (roster.size > 0) {
-                return true;
-              }
+              if (roster.size > 0) return true;
             }
-            for (const subagent of (yield* Ref.get(sessionSubagentsByTaskId)).values()) {
-              if (subagent.task.status === "running") {
-                return true;
-              }
+            return yield* hasOtherPendingWork;
+          }),
+          pendingWaits: Effect.gen(function* () {
+            if (yield* hasOtherPendingWork) return null;
+            const waits: Array<ProviderAdapter.ProviderAdapterPendingWait> = [];
+            for (const [nativeThreadId, until] of scheduledWakeupsByNativeThread) {
+              const prompt = scheduledWakeupPrompts.get(nativeThreadId) ?? "";
+              // Claude Code itself puts the text in the place of such a name.
+              if (prompt.startsWith("<<")) return null;
+              waits.push({ until, prompt });
             }
-            const buffers = yield* Ref.get(wakeBuffers);
-            for (const entry of buffers.values()) {
-              if (
-                entry.messages.some(
-                  (message) =>
-                    message.type === "user" ||
-                    message.type === "assistant" ||
-                    message.type === "result",
+            const onUser = yield* Ref.get(userActionBackgroundTasksByNativeThread);
+            for (const [nativeThreadId, roster] of yield* Ref.get(
+              pendingBackgroundTasksByNativeThread,
+            )) {
+              for (const { taskId, kind, command, parentTaskId } of roster.values()) {
+                const startedAt = backgroundTaskStartedAt.get(taskId);
+                if (
+                  kind !== "command" ||
+                  command === undefined ||
+                  startedAt === undefined ||
+                  parentTaskId !== undefined ||
+                  onUser.get(nativeThreadId)?.has(taskId)
                 )
-              ) {
-                return true;
+                  return null;
+                waits.push({ command, startedAt });
               }
             }
-            return false;
+            return waits;
           }),
           hasPendingBackgroundWorkForThread,
           ensureThread: Effect.fn("ClaudeAdapter.ensureThread")(

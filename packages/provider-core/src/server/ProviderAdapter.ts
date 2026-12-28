@@ -810,6 +810,11 @@ export type ProviderAdapterSubagentOutcome = {
   readonly result: OrchestrationV2Subagent["result"];
 };
 
+/** A background command, or a time at which the agent asked to be woken with a prompt; in epoch ms. */
+export type ProviderAdapterPendingWait =
+  | { readonly command: string; readonly startedAt: number }
+  | { readonly until: number; readonly prompt: string };
+
 export interface ProviderAdapterSessionRuntime {
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
@@ -827,6 +832,8 @@ export interface ProviderAdapterSessionRuntime {
     accept?: (event: ProviderAdapterEvent) => boolean,
   ) => Effect.Effect<ProviderAdapterEventSubscription>;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+  /** All the pending work when every bit of it might only be waiting; null when some of it is more. */
+  readonly pendingWaits?: Effect.Effect<ReadonlyArray<ProviderAdapterPendingWait> | null>;
   /** Root-subscription probe; replacement checks opt in to subagents owned by the live process. */
   readonly hasPendingBackgroundWorkForThread?: (
     providerThread: OrchestrationV2ProviderThread,
