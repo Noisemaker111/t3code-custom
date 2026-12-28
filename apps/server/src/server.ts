@@ -62,6 +62,8 @@ import { fixPath } from "./os-jank.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as BoxRetirement from "./instabox/BoxRetirement.ts";
+import * as GitHubGateway from "./github/GitHubGateway.ts";
+import * as GitHubLinkHttp from "./github/GitHubLinkHttp.ts";
 import * as InstaBoxThreadManager from "./instabox/InstaBoxThreadManager.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as AsarSafeFileSystem from "./AsarSafeFileSystem.ts";
@@ -1028,6 +1030,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
     LinkThreadHttp.layer,
+    GitHubLinkHttp.layer,
     ThreadCompanionHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
@@ -1506,7 +1509,7 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(FetchHttpClient.layer),
       Layer.provide(VcsProcess.layer),
       Layer.provideMerge(AgentScopeLive.layer),
-      Layer.provideMerge(InstaBoxThreadManager.layer),
+      Layer.provideMerge(InstaBoxThreadManager.layer.pipe(Layer.provideMerge(GitHubGateway.layer))),
       Layer.provideMerge(layerPlatformServices),
       Layer.provideMerge(FeatureFlags.layer),
       Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),

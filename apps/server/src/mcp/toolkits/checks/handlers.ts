@@ -1,8 +1,9 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
-import { askChecks, CheckAskError } from "../../../checks/askChecks.ts";
-import { openChecks } from "../../../checks/ChecksHttp.ts";
+import { CheckAskError } from "../../../checks/askChecks.ts";
+import { askHere, askLinked } from "../../../checks/ChecksHttp.ts";
+import * as GitHubGateway from "../../../github/GitHubGateway.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { ChecksToolkit } from "./tools.ts";
@@ -17,8 +18,12 @@ export const layer = McpToolAccess.toLayer(ChecksToolkit, {
   t3_checks: McpToolAccess.reads(({ ask }) =>
     Effect.gen(function* () {
       const { baseDir } = yield* ServerConfig.ServerConfig;
+      const { read, watcher } = yield* GitHubGateway.GitHubGateway;
       const text = yield* Effect.tryPromise({
-        try: () => askChecks(openChecks(baseDir), wordsOf(ask)),
+        try: () =>
+          watcher === null
+            ? askLinked(read, wordsOf(ask))
+            : askHere(baseDir, watcher, wordsOf(ask)),
         catch: (error) =>
           new OrchestratorMcpFailure({
             code: error instanceof CheckAskError ? "invalid_request" : "orchestration_error",

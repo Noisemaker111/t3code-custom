@@ -9,6 +9,7 @@ import {
   type CheckDetail,
   type CheckRun,
 } from "../../../../packages/shared/src/checkRuns.ts";
+import type { GitHubWatcher } from "../github/GitHubWatcher.ts";
 import { readNow, type CheckStore } from "./CheckStore.ts";
 
 export const CHECKS_HELP = `scores                   each product's newest score and the run it came from
@@ -62,7 +63,12 @@ const parse = (words: ReadonlyArray<string>) => {
   }
 };
 
-export async function askChecks(store: CheckStore, words: ReadonlyArray<string>): Promise<string> {
+export async function askChecks(
+  store: CheckStore,
+  words: ReadonlyArray<string>,
+  /** Reads a run GitHub has and the store does not yet. */
+  gh: GitHubWatcher | null,
+): Promise<string> {
   const { values, positionals } = parse(words);
   const [command = "list", ...rest] = positionals;
   const sinceMs = values.days ? Date.now() - Number(values.days) * 86_400_000 : undefined;
@@ -71,8 +77,8 @@ export async function askChecks(store: CheckStore, words: ReadonlyArray<string>)
     if (!id) throw new CheckAskError("Which run? `list` names them.");
     const run = store.find(id);
     if (!run) throw new CheckAskError(`No run ${id} here yet. New runs are read every 10 minutes.`);
-    if (run.detail !== "waiting" || run.state === "running") return run;
-    await readNow(store, run);
+    if (run.detail !== "waiting" || run.state === "running" || gh === null) return run;
+    await readNow(store, gh, run);
     return store.find(id) ?? run;
   };
   switch (command) {

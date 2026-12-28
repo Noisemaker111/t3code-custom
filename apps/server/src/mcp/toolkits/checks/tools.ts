@@ -4,12 +4,17 @@ import { Tool, Toolkit } from "effect/ai";
 
 import { CHECKS_HELP } from "../../../checks/askChecks.ts";
 import * as ServerConfig from "../../../config.ts";
+import * as GitHubGateway from "../../../github/GitHubGateway.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ChecksTool = Tool.make("t3_checks", {
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
-  dependencies: [McpInvocationContext.McpInvocationContext, ServerConfig.ServerConfig],
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ServerConfig.ServerConfig,
+    GitHubGateway.GitHubGateway,
+  ],
   description: `Every GitHub check run of every project of this T3's owner: each product's newest score, which runs passed or failed, how long they took and where the time went, with logs. Ask here instead of polling GitHub. It takes the words of the \`checks\` command:\n\n${CHECKS_HELP}`,
   parameters: Schema.Struct({
     ask: Schema.String.annotate({
