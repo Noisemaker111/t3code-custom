@@ -26,6 +26,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
+  CONTINUATION_LOOP_WINDOW_MS,
   restartContinuationBlocked,
   restartContinuationRun,
   restartStopRequested,
@@ -1032,9 +1033,11 @@ export const make = Effect.gen(function* () {
             )
           : undefined;
       let processLossCount = 1;
-      // Normal upgrades must not exhaust an unfinished turn's crash allowance.
+      // Installs must not exhaust an unfinished turn's crash allowance, however they end the server.
       if (
         continuationRun?.restartContinuationOfRunId !== undefined &&
+        DateTime.toEpochMillis(now) - DateTime.toEpochMillis(continuationRun.requestedAt) <
+          CONTINUATION_LOOP_WINDOW_MS &&
         continuationRun.status !== "completed" &&
         continuationRun.status !== "waiting"
       ) {
