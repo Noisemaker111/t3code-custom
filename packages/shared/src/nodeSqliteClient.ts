@@ -470,6 +470,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   const start = () => {
     const worker = new NodeWorkerThreads.Worker(workerSource, {
       eval: true,
+      name: `db-${options.role}`,
       workerData: {
         filename: options.filename,
         readOnly,
@@ -890,6 +891,7 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
     () =>
       new NodeWorkerThreads.Worker(checkpointWorkerSource, {
         eval: true,
+        name: "db-checkpoint",
         workerData: { filename, frames: CHECKPOINT_FRAMES, idleMs: CHECKPOINT_IDLE_MS },
       }),
   );

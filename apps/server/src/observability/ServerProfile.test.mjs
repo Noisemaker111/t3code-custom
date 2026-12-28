@@ -41,6 +41,7 @@ NodeTest.test("a profile names what is busy and how long saves took", async (t) 
   await NodeAssert.rejects(profileServer(options), /being taken/);
   const text = await first;
   NodeAssert.match(text, /\d+ ms {2}burnForTheProfile .*ServerProfile\.test\.mjs:\d+/);
+  if (NodeFS.existsSync("/proc/self/task")) NodeAssert.match(text, /\n +[1-9]\d*\.\d {2}main\n/);
   NodeAssert.match(text, /EventSink\.write: 4 saves.*over 15 ms: 25\.0%/);
   NodeAssert.match(await profileServer(options), /^Process: /);
 });
