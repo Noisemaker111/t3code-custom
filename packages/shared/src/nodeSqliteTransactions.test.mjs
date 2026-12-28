@@ -155,3 +155,34 @@ NodeTest.test("writes that need no answer go with the next statement or the comm
     }),
   ),
 );
+
+NodeTest.test("statements that stay prepared answer as they were written", (t) =>
+  withDatabase(
+    t,
+    Effect.fnUntraced(function* ({ sql, outside }) {
+      outside.exec(`CREATE TABLE note (id INTEGER, kind TEXT, text TEXT);
+        CREATE INDEX note_open ON note (id) WHERE kind = 'open';
+        INSERT INTO note VALUES (1, 'open', 'x = ?'), (2, 'done', NULL), (3, 'open', '7')`);
+      const ids = (query) => Effect.map(query, (rows) => rows.map(({ id }) => id));
+      const byKind = (kind) => ids(sql`SELECT id FROM note WHERE kind = ${kind} ORDER BY id`);
+      for (let round = 0; round < 3; round += 1) {
+        NodeAssert.deepEqual(yield* byKind("open"), [1, 3]);
+        NodeAssert.deepEqual(yield* byKind("done"), [2]);
+        const quoted = sql`SELECT id FROM note -- it's = ?
+          WHERE text = 'x = ?' AND id = ${1}`;
+        NodeAssert.deepEqual(yield* ids(quoted), [1]);
+        NodeAssert.deepEqual(yield* ids(sql`SELECT id FROM note WHERE text IS ${null}`), [2]);
+        const others = sql`SELECT id FROM note WHERE text IS NOT ${null} ORDER BY id`;
+        NodeAssert.deepEqual(yield* ids(others), [1, 3]);
+        // A text still finds a number, as the column decides.
+        NodeAssert.deepEqual(yield* ids(sql`SELECT id FROM note WHERE text = ${"7"}`), [3]);
+        NodeAssert.deepEqual(yield* ids(sql`SELECT id FROM note WHERE id = ${"3"}`), [3]);
+        NodeAssert.deepEqual(yield* sql`SELECT id = ${1} FROM note WHERE id = ${1}`, [
+          { "id = ?": 1 },
+        ]);
+      }
+      yield* sql`UPDATE note SET text = ${"after"} WHERE id = ${2}`;
+      NodeAssert.deepEqual(yield* ids(sql`SELECT id FROM note WHERE text = ${"after"}`), [2]);
+    }),
+  ),
+);
