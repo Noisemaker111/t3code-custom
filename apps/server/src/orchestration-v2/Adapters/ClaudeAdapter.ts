@@ -16102,12 +16102,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ),
             ),
             modelLedger: shouldResume ? modelLedgers.get(nativeThreadId) : new Map(),
-            taskOutputRoot: claudeTaskOutputRoot(
-              adapterOptions.environment,
-              path,
-              resolvedTurnCwd,
-              hostPlatform,
-            ),
+            // In a box the files are the box's own, so there is nothing here to look for.
+            taskOutputRoot: inBox
+              ? undefined
+              : claudeTaskOutputRoot(
+                  adapterOptions.environment,
+                  path,
+                  resolvedTurnCwd,
+                  hostPlatform,
+                ),
             emittedMessageUuids: new Set(),
             transcriptPath: undefined,
           };
