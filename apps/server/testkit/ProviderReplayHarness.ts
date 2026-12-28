@@ -35,7 +35,10 @@ import * as ServerSettings from "../src/serverSettings.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
-import { ThreadWorktreeRestore } from "../src/workspace/restoreMissingWorktree.ts";
+import {
+  layerThreadWorktreeRestore,
+  ThreadWorktreeRestore,
+} from "../src/workspace/restoreMissingWorktree.ts";
 import * as EffectOutbox from "../src/orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../src/orchestration-v2/EffectWorker.ts";
 import type * as EventSink from "../src/orchestration-v2/EventSink.ts";
@@ -207,6 +210,8 @@ export interface ProviderReplayLayerOptions {
     readonly pending: ThreadWorktreeRestore["Service"]["pendingSetup"];
     readonly run: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   };
+  /** Looks for each thread's folder before a send and a start, as the server does. */
+  readonly restoresWorktrees?: boolean;
   /** The instances the ingestor reads snapshots from, such as an endpoint behind a hub. */
   readonly providerInstances?: Partial<
     ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]
@@ -363,14 +368,16 @@ export function layerWithRegistry<Error>(
       Layer.provide(Layer.merge(RuntimeLayer.layerEventSink, ProjectionStore.layer)),
     ),
     Layer.mock(TextGeneration.TextGeneration)(options.textGeneration ?? {}),
-    Layer.mock(ThreadWorktreeRestore)({
-      restore: () => Effect.void,
-      restoreLeased: () => Effect.void,
-      markSetupPending: () => Effect.void,
-      pendingSetup: options.worktreeSetup?.pending ?? (() => Effect.undefined),
-      setupDone: () => Effect.void,
-      runSetupOnce: (_worktreePath, setup) => setup,
-    }),
+    options.restoresWorktrees === true
+      ? layerThreadWorktreeRestore.pipe(Layer.provide(ProviderTurnStartServiceTestkit.layer))
+      : Layer.mock(ThreadWorktreeRestore)({
+          restore: () => Effect.void,
+          restoreLeased: () => Effect.void,
+          markSetupPending: () => Effect.void,
+          pendingSetup: options.worktreeSetup?.pending ?? (() => Effect.undefined),
+          setupDone: () => Effect.void,
+          runSetupOnce: (_worktreePath, setup) => setup,
+        }),
   );
   const layerReplayRuntime = Layer.mergeAll(
     RuntimeLayer.layerCore,

@@ -9,7 +9,7 @@ const EXCLUSIVE = Number.MAX_SAFE_INTEGER;
 
 const makeKeyedLease = () => {
   const leases = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();
-  return <A, E, R>(
+  const take = <A, E, R>(
     cwd: string,
     permits: number,
     effect: Effect.Effect<A, E, R>,
@@ -29,6 +29,7 @@ const makeKeyedLease = () => {
           ),
         );
     });
+  return Object.assign(take, { isHeld: (cwd: string) => leases.has(cwd) });
 };
 
 const workspaceLease = makeKeyedLease();
@@ -41,6 +42,18 @@ export const withWorkspaceLease = <A, E, R>(
   cwd: string,
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> => workspaceLease(cwd, EXCLUSIVE, effect);
+
+/**
+ * Exclusive over the folder, or skipped while anything holds it. A turn that starts holds its folder
+ * until its agent runs, which can take as long as the line for a box.
+ */
+export const withWorkspaceLeaseUnlessHeld = <E, R>(
+  cwd: string,
+  effect: Effect.Effect<void, E, R>,
+): Effect.Effect<void, E, R> =>
+  Effect.suspend(() =>
+    workspaceLease.isHeld(cwd) ? Effect.void : withWorkspaceLease(cwd, effect),
+  );
 
 /** Waits out exclusive holders of the folder; shared holders never wait on each other. */
 const withSharedWorkspaceLease = <A, E, R>(
