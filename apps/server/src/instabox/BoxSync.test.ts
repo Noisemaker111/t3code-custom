@@ -159,6 +159,40 @@ NodeTest.it(
 );
 
 NodeTest.it(
+  "downloads nothing to learn which of the server's commits a partial clone lacks",
+  { skip: !has("git", "--version") },
+  () => {
+    const { dir, sh } = fakeBox();
+    const here = sh(dir);
+    here(
+      `git init -q -b main origin && cd origin && ${identity} && git config uploadpack.allowFilter true && git config uploadpack.allowAnySHA1InWant true && echo one > a && git add . && git commit -qm one`,
+    );
+    here(`git clone -q --filter=blob:none "file://${dir}/origin" clone`);
+    here(`cd clone && ${identity} && echo mine > b && git add . && git commit -qm mine`);
+    here("cd origin && echo two > a && git commit -qam two");
+    const root = NodePath.join(dir, "clone");
+    const objects = () => here("cd clone && git count-objects -v");
+    const before = objects();
+    const pack = NodeChildProcess.spawnSync(
+      process.execPath,
+      [NodePath.join(dir, "box-state/helper.mjs"), "pack"],
+      {
+        input: JSON.stringify({
+          root,
+          want: [here("git -C clone rev-parse HEAD")],
+          have: [here("git -C origin rev-parse HEAD"), here("git -C origin rev-parse HEAD~")],
+          index: false,
+        }),
+      },
+    );
+    NodeAssert.equal(pack.status, 0, pack.stderr.toString());
+    // The commit, its folder and its one new file: what both sides have is left out.
+    NodeAssert.equal(pack.stdout.readUInt32BE(8), 3);
+    NodeAssert.equal(objects(), before);
+  },
+);
+
+NodeTest.it(
   "saves the chat's work when another box or a fetch moves a ref meanwhile",
   { skip: !canMount },
   async () => {
