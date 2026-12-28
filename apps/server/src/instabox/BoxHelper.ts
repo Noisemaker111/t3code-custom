@@ -721,8 +721,10 @@ const commands = {
 
   /** For a new connection: ends what an earlier one left, except agents whose commands go on. */
   takeOver() {
-    // An agent just cut off decides within moments whether it leaves commands.
+    // An agent just cut off decides within moments whether it leaves commands. One whose connection
+    // hangs has not noticed yet.
     const undecided = () => processesOf("*").filter((pid) => isKeeper(pid) && !keptUnits().some((unit) => readJson(recordFile(unit))?.keeper === Number(pid)));
+    for (const pid of undecided()) try { process.kill(Number(pid), "SIGHUP"); } catch {}
     for (let i = 0; i < 30 && undecided().length > 0; i++) sleep(100);
     const kept = keptUnits();
     const spared = () => new Set(kept.flatMap((unit) => keptOf(unit)?.running ? processesOf(unit) : []));

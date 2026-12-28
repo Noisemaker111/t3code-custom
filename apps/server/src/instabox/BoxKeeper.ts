@@ -205,6 +205,44 @@ def keep(agent):
     return True
 
 
+class Gone(Exception):
+    """The connection ended: noticed here, or told by the next one when nothing here shows it."""
+
+
+def gone(*_):
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    raise Gone
+
+
+def relay(ended, parent, mine):
+    """Passes what T3 says on to the agent. Returns when the agent ended."""
+    events = select.poll()
+    events.register(ended, select.POLLIN)
+    if mine is not None:
+        events.register(0, select.POLLIN)
+    try:
+        events.register(os.pidfd_open(parent), select.POLLIN)
+    except OSError:
+        gone()
+    while True:
+        ready = {fd for fd, _ in events.poll()}
+        if ended in ready:
+            return
+        data = b""
+        if 0 in ready:
+            try:
+                data = os.read(0, 65536)
+            except OSError:
+                pass
+        if not data:
+            gone()
+        try:
+            while data:
+                data = data[os.write(mine, data):]
+        except OSError:
+            pass  # it closed its input; its end follows
+
+
 def main():
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
@@ -215,48 +253,24 @@ def main():
         theirs, mine = os.open("/dev/null", os.O_RDONLY), None
     else:
         theirs, mine = os.pipe()
-    actions = [(os.POSIX_SPAWN_DUP2, theirs, 0)]
     try:
-        agent = os.posix_spawnp(argv[0], argv, os.environ, file_actions=actions,
+        agent = os.posix_spawnp(argv[0], argv, os.environ,
+                                file_actions=[(os.POSIX_SPAWN_DUP2, theirs, 0)],
                                 setsigdef=[signal.SIGHUP, signal.SIGPIPE])
     except OSError as error:
         sys.stderr.write("%s: %s\n" % (argv[0], error.strerror))
         return 127
     os.close(theirs)
-    ended = os.pidfd_open(agent)
-    events = select.poll()
-    events.register(ended, select.POLLIN)
-    if not listening:
-        events.register(0, select.POLLIN)
     try:
-        connection = os.pidfd_open(parent)
-        events.register(connection, select.POLLIN)
-    except OSError:
-        connection = None
-    while True:
-        ready = {fd for fd, _ in events.poll()}
-        if ended in ready:
-            break
-        data = b""
-        if 0 in ready:
-            try:
-                data = os.read(0, 65536)
-            except OSError:
-                pass
-        if data:
-            try:
-                while data:
-                    data = data[os.write(mine, data):]
-            except OSError:
-                pass  # it closed its input; its end follows
-            continue
-        if keep(agent):
-            break
-        if listening:
-            send([agent], signal.SIGTERM)
-        else:
-            os.close(mine)
-        break
+        signal.signal(signal.SIGHUP, gone)
+        relay(os.pidfd_open(agent), parent, mine)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    except Gone:
+        if not keep(agent):
+            if listening:
+                send([agent], signal.SIGTERM)
+            else:
+                os.close(mine)
     code = os.waitstatus_to_exitcode(os.waitpid(agent, 0)[1])
     return code if code >= 0 else 128 - code
 
