@@ -3500,30 +3500,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 event.payload.appThreadId !== null &&
                 !isQueuedProviderThreadPlaceholder(event.payload)
               ) {
-                const threadRows = yield* readProjectionRow(
-                  writes,
-                  sql<PayloadRow>`
-                SELECT payload_json
-                FROM orchestration_v2_projection_threads
-                WHERE thread_id = ${event.payload.appThreadId}
-                LIMIT 1
-              `,
-                );
-                const threadRow = threadRows[0];
-                if (threadRow !== undefined) {
-                  const thread = yield* decodeThreadPayload(threadRow.payload_json);
-                  const updatedThread = {
-                    ...thread,
-                    activeProviderThreadId: event.payload.id,
-                    updatedAt: event.cleanup === true ? thread.updatedAt : event.payload.updatedAt,
-                  };
-                  const updatedThreadPayloadJson = yield* encodeThreadPayload(updatedThread);
+                const set = sql`active_provider_thread_id = ${event.payload.id}`;
+                if (event.cleanup === true) {
                   writes.push(sql`
                   UPDATE orchestration_v2_projection_threads
-                  SET
-                    active_provider_thread_id = ${event.payload.id},
-                    updated_at = ${stringField(parseEncodedPayload(updatedThreadPayloadJson), "updatedAt")},
-                    payload_json = ${updatedThreadPayloadJson}
+                  SET ${set},
+                    payload_json = json_set(payload_json, '$.activeProviderThreadId', ${event.payload.id})
+                  WHERE thread_id = ${event.payload.appThreadId}
+                `);
+                } else {
+                  const updatedAt = yield* encodeThreadUpdatedAt(event.payload.updatedAt);
+                  writes.push(sql`
+                  UPDATE orchestration_v2_projection_threads
+                  SET ${set},
+                    updated_at = ${updatedAt},
+                    payload_json = json_set(
+                      payload_json,
+                      '$.activeProviderThreadId', ${event.payload.id},
+                      '$.updatedAt', ${updatedAt}
+                    )
                   WHERE thread_id = ${event.payload.appThreadId}
                 `);
                 }
@@ -4034,10 +4029,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const last = events.at(-1);
         if (!last) return;
         const writes: Array<Statement.Statement<unknown>> = [];
-        for (const stored of events) yield* apply(stored.event, writes);
         const batch = yield* ProviderBatchProjectionState;
+        const threadTouches: ProviderBatchProjection["threadTouches"] = new Map();
+        yield* Effect.forEach(events, (stored) => apply(stored.event, writes), {
+          discard: true,
+        }).pipe(
+          Effect.provideService(
+            ProviderBatchProjectionState,
+            batch ?? { nodeReads: new Map(), threadTouches, projectedSequence: undefined },
+          ),
+        );
         if (batch !== undefined) batch.projectedSequence = last.sequence;
-        else writes.push(yield* recordProjectedSequence(sql, last.sequence));
+        else {
+          for (const [id, updatedAt] of threadTouches) writes.push(threadTouch(sql, id, updatedAt));
+          writes.push(yield* recordProjectedSequence(sql, last.sequence));
+        }
         yield* NodeSqliteClient.sendWithNext(sql, sql.batch(writes)).pipe(
           Effect.mapError(
             (cause) =>
