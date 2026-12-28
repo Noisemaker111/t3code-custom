@@ -988,13 +988,13 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     // A fresh send, or one that asks for a result, never joins a running turn.
     const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
-    const mode =
+    let mode =
       startsNewTurn && (input.mode === "steer" || input.mode === "restart") ? "queue" : input.mode;
     const target =
       mode === "queue"
         ? { ...(yield* getProjectThreadRecords(input, [])), runs: [], providerTurns: [] }
         : yield* getProjectThreadRecords(input, ["runs", "providerTurns"], {
-            runStatuses: ["running"],
+            runStatuses: ["preparing", "starting", "running"],
             runningProviderTurnsOnly: true,
           });
     if (target.thread.archivedAt !== null) {
@@ -1011,13 +1011,15 @@ const make = Effect.gen(function* () {
       });
     }
     const steerableRun = mode === "queue" ? undefined : latestSteerableRun(target);
+    // A thread still being set up has no turn to join or restart yet; the message waits for it.
+    if (steerableRun === undefined && target.runs.length > 0 && mode !== "queue") mode = "auto";
     const explicitSteer = mode === "steer" || mode === "restart";
     const missingSteeringTarget = explicitSteer && steerableRun === undefined;
     // A command receipt outlives its target turn. Dispatch validates and replays it.
     if (missingSteeringTarget && !(yield* hasReceipt(input.commandId))) {
       return yield* new ThreadManagementNoSteerableRunError({
         threadId: input.threadId,
-        mode,
+        mode: mode === "steer" ? "steer" : "restart",
       });
     }
 

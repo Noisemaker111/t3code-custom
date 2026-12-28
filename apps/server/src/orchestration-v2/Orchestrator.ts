@@ -1013,6 +1013,24 @@ function isLiveRun(run: OrchestrationV2Run): boolean {
   return run.status === "preparing" || run.status === "starting" || run.status === "running";
 }
 
+/**
+ * The run's agent has not begun to read: its worktree is being made, or its box or session is. A
+ * message for it waits until it does, since stopping it now would lose the message it starts with.
+ */
+function isBeforeItsTurn(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
+  run: OrchestrationV2Run,
+): boolean {
+  return (
+    run.status === "preparing" ||
+    run.status === "starting" ||
+    (run.status === "running" &&
+      !projection.providerTurns.some(
+        (turn) => turn.runAttemptId === run.activeAttemptId && turn.status === "running",
+      ))
+  );
+}
+
 function hasLiveRun(projection: Pick<OrchestrationV2ThreadProjection, "runs">): boolean {
   return projection.runs.some(isLiveRun);
 }
@@ -8660,6 +8678,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let queuedRunStop:
       | { readonly runId: RunId; readonly reason: string; readonly skipsHeldQueue?: true }
       | undefined;
+    let steerWhenReadyRunId: RunId | undefined;
     if (goalCommand !== null) {
       // A goal command never joins a running turn. One that starts or ends goal
       // work stops the run and goes first in the queue; the rest wait. A send
@@ -8686,7 +8705,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
           !(yield* stopReachedRun(command, command.threadId, target.id))
         ) {
-          queuedRunStop = { runId: target.id, reason: "Stopped to apply /goal" };
+          if (isBeforeItsTurn(projection, target)) steerWhenReadyRunId = target.id;
+          else queuedRunStop = { runId: target.id, reason: "Stopped to apply /goal" };
         }
         dispatchMode = { type: "queue_after_active" };
       }
@@ -8921,18 +8941,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: { ...sourcePlan, status: "completed" },
           });
 
-    let steerWhenReadyRunId: RunId | undefined;
-    if (dispatchMode.type === "steer_active") {
+    // Restarting a turn that has not begun is the same as joining it once it has.
+    if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
       if (
-        (target?.status === "preparing" ||
-          target?.status === "starting" ||
-          (target?.status === "running" &&
-            (behindOwnWaitingSteer ||
-              !projection.providerTurns.some(
-                (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
-              )))) &&
+        target !== undefined &&
+        (isBeforeItsTurn(projection, target) ||
+          (target.status === "running" && behindOwnWaitingSteer)) &&
         !(yield* stopReachedRun(command, command.threadId, target.id))
       ) {
         // Such a caller's message waits for its own turn instead.
@@ -14005,6 +14021,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         goalCommandStopsActiveRun(goalCommand, goal?.status ?? null) &&
         (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
         !(yield* stopReachedRun(command, command.threadId, target.id));
+      const waits = stops && isBeforeItsTurn(projection, target);
       const alreadyFirst =
         queuedRunsInDeliveryOrder(projection).find(
           (run) => !isAutomaticCompletionRun(projection, run),
@@ -14025,7 +14042,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, queuePosition: 1 },
+        payload: {
+          ...queuedRun,
+          queuePosition: 1,
+          ...(waits ? { steerWhenReadyRunId: target.id } : {}),
+        },
       });
       return yield* stopRunForQueuedCommand({
         command,
@@ -14033,18 +14054,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         effects,
         projection,
         queuedRunId: queuedRun.id,
-        targetRunId: stops ? target.id : undefined,
+        targetRunId: stops && !waits ? target.id : undefined,
         reason: "Stopped to apply /goal",
         now,
       });
     }
     if (
-      (target?.status === "preparing" ||
-        target?.status === "starting" ||
-        (target?.status === "running" &&
-          !projection.providerTurns.some(
-            (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
-          ))) &&
+      target !== undefined &&
+      isBeforeItsTurn(projection, target) &&
       !(yield* stopReachedRun(command, command.threadId, target.id))
     ) {
       if (yield* limitForbidsParkedSteer) {
