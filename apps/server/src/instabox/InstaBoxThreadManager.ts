@@ -158,6 +158,8 @@ const KEEP_IDLE_BOX_MS = 3 * 24 * 3_600_000;
 const COMES_BACK_MS = 5 * 60_000;
 /** How long an idle box that could not be saved is left alone before it is tried again. */
 const STUCK_AGAIN_MS = 10 * 60_000;
+/** Longer than this and saving an idle box goes on beside the line that needs its room. */
+const MAKES_ROOM_MS = 90_000;
 const START_WAITS = 180;
 /** How many boxes that never run a thread is made before it is told. */
 const BOXES_TRIED = 3;
@@ -452,6 +454,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   };
   /** Threads whose idle box could not be saved when its room was needed, so it is still there. */
   const stuck = new Map<string, { readonly at: number; readonly why: string }>();
+  /** The idle boxes that could not make room, as last logged. */
+  let toldKept = "";
   /** What the start of each thread's agent is at, and since when. */
   const starting = new Map<string, { readonly step: string; readonly since: number }>();
   const waitsFor = (threadId: string) => {
@@ -631,14 +635,25 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           Number(viewers.has(a.threadId)) - Number(viewers.has(b.threadId)) ||
           a.lastUsedAt.localeCompare(b.lastUsedAt),
       );
+    const kept: Record<string, string> = {};
     for (const { threadId, machineId } of oldestFirst) {
       const box = boxes.get(threadId);
-      if (comesBack(threadId) || (box !== undefined && isWorking(threadId, box))) continue;
-      if (nowMs() - (stuck.get(threadId)?.at ?? 0) < STUCK_AGAIN_MS) continue;
-      // Deleting one that is already gone would free nothing.
-      if ((yield* client.getMachine(machineId!)) === null) continue;
+      if (box !== undefined && isWorking(threadId, box)) continue;
+      const failed = stuck.get(threadId);
+      const why = comesBack(threadId)
+        ? "its turn has not ended"
+        : failed !== undefined && nowMs() - failed.at < STUCK_AGAIN_MS
+          ? failed.why
+          : // Deleting one that is already gone would free nothing.
+            (yield* client.getMachine(machineId!)) === null
+            ? "InstaBox does not find it"
+            : null;
+      if (why !== null) {
+        kept[threadId] = why;
+        continue;
+      }
       // A thread that is being given its box holds its lock and may itself wait for this room.
-      const gone = yield* lockOf(threadId)
+      const going = yield* lockOf(threadId)
         .withPermitsIfAvailable(1)(
           Effect.gen(function* () {
             const current = boxes.get(threadId);
@@ -654,7 +669,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           }),
         )
         .pipe(
-          Effect.map(Option.getOrElse(() => false)),
+          Effect.map(
+            Option.getOrElse(() => {
+              kept[threadId] = "it is being started or saved";
+              return false;
+            }),
+          ),
           Effect.catch((error) => {
             stuck.set(threadId, { at: nowMs(), why: error.message });
             return Effect.logWarning("A box is kept although its room is needed", {
@@ -663,8 +683,23 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
               detail: error.message,
             }).pipe(Effect.as(false));
           }),
+          Effect.ensuring(Queue.offer(bell, undefined)),
+          // A server that stops waits a while for each connected box, not for a save without end.
+          Effect.forkDetach,
         );
-      if (gone) return true;
+      const gone = yield* Fiber.join(going).pipe(Effect.timeoutOption(MAKES_ROOM_MS));
+      if (Option.isNone(gone)) {
+        const why = `saving it takes longer than ${MAKES_ROOM_MS / 1000} seconds and goes on`;
+        stuck.set(threadId, { at: nowMs(), why });
+        kept[threadId] = why;
+      } else if (gone.value) return true;
+      else kept[threadId] ??= stuck.get(threadId)?.why ?? "it was needed again";
+    }
+    // Asked every two seconds while somebody waits, so only what is new is told.
+    const now = Object.entries(kept).flat().join("\n");
+    if (now !== toldKept) {
+      toldKept = now;
+      yield* Effect.logWarning("No idle box could make room", { kept });
     }
     return false;
   });
