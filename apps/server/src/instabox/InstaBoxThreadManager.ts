@@ -158,6 +158,11 @@ export interface InstaBoxThreadManagerShape {
     readonly continues?: string | undefined;
   }) => Effect.Effect<AgentScopeCommand, InstaBoxApiError | BoxError>;
   readonly releaseUnit: (unit: string) => Effect.Effect<void>;
+  /**
+   * Why the thread's agent ended when that was not its own doing: its box can no longer be reached,
+   * or killed it for want of memory. `detail` is the agent's own account of its end.
+   */
+  readonly lostAgent: (threadId: string, detail: string) => Effect.Effect<string | undefined>;
   /** Kills everything the thread runs in its box. Succeeds with whether there was anything. */
   readonly killThread: (threadId: string) => Effect.Effect<boolean>;
   /**
@@ -194,6 +199,7 @@ const disabledManager: InstaBoxThreadManagerShape = {
   getThreadRecord: () => Effect.undefined,
   wrapCommand: ({ command, args }) => Effect.succeed({ command, args }),
   releaseUnit: () => Effect.void,
+  lostAgent: () => Effect.undefined,
   killThread: () => Effect.succeed(false),
   saveFolder: () => Effect.void,
   working: () => Effect.void,
@@ -214,6 +220,8 @@ export const InstaBoxThreadManager = Context.Reference<InstaBoxThreadManagerShap
 export type ThreadBox = Pick<
   BoxConnection,
   | "alive"
+  | "probe"
+  | "sshSaid"
   | "timings"
   | "units"
   | "folders"
@@ -298,6 +306,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   const wantedAt = new Map<string, number>();
   /** Threads whose last run's work is saved and that have not been given anything to do since. */
   const settled = new Set<string>();
+  /** Threads whose latest agent was started in its box, and whether that connection has dropped. */
+  const agents = new Map<string, { dropped: boolean }>();
   const viewers = new Map<string, number>();
   let pool = persisted.pool ?? [];
   let awake: { readonly entry: PoolBox; readonly box: ThreadBox; at: number } | null = null;
@@ -448,17 +458,29 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     return false;
   });
 
+  /** Boxes in the pool that are being set up or woken, so not to be touched. */
+  const inHand = new Set<string>();
   const setPool = (next: ReadonlyArray<PoolBox>) => {
     pool = next;
     persist();
   };
-  /** Deletes a waiting box. No thread ever used it, so there is nothing in it to save. */
+  /**
+   * Deletes a waiting box and says whether it did. No thread ever used it, so there is nothing in it
+   * to save. Whoever chose it may have waited since, and a thread may have taken it meanwhile.
+   */
   const dropWaiting = Effect.fn("InstaBoxThreadManager.dropWaiting")(function* (entry: PoolBox) {
+    if (
+      !pool.some(({ machineId }) => machineId === entry.machineId) ||
+      inHand.has(entry.machineId) ||
+      awake?.entry.machineId === entry.machineId
+    )
+      return false;
     setPool(pool.filter(({ machineId }) => machineId !== entry.machineId));
     if ((yield* client.getMachine(entry.machineId)) !== null) {
       yield* client.deleteMachine(entry.machineId);
     }
     yield* budget.stopped(entry.machineId);
+    return true;
   });
 
   /** Waits its turn for room, making some where it can. A thread that waits says so in the app. */
@@ -467,9 +489,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     // Waiting boxes, which here are all of other projects, go before any that a thread used.
     for (const entry of pool.filter(({ ready }) => ready)) {
       if (over <= 0) break;
-      if (awake?.entry.machineId === entry.machineId) continue;
-      yield* dropWaiting(entry);
-      over -= 1;
+      if (yield* dropWaiting(entry)) over -= 1;
     }
     if (over > 0) onWait();
     while (over > 0) {
@@ -536,8 +556,6 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     Effect.logWarning("The pool of ready boxes is not full", { detail: error.message });
   /** Boxes being made for the pool that no thread has got yet. */
   const making: Array<MakingBox> = [];
-  /** Those of them the account has accepted, which are in the pool but not to be touched. */
-  const inHand = new Set<string>();
   /** The project a folder is of. Every worktree of a repository is of one project. */
   const projectOf = (folder: string) => Effect.promise(() => BoxCheckoutSync.projectOf(folder));
   /** Threads that found no box ready, oldest first; the next one made goes straight to them. */
@@ -562,6 +580,9 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         const [thread] = waiting.splice(at, 1);
         given = true;
         done();
+        // The thread's from here on, though it only takes it in a moment.
+        const { machineId } = made;
+        pool = pool.filter((entry) => entry.machineId !== machineId);
         return Deferred.succeed(thread!.given, { entry: made, box });
       });
     yield* Effect.gen(function* () {
@@ -629,7 +650,6 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             if (inHand.has(entry.machineId)) continue;
             if (entry.ready && entry.image === image.snapshotName && entry.project !== undefined)
               continue;
-            if (awake?.entry.machineId === entry.machineId) continue;
             yield* dropWaiting(entry);
           }
           // Side by side, and without holding up the next look: chats may take several in a row.
@@ -659,8 +679,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             // One of a project not used lately makes way. No thread ever used it.
             const old = calm ? extra.pop() : undefined;
             if (old !== undefined) {
-              if (!("machineId" in old) || awake?.entry.machineId === old.machineId) continue;
-              yield* dropWaiting(old);
+              if (!("machineId" in old) || !(yield* dropWaiting(old))) continue;
             }
             const one: MakingBox = { project, blank: true };
             making.push(one);
@@ -695,7 +714,10 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             const entry = waitingFor(project);
             if (entry === undefined) return;
             // Nothing has ever run in it.
-            const box = yield* start({ ...entry, saved: true }, "extra");
+            inHand.add(entry.machineId);
+            const box = yield* start({ ...entry, saved: true }, "extra").pipe(
+              Effect.ensuring(Effect.sync(() => inHand.delete(entry.machineId))),
+            );
             awake = { entry, box, at: nowMs() };
           }
           awake.at = nowMs();
@@ -743,14 +765,49 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     });
   };
 
-  /** The thread's running, connected box; claimed, made, resumed or reconnected as needed. */
-  const ready = Effect.fn("InstaBoxThreadManager.ready")(function* (
+  /** A connection that ended by itself. Whoever still ran in that box lost it with that. */
+  const droppedConnection = Effect.fn("InstaBoxThreadManager.droppedConnection")(function* (
     threadId: string,
-    reason: StartReason = "needed",
-    folder?: string,
+    box: ThreadBox,
   ) {
+    const agent = agents.get(threadId);
+    if (agent === undefined || agent.dropped) return;
+    agent.dropped = true;
+    const machineId = records.get(threadId)?.machineId;
+    const machine =
+      machineId === undefined
+        ? null
+        : yield* client.getMachine(machineId).pipe(Effect.orElseSucceed(() => undefined));
+    yield* Effect.logWarning("The connection to a thread's box was lost", {
+      threadId,
+      machineId,
+      box: machine === undefined ? "unknown" : (machine?.state ?? "gone"),
+      ssh: box.sshSaid,
+    });
+  });
+
+  /** The box behind a connection that may have dropped, or null when that box is gone. */
+  const reached = Effect.fn("InstaBoxThreadManager.reached")(function* (
+    threadId: string,
+    box: ThreadBox,
+  ) {
+    if (box.alive) return box;
+    const machineId = records.get(threadId)?.machineId;
+    if (machineId === undefined || (yield* client.getMachine(machineId)) === null) return null;
+    return yield* ready(threadId);
+  });
+
+  /** The thread's running, connected box; claimed, made, resumed or reconnected as needed. */
+  const ready: (
+    threadId: string,
+    reason?: StartReason,
+    folder?: string,
+  ) => Effect.Effect<ThreadBox, InstaBoxApiError | BoxError> = Effect.fn(
+    "InstaBoxThreadManager.ready",
+  )(function* (threadId: string, reason: StartReason = "needed", folder?: string) {
     const open = boxes.get(threadId);
     if (open?.alive) return open;
+    if (open !== undefined) yield* droppedConnection(threadId, open);
     open?.close();
     boxes.delete(threadId);
 
@@ -939,6 +996,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             });
             unitThreads.set(unit, threadId);
             settled.delete(threadId);
+            agents.delete(threadId);
             if (NodePath.basename(command) === "agy") {
               let count = 0;
               const context = yield* Effect.context<never>();
@@ -980,6 +1038,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
                 kept,
               });
             }
+            agents.set(threadId, { dropped: false });
             const launch = box.launch({ unit, name, command, cwd, env });
             return { command: launch.command, args: [...launch.args, ...args], unit };
           }).pipe(
@@ -1061,7 +1120,11 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           box.units.delete(name);
         }
         if (box.units.size > 0) return;
-        if (!box.alive) return yield* pause(threadId, box);
+        // Kept, so that a thread that continues finds it; else the tick below saves and pauses it.
+        if (!box.alive) {
+          wantedAt.set(threadId, nowMs());
+          return yield* droppedConnection(threadId, box);
+        }
         yield* saveAll(threadId, box).pipe(
           Effect.catch((error) =>
             Effect.logError("Could not save a box's work; the box keeps it", {
@@ -1075,6 +1138,25 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       }),
     );
   }, Effect.uninterruptible);
+
+  const lostAgent: InstaBoxThreadManagerShape["lostAgent"] = Effect.fn(
+    "InstaBoxThreadManager.lostAgent",
+  )(function* (threadId, detail) {
+    const agent = agents.get(threadId);
+    if (agent === undefined) return undefined;
+    const box = boxes.get(threadId);
+    if (!agent.dropped && box !== undefined) {
+      const kills = yield* Effect.promise(() => box.probe());
+      // ssh gives an agent that a signal ended this same code; its own errors keep theirs.
+      if (kills !== null) {
+        return kills > 0 && /\bcode 255\b/.test(detail)
+          ? "This thread's box ran out of memory and stopped its agent."
+          : undefined;
+      }
+      yield* droppedConnection(threadId, box);
+    }
+    return agent.dropped ? "The connection to this thread's box was lost." : undefined;
+  });
 
   const saveFolder: InstaBoxThreadManagerShape["saveFolder"] = Effect.fn(
     "InstaBoxThreadManager.saveFolder",
@@ -1090,11 +1172,16 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         yield* locked(
           threadId,
           Effect.gen(function* () {
-            if (boxes.get(threadId) !== box) return;
+            const held = boxes.get(threadId);
+            if (held === undefined) return;
             const rested = !ended && settled.has(threadId);
+            const current = yield* reached(threadId, held).pipe(Effect.mapError(asBoxError));
+            if (current === null) {
+              return yield* new BoxError({ step: "saving its work", detail: "its box is gone" });
+            }
             yield* report(
               threadId,
-              yield* attempt("saving its work", () => box.save(folder, rested)),
+              yield* attempt("saving its work", () => current.save(folder, rested)),
             );
           }),
         );
@@ -1254,7 +1341,18 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             yield* reap(threadId, box, "*");
             box.units.clear();
           }
-          yield* pause(threadId, box);
+          // What it held when its connection dropped is still to be saved.
+          const current = yield* reached(threadId, box).pipe(
+            Effect.catch((error) =>
+              Effect.logError("Could not reach a box to save it; it is kept", {
+                threadId,
+                detail: error.message,
+              }).pipe(Effect.as(box)),
+            ),
+          );
+          if (current !== null) return yield* pause(threadId, current);
+          boxes.delete(threadId);
+          wantedAt.delete(threadId);
         }),
       );
     }
@@ -1330,8 +1428,11 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     getThreadRecord: (threadId) => Effect.sync(() => records.get(threadId)),
     wrapCommand,
     releaseUnit,
+    lostAgent,
     killThread: (threadId) =>
       Effect.suspend(() => {
+        // Its end is asked for, whatever it looks like.
+        agents.delete(threadId);
         const box = boxes.get(threadId);
         // No lock: a kill is for a box that is stuck, perhaps in the save that holds it.
         return box === undefined || box.units.size === 0
