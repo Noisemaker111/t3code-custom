@@ -83,6 +83,10 @@ function fakeBoxes() {
   const machines = new Map<string, InstaBoxMachine>();
   const state = {
     failSaves: false,
+    /** The next saves that never end, as when their box is gone in the middle. */
+    hangingSaves: 0,
+    /** Told when such a save began, and when the box was then found silent. */
+    lost: (_what: string) => {},
     costUsd: 0,
     diskGiB: 0,
     madeSoFar: 0,
@@ -134,6 +138,12 @@ function fakeBoxes() {
       const units = new Map<string, BoxLaunch>();
       const save = async (_folder?: string, rested = false) => {
         if (state.failSaves) throw new Error("disk full");
+        if (state.hangingSaves > 0) {
+          state.hangingSaves -= 1;
+          state.connected = false;
+          state.lost("save");
+          return new Promise<never>(() => {});
+        }
         calls.push(rested ? "looked here" : "saved");
         return [];
       };
@@ -145,7 +155,11 @@ function fakeBoxes() {
           return state.changed;
         },
         sshSaid: "Timeout, server not responding.",
-        probe: async () => (state.connected ? state.killsForMemory : null),
+        probe: async () => {
+          if (state.connected) return state.killsForMemory;
+          state.lost("silent");
+          return null;
+        },
         timings: {},
         units,
         folders: new Set([state.folder]),
@@ -722,6 +736,39 @@ NodeTest.it("tells an agent whose box was lost from one that ended by itself", a
   }).pipe(Effect.scoped, Effect.runPromise);
   NodeFS.rmSync(stateDir, { recursive: true });
 });
+
+NodeTest.it(
+  "a start whose box stops answering begins again within a minute",
+  { timeout: 10_000 },
+  async () => {
+    const stateDir = tempDir();
+    const { calls, state, client, connect } = fakeBoxes();
+    await Effect.gen(function* () {
+      const manager = yield* makeInstaBoxThreadManager({
+        stateDir,
+        client,
+        connect,
+        defaultEnabled: true,
+        poolSize: 0,
+        lingerSeconds: 180,
+        extraUsd: 0,
+      });
+      const seen = yield* Queue.unbounded<string>();
+      state.lost = (what) => void Queue.offerUnsafe(seen, what);
+      state.hangingSaves = 1;
+      const started = yield* manager
+        .wrapCommand({ ...launch, command: "claude" })
+        .pipe(Effect.forkChild);
+      yield* Queue.take(seen);
+      yield* TestClock.adjust("30 seconds");
+      yield* Queue.take(seen);
+      yield* TestClock.adjust("10 seconds");
+      NodeAssert.deepEqual((yield* Fiber.join(started)).args, ["/w", "claude", "-p"]);
+      NodeAssert.ok(calls.includes("saved"));
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer()), Effect.runPromise);
+    NodeFS.rmSync(stateDir, { recursive: true });
+  },
+);
 
 NodeTest.it("a working box is saved on the clock only when something in it changed", async () => {
   const stateDir = tempDir();

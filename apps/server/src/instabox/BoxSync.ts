@@ -224,6 +224,10 @@ type CheckoutKind = "plain" | "madeInBox" | "opened";
 /** A box nothing has ever run in: still waiting for a thread, or just taken by one. */
 export type UnusedBox = "waiting" | "taken";
 
+/** Longer than this and the project comes from this server instead of GitHub. */
+const SEED_SECONDS = 300;
+/** A copy of files in which nothing at all moves for this long has lost its other side. */
+const SILENT_SECONDS = 120;
 const PARALLEL_CHECKOUTS = 6;
 
 /**
@@ -327,6 +331,7 @@ export class BoxCheckoutSync {
       "--ignore-missing-args",
       // A box takes about 1 MB a second, far less than either end can pack.
       "--compress",
+      `--timeout=${SILENT_SECONDS}`,
       `--rsync-path=${this.plainView} rsync`,
       "--from0",
       "--files-from=-",
@@ -405,7 +410,8 @@ export class BoxCheckoutSync {
 
   /**
    * Starts a public project from GitHub, which a box reaches a hundred times faster than this server, so
-   * that only what GitHub lacks has to come from here. A private one says no at once and comes from here.
+   * that only what GitHub lacks has to come from here. A private one says no at once and comes from here,
+   * as does one that GitHub is slow with.
    */
   private async seed(root: string): Promise<Record<string, string>> {
     const origin = await runProcess("git", ["-C", root, "remote", "get-url", "origin"]).then(
@@ -417,10 +423,10 @@ export class BoxCheckoutSync {
     )?.[1];
     if (path === undefined) return {};
     const from = quote(`https://github.com/${path}.git`);
-    const git = `GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null git -c credential.helper= -c gc.auto=0 -c maintenance.auto=false`;
+    const git = `GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null git -c credential.helper= -c gc.auto=0 -c maintenance.auto=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20`;
     return this.link
       .run(
-        `${this.plainView} env ${git} -C ${quote(root)} fetch -q --no-tags ${from} '+refs/heads/*:refs/remotes/origin/*'`,
+        `${this.plainView} timeout -k 5 ${SEED_SECONDS} env ${git} -C ${quote(root)} fetch -q --no-tags ${from} '+refs/heads/*:refs/remotes/origin/*'`,
       )
       .then(
         () => this.box<Record<string, string>>("refs", { root }),
