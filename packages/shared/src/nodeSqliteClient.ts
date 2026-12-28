@@ -247,7 +247,8 @@ parentPort.on("message", (request) => {
     parentPort.close();
     return;
   }
-  const { id, values, raw, safeIntegers, received, savepoints, batch } = request;
+  const { id, values, raw, safeIntegers, received, opening, batch } = request;
+  let notBegun = opening.length > 0 && opening[0].startsWith("BEGIN");
   let sql = request.sql;
   let operation = "open";
   let iterator;
@@ -259,7 +260,10 @@ parentPort.on("message", (request) => {
       db.exec("BEGIN IMMEDIATE");
       atomic = true;
     }
-    for (const savepoint of savepoints) db.exec(savepoint);
+    for (const statement of opening) {
+      db.exec(statement);
+      notBegun = false;
+    }
     const canceled = () => workerData.readOnly && Atomics.load(received, 1);
     let rows = [];
     let bytes = 0;
@@ -337,7 +341,7 @@ parentPort.on("message", (request) => {
     }
     // A failed iterator can report its previous SQLite error when the statement is reused.
     statements.delete(sql);
-    parentPort.postMessage({ id, error: { operation, ...describe(error) } });
+    parentPort.postMessage({ id, notBegun, error: { operation, ...describe(error) } });
   }
 });
 `;
@@ -407,6 +411,8 @@ type WorkerReply =
     }
   | {
       readonly id: number;
+      /** The transaction this statement was to open did not open. */
+      readonly notBegun?: boolean;
       readonly error: WorkerFailure & { readonly operation: "open" | "prepare" | "execute" };
     };
 
@@ -455,8 +461,9 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       }
     | undefined;
   let nextRequestId = 0;
-  // Materialize nested savepoints with the next statement; empty jobs need no worker round trip.
-  const pendingSavepoints: string[] = [];
+  // BEGIN and nested savepoints travel with the next statement: each round trip crosses two threads
+  // and an event loop turn while the transaction holds its connection, and an empty job needs none.
+  const pendingOpening: string[] = [];
   // A replacement writer would lose the pragmas callers set on it, such as foreign_keys.
   let writerStopped: string | undefined;
 
@@ -540,6 +547,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         const safeIntegers = Boolean(Context.get(fiber.context, Client.SafeIntegers));
         const reply = Effect.callback<ReadonlyArray<any>, SqlError>((resume) => {
           const id = nextRequestId++;
+          const opening = [...pendingOpening];
           // A late batch acknowledgment in slot 0 must not clear the cancellation flag in slot 1.
           const received = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
           pending.set(id, {
@@ -547,8 +555,12 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             received,
             rows: [],
             resume: (reply) => {
-              if ("error" in reply)
+              if ("error" in reply) {
+                // Nothing opened, so it is still to be sent, and a ROLLBACK has nothing to end.
+                // Only for the writer: its requests always wait for their reply, before any ROLLBACK.
+                if (reply.notBegun && options.role === "writer") pendingOpening.unshift(...opening);
                 return resume(Effect.fail(failedWith(reply.error, reply.error.operation)));
+              }
               if (!reply.counts) return resume(Effect.succeed(reply.rows));
               let offset = 0;
               return resume(
@@ -570,7 +582,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             ...input,
             cached,
             received,
-            savepoints: [...pendingSavepoints],
+            opening,
           };
           try {
             // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
@@ -581,7 +593,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             throw error;
           }
           // An unsent savepoint must stay queued, or its rollback would target an older sibling's.
-          pendingSavepoints.length = 0;
+          pendingOpening.length = 0;
           if (options.role === "writer") return;
           return Effect.sync(() => {
             Atomics.store(received, 1, 1);
@@ -639,19 +651,26 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         // Read snapshots need deferred BEGIN; readonly connections reject IMMEDIATE and EXCLUSIVE.
         const statement = readOnly && /^\s*BEGIN\b/i.test(sql) ? "BEGIN" : sql;
         const effect = Effect.suspend(() => {
-          if (!readOnly && /^SAVEPOINT effect_sql_\d+$/.test(statement)) {
-            pendingSavepoints.push(statement);
+          if (
+            /^BEGIN(?: IMMEDIATE)?$/.test(statement) ||
+            (!readOnly && /^SAVEPOINT effect_sql_\d+$/.test(statement))
+          ) {
+            pendingOpening.push(statement);
             return Effect.succeed([]);
           }
           const rollback = /^ROLLBACK TO SAVEPOINT (effect_sql_\d+)$/.exec(statement);
           if (rollback !== null) {
-            const pending = pendingSavepoints.lastIndexOf(`SAVEPOINT ${rollback[1]}`);
+            const pending = pendingOpening.lastIndexOf(`SAVEPOINT ${rollback[1]}`);
             if (pending !== -1) {
-              pendingSavepoints.splice(pending);
+              pendingOpening.splice(pending);
               return Effect.succeed([]);
             }
           }
-          if (statement === "COMMIT" || statement === "ROLLBACK") pendingSavepoints.length = 0;
+          if (statement === "COMMIT" || statement === "ROLLBACK") {
+            const unopened = pendingOpening[0]?.startsWith("BEGIN") === true;
+            pendingOpening.length = 0;
+            if (unopened) return Effect.succeed([]);
+          }
           return request({
             sql: statement,
             params: params ?? [],
