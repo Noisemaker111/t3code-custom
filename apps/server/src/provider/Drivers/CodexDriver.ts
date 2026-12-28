@@ -45,6 +45,7 @@ import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
 import {
   watchDirectoryEntry,
   watchDirectoryReplacements,
+  watchFile,
 } from "../../watchDirectoryReplacements.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
@@ -490,9 +491,9 @@ export const CodexDriver: ProviderDriver<
       Stream.unwrap(
         Effect.gen(function* () {
           const ready = yield* Deferred.make<void>();
-          const changes = fileSystem
-            .watch(accountKey, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
-            .pipe(Stream.filter((event) => pathService.basename(event.path) === "auth.json"));
+          const changes = watchFile(fileSystem, pathService.join(accountKey, "auth.json"), () =>
+            Deferred.doneUnsafe(ready, Exit.void),
+          );
           return recheckWhenReady
             ? Stream.merge(changes, Stream.fromEffect(Deferred.await(ready)))
             : changes;

@@ -67,7 +67,7 @@ import {
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
-import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
+import { watchDirectoryReplacements, watchFile } from "./watchDirectoryReplacements.ts";
 import {
   readSecretFieldValues,
   sourceControlHostSecretName,
@@ -1661,20 +1661,8 @@ const make = Effect.gen(function* () {
 
   // `ready` completes once the watch is registered, or once it fails to be.
   const watchFileChanges = (filePath: string, ready: Deferred.Deferred<void>) => {
-    const directory = pathService.dirname(filePath);
-    const fileName = pathService.basename(filePath);
-    const resolvedFilePath = pathService.resolve(filePath);
     const markReady = () => Deferred.doneUnsafe(ready, Exit.void);
-    return fs.watch(directory, { onReady: markReady }).pipe(
-      Stream.filter(
-        (event) =>
-          event.path === fileName ||
-          event.path === filePath ||
-          pathService.resolve(directory, event.path) === resolvedFilePath,
-      ),
-      Stream.as(undefined),
-      Stream.ensuring(Effect.sync(markReady)),
-    );
+    return watchFile(fs, filePath, markReady).pipe(Stream.ensuring(Effect.sync(markReady)));
   };
 
   // A directory watch follows the directory's inode, so when the target's

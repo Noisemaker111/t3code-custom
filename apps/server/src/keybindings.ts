@@ -34,7 +34,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "./config.ts";
-import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
+import { watchDirectoryReplacements, watchFile } from "./watchDirectoryReplacements.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
@@ -624,7 +624,6 @@ const make = Effect.gen(function* () {
 
   const startWatcher = Effect.gen(function* () {
     const keybindingsConfigDir = path.dirname(keybindingsConfigPath);
-    const keybindingsConfigFile = path.basename(keybindingsConfigPath);
     const keybindingsConfigPathResolved = path.resolve(keybindingsConfigPath);
 
     yield* fs.makeDirectory(keybindingsConfigDir, { recursive: true }).pipe(
@@ -642,14 +641,8 @@ const make = Effect.gen(function* () {
 
     // `ready` completes once the watch is registered, or once it fails to be.
     const watchFileChanges = (filePath: string, ready: Deferred.Deferred<void>) => {
-      const directory = path.dirname(filePath);
-      const resolvedFilePath = path.resolve(filePath);
       const markReady = () => Deferred.doneUnsafe(ready, Exit.void);
-      return fs.watch(directory, { onReady: markReady }).pipe(
-        Stream.filter((event) => path.resolve(directory, event.path) === resolvedFilePath),
-        Stream.as(undefined),
-        Stream.ensuring(Effect.sync(markReady)),
-      );
+      return watchFile(fs, filePath, markReady).pipe(Stream.ensuring(Effect.sync(markReady)));
     };
 
     // A symlinked file (dotfiles) changes in its target's directory, which the watch below never sees.
@@ -714,15 +707,7 @@ const make = Effect.gen(function* () {
     );
 
     // Saves emit multiple events; fs.watch may fire before content is flushed.
-    const keybindingsEvents = fs.watch(keybindingsConfigDir).pipe(
-      Stream.filter((event) => {
-        return (
-          event.path === keybindingsConfigFile ||
-          event.path === keybindingsConfigPath ||
-          path.resolve(keybindingsConfigDir, event.path) === keybindingsConfigPathResolved
-        );
-      }),
-    );
+    const keybindingsEvents = watchFile(fs, keybindingsConfigPath);
     const debouncedKeybindingsEvents = Stream.merge(keybindingsEvents, linkTargetEvents).pipe(
       Stream.debounce(Duration.millis(100)),
     );
