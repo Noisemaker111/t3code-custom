@@ -5,11 +5,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
+import { CommandId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 
 import * as FakeAgent from "../../testkit/FakeAgent.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import { InstaBoxThreadManager } from "./InstaBoxThreadManager.ts";
 import { makeOutsideWaits, OutsideWaits, wakeEnded } from "./OutsideWaits.ts";
@@ -86,6 +88,60 @@ NodeTest.test(
       }).pipe(Effect.provide(FakeAgent.layer(agent.registry).pipe(Layer.provideMerge(outside))));
     }).pipe(Effect.timeout("40 seconds"), Effect.scoped, Effect.runPromise);
     NodeFS.rmSync(dir, { recursive: true });
+  },
+);
+
+NodeTest.test(
+  "a chat that waits for one it delegated to holds no box, nor does that one once it is done",
+  async () => {
+    await Effect.gen(function* () {
+      const agent = yield* FakeAgent.makeWith({ perThread: true });
+      const manager = yield* InstaBoxThreadManager;
+      const inBoxes = Layer.succeed(InstaBoxThreadManager, {
+        ...manager,
+        getThreadRecord: () => Effect.succeed({ machineId: "m1" }),
+        wanted: Effect.void,
+      });
+      yield* Effect.gen(function* () {
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* FakeAgent.createThread();
+        yield* FakeAgent.send("Have it published");
+        const parent = yield* agent.next;
+        const { runs } = yield* orchestrator.getThreadProjection(FakeAgent.threadId);
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make("command:delegate"),
+          parentThreadId: FakeAgent.threadId,
+          parentRunId: runs[0].id,
+          parentNodeId: runs[0].rootNodeId,
+          task: "Publish it",
+          completionWake: "always",
+          modelSelection: runs[0].modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        const child = yield* agent.next;
+        NodeAssert.notEqual(child.input.threadId, FakeAgent.threadId);
+        const live = (turn) => sessions.isLive(turn.input.providerThread.providerSessionId);
+        yield* parent.complete;
+        yield* agent.ended;
+        NodeAssert.deepEqual([yield* live(parent), yield* live(child)], [false, true]);
+
+        // The parent stands in the line for a box, maybe the very one its finished child is in.
+        yield* agent.room.close;
+        yield* child.complete;
+        yield* agent.ended;
+        NodeAssert.equal(yield* live(child), false);
+        yield* agent.room.open;
+        const woken = yield* agent.next;
+        NodeAssert.equal(woken.input.threadId, FakeAgent.threadId);
+        NodeAssert.match(woken.input.message.text, /Delegated task .*\[completed\]/s);
+        yield* woken.complete;
+      }).pipe(Effect.provide(FakeAgent.layer(agent.registry).pipe(Layer.provideMerge(inBoxes))));
+    }).pipe(Effect.timeout("40 seconds"), Effect.scoped, Effect.runPromise);
   },
 );
 
