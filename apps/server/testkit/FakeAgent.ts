@@ -43,10 +43,12 @@ export interface FakeTurn {
 /** An agent that does nothing by itself: the test takes each turn it is given and says how it ends. */
 export const make = Effect.gen(function* () {
   const turns = yield* Queue.unbounded<FakeTurn>();
+  const steers = yield* Queue.unbounded<string>();
   const openSession = Effect.fnUntraced(function* (input: {
     readonly providerSessionId: ProviderSessionId;
   }) {
     const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent, Cause.Done>();
+    let interrupt: Effect.Effect<void> = Effect.void;
     const startTurn = Effect.fnUntraced(function* (turn: ProviderAdapter.ProviderAdapterTurnInput) {
       const providerTurnId = ProviderTurnId.make(`turn:${turn.attemptId}`);
       const startedAt = yield* DateTime.now;
@@ -74,6 +76,9 @@ export const make = Effect.gen(function* () {
         runOrdinal: turn.runOrdinal,
         threadDisposition: "reusable",
       } as const;
+      interrupt = Effect.asVoid(
+        Queue.offer(events, { ...terminal, status: "interrupted", failure: null }),
+      );
       yield* Queue.offer(turns, {
         input: turn,
         nativeThreadId: turn.providerThread.nativeThreadRef?.nativeId,
@@ -124,8 +129,8 @@ export const make = Effect.gen(function* () {
       resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
       startTurn,
       resumeTurn: (turn) => startTurn(ProviderAdapter.resumeTurnInput(turn)),
-      steerTurn: () => Effect.void,
-      interruptTurn: () => Effect.void,
+      steerTurn: ({ message }) => Effect.asVoid(Queue.offer(steers, message.text)),
+      interruptTurn: () => Effect.suspend(() => interrupt),
       unloadThread: () => Effect.void,
       respondToRuntimeRequest: () => Effect.void,
       readThreadSnapshot: unused,
@@ -136,6 +141,8 @@ export const make = Effect.gen(function* () {
   return {
     /** The next turn the server starts. */
     next: Queue.take(turns),
+    /** The next message that joins the turn it is in. */
+    steered: Queue.take(steers),
     registry: ProviderAdapterRegistry.layerFromAdapters([
       ProviderAdapter.ProviderAdapter.of({
         instanceId,

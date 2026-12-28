@@ -181,7 +181,7 @@ With Codex, Claude, and OpenCode 2.2.5+, send `/goal <criteria>` (for example, `
 - `/goal` shows the current goal; `/goal clear` removes it.
 - Codex and OpenCode support `/goal pause` and `/goal resume` (stopping pauses the goal).
 - On Claude, stopping ends the current turn but keeps the goal active for your next message.
-- Sending a new goal or `/goal resume` while working interrupts the current turn unless queued; `/goal clear` and `/goal pause` interrupt only when the agent is actively working on the goal.
+- Sending a new goal or `/goal resume` while working interrupts the current turn unless queued, and while a new thread is still being set up it waits for that first; `/goal clear` and `/goal pause` interrupt only when the agent is actively working on the goal.
 
 ## Context in your message
 
