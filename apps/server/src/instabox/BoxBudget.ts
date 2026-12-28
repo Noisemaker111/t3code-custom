@@ -35,13 +35,14 @@ export function spentSince(runs: ReadonlyArray<BoxRun>, counted: number, now: nu
 }
 
 export function makeBoxBudget(options: {
-  readonly client: Pick<InstaBoxClient, "usage">;
+  readonly client: Pick<InstaBoxClient, "usage" | "owns" | "ownRoom">;
   /** Dollars allowed past the included credit. */
   readonly extraUsd: number;
   readonly runs: Array<BoxRun>;
   readonly persist: () => void;
 }) {
   const { client, extraUsd, runs, persist } = options;
+  const ownRoom = client.ownRoom ?? Effect.succeed(false);
   let report: { readonly usage: InstaBoxUsage; readonly at: number } | undefined;
 
   const read = Effect.fn("BoxBudget.read")(function* (maxAge: number) {
@@ -69,7 +70,11 @@ export function makeBoxBudget(options: {
 
   return {
     /** Fails, with what to do about it, when starting a box would cost money that is not included. */
-    allowStart: Effect.fn("BoxBudget.allowStart")(function* (reason: StartReason) {
+    allowStart: Effect.fn("BoxBudget.allowStart")(function* (
+      reason: StartReason,
+      machineId?: string,
+    ) {
+      if (machineId === undefined ? yield* ownRoom : client.owns?.(machineId)) return;
       const usage = yield* read(REPORT_AGE);
       const { limit, usd } = yield* left(usage);
       const keep = reason === "extra" ? Math.max(RESERVE_USD, limit * EXTRAS_KEEP) : RESERVE_USD;
@@ -83,11 +88,13 @@ export function makeBoxBudget(options: {
       }
     }),
     /** How many boxes have to go before one more fits in the disk the plan includes. */
-    boxesOver: read(0).pipe(
-      Effect.map((usage) =>
-        Math.ceil((usage.allocatedDiskGiB + BOX_DISK_GIB - usage.includedDiskGiB) / BOX_DISK_GIB),
-      ),
-    ),
+    boxesOver: Effect.gen(function* () {
+      if (yield* ownRoom) return 0;
+      const usage = yield* read(0);
+      return Math.ceil(
+        (usage.allocatedDiskGiB + BOX_DISK_GIB - usage.includedDiskGiB) / BOX_DISK_GIB,
+      );
+    }),
     /** Nothing may keep running: the credit is about to end. */
     exhausted: read(REPORT_AGE).pipe(
       Effect.flatMap(left),
@@ -95,6 +102,7 @@ export function makeBoxBudget(options: {
     ),
     started: (machineId: string) =>
       Effect.map(Clock.currentTimeMillis, (from) => {
+        if (client.owns?.(machineId)) return;
         if (runs.some((run) => run.machineId === machineId && run.to === null)) return;
         runs.push({ machineId, from, to: null });
         persist();

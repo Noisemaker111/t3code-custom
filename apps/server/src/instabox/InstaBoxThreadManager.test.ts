@@ -11,7 +11,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Fiber from "effect/Fiber";
 
-import { spentSince } from "./BoxBudget.ts";
+import { makeBoxBudget, spentSince } from "./BoxBudget.ts";
 import { type BoxLaunch, sentEnvironment } from "./BoxConnection.ts";
 import {
   InstaBoxApiError,
@@ -21,6 +21,7 @@ import {
   loadInstaBoxApiKey,
   makeInstaBoxClient,
 } from "./InstaBoxClient.ts";
+import { withOwnBoxes } from "./OwnBoxes.ts";
 import { makeInstaBoxThreadManager, type ThreadBox } from "./InstaBoxThreadManager.ts";
 
 const tempDir = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ibx-"));
@@ -660,4 +661,95 @@ NodeTest.it("fails instead of running on the server, and honours the local setti
     NodeAssert.equal(yield* manager.shouldUseInstaBox("one", { T3CODE_INSTABOX: "0" }), false);
   }).pipe(Effect.scoped, Effect.runPromise);
   NodeFS.rmSync(stateDir, { recursive: true });
+});
+
+NodeTest.it("a thread waits for a box instead of failing, and says so", async () => {
+  const stateDir = tempDir();
+  const { calls, state, client, connect } = fakeBoxes();
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    state.diskGiB = 180;
+    const first = yield* manager.wrapCommand({ ...launch, command: "claude" });
+    const second = yield* manager
+      .wrapCommand({ ...launch, threadId: "two", command: "claude" })
+      .pipe(Effect.forkChild);
+    yield* Effect.sleep("50 millis");
+    const shown = yield* manager.names.pipe(Stream.take(1), Stream.runCollect);
+    NodeAssert.equal([...shown][0]?.names["two"], "waiting for a box");
+    yield* manager.releaseUnit(first.unit!);
+    yield* Fiber.join(second);
+    NodeAssert.ok(calls.includes("deleted m1"));
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
+NodeTest.it("our own server's boxes come first, cost nothing, and end with it", async () => {
+  const { machines, state, client } = fakeBoxes();
+  const containers = new Map<string, string>();
+  let now = 0;
+  const config = {
+    ssh: "ours",
+    address: "192.0.2.1",
+    image: "t3box",
+    slots: 1,
+    until: "2026-12-28T22:00:00Z",
+  };
+  const run = async (command: string) => {
+    const [, verb, ...rest] = command.split(" ");
+    const id = /own_\w+/.exec(command)?.[0] ?? "";
+    if (verb === "run") containers.set(id, "running");
+    if (verb === "pause") containers.set(id, "paused");
+    if (verb === "unpause") containers.set(id, "running");
+    if (verb === "rm") containers.delete(id);
+    const stdout =
+      verb === "ps" && rest.length > 0
+        ? [...containers].map(([name, at]) => `${name} ${at} 2201`).join("\n")
+        : "";
+    return { code: 0, stdout, stderr: "" };
+  };
+  const both = withOwnBoxes(
+    client,
+    () => config,
+    () => now,
+    () => run,
+  );
+  state.costUsd = 4.9;
+  const image = { snapshotId: "sn", snapshotName: "t3os-base-1" };
+  await Effect.gen(function* () {
+    const budget = makeBoxBudget({ client: both, extraUsd: 0, runs: [], persist: () => {} });
+    yield* budget.allowStart("needed");
+    const ours = yield* both.createMachine({ name: "t3-a", baseImage: image });
+    NodeAssert.ok(both.owns!(ours.id));
+    NodeAssert.deepEqual(
+      { ...(yield* both.createSshToken(ours.id)), id: "", machineId: "" },
+      {
+        id: "",
+        machineId: "",
+        host: "192.0.2.1",
+        port: 2201,
+        token: "t3",
+        command: "",
+        expiresAt: config.until,
+      },
+    );
+    NodeAssert.match((yield* Effect.flip(budget.allowStart("needed"))).message, /credit/);
+    yield* budget.allowStart("needed", ours.id);
+    yield* both.suspendMachine(ours.id);
+    NodeAssert.equal((yield* both.getMachine(ours.id))?.state, "suspended");
+    yield* both.resumeMachine(ours.id);
+    const next = yield* both.createMachine({ name: "t3-b", baseImage: image });
+    NodeAssert.equal(both.owns!(next.id), false);
+    NodeAssert.equal(machines.size, 1);
+    now = Date.parse(config.until);
+    NodeAssert.equal(yield* both.getMachine(ours.id), null);
+    NodeAssert.equal(yield* both.ownRoom!, false);
+  }).pipe(Effect.runPromise);
 });

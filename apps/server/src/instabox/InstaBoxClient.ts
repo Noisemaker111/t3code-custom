@@ -100,6 +100,10 @@ export interface InstaBoxUsage {
 }
 
 export interface InstaBoxClient {
+  /** True for a box on a server of our own, which costs nothing. */
+  readonly owns?: ((machineId: string) => boolean) | undefined;
+  /** True while such a server has a place free, so the next box is made there. */
+  readonly ownRoom?: Effect.Effect<boolean> | undefined;
   readonly usage: () => Effect.Effect<InstaBoxUsage, InstaBoxApiError>;
   readonly resolveBaseImage: () => Effect.Effect<InstaBoxBaseImage, InstaBoxApiError>;
   readonly createMachine: (input: {
