@@ -27,7 +27,13 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import * as GitHubGateway from "../github/GitHubGateway.ts";
 import { type BoxRun, makeBoxBudget, type StartReason } from "./BoxBudget.ts";
-import { BoxConnection, keepOldWork, loopbackPortsIn, sentEnvironment } from "./BoxConnection.ts";
+import {
+  BoxConnection,
+  type BoxLowSpace,
+  keepOldWork,
+  loopbackPortsIn,
+  sentEnvironment,
+} from "./BoxConnection.ts";
 import { HUB_KEY_FILE, openCodeKeyFiles } from "./BoxGateway.ts";
 import { type BoxShell, openBoxShell } from "./BoxShell.ts";
 import { projectsIn } from "./BoxProjects.ts";
@@ -223,6 +229,8 @@ export interface InstaBoxThreadManagerShape {
   readonly preparing: (threadId: string, folder: string, byAgent: boolean) => Effect.Effect<void>;
   /** Sets how to look up when a person last wrote in a thread, in epoch milliseconds. */
   readonly onWrittenAt: (writtenAt: (threadId: string) => Effect.Effect<number | null>) => void;
+  /** The threads whose box is nearly full, each once, for its agent to be told. */
+  readonly lowOnSpace: Effect.Effect<ReadonlyArray<BoxLowSpace & { readonly threadId: string }>>;
   /** Ends once a thread waits because every box there is room for is in use. */
   readonly wanted: Effect.Effect<void>;
   /** Saves and deletes an archived or deleted thread's box. */
@@ -249,6 +257,7 @@ const disabledManager: InstaBoxThreadManagerShape = {
   preparing: () => Effect.void,
   openProject: () => Effect.void,
   onWrittenAt: () => {},
+  lowOnSpace: Effect.succeed([]),
   wanted: Effect.never,
   retire: () => Effect.void,
 };
@@ -273,6 +282,7 @@ export type ThreadBox = Pick<
   | "save"
   | "homeReady"
   | "openProject"
+  | "takeLowSpace"
   | "saveAll"
   | "forward"
   | "launch"
@@ -1744,6 +1754,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         (send) => Effect.sync(() => nameWatchers.delete(send)),
       ),
     ).pipe(Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b))),
+    lowOnSpace: Effect.sync(() =>
+      [...boxes].flatMap(([threadId, box]) => {
+        const low = box.takeLowSpace();
+        return low === null ? [] : [{ threadId, ...low }];
+      }),
+    ),
     getThreadRecord: (threadId) => Effect.sync(() => records.get(threadId)),
     wrapCommand,
     releaseUnit,

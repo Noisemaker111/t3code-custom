@@ -539,11 +539,11 @@ const commands = {
   },
 
   /**
-   * Prints a line when something a save would carry has changed, until its input closes. The first line
-   * says that it watches. Everything it does not see for sure, such as a build's folder, no save carries.
+   * Prints a line when something a save would carry has changed, until its input closes, and "low" with
+   * the bytes free once the disk is nearly full. The first line says that it watches. Everything it does not see for sure, such as a build's folder, no save carries.
    */
   watch() {
-    const { folders, chats, database, everyMs } = JSON.parse(argument);
+    const { folders, chats, database, everyMs, reserve, lowBytes, reserveBytes } = JSON.parse(argument);
     const watched = new Map();
     // Seen, and nothing in them travels.
     const passed = new Set();
@@ -646,8 +646,23 @@ const commands = {
     for (const dir of [...folders, ...chats, ...(database ? [database] : [])]) fs.mkdirSync(dir, { recursive: true });
     process.stdout.on("error", () => process.exit(0));
     process.stdin.on("end", () => process.exit(0)).on("error", () => process.exit(0)).resume();
+    // Room for a save in a full box. Kept only while there is plenty; whoever needs it deletes it.
+    let low = false;
+    const space = () => {
+      let free;
+      try { const disk = fs.statfsSync(path.dirname(reserve)); free = disk.bavail * disk.bsize; } catch { return; }
+      if (free < lowBytes) {
+        if (!low) process.stdout.write("low " + free + "\n");
+        low = true;
+      } else if (free > lowBytes + 2 * reserveBytes) {
+        low = false;
+        if (lstat(reserve) === null) spawnSync("fallocate", ["-l", String(reserveBytes), reserve], { stdio: "ignore" });
+      }
+    };
     look();
     say();
+    space();
+    setInterval(space, 5000);
     return undefined;
   },
 

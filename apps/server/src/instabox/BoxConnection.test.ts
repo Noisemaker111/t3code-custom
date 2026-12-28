@@ -9,6 +9,7 @@ import * as NodeTimersPromises from "node:timers/promises";
 
 import { BoxConnection } from "./BoxConnection.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
+import { BOX_HELPER } from "./BoxHelper.ts";
 
 const has = (command: string) =>
   NodeChildProcess.spawnSync(command, ["--version"], { stdio: "ignore" }).status === 0;
@@ -24,6 +25,11 @@ while [ $# -gt 0 ]; do
     *) shift; break ;;
   esac
 done
+# Full for as long as the file named in "full" is there.
+full="$(dirname "$0")/../full"
+if [ -z "$master" ] && [ -f "$full" ] && [ -e "$(cat "$full")" ]; then
+  case "$*" in *reserve*) ;; *) echo "write failed: No space left on device" >&2; exit 1 ;; esac
+fi
 [ -z "$master" ] || { : > "$socket"; exec sleep 1000; }
 exec sh -c "$*"
 `;
@@ -99,7 +105,54 @@ NodeTest.it(
       await NodeTimersPromises.setTimeout(100);
     NodeAssert.equal(box.changed, true, "an edit");
     NodeAssert.ok(await settles(), "saved once more");
+
+    const reserve = NodePath.join(control, "reserve");
+    const full = NodePath.join(dir, "full");
+    NodeFS.writeFileSync(reserve, "set aside");
+    NodeFS.writeFileSync(full, reserve);
+    NodeFS.writeFileSync(NodePath.join(root, "a"), "three\n");
+    await box.save(root);
+    NodeAssert.ok(!NodeFS.existsSync(reserve), "a full box gives up what was set aside");
+    NodeAssert.equal(box.takeLowSpace(), null, "and its work is saved after all");
+    // Nothing helps: this file is never given up.
+    NodeFS.writeFileSync(full, full);
+    await NodeAssert.rejects(box.save(root), /No space left/);
+    NodeAssert.deepEqual(box.takeLowSpace(), { freeBytes: 0, unsaved: true });
+    await NodeAssert.rejects(box.save(root), /No space left/);
+    NodeAssert.equal(box.takeLowSpace(), null, "told once, not at every try");
+    NodeFS.rmSync(full);
+    await box.save(root);
     box.close();
     NodeAssert.equal(box.changed, true, "without its connection it cannot tell");
   },
 );
+
+NodeTest.it("the box's own look tells once that its disk is nearly full", async (test) => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-space-"));
+  const helper = NodePath.join(dir, "helper.mjs");
+  NodeFS.writeFileSync(helper, BOX_HELPER);
+  const look = async (lowBytes: number) => {
+    const what = {
+      folders: [],
+      chats: [],
+      database: null,
+      everyMs: 100,
+      reserve: NodePath.join(dir, "reserve"),
+      lowBytes,
+      reserveBytes: 4096,
+    };
+    const child = NodeChildProcess.spawn(process.execPath, [helper, "watch", JSON.stringify(what)]);
+    test.after(() => child.kill());
+    let said = "";
+    child.stdout.on("data", (chunk: Buffer) => (said += chunk.toString("utf8")));
+    for (let waited = 0; !said.includes("\n") && waited < 100; waited += 1)
+      await NodeTimersPromises.setTimeout(50);
+    await NodeTimersPromises.setTimeout(6000);
+    return said.split("\n").filter((line) => line.startsWith("low ")).length;
+  };
+  const [plenty, nearlyFull] = await Promise.all([look(1), look(Number.MAX_SAFE_INTEGER)]);
+  NodeAssert.equal(plenty, 0);
+  NodeAssert.equal(nearlyFull, 1);
+  NodeAssert.equal(NodeFS.statSync(NodePath.join(dir, "reserve")).size, 4096);
+  NodeFS.rmSync(dir, { recursive: true, force: true });
+});
