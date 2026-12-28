@@ -865,3 +865,28 @@ NodeTest.it("our own server's boxes come first, cost nothing, and end with it", 
     NodeAssert.equal(yield* both.ownRoom!, false);
   }).pipe(Effect.runPromise);
 });
+
+NodeTest.it("extra box money ends on its date instead of coming back every month", async () => {
+  const usage = {
+    costUsd: 20,
+    includedUsd: 5,
+    countedUntil: Date.now(),
+    allocatedDiskGiB: 0,
+    includedDiskGiB: 200,
+    startsLeftShare: 1,
+  };
+  const budget = (extraUntil: number | undefined) =>
+    makeBoxBudget({
+      client: { usage: () => Effect.succeed(usage) },
+      extraUsd: 30,
+      extraUntil,
+      runs: [],
+      persist: () => {},
+    });
+  await Effect.gen(function* () {
+    yield* budget(Date.now() + 60_000).allowStart("needed");
+    yield* budget(undefined).allowStart("needed");
+    NodeAssert.equal(yield* budget(Date.now() - 1).exhausted, true);
+    NodeAssert.equal(yield* budget(Number.NaN).exhausted, true);
+  }).pipe(Effect.runPromise);
+});
