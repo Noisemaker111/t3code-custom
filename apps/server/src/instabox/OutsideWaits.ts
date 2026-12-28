@@ -133,7 +133,7 @@ async function targetsOf(
       continue;
     }
     const found = outsideWait(wait.command);
-    if (found === null || found.unnamed) return null;
+    if (found === null || found.unnamed || found.branch) return null;
     if (found.seconds > 0) {
       targets.push({ kind: "time", at: wait.startedAt + found.seconds * 1000 });
       continue;

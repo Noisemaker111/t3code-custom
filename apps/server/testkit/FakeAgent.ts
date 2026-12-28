@@ -15,6 +15,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Latch from "effect/Latch";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
@@ -40,16 +41,29 @@ export interface FakeTurn {
   ) => Effect.Effect<void>;
 }
 
-/** An agent that does nothing by itself: the test takes each turn it is given and says how it ends. */
-export const make = Effect.gen(function* () {
+/**
+ * An agent that does nothing by itself: the test takes each turn it is given and says how it ends.
+ * With `perThread`, each thread has a process of its own, as threads in boxes do.
+ */
+export const makeWith = Effect.fnUntraced(function* (options: { readonly perThread: boolean }) {
   const turns = yield* Queue.unbounded<FakeTurn>();
   const steers = yield* Queue.unbounded<string>();
   const ended = yield* Queue.unbounded<void>();
   /** What it left running in the background, which ends with its process. */
   const left: { waits: ReadonlyArray<ProviderAdapter.ProviderAdapterPendingWait> } = { waits: [] };
+  /** Closed, a new process waits to start, as one does whose thread stands in the line for a box. */
+  const room = yield* Latch.make(true);
+  const capabilities = {
+    ...CodexProviderCapabilities,
+    sessions: {
+      ...CodexProviderCapabilities.sessions,
+      supportsMultipleProviderThreadsPerSession: !options.perThread,
+    },
+  };
   const openSession = Effect.fnUntraced(function* (input: {
     readonly providerSessionId: ProviderSessionId;
   }) {
+    yield* room.await;
     const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.offer(ended, undefined));
     let interrupt: Effect.Effect<void> = Effect.void;
@@ -108,6 +122,7 @@ export const make = Effect.gen(function* () {
       providerSessionId: input.providerSessionId,
       providerSession: makeProviderSession(input.providerSessionId, yield* DateTime.now, {
         status: "ready",
+        capabilities,
       }),
       events: Stream.fromQueue(events),
       backgroundTasksEndWithProcess: true,
@@ -147,6 +162,7 @@ export const make = Effect.gen(function* () {
   });
   return {
     left,
+    room,
     /** The next end of its process. */
     ended: Queue.take(ended),
     /** The next turn the server starts. */
@@ -157,13 +173,15 @@ export const make = Effect.gen(function* () {
       ProviderAdapter.ProviderAdapter.of({
         instanceId,
         driver,
-        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+        getCapabilities: () => Effect.succeed(capabilities),
         planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
         openSession,
       }),
     ]),
   };
 });
+
+export const make = makeWith({ perThread: false });
 
 /** The real orchestrator, database and effect worker around a fake agent. */
 export const layer = (

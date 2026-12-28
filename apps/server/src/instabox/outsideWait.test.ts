@@ -10,6 +10,7 @@ const nothing = {
   pulls: [],
   seconds: 0,
   unnamed: false,
+  branch: false,
 };
 
 NodeTest.it("knows the commands chats really wait with", () => {
@@ -38,6 +39,11 @@ NodeTest.it("knows the commands chats really wait with", () => {
       "while ! gh run view 9 --json conclusion | grep -q success; do sleep 20; done",
       { runs: ["9"] },
     ],
+    // Held a box on 2026-12-28 until another chat's recording was on the branch.
+    [
+      `until git fetch -q origin main && git ls-tree -r --name-only origin/main truth-pack/recordings/numbers | grep -q "/riding"; do sleep 60; done; git log origin/main --oneline -3`,
+      { branch: true },
+    ],
   ];
   for (const [text, expected] of cases) {
     NodeAssert.deepEqual(outsideWait(text), { ...nothing, ...expected }, text);
@@ -48,7 +54,13 @@ NodeTest.it("refuses only a wait that T3 could do in the chat's place", () => {
   NodeAssert.match(refusedWait("gh run watch 12", false) ?? "", /run_in_background/);
   NodeAssert.equal(refusedWait("gh run watch 12", true), undefined);
   NodeAssert.match(refusedWait("gh run watch $id", true) ?? "", /number/);
-  NodeAssert.equal(refusedWait("bun test", false), undefined);
+  const branch = "until git fetch -q && git log origin/main | grep -q x; do sleep 60; done";
+  for (const inBackground of [true, false]) {
+    NodeAssert.match(refusedWait(branch, inBackground) ?? "", /t3_thread_send/);
+  }
+  for (const command of ["bun test", "git fetch -q origin main; git log -3 origin/main"]) {
+    NodeAssert.equal(refusedWait(command, false), undefined, command);
+  }
 });
 
 NodeTest.it("leaves everything else in its box", () => {
@@ -69,6 +81,9 @@ NodeTest.it("leaves everything else in its box", () => {
     "gh run watch 12 -R a/b; gh run watch 13 -R c/d",
     "sleep 600 <<E\nE",
     "echo 'sleep 600",
+    "git fetch; git log -1",
+    "until git fetch && git merge origin/main; do sleep 60; done",
+    "until git push; do sleep 60; done",
   ]) {
     NodeAssert.equal(outsideWait(text), null, text);
   }

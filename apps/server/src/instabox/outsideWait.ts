@@ -15,6 +15,8 @@ export interface OutsideWait {
   readonly seconds: number;
   /** It waits for a run or pull request that the command finds out itself, so nobody else knows it. */
   readonly unnamed: boolean;
+  /** It fetches a branch again and again until somebody else's work is on it. */
+  readonly branch: boolean;
 }
 
 interface Found {
@@ -26,6 +28,7 @@ interface Found {
   /** The loops it is in; a `while` or `until` goes round until what it asks about has changed. */
   readonly loops: Array<"waits" | "counts">;
   unnamed: boolean;
+  branch: boolean;
 }
 
 /** Stands in a word for what only the shell knows. */
@@ -114,6 +117,22 @@ function gh(words: ReadonlyArray<string>, found: Found): boolean {
   return true;
 }
 
+/** What git only reads, besides the fetch that brings a branch up to date. */
+const GIT_READERS = new Set(
+  "fetch ls-remote ls-tree log show diff grep rev-parse rev-list merge-base cat-file".split(" "),
+);
+
+function git(args: ReadonlyArray<string>, found: Found): boolean {
+  let at = 0;
+  while (args[at] === "-C") at += 2;
+  const verb = args[at] ?? "";
+  if (!GIT_READERS.has(verb) || args.some((arg) => arg.startsWith("--output"))) return false;
+  if ((verb === "fetch" || verb === "ls-remote") && found.loops.includes("waits")) {
+    found.branch = true;
+  }
+  return true;
+}
+
 function command(words: ReadonlyArray<string>, found: Found): boolean {
   let at = 0;
   while (at < words.length) {
@@ -153,6 +172,7 @@ function command(words: ReadonlyArray<string>, found: Found): boolean {
     const [flag, text, ...more] = args;
     return /^-l?c$/.test(flag ?? "") && more.length === 0 && !!text && script(text, found);
   }
+  if (name === "git") return git(args, found);
   return name === "gh" && gh(words.slice(at), found);
 }
 
@@ -267,9 +287,10 @@ export function outsideWait(text: string): OutsideWait | null {
     seconds: 0,
     loops: [],
     unnamed: false,
+    branch: false,
   };
   if (!script(text, found)) return null;
-  const github = found.runs.size + found.pulls.size > 0 || found.unnamed;
+  const github = found.runs.size + found.pulls.size > 0 || found.unnamed || found.branch;
   if (!github && found.seconds < LONG_SLEEP_SECONDS) return null;
   return {
     folder: found.folder,
@@ -279,6 +300,7 @@ export function outsideWait(text: string): OutsideWait | null {
     // A pause before or between looks at GitHub is not what is waited for.
     seconds: github ? 0 : found.seconds,
     unnamed: found.unnamed,
+    branch: found.branch,
   };
 }
 
@@ -289,6 +311,9 @@ export function outsideWait(text: string): OutsideWait | null {
 export function refusedWait(command: string, inBackground: boolean): string | undefined {
   const wait = outsideWait(command);
   if (wait === null) return undefined;
+  if (wait.branch) {
+    return "This fetches a branch until somebody else's work is on it, which would hold a box all that time, and T3 cannot tell when that is. If it comes with a pull request or run, wait for that one by its number, started with run_in_background. If another chat makes it, ask that chat with t3_thread_send to message you when it is there. Then end your turn: either one wakes you.";
+  }
   if (wait.unnamed) {
     return "This waits for a run or pull request that the command looks up itself, so T3 cannot wait in its place. Look its number up first, then wait with that number in the command, started with run_in_background.";
   }
