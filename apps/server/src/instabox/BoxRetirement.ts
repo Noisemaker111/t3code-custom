@@ -33,12 +33,14 @@ export const layer = Layer.effectDiscard(
       ),
     );
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) => {
-        if (event.type !== "thread.archived" && event.type !== "thread.deleted") return Effect.void;
-        const reason = event.type === "thread.archived" ? "archived" : "deleted";
-        // Saving and deleting take seconds, and later threads must not wait for it.
-        return boxes.retire(event.threadId, reason).pipe(Effect.forkScoped, Effect.asVoid);
-      }).pipe(
+      Stream.runForEach(
+        engine.streamDomainEventsOf(["thread.archived", "thread.deleted"]),
+        (event) => {
+          const reason = event.type === "thread.archived" ? "archived" : "deleted";
+          // Saving and deleting take seconds, and later threads must not wait for it.
+          return boxes.retire(event.threadId, reason).pipe(Effect.forkScoped, Effect.asVoid);
+        },
+      ).pipe(
         Effect.catchCause((cause) => Effect.logError("Box deletion stopped", { cause })),
         Effect.scoped,
       ),

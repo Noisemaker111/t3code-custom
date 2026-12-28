@@ -1282,17 +1282,15 @@ const make = Effect.gen(function* () {
           { discard: true },
         );
         // Turns that ended from the snapshot on, during that sweep included, still settle.
-        const ended = Option.match(snapshot, {
-          onNone: () => threads.streamDomainEvents,
-          onSome: ({ snapshotSequence }) => threads.streamDomainEventsFrom(snapshotSequence),
-        });
+        const ended = threads.streamDomainEventsOf(
+          ["run.updated"],
+          Option.getOrUndefined(snapshot)?.snapshotSequence,
+        );
         yield* ended.pipe(
-          Stream.filter(
-            (event) =>
-              event.type === "run.updated" &&
-              ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
-                event.payload.status,
-              ),
+          Stream.filter((event) =>
+            ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
+              event.payload.status,
+            ),
           ),
           Stream.map((event) => event.threadId),
           Stream.merge(

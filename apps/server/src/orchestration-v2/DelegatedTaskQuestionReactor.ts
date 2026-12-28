@@ -254,20 +254,22 @@ const make = Effect.gen(function* () {
   )(function* () {
     const parentReactions = yield* KeyedLock.makeRunner<ThreadId>();
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) =>
-        parentOf(event).pipe(
-          Effect.flatMap((parentThreadId) =>
-            parentThreadId === null
-              ? Effect.void
-              : parentReactions.run(parentThreadId, handle(event)),
+      Stream.runForEach(
+        engine.streamDomainEventsOf(["run.updated", "subagent.updated", "runtime-request.updated"]),
+        (event) =>
+          parentOf(event).pipe(
+            Effect.flatMap((parentThreadId) =>
+              parentThreadId === null
+                ? Effect.void
+                : parentReactions.run(parentThreadId, handle(event)),
+            ),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("finding the parent of a delegated task question failed", {
+                threadId: event.threadId,
+                cause,
+              }),
+            ),
           ),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("finding the parent of a delegated task question failed", {
-              threadId: event.threadId,
-              cause,
-            }),
-          ),
-        ),
       ).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("delegated task question event stream failed", { cause }),

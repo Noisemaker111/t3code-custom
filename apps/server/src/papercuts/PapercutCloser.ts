@@ -12,16 +12,12 @@ export const layer = Layer.effectDiscard(
     const engine = yield* Orchestrator.OrchestratorV2;
     const store = yield* PapercutStore.PapercutStore;
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) =>
-        event.type === "thread.settled"
-          ? store
-              .markFixedByThread(event.threadId)
-              .pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("closing papercut cards failed", { error }),
-                ),
-              )
-          : Effect.void,
+      Stream.runForEach(engine.streamDomainEventsOf(["thread.settled"]), (event) =>
+        store
+          .markFixedByThread(event.threadId)
+          .pipe(
+            Effect.catch((error) => Effect.logWarning("closing papercut cards failed", { error })),
+          ),
       ).pipe(
         Effect.catchCause((cause) => Effect.logWarning("papercut event stream failed", { cause })),
       ),

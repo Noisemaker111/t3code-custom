@@ -233,18 +233,18 @@ const make = Effect.gen(function* () {
   const start: RunSupervisor["Service"]["start"] = Effect.fn("RunSupervisor.start")(function* () {
     const perThread = yield* KeyedLock.makeRunner<ThreadId>();
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) =>
-        event.type === "turn-item.updated" || event.type === "run.updated"
-          ? perThread.run(event.threadId, handle(event)).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("RunSupervisor failed to observe domain event", {
-                  threadId: event.threadId,
-                  eventType: event.type,
-                  cause,
-                }),
-              ),
-            )
-          : Effect.void,
+      Stream.runForEach(
+        engine.streamDomainEventsOf(["turn-item.updated", "run.updated"]),
+        (event) =>
+          perThread.run(event.threadId, handle(event)).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("RunSupervisor failed to observe domain event", {
+                threadId: event.threadId,
+                eventType: event.type,
+                cause,
+              }),
+            ),
+          ),
       ).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("RunSupervisor domain event stream failed", { cause }),

@@ -500,6 +500,15 @@ export interface OrchestratorV2DispatchResult {
   readonly replayed?: true;
 }
 
+// One member of the event union can carry several types, which Extract would drop.
+type DomainEventOf<Type, Event = OrchestrationV2DomainEvent> = Event extends {
+  readonly type: infer T;
+}
+  ? [T & Type] extends [never]
+    ? never
+    : Event & { readonly type: T & Type }
+  : never;
+
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
@@ -681,6 +690,14 @@ export interface OrchestratorV2Shape {
     readonly eventType?: OrchestrationV2DomainEvent["type"];
   }) => Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
   readonly streamDomainEvents: Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
+  /**
+   * `streamDomainEvents` of some types only, from `afterSequence` when given. Prefer it: most events
+   * are streamed output, and each one wakes every subscriber of all of them.
+   */
+  readonly streamDomainEventsOf: <const Type extends OrchestrationV2DomainEvent["type"]>(
+    types: ReadonlyArray<Type>,
+    afterSequence?: number,
+  ) => Stream.Stream<DomainEventOf<Type>, OrchestratorV2Error>;
   /** Unbounded like `streamDomainEvents`, replaying from `afterSequence` first. */
   readonly streamDomainEventsFrom: (
     afterSequence: number,
@@ -1098,11 +1115,8 @@ function waveFlushMs(): number {
 }
 
 /**
- * Tasks the wave barrier may hold: `wave_default` (default async, explicit `wakeOn: "wave"`,
- * and `delegate_batch` wave/pipeline tasks) and `settled_only` (blocking `mode: "wait"` if
- * it ever settles after its spawning run ends). Unlike `settled_only`, `wave_default` plans
- * and wakes even while its spawning run is live; alone it never waits. `always`
- * (`wakeOn: "each"`) is never held and never holds siblings.
+ * Tasks the wave barrier may hold: `wave_default` and `settled_only`. Only `wave_default` plans and
+ * wakes while its spawning run is live. `always` (`wakeOn: "each"`) is never held, nor holds others.
  */
 function isWaveBarrierWake(task: Pick<OrchestrationV2Subagent, "completionWake">): boolean {
   const wake = task.completionWake ?? "settled_only";
@@ -20547,6 +20561,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Stream.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
     );
 
+  const streamDomainEventsOf = <const Type extends OrchestrationV2DomainEvent["type"]>(
+    types: ReadonlyArray<Type>,
+    afterSequence?: number,
+  ) =>
+    Stream.unwrap(
+      Effect.map(
+        afterSequence === undefined ? eventSink.latestSequence() : Effect.succeed(afterSequence),
+        (from) => eventSink.stream({ afterSequence: from, eventTypes: types }),
+      ),
+    ).pipe(
+      Stream.map((stored) => stored.event as DomainEventOf<Type>),
+      Stream.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
+    );
+
   return OrchestratorV2.of({
     resumeQueuedRuns,
     recoverDelegatedTasks,
@@ -20825,6 +20853,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     ),
     streamDomainEventsFrom,
+    streamDomainEventsOf,
   });
 });
 
