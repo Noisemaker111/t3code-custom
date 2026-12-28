@@ -24,3 +24,21 @@ export function makeForegroundWorkTracker() {
     }
   };
 }
+
+/**
+ * Whether the event's thread has a running run once the event is applied. Feed it every event in
+ * commit order. A run this has not seen start counts as not running.
+ */
+export function makeRunningRunTracker() {
+  const running = new Map<ThreadId, RunId>();
+  return (event: OrchestrationV2DomainEvent): boolean => {
+    const { threadId } = event;
+    if (event.type === "run.created" || event.type === "run.updated") {
+      if (event.payload.status === "running") running.set(threadId, event.payload.id);
+      else if (running.get(threadId) === event.payload.id) running.delete(threadId);
+    } else if (event.type === "thread.deleted" || event.type === "thread.archived") {
+      running.delete(threadId);
+    }
+    return running.has(threadId);
+  };
+}
