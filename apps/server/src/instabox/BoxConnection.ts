@@ -8,6 +8,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
+import * as NodeZlib from "node:zlib";
 
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
 import { SERVER_ONLY, SETTINGS } from "./boxHome.ts";
@@ -384,9 +385,10 @@ export class BoxConnection {
     return [
       "set -e; umask 077",
       `test -w ${quote(home)} || { echo "this box's image has no ${home}; run scripts/box-snapshot.mjs" >&2; exit 1; }`,
+      // InstaBox takes no command over 64 KiB.
       ...Object.entries(files).map(
         ([file, content]) =>
-          `mkdir -p ${quote(NodePath.dirname(file))}; printf %s ${Buffer.from(content).toString("base64")} | base64 -d > ${quote(file)}`,
+          `mkdir -p ${quote(NodePath.dirname(file))}; printf %s ${NodeZlib.gzipSync(content).toString("base64")} | base64 -d | gzip -d > ${quote(file)}`,
       ),
       `chmod 700 ${quote(`${dir}/bin/gh`)} ${quote(`${dir}/bin/plain`)}`,
       `cat /etc/ssl/certs/ca-certificates.crt ${quote(`${dir}/ca.pem`)} > ${quote(`${dir}/bundle.pem`)}`,
