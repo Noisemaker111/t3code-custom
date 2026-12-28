@@ -248,7 +248,7 @@ parentPort.on("message", (request) => {
     return;
   }
   const { id, values, raw, safeIntegers, received, opening, batch } = request;
-  let notBegun = opening.length > 0 && opening[0].startsWith("BEGIN");
+  let notBegun = opening.length > 0 && String(opening[0]).startsWith("BEGIN");
   let sql = request.sql;
   let operation = "open";
   let iterator;
@@ -261,9 +261,14 @@ parentPort.on("message", (request) => {
       atomic = true;
     }
     for (const statement of opening) {
-      db.exec(statement);
+      if (typeof statement === "string") db.exec(statement);
+      else {
+        sql = statement.sql;
+        prepare(sql, true).statement.run(...statement.params);
+      }
       notBegun = false;
     }
+    sql = request.sql;
     const canceled = () => workerData.readOnly && Atomics.load(received, 1);
     let rows = [];
     let bytes = 0;
@@ -314,6 +319,7 @@ parentPort.on("message", (request) => {
       }
       counts?.push(count);
     }
+    if (request.quiet) return;
     if (pendingBatch) Atomics.wait(received, 0, 0);
     if (atomic) {
       db.exec("COMMIT");
@@ -326,7 +332,7 @@ parentPort.on("message", (request) => {
     try {
       iterator?.return();
     } catch {}
-    if (atomic && db.isTransaction !== false) {
+    if ((atomic || request.quiet) && db.isTransaction !== false) {
       // Never lend a connection with a failed rollback to another writer.
       try {
         db.exec("ROLLBACK");
@@ -380,6 +386,25 @@ export const withAtomicBatches = Effect.fn("SqliteClient.withAtomicBatches")(fun
     ),
   );
 });
+
+const SendWithNext = Context.Reference<boolean>("@t3tools/shared/nodeSqliteClient/SendWithNext", {
+  defaultValue: () => false,
+});
+
+/**
+ * For writes in a transaction whose rows nobody reads: they go to the writer together with the next
+ * statement or the COMMIT, instead of each waiting for an answer of its own. A failure then shows
+ * there, and undoes the transaction as before. They answer no rows.
+ */
+export const sendWithNext = <A, E, R>(
+  sql: Client.SqlClient,
+  writes: Effect.Effect<A, E, R>,
+): Effect.Effect<void, E, R> =>
+  Effect.flatMap(Effect.serviceOption(sql.transactionService), (transaction) =>
+    Effect.asVoid(
+      Option.isSome(transaction) ? Effect.provideService(writes, SendWithNext, true) : writes,
+    ),
+  );
 
 interface WorkerStatement {
   readonly sql: string;
@@ -463,7 +488,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   let nextRequestId = 0;
   // BEGIN and nested savepoints travel with the next statement: each round trip crosses two threads
   // and an event loop turn while the transaction holds its connection, and an empty job needs none.
-  const pendingOpening: string[] = [];
+  const pendingOpening: Array<string | WorkerStatement> = [];
   // A replacement writer would lose the pragmas callers set on it, such as foreign_keys.
   let writerStopped: string | undefined;
 
@@ -604,9 +629,32 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         return options.role === "writer" ? Effect.uninterruptible(reply) : reply;
       });
 
+    /** False when they need an answer or have to be sent by themselves. */
+    const heldForNext = (
+      context: Context.Context<never>,
+      statements: ReadonlyArray<readonly [sql: string, params: ReadonlyArray<unknown>]>,
+    ) => {
+      if (options.role !== "writer" || !Context.get(context, SendWithNext)) return false;
+      if (Context.get(context, AtomicWrite)) return false;
+      if (statements.some(([, params]) => hasLargeBinding(params))) return false;
+      for (const [sql, params] of statements) pendingOpening.push({ sql, params, cached: true });
+      return true;
+    };
+    /** A reader's transaction changed nothing, so nobody has to wait for its end. */
+    const endRead = (sql: string) => {
+      if (stoppedMessage !== undefined) return;
+      const received = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
+      worker.postMessage({ id: -1, quiet: true, sql, params: [], opening: [], received });
+    };
+
     const connection = identity<Connection>({
       execute(sql, params, rowTransform) {
-        const effect = request({ sql, params, cached: true, values: false, raw: false });
+        const effect = Effect.withFiber<ReadonlyArray<any>, SqlError>((fiber) =>
+          heldForNext(fiber.context, [[sql, params]])
+            ? Effect.succeed([])
+            : request({ sql, params, cached: true, values: false, raw: false }),
+        );
         return rowTransform ? Effect.map(effect, rowTransform) : effect;
       },
       ...(options.role === "writer" && {
@@ -619,6 +667,9 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
               cached: !hasLargeBinding(params),
             }));
             return yield* request({ batch, atomic: true });
+          }
+          if (heldForNext(yield* Effect.context<never>(), statements)) {
+            return statements.map(() => []);
           }
           let batch: WorkerStatement[] = [];
           const groups = [batch];
@@ -665,11 +716,21 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
               pendingOpening.splice(pending);
               return Effect.succeed([]);
             }
+            // Whatever is held came after it.
+            pendingOpening.length = 0;
           }
           if (statement === "COMMIT" || statement === "ROLLBACK") {
-            const unopened = pendingOpening[0]?.startsWith("BEGIN") === true;
-            pendingOpening.length = 0;
-            if (unopened) return Effect.succeed([]);
+            const [first] = pendingOpening;
+            const unopened = typeof first === "string" && first.startsWith("BEGIN");
+            const writes = pendingOpening.some((held) => typeof held !== "string");
+            if (statement === "ROLLBACK" || !writes) {
+              pendingOpening.length = 0;
+              if (unopened) return Effect.succeed([]);
+            }
+            if (options.role === "reader") {
+              endRead(statement);
+              return Effect.succeed([]);
+            }
           }
           return request({
             sql: statement,

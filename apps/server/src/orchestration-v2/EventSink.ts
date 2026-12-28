@@ -801,7 +801,7 @@ const layerBase: Layer.Layer<
             events: normalized,
           });
           const outcomes = yield* applyStoredEvents(committed);
-          yield* effectOutbox.enqueue(input.effects);
+          yield* NodeSqliteClient.sendWithNext(sql, effectOutbox.enqueue(input.effects));
           return { committed, outcomes };
         }).pipe(Effect.withTracerEnabled(false)),
         ({ committed, outcomes }) =>
@@ -890,7 +890,7 @@ const layerBase: Layer.Layer<
               input.threadId,
               input.cancelUnsettledEffects,
             );
-            yield* effectOutbox.enqueue(input.effects ?? []);
+            yield* NodeSqliteClient.sendWithNext(sql, effectOutbox.enqueue(input.effects ?? []));
             return { committed: true as const, storedEvents, outcomes, cancelledEffectIds };
           }),
           (result) =>
@@ -1156,7 +1156,7 @@ const layerBase: Layer.Layer<
             input.threadId,
             input.cancelUnsettledEffects,
           );
-          yield* effectOutbox.enqueue(input.effects);
+          yield* NodeSqliteClient.sendWithNext(sql, effectOutbox.enqueue(input.effects));
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             commandId: input.commandId,
             threadId: input.threadId,
@@ -1166,7 +1166,7 @@ const layerBase: Layer.Layer<
             status: "accepted",
             error: null,
           };
-          yield* commandReceipts.upsert(receipt);
+          yield* NodeSqliteClient.sendWithNext(sql, commandReceipts.upsert(receipt));
           return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
         }),
         (result) =>

@@ -106,8 +106,52 @@ NodeTest.test("a read transaction sees one state of the database", (t) =>
           }),
         ),
       );
-      NodeAssert.deepEqual(yield* trips(read), { exit: "Success", trips: 3 });
+      NodeAssert.deepEqual(yield* trips(read), { exit: "Success", trips: 2 });
       NodeAssert.equal(yield* NodeSqliteClient.readOnly(count), 1);
+    }),
+  ),
+);
+
+NodeTest.test("writes that need no answer go with the next statement or the commit", (t) =>
+  withDatabase(
+    t,
+    Effect.fnUntraced(function* ({ sql, trips, ids }) {
+      const add = (id) => sql`INSERT INTO item (id) VALUES (${id})`;
+      const held = (effect) => NodeSqliteClient.sendWithNext(sql, effect);
+      const all = (...effects) => Effect.all(effects, { discard: true });
+      const boom = Effect.fail("boom");
+      const one = (effect) => trips(sql.withTransaction(effect));
+      NodeAssert.deepEqual(yield* one(all(held(add(1)), held(sql.batch([add(2), add(3)])))), {
+        exit: "Success",
+        trips: 1,
+      });
+      NodeAssert.deepEqual(yield* one(all(add(4), held(add(5)))), { exit: "Success", trips: 2 });
+      // Read back in the same transaction.
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* held(add(6));
+          NodeAssert.equal((yield* sql`SELECT id FROM item WHERE id = 6`).length, 1);
+        }),
+      );
+      NodeAssert.deepEqual(ids(), [1, 2, 3, 4, 5, 6]);
+
+      // One that fails undoes everything, and the next transaction works.
+      NodeAssert.equal((yield* one(all(add(7), held(add(1))))).exit, "Failure");
+      NodeAssert.equal((yield* one(held(add(1)))).exit, "Failure");
+      NodeAssert.equal((yield* one(all(held(add(7)), boom))).exit, "Failure");
+      NodeAssert.equal((yield* one(all(add(7), held(add(8)), boom))).exit, "Failure");
+      yield* sql.withTransaction(
+        all(
+          add(7),
+          Effect.exit(sql.withTransaction(all(held(add(8)), boom))),
+          Effect.exit(sql.withTransaction(all(add(8), held(add(9)), boom))),
+          held(add(10)),
+        ),
+      );
+      NodeAssert.deepEqual(ids(), [1, 2, 3, 4, 5, 6, 7, 10]);
+      // Outside a transaction there is no next statement to wait for.
+      yield* held(add(11));
+      NodeAssert.deepEqual(ids(), [1, 2, 3, 4, 5, 6, 7, 10, 11]);
     }),
   ),
 );
