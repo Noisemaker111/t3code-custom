@@ -20,6 +20,9 @@ const SEARCHERS = ["grep", "rg", "ripgrep", "ugrep", "ag", "find", "fd", "fdfind
 /** A program that opens this many projects, each within this time of the last, is going through them all. */
 const SWEEP_PROJECTS = 3;
 const SWEEP_GAP_MS = 2000;
+/** Folders watched for changes at most; each takes a little of the box's memory. */
+const WATCHED_FOLDERS = 50000;
+const WATCH_SETTLE_MS = 200;
 
 const fail = (text) => { process.stderr.write(text + "\n"); process.exit(1); };
 const run = (root, args, options = {}) => spawnSync("git", ["-C", root, ...args], { maxBuffer: 1 << 30, ...options });
@@ -533,6 +536,119 @@ const commands = {
     const state = path.join(control, "checkouts", root.replaceAll(/[^A-Za-z0-9]+/g, "-"), "base.json");
     if (!fs.existsSync(state)) fs.chmodSync(plain, 0);
     return refuse(root + " could not be opened: " + problem);
+  },
+
+  /**
+   * Prints a line when something a save would carry has changed, until its input closes. The first line
+   * says that it watches. Everything it does not see for sure, such as a build's folder, no save carries.
+   */
+  watch() {
+    const { folders, chats, database, everyMs } = JSON.parse(argument);
+    const watched = new Map();
+    // Seen, and nothing in them travels.
+    const passed = new Set();
+    const gitFolders = [];
+    let found = new Set();
+    let again = false;
+    let settling = null;
+    let quiet = null;
+    let unsaid = false;
+    const say = () => {
+      if (quiet !== null) { unsaid = true; return; }
+      process.stdout.write("\n");
+      quiet = setTimeout(() => { quiet = null; if (unsaid) { unsaid = false; say(); } }, everyMs);
+    };
+    const drop = (dir) => {
+      for (const [other, watcher] of watched) if (other === dir || other.startsWith(dir + "/")) { watcher.close(); watched.delete(other); }
+    };
+    const changed = (dir, event, name) => {
+      // Reading the database for a save makes and removes files beside it.
+      if (dir === database && !(event === "change" && /^opencode\.db(-wal)?$/.test(name))) return;
+      // Git takes one even to read; what it writes gets its real name after.
+      if (name?.endsWith(".lock") && gitFolders.some((git) => (dir + "/").startsWith(git + "/"))) return;
+      const file = path.join(dir, name ?? "");
+      if (event === "rename") {
+        if (watched.has(file)) drop(file);
+        if (!lstat(file)?.isDirectory()) passed.delete(file);
+        else if (!passed.has(file)) { found.add(file); again = true; }
+      }
+      // A worktree's is a file, and makes a checkout of its folder.
+      if (name === ".git") again = true;
+      if (name === ".gitignore") { passed.clear(); again = true; }
+      settling ??= setTimeout(settle, WATCH_SETTLE_MS);
+    };
+    const add = (dir) => {
+      if (watched.has(dir)) return;
+      if (watched.size === WATCHED_FOLDERS) fail("too many folders to watch");
+      try {
+        const watcher = fs.watch(dir, (event, name) => changed(dir, event, name));
+        watcher.on("error", () => drop(dir));
+        watched.set(dir, watcher);
+      } catch (error) {
+        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") fail(String(error));
+      }
+    };
+    /** Watches a folder and those in it that the check lets through. */
+    const under = (from, enter = () => true) => {
+      const queue = [from];
+      while (queue.length > 0) {
+        const dir = queue.pop();
+        // Before it is read, so nothing made in between is missed.
+        add(dir);
+        let entries = [];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch {}
+        for (const entry of entries) {
+          const child = path.join(dir, entry.name);
+          if (entry.isDirectory() && enter(child, entry.name)) queue.push(child);
+        }
+      }
+    };
+    const checkout = (root) => {
+      const where = places(root);
+      if (where === null) return;
+      const ignored = new Set(zlist(git(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])).filter((rel) => rel.endsWith("/")));
+      under(root, (dir, name) => {
+        if (name === ".git" || name === "node_modules" || lstat(path.join(dir, ".git")) !== null) return false;
+        const rel = path.relative(root, dir) + "/";
+        try { return !ignored.has(rel) || ignoredFolder(root, rel, {}); } catch { return false; }
+      });
+      for (const folder of [where.gitDir, where.commonDir]) {
+        if (!gitFolders.includes(folder)) gitFolders.push(folder);
+        add(folder);
+      }
+      under(path.join(where.commonDir, "refs"));
+      for (const name of ADMIN_FOLDERS) if (lstat(path.join(where.gitDir, name)) !== null) under(path.join(where.gitDir, name));
+    };
+    const look = () => {
+      const roots = new Set();
+      for (const folder of folders) {
+        const own = places(folder);
+        if (own !== null) { roots.add(own.top); continue; }
+        under(folder, (dir, name) => name !== "node_modules" && lstat(path.join(dir, ".git")) === null
+          && path.relative(folder, dir).split("/").length <= CHECKOUT_DEPTH);
+      }
+      for (const { root } of checkoutsUnder(folders)) roots.add(root);
+      for (const root of roots) checkout(root);
+      for (const folder of chats) under(folder);
+      if (database) add(database);
+    };
+    const settle = () => {
+      settling = null;
+      if (again) {
+        const these = found;
+        again = false;
+        found = new Set();
+        look();
+        for (const dir of these) if (!watched.has(dir)) passed.add(dir);
+      }
+      say();
+    };
+    for (const dir of [...folders, ...chats, ...(database ? [database] : [])]) fs.mkdirSync(dir, { recursive: true });
+    process.stdout.on("error", () => process.exit(0));
+    process.stdin.on("end", () => process.exit(0)).on("error", () => process.exit(0)).resume();
+    look();
+    say();
+    return undefined;
   },
 
   left: () => ({ left: processesOf(argument).length }),

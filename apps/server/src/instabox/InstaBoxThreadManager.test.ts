@@ -9,6 +9,7 @@ import * as NodeTest from "node:test";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as Fiber from "effect/Fiber";
 
 import { type BoxRun, makeBoxBudget, spentSince } from "./BoxBudget.ts";
@@ -89,6 +90,7 @@ function fakeBoxes() {
     /** The connection is up. Off, whatever runs through it has ended. */
     connected: true,
     killsForMemory: 0,
+    changed: true,
   };
   const set = (id: string, machineState: string) =>
     Effect.sync(() => {
@@ -137,6 +139,9 @@ function fakeBoxes() {
       return {
         get alive() {
           return state.connected;
+        },
+        get changed() {
+          return state.changed;
         },
         sshSaid: "Timeout, server not responding.",
         probe: async () => (state.connected ? state.killsForMemory : null),
@@ -711,6 +716,34 @@ NodeTest.it("tells an agent whose box was lost from one that ended by itself", a
     NodeAssert.match((yield* manager.lostAgent("one", "exited with code 255")) ?? "", /memory/);
     NodeAssert.equal(yield* manager.lostAgent("one", "exited with code 1"), undefined);
   }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
+NodeTest.it("a working box is saved on the clock only when something in it changed", async () => {
+  const stateDir = tempDir();
+  const { calls, state, client, connect } = fakeBoxes();
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    yield* manager.wrapCommand({ ...launch, command: "claude" });
+    const saves = Effect.gen(function* () {
+      calls.length = 0;
+      yield* TestClock.adjust("31 seconds");
+      return calls.filter((call) => call === "saved").length;
+    });
+    NodeAssert.equal(yield* saves, 1);
+    state.changed = false;
+    NodeAssert.equal(yield* saves, 0);
+    state.changed = true;
+    NodeAssert.equal(yield* saves, 1);
+  }).pipe(Effect.scoped, Effect.provide(TestClock.layer()), Effect.runPromise);
   NodeFS.rmSync(stateDir, { recursive: true });
 });
 

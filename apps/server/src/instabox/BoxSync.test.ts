@@ -378,3 +378,74 @@ NodeTest.it(
     NodeFS.rmSync(dir, { recursive: true, force: true });
   },
 );
+
+NodeTest.it(
+  "a box says when something in it changed that a save would carry, and only then",
+  { skip: !canMount },
+  async (test) => {
+    const { dir, work, sync, command, sh } = fakeBox();
+    const root = NodePath.join(work, "repo");
+    const chats = NodePath.join(work, "chats");
+    NodeFS.mkdirSync(root);
+    sh(root)(
+      `git init -q -b main && ${identity} && printf 'dist/\\nnode_modules/\\n' > .gitignore && mkdir src && echo one > src/a && git add . && git commit -qm one`,
+    );
+    const inBox = (script: string) => runProcess(...command(`cd '${root}' && ${script}`));
+    await sync.sync(root);
+    const request = { folders: [work, root], chats: [chats], database: null, everyMs: 100 };
+    const [bin, args] = sync.boxCommand("watch", JSON.stringify(request));
+    const watcher = NodeChildProcess.spawn(bin, args, { stdio: ["pipe", "pipe", "inherit"] });
+    test.after(() => watcher.stdin.end());
+    let lines = 0;
+    let heard = () => {};
+    watcher.stdout.on("data", (chunk: Buffer) => {
+      lines += chunk.length;
+      heard();
+    });
+    const word = (within = 600) =>
+      new Promise<boolean>((resolve) => {
+        // oxlint-disable-next-line t3code/no-real-time-wait-in-tests, effecttsgo/global-timers -- a real program watches real files, and silence is what is checked.
+        const late = setTimeout(() => resolve(false), within);
+        heard = () => {
+          clearTimeout(late);
+          resolve(true);
+        };
+      });
+    const says = async (script: string, within?: number) => {
+      const said = word(within);
+      await inBox(script);
+      return said;
+    };
+    NodeAssert.ok(await word(5000), "it says when it begins to watch");
+    // Once the files are older than a second, git writes down that it looked at them.
+    await says("sleep 1.5; git status");
+    while (await word());
+    NodeAssert.equal(await says("git status; git log -1; cat src/a"), false, "reading");
+    const save = word();
+    await sync.syncFolder(root, false, [work]);
+    NodeAssert.equal(await save, false, "a save that finds nothing");
+    // A build may make its folder, which is looked at once.
+    await says("mkdir -p dist/x node_modules/y && head -c 30000000 /dev/zero > dist/x/big");
+    await word();
+    NodeAssert.equal(await says("echo b > node_modules/y/b"), false, "an install");
+    for (const [what, script] of [
+      ["an edit", "echo two > src/a"],
+      ["a new folder", "mkdir -p new/deep"],
+      ["a file in it", "echo x > new/deep/x"],
+      ["a commit", "git add -A && git commit -qm two"],
+      ["a branch", "git update-ref refs/heads/side HEAD"],
+      ["another checkout", `git worktree add -q '${work}/tree'`],
+      ["an edit in that", `echo three > '${work}/tree/src/a'`],
+      ["a chat", `echo '{}' > '${chats}/one.jsonl'`],
+    ] as const) {
+      NodeAssert.ok(await says(script, 5000), what);
+      // Whatever it still had to say about that.
+      while (await word());
+    }
+    const ended = new Promise((resolve) => watcher.on("exit", resolve));
+    watcher.stdin.end();
+    await ended;
+    NodeAssert.ok(lines < 30, `${lines} lines`);
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);

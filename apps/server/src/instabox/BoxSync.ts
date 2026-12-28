@@ -267,7 +267,7 @@ export class BoxCheckoutSync {
     return quote(`${this.link.stateDir}/bin/plain`);
   }
 
-  private boxCommand(command: string, argument = ""): readonly [string, ReadonlyArray<string>] {
+  boxCommand(command: string, argument = ""): readonly [string, ReadonlyArray<string>] {
     return this.link.command(
       `${this.plainView} node ${quote(`${this.link.stateDir}/helper.mjs`)} ${command} ${quote(argument)}`,
     );
