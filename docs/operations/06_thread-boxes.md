@@ -43,6 +43,7 @@ T3 reads what the plan includes and what has been used from InstaBox, and adds w
   "address": "<its address>",
   "image": "t3box",
   "slots": 8,
+  "cores": 12,
   "until": "2026-12-28T22:00:00Z"
 }
 ```

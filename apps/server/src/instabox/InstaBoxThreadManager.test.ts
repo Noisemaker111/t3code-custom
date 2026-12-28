@@ -710,6 +710,7 @@ NodeTest.it("our own server's boxes come first, cost nothing, and end with it", 
     address: "192.0.2.1",
     image: "t3box",
     slots: 1,
+    cores: 12,
     until: "2026-12-28T22:00:00Z",
   };
   const run = async (command: string) => {
