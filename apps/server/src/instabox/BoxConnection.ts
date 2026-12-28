@@ -38,7 +38,10 @@ export async function keepOldWork(
   const pack = 'cd /data/workspace 2>/dev/null && [ -n "$(ls -A)" ] || exit 0; tar -cz .';
   const part = `${file}.part`;
   NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
-  const ssh = ["ssh", ...SSH_QUIET, "-p", String(port), `${token}@${host}`, pack];
+  // Whoever waits for this box's room must not wait for one that never answers.
+  const answers = ["ConnectTimeout=20", "ServerAliveInterval=15", "ServerAliveCountMax=4"];
+  const options = answers.flatMap((option) => ["-o", option]);
+  const ssh = ["ssh", ...SSH_QUIET, ...options, "-p", String(port), `${token}@${host}`, pack];
   await runProcess("sh", ["-c", 'to="$1"; shift; exec "$@" > "$to"', "keep", part, ...ssh]);
   if (NodeFS.statSync(part).size > 0) NodeFS.renameSync(part, file);
   else NodeFS.rmSync(part);

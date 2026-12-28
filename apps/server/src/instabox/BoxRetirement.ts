@@ -1,6 +1,7 @@
 /**
  * Tells the box manager what it needs to know about threads: which are archived or deleted, so that their
- * boxes go once their work is saved, and when a person last wrote in one, so that it need not wait.
+ * boxes go once their work is saved, when a person last wrote in one, and whose helper it is, for its place in
+ * the line for boxes.
  */
 import { ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -17,18 +18,22 @@ export const layer = Layer.effectDiscard(
     const boxes = yield* InstaBoxThreadManager;
     if (!boxes.enabled) return;
     const engine = yield* Orchestrator.OrchestratorV2;
-    boxes.onWrittenAt((threadId) =>
+    boxes.onAboutThread((threadId) =>
       engine.getThreadShell(ThreadId.make(threadId)).pipe(
-        Effect.map((shell) =>
-          shell?.latestUserAuthoredMessageAt
+        Effect.map((shell) => ({
+          writtenAt: shell?.latestUserAuthoredMessageAt
             ? DateTime.toEpochMillis(shell.latestUserAuthoredMessageAt)
             : null,
-        ),
+          startedBy:
+            shell?.lineage.relationshipToParent === "subagent"
+              ? shell.lineage.parentThreadId
+              : null,
+        })),
         Effect.catch((error) =>
           Effect.logError("Could not look up who writes in a thread that needs a box", {
             threadId,
             detail: error.message,
-          }).pipe(Effect.as(null)),
+          }).pipe(Effect.as({ writtenAt: null, startedBy: null })),
         ),
       ),
     );

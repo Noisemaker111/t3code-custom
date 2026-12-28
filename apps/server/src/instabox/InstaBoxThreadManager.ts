@@ -104,12 +104,14 @@ interface MakingBox {
   sure: boolean;
 }
 
-/** A thread without a box. All of them stand in one line, those a person writes in before the rest. */
+/** A thread without a box. All of them stand in one line, in the order of `inOrder`. */
 interface Waiter {
   readonly threadId: string;
   readonly project: string | undefined;
   /** A person writes in it. */
   person: boolean;
+  /** The thread that started it has a box, and keeps it while it waits for this one. */
+  helper: boolean;
   /** When it first joined. One whose box came to nothing stands where it stood. */
   readonly since: number;
   /** A box is being made for it alone. */
@@ -153,6 +155,8 @@ const NEXT_AFTER = "5 seconds";
 const KEEP_IDLE_BOX_MS = 3 * 24 * 3_600_000;
 /** How long a box is kept for an agent that starts, or that was cut off and continues by itself. */
 const COMES_BACK_MS = 5 * 60_000;
+/** How long an idle box that could not be saved is left alone before it is tried again. */
+const STUCK_AGAIN_MS = 10 * 60_000;
 const START_WAITS = 180;
 /** How many boxes that never run a thread is made before it is told. */
 const BOXES_TRIED = 3;
@@ -173,6 +177,11 @@ const hashOf = (threadId: string) =>
 export function isInstaBoxUnit(unit: string): boolean {
   return unit.startsWith(UNIT_PREFIX);
 }
+
+/** When a person last wrote in a thread, in epoch milliseconds, and the thread it is a helper of. */
+type AboutThread = (
+  threadId: string,
+) => Effect.Effect<{ readonly writtenAt: number | null; readonly startedBy: string | null }>;
 
 export interface InstaBoxThreadManagerShape {
   readonly enabled: boolean;
@@ -231,8 +240,8 @@ export interface InstaBoxThreadManagerShape {
   readonly openProject: (machineId: string, root: string) => Effect.Effect<void, BoxError>;
   /** A run of this thread is being prepared, by an agent or by someone who typed. */
   readonly preparing: (threadId: string, folder: string, byAgent: boolean) => Effect.Effect<void>;
-  /** Sets how to look up when a person last wrote in a thread, in epoch milliseconds. */
-  readonly onWrittenAt: (writtenAt: (threadId: string) => Effect.Effect<number | null>) => void;
+  /** Sets how to look up what a thread's place in the line depends on. */
+  readonly onAboutThread: (lookUp: AboutThread) => void;
   /** The threads whose box is nearly full, each once, for its agent to be told. */
   readonly lowOnSpace: Effect.Effect<ReadonlyArray<BoxLowSpace & { readonly threadId: string }>>;
   /** Ends once a thread waits because every box there is room for is in use. */
@@ -261,7 +270,7 @@ const disabledManager: InstaBoxThreadManagerShape = {
   typing: () => Effect.void,
   preparing: () => Effect.void,
   openProject: () => Effect.void,
-  onWrittenAt: () => {},
+  onAboutThread: () => {},
   lowOnSpace: Effect.succeed([]),
   wanted: Effect.never,
   retire: () => Effect.void,
@@ -412,12 +421,16 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   }
 
   /**
-   * Every thread that waits for a box: those a person writes in, then the others, each first come first.
+   * Every thread that waits for a box: those a person writes in, then the helpers of threads that have
+   * one, which come free no sooner than their helpers are done, then the others, each first come first.
    * Whatever comes free goes to the first it fits.
    */
   const line: Array<Waiter> = [];
-  const inOrder = (a: Waiter, b: Waiter) =>
-    Number(b.person) - Number(a.person) || a.since - b.since;
+  const inOrder = (
+    a: Pick<Waiter, "person" | "helper" | "since">,
+    b: Pick<Waiter, "person" | "helper" | "since">,
+  ) =>
+    Number(b.person) - Number(a.person) || Number(b.helper) - Number(a.helper) || a.since - b.since;
   /** Its place, kept until its agent starts or cannot, and for a while after it was stopped. */
   const placeOf = (threadId: string) => {
     const inLine = records.get(threadId)?.inLine;
@@ -431,6 +444,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const inLine = records.get(threadId)?.inLine;
     if (inLine !== undefined) update(threadId, { inLine: { ...inLine, left: nowMs() } });
   };
+  /** Threads whose idle box could not be saved when its room was needed, so it is still there. */
+  const stuck = new Map<string, { readonly at: number; readonly why: string }>();
   /** What the start of each thread's agent is at, and since when. */
   const starting = new Map<string, { readonly step: string; readonly since: number }>();
   const waitsFor = (threadId: string) => {
@@ -439,14 +454,20 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const waiter = line[at];
     if (waiter?.making) return `its new box to start, ${minutes(waiter.since)}`;
     if (waiter !== undefined) {
-      return `a free box, number ${at + 1} of ${line.length} in the line, ${minutes(waiter.since)}`;
+      const kept = [...stuck].map(
+        ([other, { why }]) => `. The idle box of ${other} could not be saved to make room: ${why}`,
+      );
+      return `a free box, number ${at + 1} of ${line.length} in the line, ${minutes(waiter.since)}${kept.join("")}`;
     }
     const start = starting.get(threadId);
     return start && `${start.step}, ${minutes(start.since)}`;
   };
-  let writtenAt: (threadId: string) => Effect.Effect<number | null> = () => Effect.succeed(null);
-  const personWrites = (threadId: string) =>
-    Effect.map(writtenAt(threadId), (at) => at !== null && nowMs() - at < WRITES_IN_MS);
+  let aboutThread: AboutThread = () => Effect.succeed({ writtenAt: null, startedBy: null });
+  const rankOf = (threadId: string) =>
+    Effect.map(aboutThread(threadId), ({ writtenAt, startedBy }) => ({
+      person: writtenAt !== null && nowMs() - writtenAt < WRITES_IN_MS,
+      helper: startedBy !== null && records.get(startedBy)?.machineId !== undefined,
+    }));
   /** Rung when somebody joins the line, a box that was being made is done, or an agent let its box go. */
   const bell = yield* Queue.sliding<void>(1);
   /** Open while somebody waits because every box there is room for is in use. */
@@ -602,12 +623,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       .toSorted(
         (a, b) =>
           Number(viewers.has(a.threadId)) - Number(viewers.has(b.threadId)) ||
-          Number(b.saved === true) - Number(a.saved === true) ||
           a.lastUsedAt.localeCompare(b.lastUsedAt),
       );
     for (const { threadId, machineId } of oldestFirst) {
       const box = boxes.get(threadId);
       if (comesBack(threadId) || (box !== undefined && isWorking(threadId, box))) continue;
+      if (nowMs() - (stuck.get(threadId)?.at ?? 0) < STUCK_AGAIN_MS) continue;
       // Deleting one that is already gone would free nothing.
       if ((yield* client.getMachine(machineId!)) === null) continue;
       // A thread that is being given its box holds its lock and may itself wait for this room.
@@ -628,12 +649,14 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         )
         .pipe(
           Effect.map(Option.getOrElse(() => false)),
-          Effect.catch((error) =>
-            Effect.logWarning("A box is kept although its room is needed", {
+          Effect.catch((error) => {
+            stuck.set(threadId, { at: nowMs(), why: error.message });
+            return Effect.logWarning("A box is kept although its room is needed", {
               threadId,
+              machineId,
               detail: error.message,
-            }).pipe(Effect.as(false)),
-          ),
+            }).pipe(Effect.as(false));
+          }),
         );
       if (gone) return true;
     }
@@ -1028,7 +1051,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     while (line.length > 0) {
       // Someone may have written in one since it began to wait.
       for (const waiter of line.filter(({ person }) => !person)) {
-        waiter.person = yield* personWrites(waiter.threadId);
+        Object.assign(waiter, yield* rankOf(waiter.threadId));
       }
       line.sort(inOrder);
       for (const waiter of line.filter((one) => !one.making)) {
@@ -1128,12 +1151,11 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const at = folder ?? existing?.folders?.[0];
     const project = at === undefined ? undefined : yield* projectOf(at);
     while (box === null && machine === null) {
-      const person = yield* personWrites(threadId);
+      const rank = yield* rankOf(threadId);
       // One that lost its box while the server stopped does not start again at the end.
       const since = placeOf(threadId) ?? (comesBack(threadId) ? startedAt : nowMs());
       const ahead = line.filter(
-        (other) =>
-          !other.making && (Number(other.person) - Number(person) || since - other.since) >= 0,
+        (other) => !other.making && inOrder(other, { ...rank, since }) <= 0,
       );
       const claimed = yield* claim(threadId, project, ahead);
       if (claimed !== null) box = claimed.box;
@@ -1141,7 +1163,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         const waiter: Waiter = {
           threadId,
           project,
-          person,
+          ...rank,
           since,
           making: false,
           given: yield* Deferred.make<ThreadBox | null, InstaBoxApiError | BoxError>(),
@@ -1311,6 +1333,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             });
             unitThreads.set(unit, threadId);
             settled.delete(threadId);
+            stuck.delete(threadId);
             agents.delete(threadId);
             if (NodePath.basename(command) === "agy") {
               let count = 0;
@@ -1560,7 +1583,10 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         if (machine.state !== "running") {
           yield* budget.allowStart("needed", machineId);
           yield* budget.started(machineId);
-          yield* client.resumeMachine(machineId);
+          yield* Effect.raceFirst(
+            onlyFailure(client.resumeMachine(machineId)),
+            firstRun(machineId),
+          );
         }
         const token = yield* client.createSshToken(machineId);
         const file = NodePath.join(threadDirOf(threadId), "old-box.tar.gz");
@@ -1581,6 +1607,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     }
     yield* budget.stopped(machineId);
     update(threadId, { machineId: undefined, machineName: undefined, image: undefined });
+    stuck.delete(threadId);
   });
 
   const retireNow = Effect.fn("InstaBoxThreadManager.retireNow")(function* (threadId: string) {
@@ -1864,8 +1891,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         Effect.forkIn(layerScope),
       );
     }),
-    onWrittenAt: (lookUp) => {
-      writtenAt = lookUp;
+    onAboutThread: (lookUp) => {
+      aboutThread = lookUp;
     },
     wanted: noRoom.await,
     retire,
