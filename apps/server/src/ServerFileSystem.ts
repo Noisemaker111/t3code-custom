@@ -2,8 +2,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- types the unpatched `original-fs` module.
-import type * as NodeFS from "node:fs";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a missing file without an error, and the types of `original-fs`.
+import * as NodeFS from "node:fs";
 
 const errorTag = (code: unknown): PlatformError.SystemErrorTag => {
   switch (code) {
@@ -28,17 +28,28 @@ const errorTag = (code: unknown): PlatformError.SystemErrorTag => {
 };
 
 /**
- * Under Electron, `node:fs` treats `.asar` files as folders and never unlinks them, so a recursive
- * delete of a folder holding one (Electron in a worktree's `node_modules`) fails partway with
- * ENOTEMPTY. Recursive deletes go through `original-fs`, Electron's unpatched fs; plain Node has none.
+ * Node's file system, except that `exists` answers a missing file without building a PlatformError,
+ * and recursive deletes under Electron use `original-fs`: its `node:fs` treats `.asar` files as
+ * folders and never unlinks them, so deleting a folder holding one fails with ENOTEMPTY.
  */
 export const layer = Layer.effect(
   FileSystem.FileSystem,
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const originalFs = process.getBuiltinModule("original-fs") as typeof NodeFS | undefined;
-    if (originalFs === undefined) return fileSystem;
-    return FileSystem.make({
+    const exists: FileSystem.FileSystem["exists"] = (path) =>
+      // Node throws at once on a path holding a NUL, which Effect's reports as an error.
+      path.includes("\0")
+        ? fileSystem.exists(path)
+        : Effect.callback((resume) => {
+            NodeFS.access(path, (error) => {
+              if (error === null) resume(Effect.succeed(true));
+              else if (error.code === "ENOENT") resume(Effect.succeed(false));
+              else resume(fileSystem.exists(path));
+            });
+          });
+    if (originalFs === undefined) return FileSystem.FileSystem.of({ ...fileSystem, exists });
+    const unpatched = FileSystem.make({
       ...fileSystem,
       remove: (path, options) =>
         options?.recursive
@@ -58,5 +69,6 @@ export const layer = Layer.effect(
             })
           : fileSystem.remove(path, options),
     });
+    return FileSystem.FileSystem.of({ ...unpatched, exists });
   }),
 );

@@ -1,4 +1,6 @@
+import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -64,31 +66,44 @@ const logVcsProjectConfigError = (error: VcsProjectConfigError) =>
     }),
   );
 
+const FOLDER_CAPACITY = 4_096;
+/** How long a new `.t3code/vcs.json` can go unseen, as long as the driver's own detection. */
+const FOLDER_TTL = Duration.minutes(5);
+
 /** @public */
 export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  const findConfigPath = Effect.fn("VcsProjectConfig.findConfigPath")(function* (cwd: string) {
-    let current = cwd;
-    while (true) {
-      const candidate = path.join(current, ".t3code", "vcs.json");
-      const exists = yield* fileSystem.exists(candidate).pipe(
+  // Every git question about a checkout walks from it to the root, and hardly any folder has the
+  // file. All checkouts share their upper folders, so each folder is asked once for all of them.
+  const hasConfig = yield* Cache.make({
+    capacity: FOLDER_CAPACITY,
+    timeToLive: FOLDER_TTL,
+    lookup: (folder: string) => {
+      const configPath = path.join(folder, ".t3code", "vcs.json");
+      return fileSystem.exists(configPath).pipe(
         Effect.mapError(
           (cause) =>
-            new VcsProjectConfigError({
-              operation: "inspect",
-              cwd,
-              configPath: candidate,
-              cause,
-            }),
+            new VcsProjectConfigError({ operation: "inspect", cwd: folder, configPath, cause }),
         ),
         Effect.catchTags({
           VcsProjectConfigError: (error) => logVcsProjectConfigError(error).pipe(Effect.as(false)),
         }),
       );
-      if (exists) {
-        return Option.some(candidate);
+    },
+  });
+
+  const findConfigPath = Effect.fn("VcsProjectConfig.findConfigPath")(function* (cwd: string) {
+    let current = cwd;
+    while (true) {
+      if (yield* Cache.get(hasConfig, current)) {
+        const found = path.join(current, ".t3code", "vcs.json");
+        // Removed since it was seen: the folders above it decide again.
+        if (yield* fileSystem.exists(found).pipe(Effect.orElseSucceed(() => true))) {
+          return Option.some(found);
+        }
+        yield* Cache.invalidate(hasConfig, current);
       }
 
       const parent = path.dirname(current);
