@@ -38,6 +38,7 @@ import { HUB_KEY_FILE, openCodeKeyFiles } from "./BoxGateway.ts";
 import { type BoxShell, openBoxShell } from "./BoxShell.ts";
 import { projectsIn } from "./BoxProjects.ts";
 import { BoxCheckoutSync } from "./BoxSync.ts";
+import { runningLongerThan } from "./boxCommands.ts";
 import {
   InstaBoxApiError,
   type InstaBoxClient,
@@ -162,6 +163,11 @@ const START_WAITS = 180;
 const BOXES_TRIED = 3;
 /** InstaBox may not find a box that runs, so one counts as gone only after this many looks. */
 const GONE_LOOKS = 5;
+/** How often a folder on its way into a box is looked after, and how long a lost box's copy may end. */
+const LOOK_MS = 30_000;
+const LET_GO_MS = 10_000;
+/** Boxes that stop answering while a thread starts, before it is told. */
+const STARTS_TRIED = 3;
 const FIRST_RUN_LOOK_MS = 200;
 /** A person writes in a thread when they last did so within this. */
 const WRITES_IN_MS = 24 * 3_600_000;
@@ -1255,6 +1261,38 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     update(threadId, { made: { machineId, roots } });
   });
 
+  /**
+   * Brings a folder over, and looks now and then whether the box still answers. A silent one is let go,
+   * which ends what copies through it; what does not end even then is not waited for.
+   */
+  const bringWatched = Effect.fn("InstaBoxThreadManager.bringWatched")(function* (
+    threadId: string,
+    box: ThreadBox,
+    folder: string,
+  ) {
+    const copy = yield* bring(threadId, box, folder).pipe(Effect.forkDetach);
+    const watch = Effect.gen(function* () {
+      for (;;) {
+        yield* Effect.sleep(LOOK_MS);
+        const reachable = (yield* Effect.promise(() => box.probe())) !== null;
+        yield* Effect.logWarning("A folder is still being copied into its box", {
+          threadId,
+          machineId: records.get(threadId)?.machineId,
+          reachable,
+          running: runningLongerThan(LOOK_MS / 2),
+        });
+        if (reachable) continue;
+        yield* Effect.sleep(LET_GO_MS);
+        return yield* new BoxError({
+          step: "bringing its folder over",
+          detail: "the box stopped answering",
+        });
+      }
+    });
+    // Whoever starts the thread still waits for the copy when it is stopped, but not for a lost one.
+    yield* Effect.raceFirst(Effect.interruptible(Fiber.join(copy)), Effect.interruptible(watch));
+  });
+
   /** Saves, then pauses. The disk survives a pause, so work that could not be saved waits there. */
   const pause = Effect.fn("InstaBoxThreadManager.pause")(function* (
     threadId: string,
@@ -1307,14 +1345,30 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
               detail: `${cwd} holds this server's own sign-ins, which never go into a box. Start the thread in a folder inside it`,
             });
           }
-          const box = yield* ready(threadId, "needed", cwd);
+          let box = yield* ready(threadId, "needed", cwd);
           const readyMs = Math.round(performance.now() - from);
           const unit = `${UNIT_PREFIX}${hashOf(threadId)}:${NodeCrypto.randomUUID().slice(0, 8)}`;
           return yield* Effect.gen(function* () {
             update(threadId, { retired: undefined });
-            if (continues !== undefined) box.chats.add(continues);
-            starting.set(threadId, { step: "its folder to be copied into its box", since });
-            yield* bring(threadId, box, cwd);
+            for (let tries = 1; ; tries += 1) {
+              if (continues !== undefined) box.chats.add(continues);
+              starting.set(threadId, { step: "its folder to be copied into its box", since });
+              const failed = yield* bringWatched(threadId, box, cwd).pipe(
+                Effect.as(null),
+                Effect.catch((error) => Effect.succeed(error)),
+              );
+              if (failed === null) break;
+              const current = box;
+              const reachable = (yield* Effect.promise(() => current.probe())) !== null;
+              if (reachable || tries === STARTS_TRIED) return yield* failed;
+              yield* Effect.logWarning("A thread's start lost its box and begins again", {
+                threadId,
+                detail: failed.message,
+                ssh: box.sshSaid,
+              });
+              starting.set(threadId, { step: "its box to answer again", since });
+              box = yield* ready(threadId, "needed", cwd);
+            }
             update(threadId, {
               saved: false,
               midTurn: true,

@@ -45,6 +45,11 @@ process.on("message", ({ id, commands, input, before, timeout, env }) => {
   if (last !== children[0]) {
     if (before) last.stdin.write(before);
     children[0].stdout.pipe(last.stdin);
+    // One that fails takes nothing more, and the first would then wait for it without end.
+    last.on("close", (code) => {
+      if (code !== 0) children[0].kill();
+      children[0].stdout.resume();
+    });
   }
   children[0].stdin.end(input);
   Promise.all(ended).then((codes) => {
@@ -56,9 +61,17 @@ process.on("message", ({ id, commands, input, before, timeout, env }) => {
 `;
 
 interface Waiting {
+  readonly what: string;
+  readonly since: number;
   readonly resolve: (answer: Answer) => void;
   readonly reject: (cause: Error) => void;
 }
+
+/** The programs that have run for longer than this, for the log. */
+export const runningLongerThan = (ms: number): ReadonlyArray<string> =>
+  [...waiting.values()]
+    .filter(({ since }) => performance.now() - since > ms)
+    .map(({ what, since }) => `${what} (${Math.round((performance.now() - since) / 1000)} s)`);
 
 let starter: NodeChildProcess.ChildProcess | null = null;
 let asked = 0;
@@ -96,7 +109,11 @@ function ask(
   return new Promise((resolve, reject) => {
     const child = (starter ??= start());
     const id = (asked += 1);
-    waiting.set(id, { resolve, reject });
+    // The last argument of ssh is what it runs in the box.
+    const what = commands
+      .map(([command, args]) => `${NodePath.basename(command)} ${args.at(-1)?.slice(0, 160) ?? ""}`)
+      .join(" | ");
+    waiting.set(id, { resolve, reject, what, since: performance.now() });
     child.channel?.ref();
     // The environment as it is now, not as it was when the small process started.
     child.send({ id, commands, input, env: { ...process.env }, ...options }, (cause) => {
