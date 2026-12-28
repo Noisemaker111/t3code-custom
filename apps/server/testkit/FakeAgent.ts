@@ -43,9 +43,13 @@ export interface FakeTurn {
 
 /**
  * An agent that does nothing by itself: the test takes each turn it is given and says how it ends.
- * With `perThread`, each thread has a process of its own, as threads in boxes do.
+ * With `perThread`, each thread has a process of its own, as threads in boxes do, and `opening`
+ * says how long that process takes to start.
  */
-export const makeWith = Effect.fnUntraced(function* (options: { readonly perThread: boolean }) {
+export const makeWith = Effect.fnUntraced(function* (options: {
+  readonly perThread: boolean;
+  readonly opening?: (threadId: ThreadId) => Effect.Effect<void>;
+}) {
   const turns = yield* Queue.unbounded<FakeTurn>();
   const steers = yield* Queue.unbounded<string>();
   const ended = yield* Queue.unbounded<void>();
@@ -61,9 +65,11 @@ export const makeWith = Effect.fnUntraced(function* (options: { readonly perThre
     },
   };
   const openSession = Effect.fnUntraced(function* (input: {
+    readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
   }) {
     yield* room.await;
+    if (options.opening) yield* options.opening(input.threadId);
     const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.offer(ended, undefined));
     let interrupt: Effect.Effect<void> = Effect.void;

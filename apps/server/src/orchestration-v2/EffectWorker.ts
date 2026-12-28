@@ -810,11 +810,22 @@ const retryWhileLocked = <A>(settlement: Effect.Effect<A, EffectOutbox.EffectOut
     Effect.retry(settlement, { schedule: lockRetrySchedule, while: isLockTimeout }),
   );
 
+/**
+ * Work that mostly waits, for a box, an agent or a model, and only its own thread waits for it.
+ * It gives its slot back at once, or a few chats in line for a box would hold up every other one.
+ */
+const RELEASES_SLOT: ReadonlySet<EffectOutbox.OrchestrationEffectRequestV2["type"]> = new Set([
+  "provider-turn.start",
+  "provider-turn.restart",
+  // The outbox caps how many of these run.
+  "thread-title.generate",
+]);
+
 type RunOnceOptions = Omit<
   Parameters<EffectOutbox.EffectOutboxV2Shape["claimNext"]>[0],
   "workerId"
 > & {
-  readonly onTitleClaimed?: Effect.Effect<unknown>;
+  readonly releaseSlot?: Effect.Effect<unknown>;
 };
 
 export interface OrchestrationEffectWorkerV2Shape {
@@ -947,7 +958,7 @@ export const layerWithOptions = (
 
       // The worker probes for work repeatedly, including when the outbox is empty.
       const runOnce = Effect.fnUntraced(
-        function* ({ onTitleClaimed, ...filter }: RunOnceOptions = {}) {
+        function* ({ releaseSlot, ...filter }: RunOnceOptions = {}) {
           const claimExit = yield* Effect.exit(outbox.claimNext({ workerId, ...filter }));
           yield* increment(orchestrationEffectClaimsTotal, {
             result: Exit.isFailure(claimExit)
@@ -984,9 +995,7 @@ export const layerWithOptions = (
               yield* outbox.clearCancellation(effect.id);
               return true;
             }
-            if (effect.request.type === "thread-title.generate" && onTitleClaimed) {
-              yield* onTitleClaimed;
-            }
+            if (releaseSlot && RELEASES_SLOT.has(effect.request.type)) yield* releaseSlot;
             return false;
           }).pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
           if (cancelledBeforeExecution) return true;
@@ -1129,7 +1138,6 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
       const livenessPollIntervalMs = Number.isFinite(requestedLivenessPollIntervalMs)
         ? Math.max(1, Math.floor(requestedLivenessPollIntervalMs))
         : DEFAULT_EFFECT_WORKER_LIVENESS_POLL_INTERVAL_MS;
-      // The outbox caps running titles by row, so they can release their slots before they finish.
       const claimLimits =
         concurrency > 1 ? { maxRunningTitleGenerations: concurrency - 1 } : undefined;
       // Notifications wake promptly; availableAt persists retry timing, and liveness polling recovers missed wakeups.
@@ -1137,9 +1145,7 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
         while (true) {
           const slot = yield* Deferred.make<"worked" | "idle" | "failed">();
           yield* worker
-            .runOnce(
-              claimLimits && { ...claimLimits, onTitleClaimed: Deferred.succeed(slot, "worked") },
-            )
+            .runOnce({ ...claimLimits, releaseSlot: Deferred.succeed(slot, "worked") })
             .pipe(
               Effect.map((worked) => (worked ? ("worked" as const) : ("idle" as const))),
               Effect.catchCause((cause) =>
