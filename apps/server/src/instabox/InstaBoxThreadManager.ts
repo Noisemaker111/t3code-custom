@@ -14,7 +14,6 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
@@ -139,6 +138,7 @@ const NEXT_AFTER = "5 seconds";
 /** Each box holds 20 GB of the plan's disk, so an idle thread's box is saved and deleted. */
 const KEEP_IDLE_BOX_MS = 3 * 24 * 3_600_000;
 const START_WAITS = 180;
+const FIRST_RUN_LOOK_MS = 200;
 /** A person writes in a thread when they last did so within this. */
 const WRITES_IN_MS = 24 * 3_600_000;
 /** An agent that stays on this server and ran no command for this long does not need its box awake. */
@@ -442,6 +442,21 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     yield* budget.stopped(machineId);
   });
 
+  /** Ends once a box that is being made or woken runs. The account may not even find a new one at first. */
+  const firstRun = Effect.fn("InstaBoxThreadManager.firstRun")(function* (machineId: string) {
+    for (let waited = 0; waited < START_WAITS * 1000; waited += FIRST_RUN_LOOK_MS) {
+      if ((yield* client.getMachine(machineId))?.state === "running") return;
+      yield* Effect.sleep(FIRST_RUN_LOOK_MS);
+    }
+    return yield* new BoxError({ step: "starting", detail: "it did not start in three minutes" });
+  });
+  /**
+   * Of what the account does with a box, only its failure. That it succeeded shows in the box itself,
+   * and the report of it can come much later or never.
+   */
+  const onlyFailure = <E>(reported: Effect.Effect<unknown, E>) =>
+    Effect.interruptible(Effect.andThen(reported, Effect.never));
+
   /** Starts a box and connects to it. The gateway holds a connection until its box is awake. */
   const start = Effect.fn("InstaBoxThreadManager.start")(function* (
     target: Parameters<typeof connect>[0],
@@ -459,15 +474,16 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       if (machine.state === "suspended" || machine.state === "stopped") {
         yield* budget.allowStart(reason, machineId);
         yield* budget.started(machineId);
-        const [resumed, early] = yield* Effect.all(
-          [Effect.exit(client.resumeMachine(machineId)), Effect.exit(connect(target))],
-          { concurrency: 2 },
-        );
-        if (Exit.isFailure(resumed)) {
-          if (Exit.isSuccess(early)) early.value.close();
-          return yield* Effect.failCause(resumed.cause);
-        }
-        return Exit.isSuccess(early) ? early.value : yield* connect(target);
+        let opened: ThreadBox | null = null;
+        const again = Effect.andThen(Effect.interruptible(firstRun(machineId)), connect(target));
+        return yield* Effect.raceFirst(
+          onlyFailure(client.resumeMachine(machineId)),
+          connect(target).pipe(
+            Effect.catch(() => again),
+            Effect.tap((box) => Effect.sync(() => void (opened = box))),
+            Effect.uninterruptible,
+          ),
+        ).pipe(Effect.tapCause(() => Effect.sync(() => opened?.close())));
       }
       // Still being made or paused by an earlier request.
       yield* Effect.sleep("1 second");
@@ -571,20 +587,28 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
    * cannot share the last of the disk the plan includes. Nobody waits for room while holding it.
    */
   const roomLock = Semaphore.makeUnsafe(1);
-  /** Makes a box. `onAccepted` runs as soon as the account counts it. */
+  /** Makes a box and waits until it runs. `onAccepted` runs as soon as the account counts it. */
   const create = Effect.fn("InstaBoxThreadManager.create")(function* (
     onAccepted: (box: PoolBox) => void,
   ) {
     const image = yield* client.resolveBaseImage();
     const machineName = `t3-${NodeCrypto.randomUUID().slice(0, 13)}`;
-    const machine = yield* client.createMachine({
+    const accepted = yield* Deferred.make<string>();
+    const context = yield* Effect.context<never>();
+    const reported = client.createMachine({
       name: machineName,
       baseImage: image,
       metadata: { managedBy: "t3code" },
-      onAccepted: (machineId) =>
-        onAccepted({ machineId, machineName, image: image.snapshotName, ready: false }),
+      onAccepted: (machineId) => {
+        onAccepted({ machineId, machineName, image: image.snapshotName, ready: false });
+        Effect.runSyncWith(context)(Deferred.succeed(accepted, machineId));
+      },
     });
-    yield* budget.started(machine.id);
+    const machineId = yield* Effect.raceFirst(
+      onlyFailure(reported),
+      Effect.tap(Deferred.await(accepted), firstRun),
+    );
+    yield* budget.started(machineId);
   });
   /** Holds the room until `make` calls `counted` or ends; `make` itself goes on after that. */
   const withRoom = Effect.fn("InstaBoxThreadManager.withRoom")(function* <E>(

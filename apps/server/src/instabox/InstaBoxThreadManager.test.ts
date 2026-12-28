@@ -22,7 +22,7 @@ import {
   makeInstaBoxClient,
 } from "./InstaBoxClient.ts";
 import { withOwnBoxes } from "./OwnBoxes.ts";
-import { makeInstaBoxThreadManager, type ThreadBox } from "./InstaBoxThreadManager.ts";
+import { BoxError, makeInstaBoxThreadManager, type ThreadBox } from "./InstaBoxThreadManager.ts";
 
 const tempDir = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ibx-"));
 
@@ -712,9 +712,11 @@ const heldPool = (poolSize: number, fails: boolean) => {
       const machine = yield* fake.client.createMachine(input);
       held += 1;
       if (held > poolSize) return machine;
+      fake.machines.set(machine.id, { ...machine, state: "starting" });
       accepted.resolve();
       yield* Effect.promise(() => finish.promise);
       if (fails) yield* fake.client.deleteMachine(machine.id);
+      else fake.machines.set(machine.id, machine);
       return fails ? yield* Effect.die(new Error("it did not start")) : machine;
     }).pipe(
       Effect.catchDefect((cause) =>
@@ -850,6 +852,89 @@ NodeTest.it(
     NodeFS.rmSync(stateDir, { recursive: true });
   },
 );
+
+NodeTest.it("a chat goes on in its paused box however late its waking is reported", async () => {
+  const stateDir = tempDir();
+  const { client, connect } = fakeBoxes();
+  const options = {
+    stateDir,
+    connect,
+    defaultEnabled: true,
+    poolSize: 0,
+    lingerSeconds: 180,
+    extraUsd: 0,
+  };
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({ ...options, client });
+    const { unit } = yield* manager.wrapCommand({ ...launch, command: "claude" });
+    yield* manager.releaseUnit(unit!);
+  }).pipe(Effect.scoped, Effect.runPromise);
+  await Effect.runPromise(client.suspendMachine("m1"));
+  const waking = (resumeMachine: InstaBoxClient["resumeMachine"], canConnect: boolean) =>
+    Effect.gen(function* () {
+      const manager = yield* makeInstaBoxThreadManager({
+        ...options,
+        client: { ...client, resumeMachine },
+        connect: canConnect
+          ? connect
+          : () => Effect.fail(new BoxError({ step: "connecting", detail: "asleep" })),
+      });
+      // Not in this fiber: a start cannot be interrupted, so a timeout would wait for it.
+      const start = yield* manager
+        .wrapCommand({ ...launch, command: "claude" })
+        .pipe(Effect.exit, Effect.forkDetach({ startImmediately: true }));
+      return yield* Fiber.join(start).pipe(Effect.timeout("3 seconds"));
+    }).pipe(Effect.scoped, Effect.runPromise);
+  const silent = (id: string) => Effect.andThen(client.resumeMachine(id), Effect.never);
+  NodeAssert.equal((await waking(silent, true))._tag, "Success");
+  await Effect.runPromise(client.suspendMachine("m1"));
+  const refused = () =>
+    Effect.fail(
+      new InstaBoxApiError({ status: 500, method: "POST", path: "/resume", detail: "refused" }),
+    );
+  const failed = await waking(refused, false);
+  NodeAssert.match(JSON.stringify(failed), /refused/, "a wake that fails says so at once");
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
+for (const late of ["its creation is reported", "the account can look it up"]) {
+  NodeTest.it(`a chat starts in its new box however late ${late}`, async () => {
+    const stateDir = tempDir();
+    const { machines, client, connect } = fakeBoxes();
+    let looks = 0;
+    await Effect.gen(function* () {
+      const manager = yield* makeInstaBoxThreadManager({
+        stateDir,
+        client: {
+          ...client,
+          createMachine: (input) =>
+            late.startsWith("its")
+              ? Effect.andThen(client.createMachine(input), Effect.never)
+              : client.createMachine(input),
+          getMachine: (id) =>
+            late.startsWith("the") && (looks += 1) <= 2
+              ? Effect.succeed(null)
+              : client.getMachine(id),
+        },
+        connect,
+        defaultEnabled: true,
+        poolSize: 0,
+        lingerSeconds: 180,
+        extraUsd: 0,
+      });
+      yield* manager
+        .wrapCommand({ ...launch, command: "claude" })
+        .pipe(
+          Effect.forkScoped({ startImmediately: true }),
+          Effect.flatMap(Fiber.join),
+          Effect.timeout("6 seconds"),
+        );
+      NodeAssert.equal((yield* manager.getThreadRecord("one"))?.machineId, "m1");
+      NodeAssert.deepEqual([...machines.keys()], ["m1"]);
+    }).pipe(Effect.scoped, Effect.runPromise);
+    NodeFS.rmSync(stateDir, { recursive: true });
+  });
+}
 
 NodeTest.it("a box from before images makes room, once its work is kept", async () => {
   const stateDir = tempDir();
