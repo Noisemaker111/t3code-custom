@@ -8,6 +8,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 
 import { InstaBoxApiError, type InstaBoxClient, type InstaBoxMachine } from "./InstaBoxClient.ts";
 
@@ -77,11 +78,11 @@ export function withOwnBoxes(
     new InstaBoxApiError({ status: 500, method: "SSH", path, detail });
   const run = (at: OwnBoxesConfig, path: string, command: string) =>
     Effect.promise(() => runOn(at.ssh)(command)).pipe(
-      Effect.flatMap((done) =>
-        done.code === 0
-          ? Effect.succeed(done.stdout)
-          : Effect.fail(failed(path, (done.stderr || done.stdout).trim().slice(-400))),
+      Effect.filterOrFail(
+        (done) => done.code === 0,
+        (done) => failed(path, (done.stderr || done.stdout).trim().slice(-400)),
       ),
+      Effect.map((done) => done.stdout),
     );
   const list = (at: OwnBoxesConfig) =>
     run(
@@ -115,9 +116,13 @@ export function withOwnBoxes(
       });
     });
   const present = (id: string) =>
-    Effect.flatMap(find(id), (found) =>
-      found === null ? Effect.fail(failed(id, "this box is gone")) : Effect.succeed(found),
+    Effect.filterOrFail(
+      find(id),
+      (found) => found !== null,
+      () => failed(id, "this box is gone"),
     );
+  // One at a time, or two would pick the same port.
+  const creating = Semaphore.makeUnsafe(1);
   const ours = (id: string) => id.startsWith(PREFIX);
 
   return {
@@ -135,8 +140,7 @@ export function withOwnBoxes(
         ),
       );
     }),
-    createMachine: (input) =>
-      Effect.gen(function* () {
+    createMachine: Effect.fn("OwnBoxes.createMachine")(function* (input) {
         const at = open();
         const all = at === null ? null : yield* list(at).pipe(Effect.orElseSucceed(() => null));
         if (at === null || all === null || all.length >= at.slots) {
@@ -162,7 +166,7 @@ export function withOwnBoxes(
         );
         input.onAccepted?.(id);
         return machine(id, "running");
-      }),
+      }, creating.withPermit),
     getMachine: (id) =>
       ours(id)
         ? Effect.map(find(id), (found) => (found === null ? null : machine(id, found.state)))
