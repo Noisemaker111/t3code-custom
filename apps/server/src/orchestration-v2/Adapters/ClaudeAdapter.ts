@@ -7554,8 +7554,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // mode change; replacing the process cancels it, and that clears this record too.
         const scheduleWakeupCalls = new Map<string, string>();
         const scheduledWakeupPrompts = new Map<string, string>();
-        /** When each background command was first seen, in epoch milliseconds. */
-        const backgroundTaskStartedAt = new Map<string, number>();
         const scheduledWakeupsByNativeThread = new Map<string, number>();
         // CronCreate and /loop jobs live only in the Claude process; each turn's Stop hook reports
         // the full list, so the latest one replaces this record.
@@ -8567,9 +8565,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             nativeThreadId: string,
             task: OrchestrationV2PendingBackgroundTask,
           ) {
-            if (!backgroundTaskStartedAt.has(task.taskId)) {
-              backgroundTaskStartedAt.set(task.taskId, DateTime.toEpochMillis(yield* DateTime.now));
-            }
             const startedWait = yield* Ref.modify(
               pendingBackgroundTasksByNativeThread,
               (current) => {
@@ -17651,8 +17646,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             for (const [nativeThreadId, roster] of yield* Ref.get(
               pendingBackgroundTasksByNativeThread,
             )) {
-              for (const { taskId, kind, command, parentTaskId } of roster.values()) {
-                const startedAt = backgroundTaskStartedAt.get(taskId);
+              for (const { taskId, kind, command, startedAt, parentTaskId } of roster.values()) {
                 if (
                   kind !== "command" ||
                   command === undefined ||
@@ -17661,7 +17655,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   onUser.get(nativeThreadId)?.has(taskId)
                 )
                   return null;
-                waits.push({ command, startedAt });
+                waits.push({ command, startedAt: Date.parse(startedAt) });
               }
             }
             return waits;
