@@ -157,6 +157,13 @@ const MAX_NOTE_ENTRIES = 10;
 /** Why background work stopped: a T3 server restart, or the provider process exiting under a live server. */
 export type BackgroundWorkLossCause = "server_restart" | "provider_exit";
 
+/** Claude writes a cut tool call down as the user's own refusal, and agents then wait for a person. */
+const NOBODY_STOPPED_YOU =
+  "No person stopped you: T3 cut your turn. If your last tool call before this reads as rejected or interrupted by the user, or tells you to stop and wait, that cut wrote it, and it does not hold.";
+
+/** For a turn that a restart or a lost connection cut. */
+export const CUT_TURN_PROMPT = `Continue where you left off. ${NOBODY_STOPPED_YOU} A command or other action you started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.`;
+
 /**
  * Bounds entries and labels to protect the context budget. Every subagent is named: without its
  * id the agent cannot resume it and starts its work over.
@@ -175,6 +182,7 @@ export function restartCancelledBackgroundWorkNote(
     `Note: ${cause === "provider_exit" ? "the agent runtime process exited" : "the T3 server restarted"}, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:`,
     ...listed.map((entry) => `- ${entry.kind}: ${entry.label}`),
     ...(omitted > 0 ? [`- and ${omitted} more`] : []),
+    NOBODY_STOPPED_YOU,
   ].join("\n");
 }
 

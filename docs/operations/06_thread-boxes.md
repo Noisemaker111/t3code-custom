@@ -2,6 +2,10 @@
 
 On a Linux server with an InstaBox key, each thread's agent, its shell, tools and git run in a cloud box of its own. T3, history and provider logins stay on the server. The sidebar and the chat show the box's own name, such as `instabox-8601b34c` (the machine `t3-8601b34c-…` at InstaBox), or `instabox` while a thread has no box. The code is in [`apps/server/src/instabox`](../../apps/server/src/instabox).
 
+## Before a release
+
+No release is switched on before its own build has served one real box ([`BoxTrial.ts`](../../apps/server/src/instabox/BoxTrial.ts), run by `stage()` in `scripts/t3_remote.py`). By the code that serves chats, it makes a box, sets it up, brings a small folder and the settings over, runs a command there as an agent runs, and saves what that made. It then deletes the box, also after a failure. Its records and keys are in a folder of its own (`~/.local/share/custom-t3/trials`); of the live server it reads only the box time spent, so that the money cap holds. One that was cut off leaves its box's name there, and the next trial deletes that box first. With no place free in the plan it says `NOT TRIED`, and the release stops there too. A server without an InstaBox key tries none.
+
 ## What happens to a thread
 
 - **Start.** T3 keeps three boxes set up and paused: one for the project used last, and two blank ones. A chat takes a box of its own project or a blank one, never one prepared for another project; a box prepared for an earlier project is replaced only at a quiet moment, not while chats are starting; if there is none it takes the next one being made. Of the chat files in its folder, a box gets only the Claude chat its thread continues. **Known gap:** the image still carries the git history of every project, because without it the first open of a large private project takes about four seconds longer. Typing in the composer wakes one. A thread that nobody typed for, such as one an agent starts, wakes its box as soon as it is asked for, and then the next one, since agents start several. A new thread takes it, and T3 makes a replacement in the background. A box that served one thread never serves another.

@@ -3100,25 +3100,36 @@ export const layerWithOptions = (
             ),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
           interruptTurn: (input) =>
-            observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
-              Effect.andThen(
-                runtime.interruptTurn(input).pipe(
-                  Effect.timeoutOrElse({
-                    duration: PROVIDER_INTERRUPT_TIMEOUT_MS,
-                    orElse: () =>
-                      Effect.fail(
-                        new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
-                          driver: runtime.driver,
-                          providerThreadId: input.providerThread.id,
-                          providerTurnId: input.providerTurnId,
-                          timeoutMs: PROVIDER_INTERRUPT_TIMEOUT_MS,
-                        }),
-                      ),
+            // A stopping server only lets go. Told to interrupt, the agent ends the commands that would
+            // outlive it and writes down that the user wants it to stop.
+            shutdownSignal.received
+              ? Effect.fail(
+                  new ProviderAdapter.ProviderAdapterInterruptError({
+                    driver: runtime.driver,
+                    providerThreadId: input.providerThread.id,
+                    providerTurnId: input.providerTurnId,
+                    cause: "T3 is stopping",
                   }),
-                  turnMetrics("interrupt"),
+                )
+              : observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
+                  Effect.andThen(
+                    runtime.interruptTurn(input).pipe(
+                      Effect.timeoutOrElse({
+                        duration: PROVIDER_INTERRUPT_TIMEOUT_MS,
+                        orElse: () =>
+                          Effect.fail(
+                            new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+                              driver: runtime.driver,
+                              providerThreadId: input.providerThread.id,
+                              providerTurnId: input.providerTurnId,
+                              timeoutMs: PROVIDER_INTERRUPT_TIMEOUT_MS,
+                            }),
+                          ),
+                      }),
+                      turnMetrics("interrupt"),
+                    ),
+                  ),
                 ),
-              ),
-            ),
           respondToRuntimeRequest: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
               Effect.andThen(
