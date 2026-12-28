@@ -155,3 +155,26 @@ NodeTest.test("writes that need no answer go with the next statement or the comm
     }),
   ),
 );
+
+NodeTest.test("a reader answers a group of queries in one trip", (t) =>
+  withDatabase(
+    t,
+    Effect.fnUntraced(function* ({ sql, outside, trips }) {
+      outside.exec("INSERT INTO item (id) VALUES (1), (2), (3)");
+      const above = (id) => sql`SELECT id FROM item WHERE id > ${id} ORDER BY id`;
+      const read = NodeSqliteClient.readOnly(
+        sql.withTransaction(sql.batch([above(1), above(3), above(2)])),
+      );
+      NodeAssert.deepEqual(yield* trips(read), { exit: "Success", trips: 1 });
+      NodeAssert.deepEqual(
+        (yield* read).map((rows) => rows.map(({ id }) => id)),
+        [[2, 3], [], [3]],
+      );
+      const broken = NodeSqliteClient.readOnly(
+        sql.withTransaction(sql.batch([above(1), sql`INSERT INTO item (id) VALUES (9)`])),
+      );
+      NodeAssert.equal((yield* trips(broken)).exit, "Failure");
+      NodeAssert.equal((yield* read).length, 3);
+    }),
+  ),
+);

@@ -12360,13 +12360,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }
       }
       const forkRows = forkIds.length === 0 ? [] : yield* selectShellForkRows(forkIds);
+      const runRows = forkRows.length === 0 ? [] : yield* selectShellForkRuns(forkRows);
+      // Every change to a chat reads its row again, so these share one trip to the database.
+      const [shellItemCountRows, providerThreadRows, pendingTurnItemRows] = yield* sql.batch([
+        selectShellItemCounts(threadIds),
+        selectShellProviderThreadRows(threadIds),
+        selectShellPendingTurnItemRows(threadIds, activeRunIds),
+      ]);
       return {
         threadRows,
         forkRows,
-        runRows: forkRows.length === 0 ? [] : yield* selectShellForkRuns(forkRows),
-        shellItemCountRows: yield* selectShellItemCounts(threadIds),
-        providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
-        pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
+        runRows,
+        shellItemCountRows,
+        providerThreadRows,
+        pendingTurnItemRows,
       };
     });
 
