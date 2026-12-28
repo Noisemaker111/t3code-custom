@@ -11,7 +11,8 @@ import type { McpInvocationScope } from "./McpInvocationContext.ts";
 /**
  * Drops what an agent almost never needs from list and read results, which HQ agents fetch all
  * day. Only agents in a thread get this: linked machines, the CLI and outside clients decode every
- * field. An absent field here means null, false, empty or the default.
+ * field. An absent field here means null, false, empty or the default;
+ * fields the contract requires stay, even when null.
  */
 export const wantsCompact = (
   scope: Pick<McpInvocationScope, "thread">,
@@ -21,8 +22,28 @@ export const wantsCompact = (
 const TASK_DESCRIPTION_MAX_CHARS = 80;
 const PROMPT_PREVIEW_CHARS = 200;
 
+type Droppable<V> = null extends V
+  ? true
+  : undefined extends V
+    ? true
+    : false extends V
+      ? true
+      : V extends ReadonlyArray<unknown>
+        ? true
+        : false;
+
+/**
+ * `T` once `pruned`: a key that may have been dropped is optional. A result that requires such a
+ * key has to put it back, or it does not compile; without it the whole answer fails to encode.
+ */
+type Pruned<T> = {
+  [K in keyof T as true extends Droppable<T[K]> ? never : K]: T[K];
+} & {
+  [K in keyof T as true extends Droppable<T[K]> ? K : never]?: T[K];
+};
+
 /** Without the keys holding null, undefined, false or an empty list. */
-const pruned = <T extends object>(value: T): T =>
+const pruned = <T extends object>(value: T): Pruned<T> =>
   Object.fromEntries(
     Object.entries(value).filter(
       ([, field]) =>
@@ -31,7 +52,7 @@ const pruned = <T extends object>(value: T): T =>
         field !== false &&
         !(Array.isArray(field) && field.length === 0),
     ),
-  ) as T;
+  ) as Pruned<T>;
 
 const briefTasks = (tasks: ReadonlyArray<OrchestratorMcpThreadBackgroundTask> | undefined) =>
   tasks?.map((task) =>
@@ -52,7 +73,7 @@ interface NoisyThread {
   readonly pendingBackgroundTasks?: ReadonlyArray<OrchestratorMcpThreadBackgroundTask> | undefined;
 }
 
-const compactThread = <T extends NoisyThread>(thread: T, noise: ReadonlyArray<string>): T =>
+const compactThread = <T extends NoisyThread>(thread: T, noise: ReadonlyArray<string>): Pruned<T> =>
   pruned(
     Object.fromEntries(
       Object.entries({
@@ -113,22 +134,32 @@ export const compactThreadRead = (
       text == null ||
       text.length <= PROMPT_PREVIEW_CHARS
     ) {
-      return { ...compact, text, textTruncated: item.textTruncated };
+      return { ...compact, runId: item.runId, text, textTruncated: item.textTruncated };
     }
     trimmed = true;
     const last = text.charCodeAt(PROMPT_PREVIEW_CHARS - 1);
     const end = last >= 0xd800 && last <= 0xdbff ? PROMPT_PREVIEW_CHARS - 1 : PROMPT_PREVIEW_CHARS;
-    return { ...compact, text: text.slice(0, end), textTruncated: true, nextTextOffset: end };
+    return {
+      ...compact,
+      runId: item.runId,
+      text: text.slice(0, end),
+      textTruncated: true,
+      nextTextOffset: end,
+    };
   });
   return {
     ...result,
-    thread: compactThread(result.thread, [
-      "createdBy",
-      "creationSource",
-      "createdAt",
-      "titleRegeneration",
-      "lastTitleRegeneration",
-    ]),
+    thread: {
+      ...compactThread(result.thread, [
+        "createdBy",
+        "creationSource",
+        "createdAt",
+        "titleRegeneration",
+        "lastTitleRegeneration",
+      ]),
+      // Null for a helper its provider runs: it has no runs here.
+      latestRunId: result.thread.latestRunId,
+    },
     items,
     ...(trimmed
       ? {
