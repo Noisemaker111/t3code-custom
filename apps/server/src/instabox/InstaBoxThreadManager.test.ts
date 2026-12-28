@@ -1282,7 +1282,12 @@ NodeTest.it("a box from before images makes room, once its work is kept", async 
   await Effect.gen(function* () {
     const manager = yield* makeInstaBoxThreadManager({
       stateDir,
-      client: { ...client, createSshToken: () => Effect.succeed(token) },
+      client: {
+        ...client,
+        createSshToken: () => Effect.succeed(token),
+        // It wakes, but InstaBox never reports that.
+        resumeMachine: (id) => Effect.andThen(client.resumeMachine(id), Effect.never),
+      },
       connect,
       defaultEnabled: true,
       poolSize: 0,
@@ -1302,6 +1307,153 @@ NodeTest.it("a box from before images makes room, once its work is kept", async 
   NodeAssert.equal(NodeFS.readFileSync(kept!, "utf8"), "work\n");
   NodeFS.rmSync(stateDir, { recursive: true });
 });
+
+NodeTest.it("the box idle longest makes room though never saved, or says why it cannot", () =>
+  Effect.gen(function* () {
+    const stateDir = tempDir();
+    const record = (threadId: string, lastUsedAt: string, more: object) => ({
+      [threadId]: {
+        threadId,
+        executionHost: "instabox",
+        machineId: threadId,
+        machineName: `t3-${threadId}`,
+        createdAt: lastUsedAt,
+        lastUsedAt,
+        ...more,
+      },
+    });
+    const image = "t3os-base-1";
+    const threads = {
+      ...record("import", "2026-12-27T02:00:00Z", { image }),
+      ...record("before", "2026-12-27T03:00:00Z", { image, saved: true }),
+    };
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, "instabox-threads.json"),
+      JSON.stringify({ version: 1, threads }),
+    );
+    const { calls, machines, state, client, connect } = fakeBoxes();
+    for (const id of Object.keys(threads)) machines.set(id, { id, name: id, state: "suspended" });
+    state.diskGiB = 160;
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const deleted = () => calls.filter((call) => call.startsWith("deleted"));
+    state.failSaves = true;
+    yield* manager.wrapCommand({ ...launch, command: "claude" }).pipe(Effect.ignore);
+    NodeAssert.deepEqual(deleted(), ["deleted before"], "one that cannot be saved is kept");
+    state.failSaves = false;
+    yield* manager.wrapCommand({ ...launch, command: "claude" });
+    const waits = yield* manager
+      .wrapCommand({ ...launch, threadId: "two", command: "claude" })
+      .pipe(Effect.forkChild);
+    yield* manager.names.pipe(
+      Stream.filter(({ names }) => names.two === "waiting for a box"),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.timeout("3 seconds"),
+    );
+    NodeAssert.match(
+      (yield* manager.waitsFor("two"))!,
+      /The idle box of import could not be saved to make room: .*disk full/,
+    );
+    yield* Fiber.interrupt(waits);
+    NodeFS.rmSync(stateDir, { recursive: true });
+  }).pipe(Effect.scoped, Effect.runPromise),
+);
+
+NodeTest.it("an idle box that was never saved is saved and goes before one used later", () =>
+  Effect.gen(function* () {
+    const stateDir = tempDir();
+    const image = "t3os-base-1";
+    const at = (lastUsedAt: string, machineId: string, saved?: boolean) => ({
+      threadId: machineId,
+      executionHost: "instabox",
+      machineId,
+      machineName: `t3-${machineId}`,
+      createdAt: lastUsedAt,
+      lastUsedAt,
+      image,
+      saved,
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, "instabox-threads.json"),
+      JSON.stringify({
+        version: 1,
+        threads: {
+          later: at("2026-12-27T03:00:00Z", "later", true),
+          import: at("2026-12-27T02:00:00Z", "import"),
+        },
+      }),
+    );
+    const { calls, machines, state, client, connect } = fakeBoxes();
+    for (const id of ["later", "import"]) machines.set(id, { id, name: id, state: "suspended" });
+    state.diskGiB = 160;
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    yield* manager.wrapCommand({ ...launch, command: "claude" });
+    const went = calls.filter((call) => /saved|deleted/.test(call));
+    NodeAssert.deepEqual(went.slice(0, 2), ["saved", "deleted import"]);
+    NodeAssert.ok(machines.has("later"));
+    NodeFS.rmSync(stateDir, { recursive: true });
+  }).pipe(Effect.scoped, Effect.runPromise),
+);
+
+NodeTest.it("a helper of a chat that has a box goes before chats that came earlier", () =>
+  Effect.gen(function* () {
+    const stateDir = tempDir();
+    const { state, client, connect } = fakeBoxes();
+    // Room for two.
+    state.diskGiB = 160;
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const parents: Record<string, string> = { helper: "lead", orphan: "nobody" };
+    manager.onAboutThread((threadId) =>
+      Effect.succeed({ writtenAt: null, startedBy: parents[threadId] ?? null }),
+    );
+    const start = (threadId: string) =>
+      manager.wrapCommand({ ...launch, threadId, command: "claude" });
+    yield* start("lead");
+    const other = yield* start("other");
+    const served = yield* Queue.unbounded<string>();
+    for (const threadId of ["orphan", "earlier", "helper"]) {
+      yield* start(threadId).pipe(
+        Effect.andThen(Queue.offer(served, threadId)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* manager.names.pipe(
+        Stream.filter(({ names }) => names[threadId] === "waiting for a box"),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.timeout("3 seconds"),
+      );
+    }
+    NodeAssert.match((yield* manager.waitsFor("helper"))!, /number 1 of 3/);
+    yield* manager.turnEnded("other");
+    yield* manager.releaseUnit(other.unit!);
+    NodeAssert.equal(yield* Queue.take(served).pipe(Effect.timeout("5 seconds")), "helper");
+    NodeFS.rmSync(stateDir, { recursive: true });
+  }).pipe(Effect.scoped, Effect.runPromise),
+);
 
 NodeTest.it("a thread waits for a box instead of failing, and says so", async () => {
   const stateDir = tempDir();
@@ -1466,14 +1618,16 @@ NodeTest.it(
           extraUsd,
         });
         const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
-        manager.onWrittenAt((threadId) =>
-          Effect.sync(() =>
-            threadId === "hq" || (threadId === "late" && wroteLate)
-              ? now
-              : threadId === "old"
-                ? now - 2 * 24 * 3_600_000
-                : null,
-          ),
+        manager.onAboutThread((threadId) =>
+          Effect.sync(() => ({
+            startedBy: null,
+            writtenAt:
+              threadId === "hq" || (threadId === "late" && wroteLate)
+                ? now
+                : threadId === "old"
+                  ? now - 2 * 24 * 3_600_000
+                  : null,
+          })),
         );
         const start = (threadId: string) =>
           manager.wrapCommand({ ...launch, threadId, command: "claude" });
