@@ -51,10 +51,36 @@ const hostOf = (url: unknown): ReadonlyArray<string> => {
   return parsed === null || parsed.protocol !== "https:" ? [] : [parsed.hostname];
 };
 
-/** Each key file OpenCode's configuration points at, and the sites that key is for. */
+const versionOf = (file: string) => {
+  const stat = NodeFS.statSync(file, { throwIfNoEntry: false });
+  return stat === undefined ? "none" : `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+};
+const keyFilesRead = new Map<
+  string,
+  { readonly version: string; readonly files: ReadonlyMap<string, ReadonlySet<string>> }
+>();
+
+/**
+ * Each key file OpenCode's configuration points at, and the sites that key is for. Every connection a
+ * box opens asks this, and the catalog is megabytes, so both are read again only once one changes.
+ */
 export function openCodeKeyFiles(home: string): ReadonlyMap<string, ReadonlySet<string>> {
-  const config = readJson(NodePath.join(home, ".config/opencode/opencode.jsonc"));
-  const catalog = readJson(NodePath.join(home, ".cache/opencode/models.json"));
+  const configFile = NodePath.join(home, ".config/opencode/opencode.jsonc");
+  const catalogFile = NodePath.join(home, ".cache/opencode/models.json");
+  const version = `${versionOf(configFile)} ${versionOf(catalogFile)}`;
+  const before = keyFilesRead.get(home);
+  if (before?.version === version) return before.files;
+  const files = readKeyFiles(configFile, catalogFile);
+  keyFilesRead.set(home, { version, files });
+  return files;
+}
+
+function readKeyFiles(
+  configFile: string,
+  catalogFile: string,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const config = readJson(configFile);
+  const catalog = readJson(catalogFile);
   const files = new Map<string, Set<string>>();
   for (const [section, settingsKey] of [
     ["provider", "options"],

@@ -7,7 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { HUB_KEY_FILE, startBoxGateway } from "./BoxGateway.ts";
+import { HUB_KEY_FILE, openCodeKeyFiles, startBoxGateway } from "./BoxGateway.ts";
 
 const REAL = "real-hub-key";
 const noWatcher = () => Promise.reject(new Error("nothing is watched here"));
@@ -159,4 +159,25 @@ NodeTest.test("a box reads the private files of its own projects, and only those
     NodeAssert.equal(status, 404, way);
     NodeAssert.ok(!text.includes("hidden"), way);
   }
+});
+
+NodeTest.test("key files are parsed again only once OpenCode's configuration changes", (t) => {
+  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "box-gateway-"));
+  t.after(() => NodeFS.rmSync(home, { recursive: true, force: true }));
+  const config = NodePath.join(home, ".config/opencode/opencode.jsonc");
+  NodeFS.mkdirSync(NodePath.dirname(config), { recursive: true });
+  const pointAt = (host: string) =>
+    NodeFS.writeFileSync(
+      config,
+      JSON.stringify({
+        provider: { a: { options: { apiKey: "{file:~/a.txt}", baseURL: `https://${host}/v1` } } },
+      }),
+    );
+  NodeAssert.equal(openCodeKeyFiles(home).size, 0);
+  pointAt("one.example");
+  const first = openCodeKeyFiles(home);
+  NodeAssert.deepEqual([...(first.get("a.txt") ?? [])], ["one.example"]);
+  NodeAssert.equal(openCodeKeyFiles(home), first);
+  pointAt("another.example");
+  NodeAssert.deepEqual([...(openCodeKeyFiles(home).get("a.txt") ?? [])], ["another.example"]);
 });
