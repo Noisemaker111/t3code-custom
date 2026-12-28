@@ -270,35 +270,54 @@ def working():
     )
 
 
-def resumed(run, since):
-    """The turn finished by itself, was sent again, or a continuation of it is under way.
+def came_back(run, since):
+    """How a turn the restart cut goes on: "yes" once its agent has said or done something, or it is over;
+    "failed" when its new turn failed; "started" while neither is known; "no" when nothing runs.
     A cut turn still reads "running" until the new server has looked at it, hence `since`."""
-    return bool(
-        rows(
-            "select 1 from orchestration_v2_projection_runs where"
-            " (run_id = ? and (status = 'completed'"
-            " or (status = 'running' and json_extract(payload_json,'$.startedAt') > ?)))"
-            " or (json_extract(payload_json,'$.restartContinuationOfRunId') = ?"
-            " and status in ('running','waiting','completed')) limit 1",
-            run,
-            since,
-            run,
-        )
+    found = rows(
+        "select run_id, status from orchestration_v2_projection_runs where"
+        " (run_id = ? and (status = 'completed'"
+        " or (status in ('running','failed') and json_extract(payload_json,'$.startedAt') > ?)))"
+        " or (json_extract(payload_json,'$.restartContinuationOfRunId') = ?"
+        " and status in ('running','waiting','completed','failed'))"
+        " order by requested_at desc limit 1",
+        run,
+        since,
+        run,
     )
+    if not found:
+        return "no"
+    new, status = found[0]
+    if status in ("failed", "completed"):
+        return "failed" if status == "failed" else "yes"
+    # A turn reads "running" before its box is even connected, so only its agent's own work counts.
+    spoke = rows(
+        "select 1 from orchestration_v2_projection_turn_items where run_id = ? and updated_at > ?"
+        " and type not in ('user_message','notification','system_notice','error','checkpoint') limit 1",
+        new,
+        since,
+    )
+    return "yes" if spoke else "started"
 
 
 def require_resumed(cut, since):
-    """Waits for the turns the restart cut to run again. When most do not, the release is at fault and goes back;
-    a few that do not are named: going back would cut every other turn a second time and bring none of them back."""
-    left = dict(cut)
+    """Waits until the agents of the turns the restart cut are at work again. The release is at fault and goes back
+    when two or more fail, or when most do not start; one that does not is named, since going back would cut
+    every other turn a second time."""
+    states = dict.fromkeys(cut, "no")
     deadline = time.monotonic() + 90
-    while left and time.monotonic() < deadline:
-        left = {run: title for run, title in left.items() if not resumed(run, since)}
-        if left:
-            time.sleep(1)
+    while time.monotonic() < deadline:
+        states = {run: came_back(run, since) for run in cut}
+        failed = [cut[run] for run, state in states.items() if state == "failed"]
+        if len(failed) > 1:
+            raise RuntimeError("Failed after the restart: " + "; ".join(failed))
+        if all(state in ("yes", "failed") for state in states.values()):
+            break
+        time.sleep(1)
+    left = [cut[run] for run, state in states.items() if state in ("no", "failed")]
     print(f"{len(cut) - len(left)} of {len(cut)} threads resumed", flush=True)
     if left:
-        said = "Did not resume, send them a message: " + "; ".join(left.values())
+        said = "Did not resume, send them a message: " + "; ".join(left)
         if len(left) * 2 > len(cut):
             raise RuntimeError(said)
         print(said, flush=True)
