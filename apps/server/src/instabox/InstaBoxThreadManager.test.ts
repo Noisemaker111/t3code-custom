@@ -25,6 +25,7 @@ import {
 } from "./InstaBoxClient.ts";
 import { withOwnBoxes } from "./OwnBoxes.ts";
 import type { KeptJobs } from "./BoxSync.ts";
+import { fakeExec } from "./fakeBox.ts";
 import { BoxError, makeInstaBoxThreadManager, type ThreadBox } from "./InstaBoxThreadManager.ts";
 
 const tempDir = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ibx-"));
@@ -138,7 +139,7 @@ function fakeBoxes() {
         machines.delete(id);
       }),
     createSshToken: () => Effect.die(new Error("the fake connection needs no token")),
-    exec: () => Effect.die(new Error("the fake connection runs nothing")),
+    exec: fakeExec,
   };
   const connect = () =>
     Effect.sync((): ThreadBox => {
