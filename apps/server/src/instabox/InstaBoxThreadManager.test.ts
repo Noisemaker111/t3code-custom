@@ -617,6 +617,46 @@ NodeTest.it("making room never deletes a waiting box that a chat has just taken"
   NodeFS.rmSync(stateDir, { recursive: true });
 });
 
+NodeTest.it("making room passes over a chat that is still being given its box", async () => {
+  const stateDir = tempDir();
+  const { machines, state, client, connect } = fakeBoxes();
+  const reached = Promise.withResolvers<void>();
+  const answered = Promise.withResolvers<void>();
+  let connections = 0;
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect: () => {
+        if ((connections += 1) > 1) return connect();
+        reached.resolve();
+        return Effect.flatMap(
+          Effect.promise(() => answered.promise),
+          connect,
+        );
+      },
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const slow = yield* manager
+      .wrapCommand({ ...launch, threadId: "slow", command: "claude" })
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Effect.promise(() => reached.promise);
+    const done = yield* manager.wrapCommand({ ...launch, threadId: "done", command: "claude" });
+    yield* manager.releaseUnit(done.unit!);
+    state.diskGiB = 160;
+    // Before the slow one is answered: waiting for it here would be for good if it waited for room too.
+    yield* manager.wrapCommand({ ...launch, threadId: "needy", command: "claude" });
+    NodeAssert.equal((yield* manager.getThreadRecord("done"))?.machineId, undefined);
+    NodeAssert.ok(machines.has("m1"), "the box a chat was being given was deleted");
+    answered.resolve();
+    yield* Fiber.join(slow);
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
 NodeTest.it("tells an agent whose box was lost from one that ended by itself", async () => {
   const stateDir = tempDir();
   const { calls, state, client, connect } = fakeBoxes();
