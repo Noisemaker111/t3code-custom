@@ -79,6 +79,55 @@ export const watchDirectoryReplacements = <R>(
     }),
   );
 
+/**
+ * Every change of one file, through a watch on its folder, which outlives a replaced file. Other
+ * files are dropped in the native callback: the settings share their folder with the database, whose
+ * every write would otherwise pass through a stream. Changes the consumer has not taken yet are one.
+ */
+export const watchFile = (
+  fs: FileSystem.FileSystem,
+  path: string,
+  onReady?: () => void,
+): Stream.Stream<void, PlatformError.PlatformError> => {
+  const directory = NodePath.dirname(path);
+  const name = NodePath.basename(path);
+  const watchError = (cause: unknown) =>
+    PlatformError.systemError({
+      _tag: "Unknown",
+      module: "FileSystem",
+      method: "watch",
+      pathOrDescriptor: directory,
+      cause,
+    });
+  return Stream.callback<void, PlatformError.PlatformError>(
+    (events) =>
+      // A missing folder fails as NotFound, which the native watch does not say.
+      fs.stat(directory).pipe(
+        Effect.andThen(DirectoryWatchBackend),
+        Effect.flatMap((backend) =>
+          Effect.acquireRelease(
+            Effect.try({
+              try: () => {
+                const watcher = backend.watch(directory, (_, filename) => {
+                  if (filename === name || filename === null) Queue.offerUnsafe(events, undefined);
+                });
+                watcher.on("error", (error) =>
+                  Queue.failCauseUnsafe(events, Cause.fail(watchError(error))),
+                );
+                watcher.on("close", () => Queue.endUnsafe(events));
+                return watcher;
+              },
+              catch: watchError,
+            }),
+            (watcher) => Effect.sync(() => watcher.close()),
+          ),
+        ),
+        Effect.tap(() => Effect.sync(() => onReady?.())),
+      ),
+    { bufferSize: 1, strategy: "sliding" },
+  );
+};
+
 /** Watch the parent for changes to the entry at `path`, which a watch on `path` itself misses. */
 export const watchDirectoryEntry = (path: string, ready: Deferred.Deferred<void>) => {
   const directory = NodePath.dirname(path);
