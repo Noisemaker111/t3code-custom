@@ -15,7 +15,7 @@ When the connection to a box drops, or the box runs out of memory and stops the 
 
 A box that cannot be had is an error in the thread. It never runs the agent on the server instead. If the same file changed on both sides, the box's version goes into the checkout and the server's is kept beside it; the log says where. Branches that both sides moved are kept under `refs/t3-box/`, also when the other side moved one during the save. Of `refs/remotes/` and tags, the server keeps its own when a fetch or another box moved one meanwhile.
 
-When the plan's disk is full, the box used longest ago whose work is saved is deleted to make room, and its thread gets a new one, with every checkout its agent made, when it returns. Boxes made ahead never take a thread's place: with the plan full, none are made. With every box working, a thread waits its turn, shown as `waiting for a box`, and starts by itself. A thread someone has open keeps its box. Installs and builds that git ignores stay on the machine that made them.
+When the plan's disk is full, the box used longest ago whose work is saved is deleted to make room, and its thread gets a new one, with every checkout its agent made, when it returns. A box from before boxes had images goes the same way; what was in its work folder is kept as `old-box.tar.gz` in the thread's folder under `boxes/threads`. Boxes made ahead never take a thread's place: with the plan full, none are made. With every box working, a thread waits its turn, shown as `waiting for a box`, and starts by itself. A thread someone has open keeps its box. Installs and builds that git ignores stay on the machine that made them.
 
 ## Logins
 
