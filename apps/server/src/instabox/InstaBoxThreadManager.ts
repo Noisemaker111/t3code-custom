@@ -26,7 +26,7 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import * as GitHubGateway from "../github/GitHubGateway.ts";
 import { type BoxRun, makeBoxBudget, type StartReason } from "./BoxBudget.ts";
-import { BoxConnection, loopbackPortsIn, sentEnvironment } from "./BoxConnection.ts";
+import { BoxConnection, keepOldWork, loopbackPortsIn, sentEnvironment } from "./BoxConnection.ts";
 import { HUB_KEY_FILE, openCodeKeyFiles } from "./BoxGateway.ts";
 import { type BoxShell, openBoxShell } from "./BoxShell.ts";
 import { projectsIn } from "./BoxProjects.ts";
@@ -49,7 +49,7 @@ export interface InstaBoxThreadRecord {
   readonly executionHost: ThreadExecutionHost;
   readonly machineId?: string | undefined;
   readonly machineName?: string | undefined;
-  /** The image the box was made from. Boxes from before this runtime have none and are not reused. */
+  /** The image the box was made from. A box from before images has none: its work is kept, then it goes. */
   readonly image?: string | undefined;
   /** Folders the box has worked in. */
   readonly folders?: ReadonlyArray<string> | undefined;
@@ -439,7 +439,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   const evictOne = Effect.fn("InstaBoxThreadManager.evictOne")(function* () {
     const oldestFirst = [...records.values()]
       // Nor one whose thread someone has open: they are about to write there.
-      .filter(({ threadId, machineId, image }) => machineId && image && !viewers.has(threadId))
+      .filter(({ threadId, machineId }) => machineId && !viewers.has(threadId))
       .toSorted(
         (a, b) =>
           Number(b.saved === true) - Number(a.saved === true) ||
@@ -835,10 +835,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const existing = records.get(threadId);
     let machineId = existing?.machineId;
     if (machineId !== undefined && existing?.image === undefined) {
-      yield* Effect.logWarning("Leaving a box from before this runtime as it is", {
-        threadId,
-        machineId,
-      });
+      yield* discard(threadId);
       machineId = undefined;
     }
     let machine = machineId === undefined ? null : yield* client.getMachine(machineId);
@@ -890,7 +887,14 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             queued.add(threadId);
             for (const changed of nameWatchers) changed();
           },
-        ).pipe(Effect.ensuring(Effect.sync(() => queued.delete(threadId))));
+        ).pipe(
+          // Also for one that was stopped or failed while it waited, which nothing else would tell.
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (queued.delete(threadId)) for (const changed of nameWatchers) changed();
+            }),
+          ),
+        );
         break;
       }
       box = claimed.box;
@@ -1236,9 +1240,22 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     "InstaBoxThreadManager.discard",
   )(function* (threadId) {
     const record = records.get(threadId);
-    if (record?.machineId === undefined || record.image === undefined) return;
-    if ((yield* client.getMachine(record.machineId)) !== null) {
-      if (record.saved !== true) {
+    if (record?.machineId === undefined) return;
+    const { machineId } = record;
+    const machine = yield* client.getMachine(machineId);
+    if (machine !== null) {
+      if (record.image === undefined) {
+        if (machine.state !== "running") {
+          yield* budget.allowStart("needed", machineId);
+          yield* budget.started(machineId);
+          yield* client.resumeMachine(machineId);
+        }
+        const token = yield* client.createSshToken(machineId);
+        const file = NodePath.join(threadDirOf(threadId), "old-box.tar.gz");
+        yield* attempt("saving its work", () => keepOldWork(token, file)).pipe(
+          Effect.tapError(() => Effect.ignore(suspend(machineId))),
+        );
+      } else if (record.saved !== true) {
         const box = yield* ready(threadId);
         for (const unit of box.units.keys()) unitThreads.delete(unit);
         yield* attempt("stopping its processes", () => box.sync.reap("*"));
@@ -1248,9 +1265,9 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       boxes.get(threadId)?.close();
       boxes.delete(threadId);
       wantedAt.delete(threadId);
-      yield* client.deleteMachine(record.machineId);
+      yield* client.deleteMachine(machineId);
     }
-    yield* budget.stopped(record.machineId);
+    yield* budget.stopped(machineId);
     update(threadId, { machineId: undefined, machineName: undefined, image: undefined });
   });
 
@@ -1389,8 +1406,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   // A server that stopped mid-run left boxes running; threads that continue reuse theirs first.
   const settle = Effect.suspend(() =>
     Effect.forEach(
-      [...records.values()].filter(({ machineId, image }) => machineId && image),
-      ({ threadId, retired, machineId, lastUsedAt }) =>
+      [...records.values()].filter(({ machineId }) => machineId),
+      ({ threadId, retired, machineId, image, lastUsedAt }) =>
         quietly(
           "Could not settle a box; it is kept",
           threadId,
@@ -1402,7 +1419,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
               if (nowMs() - Date.parse(lastUsedAt) > KEEP_IDLE_BOX_MS)
                 return yield* discard(threadId);
               const machine = yield* client.getMachine(machineId!);
-              if (machine?.state !== "running") return;
+              if (machine?.state !== "running" || image === undefined) return;
               yield* pause(threadId, yield* ready(threadId));
             }),
           ),

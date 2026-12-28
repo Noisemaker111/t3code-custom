@@ -804,6 +804,57 @@ NodeTest.it("fails instead of running on the server, and honours the local setti
   NodeFS.rmSync(stateDir, { recursive: true });
 });
 
+NodeTest.it("a box from before images makes room, once its work is kept", async () => {
+  const stateDir = tempDir();
+  const old = { threadId: "old", executionHost: "instabox", machineId: "o1", machineName: "t3-o" };
+  const at = "2026-12-27T01:59:00Z";
+  NodeFS.writeFileSync(
+    NodePath.join(stateDir, "instabox-threads.json"),
+    JSON.stringify({ version: 1, threads: { old: { ...old, createdAt: at, lastUsedAt: at } } }),
+  );
+  // Stands in for ssh: a box that cannot be read, then one that holds a file.
+  const bin = NodePath.join(stateDir, "bin");
+  NodeFS.mkdirSync(bin);
+  const ssh = (does: string) =>
+    NodeFS.writeFileSync(NodePath.join(bin, "ssh"), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  const { calls, machines, state, client, connect } = fakeBoxes();
+  machines.set("o1", { id: "o1", name: "o1", state: "suspended" });
+  state.diskGiB = 180;
+  const token = {
+    id: "",
+    machineId: "",
+    host: "h",
+    port: 1,
+    token: "t",
+    command: "",
+    expiresAt: "",
+  };
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client: { ...client, createSshToken: () => Effect.succeed(token) },
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    ssh("exit 1");
+    yield* manager.retire("old", "archived");
+    NodeAssert.ok(machines.has("o1"), "a box whose work was not kept was deleted");
+    NodeAssert.equal(machines.get("o1")?.state, "suspended");
+    ssh("echo work");
+    yield* manager.wrapCommand({ ...launch, command: "claude" });
+  }).pipe(Effect.scoped, Effect.runPromise);
+  process.env.PATH = path;
+  NodeAssert.ok(calls.includes("deleted o1"));
+  const [kept] = NodeFS.globSync(NodePath.join(stateDir, "boxes/threads/*/old-box.tar.gz"));
+  NodeAssert.equal(NodeFS.readFileSync(kept!, "utf8"), "work\n");
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
 NodeTest.it("a thread waits for a box instead of failing, and says so", async () => {
   const stateDir = tempDir();
   const { calls, state, client, connect } = fakeBoxes();
@@ -834,9 +885,24 @@ NodeTest.it("a thread waits for a box instead of failing, and says so", async ()
       .wrapCommand({ ...launch, threadId: "three", command: "claude" })
       .pipe(Effect.forkChild);
     yield* waits("three");
+    const named = (threadId: string, name: RegExp | undefined) =>
+      manager.names.pipe(
+        Stream.filter(({ names }) =>
+          name === undefined ? names[threadId] === undefined : name.test(names[threadId] ?? ""),
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.timeout("1 second"),
+      );
+    // Asked before the change, so it only ends when the app is told.
+    const cleared = yield* named("three", undefined).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
     yield* Fiber.interrupt(stopped).pipe(Effect.timeout("1 second"));
+    yield* Fiber.join(cleared);
     yield* manager.releaseUnit(first.unit!);
     yield* Fiber.join(second);
+    yield* named("two", /^instabox-[0-9a-f]{8}$/);
     NodeAssert.ok(calls.includes("deleted m1"));
   }).pipe(Effect.scoped, Effect.runPromise);
   NodeFS.rmSync(stateDir, { recursive: true });

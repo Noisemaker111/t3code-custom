@@ -25,6 +25,22 @@ const SSH_OPTIONS = [
   ),
 ];
 const SSH_QUIET = [...SSH_OPTIONS, "-o", "LogLevel=ERROR"];
+/**
+ * Keeps the work of a box from before boxes had images: all of it was in this one folder, which nothing
+ * ever saved. Writes no file when the folder is empty.
+ */
+export async function keepOldWork(
+  { host, port, token }: { readonly host: string; readonly port: number; readonly token: string },
+  file: string,
+): Promise<void> {
+  const pack = 'cd /data/workspace 2>/dev/null && [ -n "$(ls -A)" ] || exit 0; tar -cz .';
+  const part = `${file}.part`;
+  NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+  const ssh = ["ssh", ...SSH_QUIET, "-p", String(port), `${token}@${host}`, pack];
+  await runProcess("sh", ["-c", 'to="$1"; shift; exec "$@" > "$to"', "keep", part, ...ssh]);
+  if (NodeFS.statSync(part).size > 0) NodeFS.renameSync(part, file);
+  else NodeFS.rmSync(part);
+}
 /** Says why a connection ended, which the quiet level leaves out. */
 const SSH_TELLING = [...SSH_OPTIONS, "-o", "LogLevel=INFO"];
 /** A box that answers nothing for this long, once an agent in it ended, is out of reach. */
