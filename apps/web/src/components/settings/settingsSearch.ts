@@ -699,20 +699,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs custom fork telemetry analytics speed uptime visitors errors tab")],
   },
   {
-    id: "jon-lab-hub-remote-pages",
-    title: msg("Jon's pages on phone and other computers"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork phone remote tunnel telemetry data hub proxy")],
-  },
-  {
-    id: "jon-lab-compute-page",
-    title: msg("Compute page"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork compute cpu gpu ram pool tab")],
-  },
-  {
     id: "jon-lab-checks-page",
     title: msg("Checks page"),
     to: "/settings/labs",
@@ -768,11 +754,11 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("jon labs custom fork token control agents quotas telemetry tab")],
   },
   {
-    id: "jon-lab-design-page",
-    title: msg("Design page"),
+    id: "jon-lab-whiteboard-page",
+    title: msg("Whiteboard page"),
     to: "/settings/labs",
     scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork design canvas quilt paper mcp projects tab")],
+    searchTerms: [msg("jon labs custom fork whiteboard canvas draw board excalidraw tab")],
   },
   {
     id: "jon-lab-dashboard-strip",

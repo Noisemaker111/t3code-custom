@@ -7,12 +7,9 @@ import * as Schema from "effect/Schema";
 export const JonLabFeatureId = Schema.Literals([
   "upgrade-buttons",
   "sidebar-tabs",
-  "compute-page",
   "checks-page",
   "telemetry-page",
-  "hub-remote-pages",
   "token-control-page",
-  "design-page",
   "whiteboard-page",
   "dashboard-strip",
   "festive-themes",
@@ -53,7 +50,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
     id: "sidebar-tabs",
     title: "Sidebar tabs",
     description:
-      "The tab row under the wordmark: Dashboard, Telemetry & Analytics, Token Control, Compute, Checks, Whiteboard, and Design. Individual tabs can still be switched off on their own below.",
+      "The tab row under the wordmark: Dashboard, Telemetry & Analytics, Token Control, Checks, and Whiteboard. Individual tabs can still be switched off on their own below.",
     offDescription:
       "The whole tab row disappears from the sidebar. The stock sidebar navigation (New thread, projects, threads) is unaffected.",
     defaultEnabled: true,
@@ -65,24 +62,6 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "The Telemetry & Analytics tab: speed, traffic, errors, uptime, visitors, shipping and spend for every project, collected on T3's server and reached from the sidebar tabs, /telemetry or /analytics.",
     offDescription:
       "The Telemetry & Analytics menu entry disappears, and /telemetry and /analytics show a turned-off notice. Telemetry is still collected.",
-    defaultEnabled: true,
-  },
-  {
-    id: "hub-remote-pages",
-    title: "Jon's pages on phone and other computers",
-    description:
-      "A phone or another browser signed in to this T3 server can load the data behind Compute and Design, read-only, through the server.",
-    offDescription:
-      "Only a browser on this computer can load that data; elsewhere the pages stay empty.",
-    defaultEnabled: true,
-  },
-  {
-    id: "compute-page",
-    title: "Compute page",
-    description:
-      "The Compute page showing this machine's CPU/GPU/RAM pool, live jobs, and inline Guard/Routing controls, reached from the sidebar tabs or /compute.",
-    offDescription:
-      "The Compute menu entry disappears, and /compute shows a turned-off notice instead of the page. No pool polling happens from the UI.",
     defaultEnabled: true,
   },
   {
@@ -101,15 +80,6 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "The Token Control tab for everything tokens and agents, from T3's own records: plan limits, model burn, per-project output, bottlenecks, and trace inspection.",
     offDescription:
       "The Token Control tab disappears, and /token-control shows a turned-off notice instead of the page.",
-    defaultEnabled: true,
-  },
-  {
-    id: "design-page",
-    title: "Design page",
-    description:
-      "The Design tab (replaces Whiteboard): embeds Quilt, a local open-source infinite canvas for multi-screen HTML designs, prototypes, design systems, and MCP agent editing across all projects.",
-    offDescription:
-      "The Design tab disappears, and /design shows a turned-off notice instead of the page.",
     defaultEnabled: true,
   },
   {

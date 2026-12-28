@@ -15,7 +15,7 @@ Jon's fork of T3 Code (Node server, web, desktop, mobile) on branch `feat/worksp
 - New fork features get a switch in `JON_LAB_FEATURES` (`docs/t3-mods.md`).
 - One watcher asks GitHub about runs, checks and pull requests (`apps/server/src/github/`), with the GitHub App's own limit; every chat's `gh` is answered by it, on the server, in boxes and on linked machines. Read through its `read`, never with a poller of your own.
 - Checks page (`/checks`), the `t3_checks` tool and `node scripts/checks.ts` show every check run and score of every project from one store, `<T3 home>/checks/checks.sqlite`. How a log becomes parts is only in `packages/shared/src/checkRuns.ts`: teach it a new test runner there, and add a line of its output to `apps/server/src/checks/CheckStore.test.ts`.
-- Dashboard, Token Control and Telemetry read `/api/pages/*` (`apps/server/src/pages/`): the server's own store, provider limits, usage scan, and the telemetry loop's files. The sidebar's **Upgrade T3** button runs the same release as `pnpm t3:release`, in a systemd unit on the server (`apps/server/src/selfUpgrade/`). The Compute and Design tabs still come from the Hub on Jon's PC, in `~/Projects/customize`.
+- Dashboard, Token Control and Telemetry read `/api/pages/*` (`apps/server/src/pages/`): the server's own store, provider limits, usage scan, and the telemetry loop's files. The sidebar's **Upgrade T3** button runs the same release as `pnpm t3:release`, in a systemd unit on the server (`apps/server/src/selfUpgrade/`).
 
 ## The PC app
 

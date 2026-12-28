@@ -11,11 +11,10 @@ export const pagePath = (page: string, asked: Record<string, string> = {}) =>
 export function usePage<T>(path: string, everyMs = REFRESH_MS) {
   const snapshot = useSection(path, everyMs);
   const data = snapshot.value as T | null;
-  const source = path.startsWith("/api/pages/") ? "T3's server" : "The data service on Jon's PC";
   const notices = snapshot.missing
-    ? [`${source} is older than this page. Upgrade it to fill the page.`]
+    ? ["T3's server is older than this page. Upgrade it to fill the page."]
     : snapshot.failed
-      ? [`${source} is not answering.${data ? " These are saved numbers." : ""}`]
+      ? [`T3's server is not answering.${data ? " These are saved numbers." : ""}`]
       : [];
   return { data, notices, checkedAt: snapshot.checkedAt, now: snapshot.now };
 }

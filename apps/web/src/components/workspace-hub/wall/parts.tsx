@@ -224,15 +224,6 @@ export function Flags({ flags }: { flags: ReadonlyArray<Flag> }) {
   );
 }
 
-export function GroupHead({ children, right }: { children: ReactNode; right?: ReactNode }) {
-  return (
-    <div className="flex items-baseline justify-between gap-2 border-t border-border px-3 pt-2 pb-1 text-3xs text-muted-foreground">
-      <span className="font-semibold">{children}</span>
-      {right}
-    </div>
-  );
-}
-
 /** A small button in a panel: stop, copy, save. */
 export function TextButton({
   onClick,

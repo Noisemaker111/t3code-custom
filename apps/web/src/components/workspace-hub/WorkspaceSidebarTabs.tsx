@@ -1,11 +1,9 @@
 import {
   ActivityIcon,
   BandageIcon,
-  CpuIcon,
   DatabaseIcon,
   HomeIcon,
   ListChecksIcon,
-  PenToolIcon,
   PresentationIcon,
 } from "lucide-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -19,9 +17,7 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
   const navigate = useNavigate();
   const sidebarTabsEnabled = useJonLabEnabled("sidebar-tabs");
   const tokenControlEnabled = useJonLabEnabled("token-control-page");
-  const designEnabled = useJonLabEnabled("design-page");
   const whiteboardEnabled = useJonLabEnabled("whiteboard-page");
-  const computeEnabled = useJonLabEnabled("compute-page");
   const checksEnabled = useJonLabEnabled("checks-page");
   const telemetryEnabled = useJonLabEnabled("telemetry-page");
   const pathname = useLocation({ select: (loc) => loc.pathname });
@@ -75,20 +71,6 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
           },
         ]
       : []),
-    ...(computeEnabled
-      ? [
-          {
-            id: "compute",
-            label: "Compute",
-            icon: CpuIcon,
-            active: pathname === "/compute",
-            onClick: () => {
-              closeIfMobile();
-              void navigate({ to: "/compute" });
-            },
-          },
-        ]
-      : []),
     ...(checksEnabled
       ? [
           {
@@ -113,20 +95,6 @@ export function WorkspaceSidebarTabs({ onDashboardClick }: { onDashboardClick: (
             onClick: () => {
               closeIfMobile();
               void navigate({ to: "/whiteboard" });
-            },
-          },
-        ]
-      : []),
-    ...(designEnabled
-      ? [
-          {
-            id: "design",
-            label: "Design",
-            icon: PenToolIcon,
-            active: pathname === "/design",
-            onClick: () => {
-              closeIfMobile();
-              void navigate({ to: "/design" });
             },
           },
         ]

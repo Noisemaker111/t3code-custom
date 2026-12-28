@@ -15,7 +15,6 @@ import { WorkspacePageHeader } from "../../WorkspacePageHeader";
 export function WallPage({
   page,
   title,
-  nav,
   controls,
   onRefresh,
   notices = [],
@@ -27,7 +26,6 @@ export function WallPage({
 }: {
   page: string;
   title: string;
-  nav?: ReactNode;
   controls?: ReactNode;
   onRefresh: () => void;
   notices?: ReadonlyArray<string>;
@@ -67,7 +65,6 @@ export function WallPage({
             <span className="truncate text-sm font-semibold tracking-tight max-sm:sr-only">
               {title}
             </span>
-            {nav ? <div className="[-webkit-app-region:no-drag]">{nav}</div> : null}
           </div>
           <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
             {controls}

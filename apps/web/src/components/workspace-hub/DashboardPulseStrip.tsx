@@ -338,13 +338,11 @@ function Links({ checkedAt, now }: { checkedAt: number; now: number }) {
   const navigate = useNavigate();
   const telemetry = useJonLabEnabled("telemetry-page");
   const tokens = useJonLabEnabled("token-control-page");
-  const compute = useJonLabEnabled("compute-page");
-  const design = useJonLabEnabled("design-page");
+  const whiteboard = useJonLabEnabled("whiteboard-page");
   const links = [
     ["Telemetry & Analytics", "/telemetry", telemetry],
     ["Token Control", "/token-control", tokens],
-    ["Compute", "/compute", compute],
-    ["Design", "/design", design],
+    ["Whiteboard", "/whiteboard", whiteboard],
   ] as const;
   return (
     <div className="flex flex-wrap items-center gap-1.5 px-3 pt-1.5">

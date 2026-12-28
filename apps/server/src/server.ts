@@ -49,7 +49,6 @@ import * as ChecksHttp from "./checks/ChecksHttp.ts";
 import * as PagesHttp from "./pages/PagesHttp.ts";
 import * as SelfUpgradeHttp from "./selfUpgrade/SelfUpgradeHttp.ts";
 import * as WhiteboardsHttp from "./whiteboards/WhiteboardsHttp.ts";
-import * as JonHubProxy from "./jonHubProxy.ts";
 import {
   exemptLongUploadsFromRequestTimeout,
   guardHttpResponseWriteErrors,
@@ -1009,7 +1008,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
     ServerHttp.layerOtlpTracesProxyRoute,
     ServerHttp.layerScrollJumpsRoute,
-    JonHubProxy.layerHubProxyRoute,
     ChecksHttp.layer,
     PagesHttp.layer,
     WhiteboardsHttp.layer,

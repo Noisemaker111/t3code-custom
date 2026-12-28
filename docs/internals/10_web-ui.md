@@ -223,7 +223,7 @@ Touch input and mobile WebKit behave differently enough from desktop tests to hi
   colors to hex so mobile Safari and Android WebViews honor the active theme color.
 
 Open gaps left out of this pass: initial bundle parse still dominates cold phone loads under CPU
-throttling; `DashboardPulseStrip` cards overflow/truncate at 390 px when its data loads; `hubApi`
-targets `http://127.0.0.1:3775`; and verification used emulated Chromium (touch + 4× CPU throttle)
+throttling; `DashboardPulseStrip` cards overflow/truncate at 390 px when its data loads; and
+verification used emulated Chromium (touch + 4× CPU throttle)
 rather than WebKit (local `webkit-2287` mismatches `playwright-core`'s expected `webkit-2370`) or a
 real iPhone Safari PWA.

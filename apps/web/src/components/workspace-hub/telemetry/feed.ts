@@ -5,7 +5,6 @@ import type { FleetSection, ProjectSection } from "@t3tools/shared/telemetrySect
 import { useSyncExternalStore } from "react";
 
 import { companionRequest } from "../../chat/ThreadCompanionApi";
-import { getHubApiBase, hubRequestInit } from "../hubApi";
 import { applyPatch, type Patch } from "./patch";
 import { recall, remember } from "./store";
 
@@ -55,13 +54,10 @@ function publish(entry: Entry, next: Partial<Snapshot>): void {
   for (const listener of entry.listeners) listener();
 }
 
-/** T3's own pages come from the server this app is signed in to; Compute still asks the hub. */
-const read = (path: string) =>
-  path.startsWith("/api/pages/")
-    ? companionRequest(path.split("?")[0]!, {
-        searchParams: Object.fromEntries(new URLSearchParams(path.split("?")[1])),
-      })
-    : fetch(`${getHubApiBase()}${path}`, { cache: "no-store", ...hubRequestInit() });
+const read = (path: string) => {
+  const [route = "", query] = path.split("?");
+  return companionRequest(route, { searchParams: Object.fromEntries(new URLSearchParams(query)) });
+};
 
 async function ask(key: string, entry: Entry): Promise<void> {
   if (entry.pending) return;
