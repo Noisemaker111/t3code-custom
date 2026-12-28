@@ -92,6 +92,17 @@ const check = (directory: string, path: string, mode: number, cwd?: string) => {
   return Effect.promise(() => result);
 };
 
+/**
+ * Where each command was found, by all the places it is looked for. The same few programs start
+ * hundreds of times a minute, and a search asks every folder of PATH. The child searches PATH
+ * itself, so this only has to know one place that still passes.
+ */
+const FOUND_KEPT = 500;
+const found = new Map<string, string>();
+
+const checkExecutable = (path: string, cwd: string | undefined) =>
+  check(path.slice(0, path.lastIndexOf("/")) || "/", path, NodeFS.constants.X_OK, cwd);
+
 // The PATH the child searches, from the environment Effect's Node spawner gives it.
 const childPath = ({ env, extendEnv }: ChildProcess.CommandOptions) => {
   if (env === undefined) return process.env.PATH;
@@ -169,15 +180,21 @@ const findExecutable = Effect.fnUntraced(function* (
     : (childPath(command.options) ?? DEFAULT_PATH)
         .split(":")
         .map((entry) => `${fromCwd(entry || ".")}/${command.command}`);
+  const search = [cwd ?? "", ...candidates].join("\0");
+  const known = found.get(search);
+  if (known !== undefined) {
+    if ((yield* checkExecutable(known, cwd)) === undefined) return;
+    found.delete(search);
+  }
   let failure: "ENOENT" | "EACCES" | "ENOTDIR" = "ENOENT";
   for (const candidate of candidates) {
-    const error = yield* check(
-      candidate.slice(0, candidate.lastIndexOf("/")) || "/",
-      candidate,
-      NodeFS.constants.X_OK,
-      cwd,
-    );
-    const code = error?.code;
+    const error = yield* checkExecutable(candidate, cwd);
+    if (error === undefined) {
+      if (found.size >= FOUND_KEPT) found.clear();
+      found.set(search, candidate);
+      return;
+    }
+    const code = error.code;
     // Any other errno is left for `env` to report through its exit code.
     if (code !== "ENOENT" && code !== "EACCES" && code !== "ENOTDIR") return;
     if (failure !== "EACCES") failure = code;
