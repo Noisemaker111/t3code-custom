@@ -136,7 +136,12 @@ function threadTimes(): ReadonlyMap<string, { readonly name: string; readonly ms
       // The name stands in brackets and may hold any character itself.
       const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
       const ms = (Number(fields[11]) + Number(fields[12])) * TICK_MS;
-      return [[id, { name: stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")")), ms }]];
+      // Node names its main thread differently from one version to the next.
+      const name =
+        id === String(process.pid)
+          ? "main"
+          : stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
+      return [[id, { name, ms }]];
     }),
   );
 }
