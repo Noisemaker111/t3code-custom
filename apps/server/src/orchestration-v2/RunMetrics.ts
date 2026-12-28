@@ -18,6 +18,7 @@ import {
 } from "../observability/Metrics.ts";
 
 const REMEMBERED_RUNS = 4096;
+const REMEMBERED_THREADS = 4096;
 // A rollback rewrites runs that already finished, stamping the rollback time as their completion,
 // so it is not counted as an outcome. Declared here because ThreadManagementService imports
 // EventSink.
@@ -45,23 +46,36 @@ export const makeRunOutcomeRecorder = <E>(
   isSubagentThread: (threadId: ThreadId) => Effect.Effect<boolean, E>,
 ) => {
   const counted = new Set<string>();
+  // A thread's parent is set when it is created and never changes, so one read answers for all of
+  // its runs. Only answers are kept: a failed read is asked again.
+  const subagentThreads = new Map<ThreadId, boolean>();
+  const isDelegatedThread = (threadId: ThreadId) => {
+    const known = subagentThreads.get(threadId);
+    if (known !== undefined) return Effect.succeed(known);
+    return isSubagentThread(threadId).pipe(
+      Effect.tap((answer) =>
+        Effect.sync(() => {
+          subagentThreads.set(threadId, answer);
+          if (subagentThreads.size > REMEMBERED_THREADS) {
+            subagentThreads.delete(subagentThreads.keys().next().value!);
+          }
+        }),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+  };
   // Untraced: both run for every committed batch inside the EventSink operation's span.
   // Never reads or writes `counted`, so a transaction that rolls back reserves nothing.
   const prepare = Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2StoredEvent>) {
     const outcomes: Array<RunOutcome> = [];
     // Every finished run is prepared, in order, even one already counted: an earlier outcome in
     // this batch may evict it before `record` reaches it, so only `record` decides what counts.
-    // Only the lineage read is shared.
-    const delegatedThreads = new Map<ThreadId, boolean>();
     for (const { event } of events) {
       if (event.type !== "run.updated") continue;
       const run = event.payload;
       if (!OUTCOMES.has(run.status)) continue;
-      let delegated = run.delegatedTaskId !== undefined || delegatedThreads.get(run.threadId);
-      if (delegated === undefined) {
-        delegated = yield* isSubagentThread(run.threadId).pipe(Effect.orElseSucceed(() => false));
-        delegatedThreads.set(run.threadId, delegated);
-      }
+      const delegated =
+        run.delegatedTaskId !== undefined || (yield* isDelegatedThread(run.threadId));
       outcomes.push({
         runId: run.id,
         attributes: metricAttributes({
