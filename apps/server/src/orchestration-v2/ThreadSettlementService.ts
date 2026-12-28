@@ -45,7 +45,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { makeForegroundWorkTracker } from "./foregroundWork.ts";
+import { makeForegroundWorkTracker, makeRunningRunTracker } from "./foregroundWork.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
@@ -1121,8 +1121,14 @@ export const make = Effect.gen(function* () {
   );
 
   const isForegroundItem = makeForegroundWorkTracker();
+  const hasRunningRun = makeRunningRunTracker();
   const processEvent = (event: OrchestrationV2DomainEvent) => {
     const foreground = isForegroundItem(event);
+    // A thread with a running run is never a candidate, and the end of the run sweeps it. Its agent
+    // reports usage and tools many times a turn, and each sweep is a database transaction.
+    const running = hasRunningRun(event);
+    const enqueueStopped = (threadId: ThreadId) =>
+      running ? Effect.void : enqueueThread(threadId);
     switch (event.type) {
       case "thread.settled":
         return cleanUpSettledThread(event.threadId).pipe(
@@ -1139,16 +1145,16 @@ export const make = Effect.gen(function* () {
       case "thread.issue-synced":
       case "provider-session.detached":
       case "run.background-work-cancelled":
-        return enqueueThread(event.threadId);
+        return enqueueStopped(event.threadId);
       // Sweep only when the work can have ended: progress updates cannot settle anything.
       case "subagent.updated":
         return isOrchestrationV2WorkActive(event.payload.status)
           ? Effect.void
-          : enqueueThread(event.threadId);
+          : enqueueStopped(event.threadId);
       case "provider-thread.updated":
         return backgroundWorkHoldsCompletion(event.payload.pendingBackgroundTasks ?? [])
           ? Effect.void
-          : enqueueThread(event.threadId);
+          : enqueueStopped(event.threadId);
       case "turn-item.updated": {
         const item = event.payload;
         if (
@@ -1161,12 +1167,12 @@ export const make = Effect.gen(function* () {
           shellClosedThreads.add(event.threadId);
         }
         return !foreground && turnItemUpdateCanEndBackgroundWork(item)
-          ? enqueueThread(event.threadId)
+          ? enqueueStopped(event.threadId)
           : Effect.void;
       }
       case "provider-session.updated":
         return event.payload.status !== "starting" && event.payload.status !== "running"
-          ? enqueueThread(event.threadId)
+          ? enqueueStopped(event.threadId)
           : Effect.void;
       case "run.updated":
         if (event.payload.status === "completed") {
@@ -1175,7 +1181,7 @@ export const make = Effect.gen(function* () {
         return ["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
           event.payload.status,
         )
-          ? enqueueThread(event.threadId)
+          ? enqueueStopped(event.threadId)
           : Effect.void;
       default:
         return Effect.void;
