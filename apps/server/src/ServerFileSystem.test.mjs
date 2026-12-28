@@ -51,6 +51,45 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("a real path is resolved in one call, and failures stay the same", async (t) => {
+  const root = NodeFS.realpathSync(folder(t));
+  NodeFS.mkdirSync(NodePath.join(root, "a", "b"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(root, "a", "b", "file"), "");
+  NodeFS.symlinkSync(NodePath.join(root, "a"), NodePath.join(root, "link"));
+  NodeFS.symlinkSync("loop", NodePath.join(root, "loop"));
+  let fallbacks = 0;
+  const counted = Layer.effect(
+    FileSystem.FileSystem,
+    Effect.map(FileSystem.FileSystem, (fileSystem) => ({
+      ...fileSystem,
+      realPath: (path) => {
+        fallbacks += 1;
+        return fileSystem.realPath(path);
+      },
+    })),
+  ).pipe(Layer.provide(NodeServices.layer));
+  const run = (path, layer) =>
+    Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.realPath(path)).pipe(
+      Effect.match({ onSuccess: (real) => real, onFailure: (error) => error.reason._tag }),
+      Effect.provide(layer),
+      Effect.runPromise,
+    );
+  const paths = [
+    "link/b/file",
+    "link/../a/./b/",
+    "a/b/file",
+    "none",
+    "a/b/file/below",
+    "loop",
+    "a\0",
+  ].map((path) => `${root}/${path}`);
+  for (const [index, path] of paths.entries()) {
+    const real = await run(path, ServerFileSystem.layer.pipe(Layer.provide(counted)));
+    if (index === 2) NodeAssert.equal(fallbacks, 0);
+    NodeAssert.equal(real, await run(path, NodeServices.layer), path);
+  }
+});
+
 NodeTest.test("checkouts beside each other share one look at the folders above them", async (t) => {
   const root = folder(t);
   const checkouts = Array.from({ length: 100 }, (_, i) => NodePath.join(root, "worktrees", `${i}`));
