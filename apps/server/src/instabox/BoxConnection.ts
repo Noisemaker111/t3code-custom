@@ -57,6 +57,8 @@ const KEPT_FREE_BYTES = 1 << 30;
 const CLAUDE_CHAT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 /** Less than this and saving a box fails half way. */
 const FULL_MIB = 512;
+/** A busy agent writes all the time, and one word about it every few seconds is enough. */
+const WATCH_SAYS_MS = 5000;
 const NOT_PREPARED = "t3box-not-prepared";
 
 /** Gigabytes the image already has, so only what changed here since then is worth looking at. */
@@ -202,6 +204,12 @@ export class BoxConnection {
   /** Settings and programs are over. Every save waits for it, and an agent starts after one. */
   homeReady: Promise<void> = Promise.resolve();
   private failure = "";
+  /** Tells when something in the box changed. It ends with the connection. */
+  private watcher: NodeChildProcess.ChildProcess | null = null;
+  /** What the watcher was started for; one that ended by itself is not started again for the same. */
+  private watched = "";
+  private watching = false;
+  private news = true;
 
   private constructor(input: BoxConnectionInput) {
     this.input = input;
@@ -461,7 +469,57 @@ export class BoxConnection {
     return kills;
   }
 
+  /** False when everything in the box is saved. A box that cannot say so counts as changed. */
+  get changed(): boolean {
+    return !this.watching || this.news;
+  }
+
+  /** Keeps something in the box that tells of every change to what a save brings back. */
+  private watch(): void {
+    // In a folder of projects, looking would open them.
+    if (this.owner === null || this.shown.size > 0) {
+      this.stopWatching();
+      return;
+    }
+    const { home } = this.input;
+    const what = JSON.stringify({
+      everyMs: WATCH_SAYS_MS,
+      folders: [...new Set([...this.projectFolders, ...this.folders])],
+      chats: [
+        ...[...this.folders].map((cwd) => NodePath.join(home, claudeChats(cwd))),
+        NodePath.join(home, ".codex/sessions"),
+      ],
+      database: this.seen.has(OPENCODE) ? `${home}/.local/share/opencode` : null,
+    });
+    if (this.watched === what) return;
+    this.stopWatching();
+    this.watched = what;
+    const [command, args] = this.sync.boxCommand("watch", what);
+    // Its input stays open: the box's side ends when that closes.
+    const watcher = NodeChildProcess.spawn(command, args, { stdio: ["pipe", "pipe", "ignore"] });
+    this.watcher = watcher;
+    const gone = () => {
+      if (this.watcher === watcher) this.watching = false;
+    };
+    watcher.stdin.on("error", gone);
+    watcher.on("error", gone);
+    watcher.on("exit", gone);
+    watcher.stdout.on("data", () => {
+      if (this.watcher !== watcher) return;
+      this.watching = true;
+      this.news = true;
+    });
+  }
+
+  private stopWatching(): void {
+    this.watcher?.kill("SIGTERM");
+    this.watcher = null;
+    this.watched = "";
+    this.watching = false;
+  }
+
   close(): void {
+    this.stopWatching();
     this.master?.kill("SIGTERM");
     this.master = null;
   }
@@ -495,7 +553,7 @@ export class BoxConnection {
   /** A thread's own chat files, both ways; the newer copy of each wins, and both only ever grow. */
   private async syncSessions(cwd: string, boxUntouched: boolean): Promise<void> {
     const { home } = this.input;
-    const claude = `.claude/projects/${cwd.replaceAll(/[^a-zA-Z0-9]/g, "-")}`;
+    const claude = claudeChats(cwd);
     const names = () => {
       const folder = NodePath.join(home, claude);
       if (!NodeFS.existsSync(folder)) return [];
@@ -568,14 +626,11 @@ export class BoxConnection {
     const boxUntouched = wasUntouched || rested;
     // Until this save is whole, the next one must look at both sides.
     this.untouched = false;
-    const projects = ["Projects", ".t3/worktrees"].map((rel) =>
-      NodePath.join(this.input.home, rel),
-    );
     const waiting = this.owner === null ? "waiting" : "taken";
     const unused = this.seen.get(UNUSED) === "yes" ? waiting : undefined;
     await this.showProjects(cwd);
     const [notes] = await Promise.all([
-      this.timed("checkout", this.sync.syncFolder(cwd, boxUntouched, projects, unused)),
+      this.timed("checkout", this.sync.syncFolder(cwd, boxUntouched, this.projectFolders, unused)),
       this.timed("sessions", this.syncSessions(cwd, boxUntouched)),
       this.homeReady.then(() => this.timed("settings", this.bringHome("settings"))),
       this.bringAttachments(),
@@ -584,6 +639,11 @@ export class BoxConnection {
     this.folders.add(cwd);
     this.untouched = wasUntouched && this.units.size === 0;
     return notes;
+  }
+
+  /** Where an agent makes checkouts of its own. */
+  private get projectFolders(): ReadonlyArray<string> {
+    return ["Projects", ".t3/worktrees"].map((rel) => NodePath.join(this.input.home, rel));
   }
 
   /** Lets the box use GitHub for these checkouts, besides those it could already. */
@@ -647,7 +707,15 @@ export class BoxConnection {
   async saveAll(): Promise<ReadonlyArray<string>> {
     const still = this.units.size === 0;
     const notes: Array<string> = [];
-    for (const cwd of Array.from(this.folders)) notes.push(...(await this.save(cwd)));
+    this.watch();
+    // Before the first look, so what changes meanwhile is saved by the next one.
+    this.news = false;
+    try {
+      for (const cwd of Array.from(this.folders)) notes.push(...(await this.save(cwd)));
+    } catch (cause) {
+      this.news = true;
+      throw cause;
+    }
     // Only a save of everything, with nothing running from start to end, proves the box is still.
     if (still && this.units.size === 0) this.untouched = true;
     return notes;
@@ -707,6 +775,9 @@ export class BoxConnection {
     };
   }
 }
+
+/** Claude's chats of a folder, from the home folder. */
+const claudeChats = (cwd: string) => `.claude/projects/${cwd.replaceAll(/[^a-zA-Z0-9]/g, "-")}`;
 
 function readSeen(stateDir: string): ReadonlyArray<readonly [string, string]> {
   const file = NodePath.join(stateDir, "seen.json");

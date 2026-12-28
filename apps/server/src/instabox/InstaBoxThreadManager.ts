@@ -253,6 +253,7 @@ export const InstaBoxThreadManager = Context.Reference<InstaBoxThreadManagerShap
 export type ThreadBox = Pick<
   BoxConnection,
   | "alive"
+  | "changed"
   | "probe"
   | "sshSaid"
   | "timings"
@@ -1540,7 +1541,11 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       ),
     );
 
-  // Saves while agents run, so a lost box or server costs at most this long.
+  /** Whether the box holds something the server lacks, or its record does not say yet that it does not. */
+  const unsaved = (threadId: string, box: ThreadBox) =>
+    box.changed || (box.units.size === 0 && records.get(threadId)?.saved !== true);
+
+  // Saves what changed while agents run, so a lost box or server costs at most this long.
   yield* Effect.sleep(SAVE_INTERVAL).pipe(
     Effect.andThen(
       Effect.suspend(() =>
@@ -1550,7 +1555,9 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             locked(
               threadId,
               Effect.suspend(() =>
-                boxes.get(threadId) === box && box.alive ? saveAll(threadId, box) : Effect.void,
+                boxes.get(threadId) === box && box.alive && unsaved(threadId, box)
+                  ? saveAll(threadId, box)
+                  : Effect.void,
               ),
             ).pipe(
               Effect.catch((error) =>
