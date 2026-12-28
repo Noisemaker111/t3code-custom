@@ -68,6 +68,8 @@ export interface InstaBoxThreadRecord {
    * The thread was given the box for a turn that has not ended, also when the server stopped in it.
    */
   readonly midTurn?: boolean | undefined;
+  /** Since when it stands in the line for a box, and when it left without one: stopped, or cut off. */
+  readonly inLine?: { readonly since: number; readonly left?: number | undefined } | undefined;
   /** The thread is archived or deleted; its box goes once its work is saved. */
   readonly retired?: "archived" | "deleted" | undefined;
   readonly createdAt: string;
@@ -183,6 +185,8 @@ export interface InstaBoxThreadManagerShape {
   ) => Effect.Effect<boolean>;
   /** Where every thread runs, now and after each change. */
   readonly names: Stream.Stream<ThreadBoxes>;
+  /** What the thread's agent cannot start without yet, in words, or undefined. */
+  readonly waitsFor: (threadId: string) => Effect.Effect<string | undefined>;
   readonly getThreadRecord: (threadId: string) => Effect.Effect<InstaBoxThreadRecord | undefined>;
   readonly wrapCommand: (input: {
     readonly threadId: string;
@@ -243,6 +247,7 @@ const disabledManager: InstaBoxThreadManagerShape = {
   setExecutionHost: () => Effect.void,
   shouldUseInstaBox: () => Effect.succeed(false),
   names: Stream.make({ names: {}, others: null }),
+  waitsFor: () => Effect.undefined,
   getThreadRecord: () => Effect.undefined,
   wrapCommand: ({ command, args }) => Effect.succeed({ command, args }),
   releaseUnit: () => Effect.void,
@@ -399,6 +404,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const recent = startedAt - Date.parse(record.lastUsedAt) < COMES_BACK_MS;
     records.set(threadId, { ...record, midTurn: record.saved === false || recent });
   }
+  // Those that stood in the line when that server stopped.
+  for (const [threadId, record] of records) {
+    const { inLine } = record;
+    if (inLine === undefined || inLine.left !== undefined) continue;
+    records.set(threadId, { ...record, inLine: { ...inLine, left: startedAt } });
+  }
 
   /**
    * Every thread that waits for a box: those a person writes in, then the others, each first come first.
@@ -407,8 +418,32 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   const line: Array<Waiter> = [];
   const inOrder = (a: Waiter, b: Waiter) =>
     Number(b.person) - Number(a.person) || a.since - b.since;
-  /** Kept from joining the line until its agent starts or cannot. */
-  const waitingSince = new Map<string, number>();
+  /** Its place, kept until its agent starts or cannot, and for a while after it was stopped. */
+  const placeOf = (threadId: string) => {
+    const inLine = records.get(threadId)?.inLine;
+    if (inLine === undefined) return undefined;
+    return nowMs() - (inLine.left ?? nowMs()) < COMES_BACK_MS ? inLine.since : undefined;
+  };
+  const leavePlace = (threadId: string) => {
+    if (records.get(threadId)?.inLine !== undefined) update(threadId, { inLine: undefined });
+  };
+  const keepPlace = (threadId: string) => {
+    const inLine = records.get(threadId)?.inLine;
+    if (inLine !== undefined) update(threadId, { inLine: { ...inLine, left: nowMs() } });
+  };
+  /** What the start of each thread's agent is at, and since when. */
+  const starting = new Map<string, { readonly step: string; readonly since: number }>();
+  const waitsFor = (threadId: string) => {
+    const minutes = (since: number) => `${Math.floor((nowMs() - since) / 60_000)} min so far`;
+    const at = line.findIndex((waiter) => waiter.threadId === threadId);
+    const waiter = line[at];
+    if (waiter?.making) return `its new box to start, ${minutes(waiter.since)}`;
+    if (waiter !== undefined) {
+      return `a free box, number ${at + 1} of ${line.length} in the line, ${minutes(waiter.since)}`;
+    }
+    const start = starting.get(threadId);
+    return start && `${start.step}, ${minutes(start.since)}`;
+  };
   let writtenAt: (threadId: string) => Effect.Effect<number | null> = () => Effect.succeed(null);
   const personWrites = (threadId: string) =>
     Effect.map(writtenAt(threadId), (at) => at !== null && nowMs() - at < WRITES_IN_MS);
@@ -1095,7 +1130,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     while (box === null && machine === null) {
       const person = yield* personWrites(threadId);
       // One that lost its box while the server stopped does not start again at the end.
-      const since = waitingSince.get(threadId) ?? (comesBack(threadId) ? startedAt : nowMs());
+      const since = placeOf(threadId) ?? (comesBack(threadId) ? startedAt : nowMs());
       const ahead = line.filter(
         (other) =>
           !other.making && (Number(other.person) - Number(person) || since - other.since) >= 0,
@@ -1111,7 +1146,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           making: false,
           given: yield* Deferred.make<ThreadBox | null, InstaBoxApiError | BoxError>(),
         };
-        waitingSince.set(threadId, since);
+        update(threadId, { inLine: { since } });
         line.push(waiter);
         line.sort(inOrder);
         tellNames();
@@ -1140,9 +1175,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             }),
           ),
         );
-        box = yield* given.pipe(
-          Effect.onInterrupt(() => Effect.sync(() => waitingSince.delete(threadId))),
-        );
+        box = yield* given.pipe(Effect.onInterrupt(() => Effect.sync(() => keepPlace(threadId))));
       }
       yield* fillPool(false).pipe(Effect.forkIn(layerScope));
       // One that no longer exists held nothing, so the next one serves.
@@ -1164,7 +1197,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     }
     box.claim({ threadId, threadDir: threadDirOf(threadId) });
     boxes.set(threadId, box);
-    waitingSince.delete(threadId);
+    leavePlace(threadId);
     wantedAt.set(threadId, nowMs());
     return box;
   });
@@ -1239,10 +1272,13 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           detail: `${name} did not say which folder it works in`,
         });
       }
+      const since = nowMs();
+      starting.set(threadId, { step: "its box's last save to end", since });
       return yield* locked(
         threadId,
         Effect.gen(function* () {
           const from = performance.now();
+          starting.set(threadId, { step: "its box to wake", since });
           if (`${hostEnv?.HOME ?? "/"}/`.startsWith(`${cwd}/`.replace("//", "/"))) {
             return yield* new BoxError({
               step: "opening its folder",
@@ -1255,6 +1291,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           return yield* Effect.gen(function* () {
             update(threadId, { retired: undefined });
             if (continues !== undefined) box.chats.add(continues);
+            starting.set(threadId, { step: "its folder to be copied into its box", since });
             yield* bring(threadId, box, cwd);
             update(threadId, {
               saved: false,
@@ -1323,8 +1360,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             Effect.tapCause(() => (box.units.size === 0 ? pause(threadId, box) : Effect.void)),
             Effect.ensuring(Effect.sync(() => wantedAt.set(threadId, nowMs()))),
           );
-        }).pipe(Effect.ensuring(Effect.sync(() => waitingSince.delete(threadId)))),
-      );
+        }).pipe(Effect.tapError(() => Effect.sync(() => leavePlace(threadId)))),
+      ).pipe(Effect.ensuring(Effect.sync(() => starting.delete(threadId))));
     },
     Effect.mapError(asBoxError),
     Effect.uninterruptible,
@@ -1760,6 +1797,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         return low === null ? [] : [{ threadId, ...low }];
       }),
     ),
+    waitsFor: (threadId) => Effect.sync(() => waitsFor(threadId)),
     getThreadRecord: (threadId) => Effect.sync(() => records.get(threadId)),
     wrapCommand,
     releaseUnit,

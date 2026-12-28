@@ -546,6 +546,8 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   createdBy: Schema.optional(OrchestrationV2Actor),
   creationSource: Schema.optional(OrchestrationV2CreationSource),
   status: OrchestratorMcpThreadStatus,
+  /** What its agent waits for before it can start, such as a free box. Absent when nothing. */
+  waitsFor: Schema.optional(Schema.String),
   latestRunId: Schema.optional(Schema.NullOr(RunId)),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
@@ -650,6 +652,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   createdBy: Schema.optional(OrchestrationV2Actor),
   creationSource: Schema.optional(OrchestrationV2CreationSource),
   status: OrchestratorMcpThreadStatus,
+  /** What its agent waits for before it can start, such as a free box. Absent when nothing. */
+  waitsFor: Schema.optional(Schema.String),
   latestRunId: Schema.NullOr(RunId),
   activeRunId: Schema.optional(Schema.NullOr(RunId)),
   providerInstanceId: ProviderInstanceId,

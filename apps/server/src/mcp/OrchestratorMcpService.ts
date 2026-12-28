@@ -162,6 +162,7 @@ import {
   stopHandoffText,
 } from "../orchestration-v2/stopHandoff.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { InstaBoxThreadManager } from "../instabox/InstaBoxThreadManager.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -1167,6 +1168,7 @@ function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
+  waitsFor: string | undefined,
 ): OrchestratorMcpThreadListItem {
   return {
     threadId: shell.id,
@@ -1176,6 +1178,7 @@ function listItemFromShell(
     createdBy: shell.createdBy,
     creationSource: shell.creationSource,
     status: threadStatus(shell),
+    ...(waitsFor === undefined ? {} : { waitsFor }),
     latestRunId: shell.latestRunId,
     providerInstanceId: shell.modelSelection.instanceId,
     model: shell.modelSelection.model,
@@ -1236,6 +1239,7 @@ function threadDetail(
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
+  waitsFor: string | undefined,
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
@@ -1248,6 +1252,7 @@ function threadDetail(
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
     status: threadStatus(shell),
+    ...(waitsFor === undefined ? {} : { waitsFor }),
     latestRunId: shell.latestRunId,
     activeRunId: detailActiveRunId(shell, projection),
     providerInstanceId: projection.thread.modelSelection.instanceId,
@@ -1638,6 +1643,7 @@ const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
   const random = yield* SecureRandom.SecureRandom;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const boxes = yield* InstaBoxThreadManager;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -4680,7 +4686,11 @@ const make = Effect.gen(function* () {
       return {
         projectId,
         currentThreadId: parent?.thread.id ?? null,
-        threads: page.map((shell) => listItemFromShell(scope, shell, nowMs)),
+        threads: yield* Effect.forEach(page, (shell) =>
+          Effect.map(boxes.waitsFor(shell.id), (waitsFor) =>
+            listItemFromShell(scope, shell, nowMs, waitsFor),
+          ),
+        ),
         nextCursor,
         total,
       } satisfies OrchestratorMcpThreadListResult;
@@ -4730,7 +4740,8 @@ const make = Effect.gen(function* () {
               Effect.map((page) => latestActivityLine(page.items.map((row) => row.item))),
               // One unreadable thread must not cost the caller the rest of the fleet.
               Effect.orElseSucceed(() => "(unreadable)"),
-              Effect.map((latest) => {
+              Effect.zip(boxes.waitsFor(shell.id)),
+              Effect.map(([latest, waitsFor]) => {
                 const background = shell.pendingBackgroundTasks?.[0]?.description;
                 const summary =
                   latest ??
@@ -4740,7 +4751,8 @@ const make = Effect.gen(function* () {
                 const status =
                   shell.pendingRuntimeRequest === null ? threadStatus(shell) : "NEEDS-ANSWER";
                 const age = digestAge(nowMs - DateTime.toEpochMillis(shell.updatedAt));
-                return `${status} · ${age} · ${shell.id} · ${oneLine(shell.title, DIGEST_TITLE_MAX_CHARS)} | ${summary}`;
+                const now = waitsFor === undefined ? status : `not started, waits for ${waitsFor}`;
+                return `${now} · ${age} · ${shell.id} · ${oneLine(shell.title, DIGEST_TITLE_MAX_CHARS)} | ${summary}`;
               }),
             ),
         { concurrency: 4 },
@@ -4808,6 +4820,7 @@ const make = Effect.gen(function* () {
         shell,
         yield* Clock.currentTimeMillis,
         firstPage,
+        yield* boxes.waitsFor(shell.id),
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =
