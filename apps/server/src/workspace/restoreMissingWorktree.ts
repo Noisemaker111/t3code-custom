@@ -24,7 +24,7 @@ import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
-import { withWorkspaceLease } from "./workspaceLease.ts";
+import { withWorkspaceLeaseUnlessHeld } from "./workspaceLease.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import { TerminalCwdRecovery } from "../terminal/Manager.ts";
 
@@ -382,6 +382,10 @@ type RestoreError =
 export class ThreadWorktreeRestore extends Context.Service<
   ThreadWorktreeRestore,
   {
+    /**
+     * Restores the checkout before a message is stored, so that the sender hears of a failure. It
+     * never waits: while a turn starts in the folder it does nothing, for that start restores it.
+     */
     readonly restore: (thread: WorktreeThread) => Effect.Effect<void, RestoreError>;
     /** `restore` for a caller already holding the worktree's workspace lease. */
     readonly restoreLeased: (thread: WorktreeThread) => Effect.Effect<void, RestoreError>;
@@ -462,7 +466,7 @@ export const layerThreadWorktreeRestore = Layer.effect(
       restore: Effect.fn("ThreadWorktreeRestore.restore")((thread: WorktreeThread) =>
         thread.worktreePath === null
           ? restoreLeased(thread)
-          : withWorkspaceLease(path.resolve(thread.worktreePath), restoreLeased(thread)),
+          : withWorkspaceLeaseUnlessHeld(path.resolve(thread.worktreePath), restoreLeased(thread)),
       ),
       restoreLeased,
       markSetupPending,
