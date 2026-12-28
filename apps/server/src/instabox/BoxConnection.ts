@@ -628,11 +628,12 @@ export class BoxConnection {
         (rel) => `.codex/sessions/${rel}`,
       ),
     ];
-    const state = fileState(home, here());
+    const files = here();
+    const state = fileState(home, files);
     await Promise.all([
       this.seen.get(cwd) === state
         ? null
-        : this.sync.rsync("toBox", home, here(), ["-r", "--update"]),
+        : this.sync.rsync("toBox", home, files, ["-r", "--update"]),
       boxUntouched
         ? null
         : this.sync.rsync(
@@ -938,28 +939,73 @@ async function projectBytes(root: string): Promise<number> {
   return sum(kib.map((match) => match[1]!)) * 1024 * 2 + sum(tree.split("\n"));
 }
 
+interface Listing {
+  readonly changedAt: number;
+  readonly readAt: number;
+  readonly folders: ReadonlyArray<string>;
+  readonly chats: ReadonlyArray<string>;
+}
+const listings = new Map<string, Listing>();
+/** A change so soon after another may leave the folder's time as it was. */
+const SAME_TIME_MS = 1_000;
+
+/** A folder's names, read again only when its time says that one came or went. */
+function listingOf(folder: string): Listing | null {
+  const info = NodeFS.statSync(folder, { throwIfNoEntry: false });
+  if (info === undefined) {
+    listings.delete(folder);
+    return null;
+  }
+  const known = listings.get(folder);
+  if (known?.changedAt === info.mtimeMs && known.readAt - known.changedAt > SAME_TIME_MS) {
+    return known;
+  }
+  const readAt = Date.now();
+  const entries = NodeFS.readdirSync(folder, { withFileTypes: true });
+  const listing = {
+    changedAt: info.mtimeMs,
+    readAt,
+    folders: entries.filter((entry) => entry.isDirectory()).map(({ name }) => name),
+    chats: entries
+      .filter((entry) => !entry.isDirectory() && entry.name.endsWith(".jsonl"))
+      .map(({ name }) => name),
+  };
+  listings.set(folder, listing);
+  return listing;
+}
+
 const codexFolders = new Map<string, string>();
 
-/** Codex names a chat file by date; its first line says which folder it belongs to, and never changes. */
-export function codexSessionsFor(root: string, cwd: string): ReadonlyArray<string> {
-  if (!NodeFS.existsSync(root)) return [];
+/** The folder a Codex chat belongs to: its first line says so, and never changes. */
+function codexFolderOf(path: string): string | undefined {
+  const known = codexFolders.get(path);
+  if (known !== undefined) return known;
   const buffer = Buffer.alloc(4096);
-  return NodeFS.readdirSync(root, { recursive: true, encoding: "utf8" }).filter((rel) => {
-    if (!rel.endsWith(".jsonl")) return false;
-    const path = NodePath.join(root, rel);
-    const known = codexFolders.get(path);
-    if (known !== undefined) return known === cwd;
-    const file = NodeFS.openSync(path, "r");
-    try {
-      const length = NodeFS.readSync(file, buffer, 0, buffer.length, 0);
-      const quoted = /"cwd":("(?:[^"\\]|\\.)*")/.exec(buffer.toString("utf8", 0, length))?.[1];
-      // Still being written: look again next time.
-      if (quoted === undefined) return false;
-      const folder = JSON.parse(quoted) as string;
-      codexFolders.set(path, folder);
-      return folder === cwd;
-    } finally {
-      NodeFS.closeSync(file);
+  const file = NodeFS.openSync(path, "r");
+  try {
+    const length = NodeFS.readSync(file, buffer, 0, buffer.length, 0);
+    const quoted = /"cwd":("(?:[^"\\]|\\.)*")/.exec(buffer.toString("utf8", 0, length))?.[1];
+    // Still being written: look again next time.
+    if (quoted === undefined) return undefined;
+    const folder = JSON.parse(quoted) as string;
+    codexFolders.set(path, folder);
+    return folder;
+  } finally {
+    NodeFS.closeSync(file);
+  }
+}
+
+/** Codex keeps the chats of all folders together, by date. Every save of every box asks for its own. */
+export function codexSessionsFor(root: string, cwd: string): ReadonlyArray<string> {
+  const found: Array<string> = [];
+  const visit = (rel: string) => {
+    const listing = listingOf(`${root}/${rel}`);
+    if (listing === null) return;
+    for (const name of listing.folders) visit(`${rel}${name}/`);
+    for (const name of listing.chats) {
+      if (codexFolderOf(`${root}/${rel}${name}`) === cwd) found.push(rel + name);
     }
-  });
+  };
+  visit("");
+  return found;
 }
