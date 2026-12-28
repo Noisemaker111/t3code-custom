@@ -1101,6 +1101,74 @@ NodeTest.it("a chat whose new box comes to nothing keeps its place in the line",
   NodeFS.rmSync(stateDir, { recursive: true });
 });
 
+for (const cut of ["stopped", "cut off by a restart"]) {
+  NodeTest.it(`a chat ${cut} in the line says it waits, and has its place when it returns`, () =>
+    Effect.gen(function* () {
+      const stateDir = tempDir();
+      const { state, client, connect } = fakeBoxes();
+      state.diskGiB = 180;
+      const boot = makeInstaBoxThreadManager({
+        stateDir,
+        client,
+        connect,
+        defaultEnabled: true,
+        poolSize: 0,
+        lingerSeconds: 180,
+        extraUsd: 0,
+      });
+      const served = yield* Queue.unbounded<string>();
+      type Manager = Effect.Success<typeof boot>;
+      const join = Effect.fnUntraced(function* (manager: Manager, threadId: string, at: number) {
+        const start = yield* manager
+          .wrapCommand({ ...launch, threadId, command: "claude" })
+          .pipe(
+            Effect.andThen(Queue.offer(served, threadId)),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+        yield* manager.names.pipe(
+          Stream.filter(({ names }) => names[threadId] === "waiting for a box"),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.timeout("3 seconds"),
+        );
+        const said = `a free box, number ${at} of 2 in the line, 0 min so far`;
+        if (at > 0) NodeAssert.equal(yield* manager.waitsFor(threadId), said);
+        // The next one joins at a later time.
+        yield* Effect.sleep("5 millis");
+        return start;
+      });
+      const waitThenReturn = Effect.fnUntraced(function* (before: Manager, after: Manager) {
+        if (before !== after) yield* join(after, "b", 0);
+        yield* join(after, "a", 1);
+        yield* after.turnEnded("busy");
+        const box = yield* Queue.take(served).pipe(Effect.timeout("5 seconds"));
+        NodeAssert.equal(box, "a");
+        NodeAssert.equal(yield* after.waitsFor("a"), undefined);
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const manager = yield* boot;
+          const { unit } = yield* manager.wrapCommand({
+            ...launch,
+            threadId: "busy",
+            command: "claude",
+          });
+          const first = yield* join(manager, "a", 0);
+          yield* join(manager, "b", 2);
+          yield* manager.releaseUnit(unit!);
+          if (cut !== "stopped") return;
+          yield* Fiber.interrupt(first);
+          yield* waitThenReturn(manager, manager);
+        }),
+      );
+      if (cut !== "stopped") {
+        yield* Effect.scoped(Effect.flatMap(boot, (after) => waitThenReturn(null!, after)));
+      }
+      NodeFS.rmSync(stateDir, { recursive: true });
+    }).pipe(Effect.runPromise),
+  );
+}
+
 NodeTest.it("a chat goes on in its paused box however late its waking is reported", async () => {
   const stateDir = tempDir();
   const { client, connect } = fakeBoxes();
