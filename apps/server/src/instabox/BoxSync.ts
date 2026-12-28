@@ -12,6 +12,21 @@ import { pipeline, runProcess } from "./boxCommands.ts";
 
 export const BOX_STATE = ".t3box";
 
+/** Commands that went on in a box after the connection to their agent ended. */
+export interface KeptJobs {
+  readonly unit: string;
+  readonly running: boolean;
+  readonly jobs: ReadonlyArray<{
+    readonly command: string;
+    readonly over: boolean;
+    /** Null when nobody saw how it ended. */
+    readonly code: number | null;
+    /** The file its output goes to. */
+    readonly output: string | null;
+    readonly last: string;
+  }>;
+}
+
 export interface BoxLink {
   /** Runs a shell script in the box. */
   readonly run: (script: string, input?: string) => Promise<Buffer>;
@@ -306,6 +321,16 @@ export class BoxCheckoutSync {
 
   reap(unit: string): Promise<{ readonly left: number }> {
     return this.box("reap", {}, unit);
+  }
+
+  /** Ends what an earlier connection left in the box, except the agents whose commands go on. */
+  takeOver(): Promise<ReadonlyArray<KeptJobs>> {
+    return this.box("takeOver", {});
+  }
+
+  /** Answers once every command of an earlier agent has ended; null when they were stopped. */
+  jobs(unit: string): Promise<{ readonly kept: KeptJobs | null }> {
+    return this.box("jobs", {}, unit);
   }
 
   /** How many processes a launch still has in the box. */

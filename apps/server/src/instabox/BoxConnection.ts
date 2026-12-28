@@ -15,9 +15,10 @@ import { ghProgram } from "../github/hostGh.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { type BoxRepositories, repositoriesOf } from "./BoxGitHub.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
+import { BOX_KEEPER } from "./BoxKeeper.ts";
 import { PLAIN_VIEW, projectsIn, showProjects } from "./BoxProjects.ts";
 import { runProcess } from "./boxCommands.ts";
-import { BoxCheckoutSync, type BoxLink } from "./BoxSync.ts";
+import { BoxCheckoutSync, type BoxLink, type KeptJobs } from "./BoxSync.ts";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 const SSH_OPTIONS = [
@@ -198,6 +199,8 @@ interface BoxConnectionInput {
 export class BoxConnection {
   private readonly input: BoxConnectionInput;
   readonly units = new Map<string, BoxLaunch>();
+  /** Of those, the agents of an earlier connection whose commands go on or ended meanwhile. */
+  readonly kept = new Map<string, KeptJobs>();
   readonly folders = new Set<string>();
   /** Claude's own ids of the chats the thread continues. The folder's other chats stay on the server. */
   readonly chats = new Set<string>();
@@ -305,13 +308,20 @@ export class BoxConnection {
     // Whoever saves next hears of a failure; without the connection a later try starts afresh.
     connection.homeReady.catch(() => connection.close());
     try {
-      // Anything an earlier server left running has nobody listening to it.
-      if (!input.saved) await connection.timed("reap", connection.sync.reap("*"));
+      // Of what an earlier server left running, only commands are of use to anybody.
+      if (!input.saved) await connection.timed("reap", connection.takeOver());
     } catch (cause) {
       connection.close();
       throw cause;
     }
     return connection;
+  }
+
+  private async takeOver(): Promise<void> {
+    for (const kept of await this.sync.takeOver()) {
+      this.kept.set(kept.unit, kept);
+      this.units.set(kept.unit, { unit: kept.unit, name: "kept", command: "", cwd: "", env: {} });
+    }
   }
 
   claim(owner: BoxOwner): void {
@@ -340,6 +350,7 @@ export class BoxConnection {
         "",
       ].join("\n"),
       [`${dir}/helper.mjs`]: BOX_HELPER,
+      [`${dir}/keeper.py`]: BOX_KEEPER,
       [`${home}/.profile`]: BOX_PROFILE,
       [`${dir}/bin/plain`]: PLAIN_VIEW,
       [`${dir}/gateway`]: proxy,
@@ -831,6 +842,12 @@ export class BoxConnection {
       ...sentEnvironment(launch.name).flatMap((name) => ["-o", `SendEnv=${name}`]),
       "box",
     ];
+    const keeper = ["python3", "-IS", `${this.control}/keeper.py`];
+    const kept = launch.name.startsWith("opencode")
+      ? [...keeper, "--listening"]
+      : launch.name === "claude" || launch.name === "codex"
+        ? keeper
+        : [];
     return {
       command: "/bin/sh",
       args: [
@@ -840,6 +857,7 @@ export class BoxConnection {
         prelude,
         String(ssh.length),
         ...ssh,
+        ...kept,
         launch.command,
       ],
     };
