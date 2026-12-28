@@ -207,6 +207,37 @@ def stage():
         finally:
             proc.terminate()
             proc.wait(timeout=20)
+    try_box()
+
+
+def live_box_settings():
+    """What the running service was told about boxes, such as the spend allowed past the plan."""
+    pid = main_pid()
+    if not pid:
+        return {}
+    entries = Path("/proc", pid, "environ").read_bytes().decode().split(chr(0))
+    told = dict(entry.split("=", 1) for entry in entries if "=" in entry)
+    return {k: v for k, v in told.items() if k.startswith(("T3CODE_INSTABOX", "INSTABOX_"))}
+
+
+def try_box():
+    """Every chat needs a box, so a build that cannot give one never gets switched on. The trial deletes its box
+    itself, also when it is told to stop; one it could not delete is named, and the next trial tries again."""
+    folder = root / "trials"
+    folder.mkdir(exist_ok=True)
+    trial = subprocess.Popen(
+        [node, dest / "bin.mjs", "__try-box", "--live", home / ".t3/userdata", "--folder", folder],
+        cwd=home,
+        env={**os.environ, **live_box_settings()},
+    )
+    try:
+        code = trial.wait(timeout=300)
+    except BaseException:
+        trial.terminate()
+        trial.wait(timeout=90)
+        raise
+    if code != 0:
+        raise RuntimeError("This build did not pass its trial on a real InstaBox; nothing was switched")
 
 
 POSTPONED = 4
@@ -308,13 +339,18 @@ def systemctl(*args):
     return subprocess.run(["systemctl", "--user", *args], check=True)
 
 
-def service_command():
+def main_pid():
     pid = subprocess.run(
         ["systemctl", "--user", "show", "t3", "-p", "MainPID", "--value"],
         capture_output=True,
         text=True,
     ).stdout.strip()
-    return "" if pid in ("", "0") else Path("/proc", pid, "cmdline").read_text()
+    return "" if pid == "0" else pid
+
+
+def service_command():
+    pid = main_pid()
+    return Path("/proc", pid, "cmdline").read_text() if pid else ""
 
 
 def running_from_here():

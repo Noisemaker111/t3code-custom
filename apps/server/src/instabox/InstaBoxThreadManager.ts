@@ -2090,113 +2090,136 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   } satisfies InstaBoxThreadManagerShape;
 });
 
-export const layer = Layer.effect(
-  InstaBoxThreadManager,
-  Effect.gen(function* () {
-    const platform = yield* HostProcess.Platform;
-    const hostEnv = yield* HostProcess.Environment;
-    if (hostEnv.T3CODE_INSTABOX === "0") return disabledManager;
-    // A box has this server's folders at the same paths, which only a Linux server can offer.
-    if (platform !== "linux") return disabledManager;
-    const apiKey = loadInstaBoxApiKey(hostEnv);
-    if (apiKey === null) return disabledManager;
-    const home = yield* HostProcess.HomeDirectory;
-    const { stateDir, attachmentsDir, port } = yield* ServerConfig.ServerConfig;
-    const instaBox = makeInstaBoxClient({
-      apiKey,
-      baseUrl: hostEnv.INSTABOX_API_BASE_URL,
-      snapshotName: hostEnv.T3CODE_INSTABOX_SNAPSHOT ?? INSTABOX_DEFAULT_SNAPSHOT_NAME,
-    });
-    const client = withOwnBoxes(
-      instaBox,
-      () => readOwnBoxes(NodePath.join(stateDir, "own-boxes.json")),
-      () => DateTime.toEpochMillis(DateTime.nowUnsafe()),
-    );
-    const boxesDir = NodePath.join(stateDir, "boxes");
-    const { gateway } = yield* GitHubGateway.GitHubGateway;
-    // A box without it could not sign in to anything.
-    if (GitHubGateway.isGatewayError(gateway)) return yield* Effect.die(gateway);
-    const tokens = new Map<string, { readonly token: InstaBoxSshToken; readonly at: number }>();
-    const connect: MakeInstaBoxThreadManagerOptions["connect"] = Effect.fn(
-      "InstaBoxThreadManager.connect",
-    )(function* ({ machineId, image, saved }) {
-      const at = DateTime.toEpochMillis(DateTime.nowUnsafe());
-      const kept = tokens.get(machineId);
-      const fresh = kept !== undefined && at - kept.at < TOKEN_KEPT_MS;
-      const issued = fresh ? kept.token : yield* client.createSshToken(machineId);
-      if (!fresh) tokens.set(machineId, { token: issued, at });
-      const context = yield* Effect.context<never>();
-      const settings = [
-        ".claude/settings.json",
-        ".codex/config.toml",
-        ".config/opencode/opencode.jsonc",
-      ].map((file) => NodePath.join(home, file));
-      const ports = loopbackPortsIn([...settings, NodePath.join(stateDir, "settings.json")]);
-      return yield* attempt("connecting", () =>
-        BoxConnection.open(
-          {
-            address: { machineId, host: issued.host, port: issued.port, token: issued.token },
-            home,
-            imageTime: imageTime(image),
-            stateDir: NodePath.join(boxesDir, machineId),
-            attachmentsDir,
-            keyFile: NodePath.join(boxesDir, "key"),
-            loopbackPorts: [...new Set([port, gateway.port, ...ports])],
-            gateway,
-            keyFiles: [HUB_KEY_FILE, ...openCodeKeyFiles(home).keys()],
-            saved,
-          },
-          async (script) => {
-            const result = await Effect.runPromiseWith(context)(
-              client.exec(machineId, { cmd: script, timeoutSeconds: 60 }),
-            );
-            if (result.exitCode !== 0) {
-              throw new Error(`could not prepare the box: ${result.stderr.trim().slice(-600)}`);
-            }
-          },
-        ),
-      );
-    });
-    let stopping = false;
-    const onStop = () => {
-      stopping = true;
-    };
-    yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        process.on("SIGINT", onStop);
-        process.on("SIGTERM", onStop);
-      }),
-      () =>
-        Effect.sync(() => {
-          process.off("SIGINT", onStop);
-          process.off("SIGTERM", onStop);
+/** `around` stands between this server and InstaBox's account; a release that is only tried counts there. */
+const layerWith = (options: {
+  readonly poolSize: number;
+  readonly around: (client: InstaBoxClient) => InstaBoxClient;
+}) =>
+  Layer.effect(
+    InstaBoxThreadManager,
+    Effect.gen(function* () {
+      const platform = yield* HostProcess.Platform;
+      const hostEnv = yield* HostProcess.Environment;
+      if (hostEnv.T3CODE_INSTABOX === "0") return disabledManager;
+      // A box has this server's folders at the same paths, which only a Linux server can offer.
+      if (platform !== "linux") return disabledManager;
+      const apiKey = loadInstaBoxApiKey(hostEnv);
+      if (apiKey === null) return disabledManager;
+      const home = yield* HostProcess.HomeDirectory;
+      const { stateDir, attachmentsDir, port } = yield* ServerConfig.ServerConfig;
+      const instaBox = options.around(
+        makeInstaBoxClient({
+          apiKey,
+          baseUrl: hostEnv.INSTABOX_API_BASE_URL,
+          snapshotName: hostEnv.T3CODE_INSTABOX_SNAPSHOT ?? INSTABOX_DEFAULT_SNAPSHOT_NAME,
         }),
-    );
-    const manager = yield* makeInstaBoxThreadManager({
-      stopping: () => stopping,
-      stateDir,
-      client: {
-        ...client,
-        deleteMachine: (machineId) =>
-          client
-            .deleteMachine(machineId)
-            .pipe(Effect.tap(() => Effect.sync(() => gateway.revoke(machineId)))),
-      },
-      defaultEnabled: true,
-      poolSize: POOL_SIZE,
-      lingerSeconds: Number(hostEnv.T3CODE_INSTABOX_LINGER_SECONDS ?? LINGER_SECONDS),
-      extraUsd: Number(hostEnv.T3CODE_INSTABOX_EXTRA_USD ?? 0),
-      // A date that cannot be read allows nothing extra.
-      extraUntil: hostEnv.T3CODE_INSTABOX_EXTRA_UNTIL
-        ? Date.parse(hostEnv.T3CODE_INSTABOX_EXTRA_UNTIL)
-        : undefined,
-      hostEnv,
-      connect,
-    });
-    const context = yield* Effect.context<never>();
-    gateway.onProject((machineId, root) =>
-      Effect.runPromiseWith(context)(manager.openProject(machineId, root)),
-    );
-    return manager;
-  }),
-);
+      );
+      const client = withOwnBoxes(
+        instaBox,
+        () => readOwnBoxes(NodePath.join(stateDir, "own-boxes.json")),
+        () => DateTime.toEpochMillis(DateTime.nowUnsafe()),
+      );
+      const boxesDir = NodePath.join(stateDir, "boxes");
+      const { gateway } = yield* GitHubGateway.GitHubGateway;
+      // A box without it could not sign in to anything.
+      if (GitHubGateway.isGatewayError(gateway)) return yield* Effect.die(gateway);
+      const tokens = new Map<string, { readonly token: InstaBoxSshToken; readonly at: number }>();
+      const connect: MakeInstaBoxThreadManagerOptions["connect"] = Effect.fn(
+        "InstaBoxThreadManager.connect",
+      )(function* ({ machineId, image, saved }) {
+        const at = DateTime.toEpochMillis(DateTime.nowUnsafe());
+        const kept = tokens.get(machineId);
+        const fresh = kept !== undefined && at - kept.at < TOKEN_KEPT_MS;
+        const issued = fresh ? kept.token : yield* client.createSshToken(machineId);
+        if (!fresh) tokens.set(machineId, { token: issued, at });
+        const context = yield* Effect.context<never>();
+        const settings = [
+          ".claude/settings.json",
+          ".codex/config.toml",
+          ".config/opencode/opencode.jsonc",
+        ].map((file) => NodePath.join(home, file));
+        const ports = loopbackPortsIn([...settings, NodePath.join(stateDir, "settings.json")]);
+        return yield* attempt("connecting", () =>
+          BoxConnection.open(
+            {
+              address: { machineId, host: issued.host, port: issued.port, token: issued.token },
+              home,
+              imageTime: imageTime(image),
+              stateDir: NodePath.join(boxesDir, machineId),
+              attachmentsDir,
+              keyFile: NodePath.join(boxesDir, "key"),
+              loopbackPorts: [...new Set([port, gateway.port, ...ports])],
+              gateway,
+              keyFiles: [HUB_KEY_FILE, ...openCodeKeyFiles(home).keys()],
+              saved,
+            },
+            async (script) => {
+              const result = await Effect.runPromiseWith(context)(
+                client.exec(machineId, { cmd: script, timeoutSeconds: 60 }),
+              );
+              if (result.exitCode !== 0) {
+                throw new Error(`could not prepare the box: ${result.stderr.trim().slice(-600)}`);
+              }
+            },
+          ),
+        );
+      });
+      let stopping = false;
+      const onStop = () => {
+        stopping = true;
+      };
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          process.on("SIGINT", onStop);
+          process.on("SIGTERM", onStop);
+        }),
+        () =>
+          Effect.sync(() => {
+            process.off("SIGINT", onStop);
+            process.off("SIGTERM", onStop);
+          }),
+      );
+      const manager = yield* makeInstaBoxThreadManager({
+        stopping: () => stopping,
+        stateDir,
+        client: {
+          ...client,
+          deleteMachine: (machineId) =>
+            client
+              .deleteMachine(machineId)
+              .pipe(Effect.tap(() => Effect.sync(() => gateway.revoke(machineId)))),
+        },
+        defaultEnabled: true,
+        poolSize: options.poolSize,
+        lingerSeconds: Number(hostEnv.T3CODE_INSTABOX_LINGER_SECONDS ?? LINGER_SECONDS),
+        extraUsd: Number(hostEnv.T3CODE_INSTABOX_EXTRA_USD ?? 0),
+        // A date that cannot be read allows nothing extra.
+        extraUntil: hostEnv.T3CODE_INSTABOX_EXTRA_UNTIL
+          ? Date.parse(hostEnv.T3CODE_INSTABOX_EXTRA_UNTIL)
+          : undefined,
+        hostEnv,
+        connect,
+      });
+      const context = yield* Effect.context<never>();
+      gateway.onProject((machineId, root) =>
+        Effect.runPromiseWith(context)(manager.openProject(machineId, root)),
+      );
+      return manager;
+    }),
+  );
+
+export const layer = layerWith({ poolSize: POOL_SIZE, around: (client) => client });
+/** The same with no box made ahead, for `BoxTrial`. */
+export const layerTrial = (around: (client: InstaBoxClient) => InstaBoxClient) =>
+  layerWith({ poolSize: 0, around });
+
+/** The box time a server has noted since InstaBox last counted. That file also holds logins. */
+export const readRuns = (stateDir: string): ReadonlyArray<BoxRun> =>
+  readState(NodePath.join(stateDir, STATE_FILE_NAME)).runs ?? [];
+/** Starts a state folder that knows of that box time, so that the money cap holds there too. */
+export const writeRuns = (stateDir: string, runs: ReadonlyArray<BoxRun>): void =>
+  NodeFS.writeFileSync(
+    NodePath.join(stateDir, STATE_FILE_NAME),
+    JSON.stringify({ version: 1, threads: {}, runs } satisfies PersistedInstaBoxState),
+    { mode: 0o600 },
+  );
