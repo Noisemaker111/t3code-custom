@@ -1530,6 +1530,8 @@ export const layer: Layer.Layer<
                       Effect.catch((error) => Effect.succeed(error)),
                     )
                 : null;
+            // One whose agent was lost continues by itself, in the same box.
+            if (!agentLost) yield* boxes.turnEnded(input.run.threadId);
             const terminal =
               unsaved === null
                 ? reported

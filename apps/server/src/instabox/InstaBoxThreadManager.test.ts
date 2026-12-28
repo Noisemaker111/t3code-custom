@@ -8,6 +8,7 @@ import * as NodeTest from "node:test";
 
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Fiber from "effect/Fiber";
@@ -508,6 +509,7 @@ NodeTest.it("starts nothing past the included credit, and makes room on a full d
     });
     const busy = yield* manager.wrapCommand({ ...launch, command: "claude" });
     const done = yield* manager.wrapCommand({ ...launch, threadId: "two", command: "claude" });
+    yield* manager.turnEnded("two");
     yield* manager.releaseUnit(done.unit!);
     state.diskGiB = 160;
     yield* manager.wrapCommand({ ...launch, threadId: "three", command: "claude" });
@@ -652,6 +654,7 @@ NodeTest.it("making room passes over a chat that is still being given its box", 
       .pipe(Effect.forkChild({ startImmediately: true }));
     yield* Effect.promise(() => reached.promise);
     const done = yield* manager.wrapCommand({ ...launch, threadId: "done", command: "claude" });
+    yield* manager.turnEnded("done");
     yield* manager.releaseUnit(done.unit!);
     state.diskGiB = 160;
     // Before the slow one is answered: waiting for it here would be for good if it waited for room too.
@@ -874,7 +877,7 @@ NodeTest.it(
       });
       const start = (threadId: string) =>
         manager.wrapCommand({ ...launch, threadId, command: "claude" });
-      let working = (yield* start("busy")).unit!;
+      let working = { threadId: "busy", unit: (yield* start("busy")).unit! };
       const served = yield* Queue.unbounded<{ readonly threadId: string; readonly unit: string }>();
       for (const threadId of ["a", "b", "c", "d"]) {
         yield* start(threadId).pipe(
@@ -890,15 +893,119 @@ NodeTest.it(
       }
       yield* manager.wanted.pipe(Effect.timeout("3 seconds"));
       for (const threadId of ["a", "b", "c", "d"]) {
-        yield* manager.releaseUnit(working);
+        yield* manager.turnEnded(working.threadId);
+        yield* manager.releaseUnit(working.unit);
         const next = yield* Queue.take(served).pipe(Effect.timeout("5 seconds"));
         NodeAssert.equal(next.threadId, threadId);
-        working = next.unit;
+        working = next;
       }
     }).pipe(Effect.scoped, Effect.runPromise);
     NodeFS.rmSync(stateDir, { recursive: true });
   },
 );
+
+/** One place, taken by `one` in the middle of its turn, and what each start after a restart got. */
+const restarted = Effect.fnUntraced(function* (
+  use: (input: {
+    readonly start: (threadId: string) => Effect.Effect<string>;
+    readonly machines: ReadonlyMap<string, unknown>;
+    readonly manager: Effect.Success<ReturnType<typeof makeInstaBoxThreadManager>>;
+  }) => Effect.Effect<void, Error, Scope.Scope>,
+  before: (record: Record<string, unknown>) => void = () => {},
+) {
+  const stateDir = tempDir();
+  const { machines, state, client, connect } = fakeBoxes();
+  state.diskGiB = 180;
+  const boot = makeInstaBoxThreadManager({
+    stateDir,
+    client,
+    connect,
+    defaultEnabled: true,
+    poolSize: 0,
+    lingerSeconds: 180,
+    extraUsd: 0,
+  });
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const manager = yield* boot;
+      const { unit } = yield* manager.wrapCommand({ ...launch, command: "claude" });
+      // Somebody waits while the server stops, which ends the agent.
+      yield* manager
+        .wrapCommand({ ...launch, threadId: "waits", command: "claude" })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* manager.wanted;
+      yield* manager.releaseUnit(unit!);
+      yield* Effect.sleep("100 millis");
+      NodeAssert.deepEqual([...machines.keys()], ["m1"], "its box went while the server stopped");
+    }),
+  );
+  const file = NodePath.join(stateDir, "instabox-threads.json");
+  const saved = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+  before(saved.threads.one);
+  NodeFS.writeFileSync(file, JSON.stringify(saved));
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const manager = yield* boot;
+      const start = (threadId: string) =>
+        manager.wrapCommand({ ...launch, threadId, command: "claude" }).pipe(
+          Effect.andThen(manager.getThreadRecord(threadId)),
+          Effect.map((record) => record?.machineId ?? "none"),
+          Effect.orElseSucceed(() => "failed"),
+        );
+      yield* use({ start, machines, manager });
+    }),
+  );
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
+for (const [name, before] of [
+  ["a chat cut off by a restart", () => {}],
+  // The first restart onto this version finds records that do not say it.
+  ["one from before turns were written down", (record) => void delete record.midTurn],
+] as const satisfies ReadonlyArray<readonly [string, (record: Record<string, unknown>) => void]>) {
+  NodeTest.it(`${name} keeps its box, though another asks first`, () =>
+    restarted(
+      Effect.fnUntraced(function* ({ start, manager }) {
+        const first = yield* start("waits").pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* manager.wanted.pipe(Effect.timeout("3 seconds"));
+        NodeAssert.equal(yield* start("one").pipe(Effect.timeout("3 seconds")), "m1");
+        NodeAssert.equal(first.pollUnsafe(), undefined, "the other still waits");
+      }),
+      before,
+    ).pipe(Effect.runPromise),
+  );
+}
+
+NodeTest.it("a chat keeps the box it was given until its agent starts", async () => {
+  const stateDir = tempDir();
+  const { machines, state, client, connect } = fakeBoxes();
+  state.diskGiB = 180;
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    yield* manager.preparing("one", "/w", false);
+    yield* manager.names.pipe(
+      Stream.filter(({ names }) => names["one"]?.startsWith("instabox-") === true),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.timeout("3 seconds"),
+    );
+    yield* manager
+      .wrapCommand({ ...launch, threadId: "two", command: "claude" })
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* manager.wanted.pipe(Effect.timeout("3 seconds"));
+    yield* manager.wrapCommand({ ...launch, command: "claude" }).pipe(Effect.timeout("3 seconds"));
+    NodeAssert.deepEqual([...machines.keys()], ["m1"]);
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
 
 NodeTest.it("a chat keeps a box that InstaBox does not find at first", async () => {
   const stateDir = tempDir();
@@ -985,6 +1092,7 @@ NodeTest.it("a chat whose new box comes to nothing keeps its place in the line",
         Effect.timeout("3 seconds"),
       );
     }
+    yield* manager.turnEnded("busy");
     yield* manager.releaseUnit(busy);
     NodeAssert.equal(yield* Queue.take(served).pipe(Effect.timeout("5 seconds")), "a");
     NodeAssert.ok(calls.includes("deleted m2"), "the box that came to nothing takes no room");
@@ -1171,6 +1279,7 @@ NodeTest.it("a thread waits for a box instead of failing, and says so", async ()
     );
     yield* Fiber.interrupt(stopped).pipe(Effect.timeout("1 second"));
     yield* Fiber.join(cleared);
+    yield* manager.turnEnded("one");
     yield* manager.releaseUnit(first.unit!);
     yield* Fiber.join(second);
     yield* named("two", /^instabox-[0-9a-f]{8}$/);
@@ -1325,6 +1434,7 @@ NodeTest.it(
         if (extraUsd === 0) {
           yield* shown("hq");
           NodeAssert.equal(machines.size, 1, "no money was approved, so it waits, but first");
+          yield* manager.turnEnded("builder");
           yield* manager.releaseUnit(builder);
         }
         const hq = yield* next;
@@ -1333,9 +1443,11 @@ NodeTest.it(
           NodeAssert.equal(machines.size, 2);
           NodeAssert.equal(yield* Queue.size(served), 0, "the builders still wait");
           // One place past the plan, not one for each. The first to end only brings it back inside.
+          yield* manager.turnEnded("builder");
           yield* manager.releaseUnit(builder);
         }
         wroteLate = true;
+        yield* manager.turnEnded("hq");
         yield* manager.releaseUnit(hq.unit);
         NodeAssert.equal((yield* next).threadId, "late", "written in while it waited");
       }).pipe(Effect.scoped, Effect.runPromise);
