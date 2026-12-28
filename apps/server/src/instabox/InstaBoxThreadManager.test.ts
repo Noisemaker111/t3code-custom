@@ -684,6 +684,12 @@ NodeTest.it("a thread waits for a box instead of failing, and says so", async ()
     yield* Effect.sleep("50 millis");
     const shown = yield* manager.names.pipe(Stream.take(1), Stream.runCollect);
     NodeAssert.equal([...shown][0]?.names["two"], "waiting for a box");
+    // Stopping a thread that waits ends the wait, and the next one still gets its turn.
+    const stopped = yield* manager
+      .wrapCommand({ ...launch, threadId: "three", command: "claude" })
+      .pipe(Effect.forkChild);
+    yield* Effect.sleep("20 millis");
+    yield* Fiber.interrupt(stopped).pipe(Effect.timeout("1 second"));
     yield* manager.releaseUnit(first.unit!);
     yield* Fiber.join(second);
     NodeAssert.ok(calls.includes("deleted m1"));

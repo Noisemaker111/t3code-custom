@@ -317,11 +317,11 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const names: Record<string, string | null> = {};
     for (const [threadId, { executionHost, machineName }] of records) {
       if (executionHost === "local") names[threadId] = null;
-      else if (queued.has(threadId)) names[threadId] = "waiting for a box";
       else if (machineName !== undefined) {
         names[threadId] = `instabox-${machineName.replace(/^t3-/, "").slice(0, 8)}`;
       } else if (!defaultEnabled) names[threadId] = "instabox";
     }
+    for (const threadId of queued) names[threadId] = "waiting for a box";
     return { names, others: defaultEnabled ? "instabox" : null };
   };
 
@@ -462,7 +462,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   });
 
   /** Waits its turn for room, making some where it can. A thread that waits says so in the app. */
-  const makeRoom = Effect.fn("InstaBoxThreadManager.makeRoom")(function* () {
+  const makeRoom = Effect.fn("InstaBoxThreadManager.makeRoom")(function* (onWait: () => void) {
     let over = yield* budget.boxesOver;
     // Waiting boxes, which here are all of other projects, go before any that a thread used.
     for (const entry of pool.filter(({ ready }) => ready)) {
@@ -471,6 +471,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       yield* dropWaiting(entry);
       over -= 1;
     }
+    if (over > 0) onWait();
     while (over > 0) {
       // The account's own figure may lag behind a deletion, which must not cost another box.
       if (yield* evictOne()) over -= 1;
@@ -489,10 +490,13 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   const create = Effect.fn("InstaBoxThreadManager.create")(function* (
     reason: StartReason,
     onAccepted: (box: PoolBox) => void,
+    onWait: () => void = () => {},
   ) {
     yield* budget.allowStart(reason);
     const image = yield* client.resolveBaseImage();
-    yield* roomLock.take(1);
+    // The wait can be long, so it is shown, and stopping the thread ends it.
+    if (queued.size > 0) onWait();
+    yield* Effect.interruptible(roomLock.take(1));
     let held = true;
     const release = Effect.suspend(() => {
       if (!held) return Effect.void;
@@ -501,7 +505,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     });
     const context = yield* Effect.context<never>();
     yield* Effect.gen(function* () {
-      if (reason === "needed") yield* makeRoom();
+      if (reason === "needed") yield* Effect.interruptible(makeRoom(onWait));
       else {
         // A spare never costs a thread its box: that thread would set up everything again.
         if ((yield* budget.boxesOver) > 0) {
@@ -798,12 +802,17 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           box = given.box;
           break;
         }
-        queued.add(threadId);
-        for (const changed of nameWatchers) changed();
-        yield* create("needed", (entry) => {
-          queued.delete(threadId);
-          assign(threadId, entry);
-        }).pipe(Effect.ensuring(Effect.sync(() => queued.delete(threadId))));
+        yield* create(
+          "needed",
+          (entry) => {
+            queued.delete(threadId);
+            assign(threadId, entry);
+          },
+          () => {
+            queued.add(threadId);
+            for (const changed of nameWatchers) changed();
+          },
+        ).pipe(Effect.ensuring(Effect.sync(() => queued.delete(threadId))));
         break;
       }
       box = claimed.box;
