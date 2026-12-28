@@ -42,7 +42,7 @@ const refusal = (status: number, error: string) =>
  * Admits a peer link's session, as `/mcp` does: no browser origin, the link's own bearer, and no
  * managed policy turning links off here. Every access level may read, as each reads through `/mcp`.
  */
-const admitLink = Effect.gen(function* () {
+export const admitLinkSession = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (request.headers.origin !== undefined) return refusal(403, "origin_not_allowed");
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -55,18 +55,8 @@ const admitLink = Effect.gen(function* () {
   if (settings.managedPolicy?.limits?.linkedEnvironments === false) {
     return refusal(403, "linked_environments_off");
   }
-  const params = new URLSearchParams(request.url.split("?", 2)[1] ?? "");
-  const threadId = params.get("thread");
-  if (!threadId) return refusal(400, "invalid_request");
-  const threads = yield* ThreadManagement.ThreadManagementService;
-  const shell = yield* threads.getThreadShell(ThreadId.make(threadId)).pipe(Effect.option);
-  if (shell._tag === "None") return refusal(500, "thread_read_failed");
-  if (shell.value === null || shell.value.deletedAt !== null) {
-    return refusal(404, "thread_not_found");
-  }
   return {
-    threadId: shell.value.id,
-    params,
+    params: new URLSearchParams(request.url.split("?", 2)[1] ?? ""),
     linkExpiresAt: client.value.linkExpiresAt,
     /** Completes once the link's session no longer admits it. */
     revoked: verify.pipe(
@@ -76,6 +66,21 @@ const admitLink = Effect.gen(function* () {
       }),
     ),
   };
+});
+
+/** A link's session reading one thread. */
+const admitLink = Effect.gen(function* () {
+  const session = yield* admitLinkSession;
+  if (HttpServerResponse.isHttpServerResponse(session)) return session;
+  const threadId = session.params.get("thread");
+  if (!threadId) return refusal(400, "invalid_request");
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const shell = yield* threads.getThreadShell(ThreadId.make(threadId)).pipe(Effect.option);
+  if (shell._tag === "None") return refusal(500, "thread_read_failed");
+  if (shell.value === null || shell.value.deletedAt !== null) {
+    return refusal(404, "thread_not_found");
+  }
+  return { threadId: shell.value.id, ...session };
 });
 
 const withLinkExpiry = (

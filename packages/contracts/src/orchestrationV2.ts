@@ -76,8 +76,6 @@ import {
   ThreadPullRequestLinkSource,
   ThreadPullRequestSnapshot,
   ThreadPullRequestStack,
-  ThreadPullRequestWatch,
-  PullRequestWatchUntil,
 } from "./threadPullRequest.ts";
 import {
   ProviderApprovalDecision,
@@ -1710,22 +1708,6 @@ const OrchestrationV2NotificationOutcome = Schema.Literals([
   "updated",
   "unknown",
 ]);
-/** One pull request's part of a wake, which stands alone once the others are outdated. */
-const PullRequestWakeSection = Schema.Struct({
-  text: Schema.String,
-  outcome: OrchestrationV2NotificationOutcome,
-  summary: TrimmedNonEmptyString,
-});
-const MonitorPullRequestStamp = Schema.Struct({
-  ...ThreadPullRequestKey.fields,
-  watchStartedAt: IsoDateTime,
-  /** Null when the wake is not about one head, so a newer push does not outdate it. */
-  headSha: Schema.NullOr(TrimmedNonEmptyString),
-  watchEnded: Schema.optional(Schema.Boolean),
-  /** Set on a wake covering several pull requests. */
-  section: Schema.optional(PullRequestWakeSection),
-});
-
 /** Encode legacy background_command/background_task shapes first so older clients accept command/subagent sources. */
 export const OrchestrationV2NotificationSource = kindUnionWithFallback(
   [
@@ -1757,9 +1739,6 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
     CommandNotificationSource,
     Schema.Struct({
       kind: Schema.Literal("monitor"),
-      pullRequest: Schema.optional(MonitorPullRequestStamp),
-      /** The other pull requests one wake covers; outdated ones leave it before it starts. */
-      otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
     Schema.Struct({ kind: Schema.Literal("system") }),
@@ -3855,29 +3834,6 @@ export const OrchestrationV2Command = Schema.Union([
     ...ThreadIssueKey.fields,
   }),
   Schema.Struct({
-    type: Schema.Literal("thread.pull-request.watch"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    ...ThreadPullRequestKey.fields,
-    watching: Schema.Boolean,
-    /** With `watching`, sets how long the watch holds its thread; absent keeps the current one. */
-    until: Schema.optional(PullRequestWatchUntil),
-    /** Whether CI was pending with no failure yet when the watch started, so any failure is news. */
-    checksPending: Schema.optional(Schema.Boolean),
-    /**
-     * With `watching`, the start time of the link's last ended watch (null: none) when the caller
-     * looked. A stopped link whose last ended watch differs was stopped since, and stays stopped.
-     */
-    expectedEndedWatch: Schema.optional(Schema.NullOr(IsoDateTime)),
-    link: Schema.optional(
-      Schema.Struct({
-        url: TrimmedNonEmptyString,
-        source: ThreadPullRequestLinkSource,
-        repositoryWebUrl: Schema.optional(TrimmedNonEmptyString),
-      }),
-    ),
-  }),
-  Schema.Struct({
     type: Schema.Literal("thread.pull-request.sync"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -4233,54 +4189,6 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     projectId: ProjectId,
-  }),
-  /**
-   * After a push, the thread's watches forget whether their checks were running, since the push
-   * can start new ones. Applied to the watches as they are then, so no earlier read overwrites them.
-   */
-  Schema.Struct({
-    type: Schema.Literal("thread.pull-request-watch.checks-reopen"),
-    commandId: CommandId,
-    threadId: ThreadId,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("thread.pull-request-watch.sync"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    ...ThreadPullRequestKey.fields,
-    startedAt: IsoDateTime,
-    watch: Schema.NullOr(ThreadPullRequestWatch),
-    /**
-     * The watch's `checksPending` when this read started. A push that clears it during the read
-     * makes the read's answer describe the old head, so the cleared answer stays.
-     */
-    checksPendingBefore: Schema.optional(Schema.Boolean),
-    /** With `watch: null`, the state the ended watch keeps instead of its last saved one. */
-    endedWatch: Schema.optional(ThreadPullRequestWatch),
-    /** More watches of this thread recorded together, which `wake` also reports on. */
-    others: Schema.optional(
-      Schema.Array(
-        Schema.Struct({
-          ...ThreadPullRequestKey.fields,
-          startedAt: IsoDateTime,
-          watch: Schema.NullOr(ThreadPullRequestWatch),
-          checksPendingBefore: Schema.optional(Schema.Boolean),
-          endedWatch: Schema.optional(ThreadPullRequestWatch),
-          includesRemarks: Schema.optional(Schema.Boolean),
-        }),
-      ),
-    ),
-    wake: Schema.optional(
-      Schema.Struct({
-        messageId: MessageId,
-        text: Schema.String,
-        notification: OrchestrationV2Notification,
-        /** Comments stay worth reading after a push, so the wake outlives a newer head. */
-        includesRemarks: Schema.optional(Schema.Boolean),
-        /** With `others`, each pull request's own part, in the same order. */
-        sections: Schema.optional(Schema.Array(PullRequestWakeSection)),
-      }),
-    ),
   }),
   /**
    * Lifts the fence from a thread that was moved here over a link below full access. Internal:

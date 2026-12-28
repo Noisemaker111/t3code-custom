@@ -5,7 +5,6 @@ import type {
   OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
   ThreadId,
-  ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { isOrchestrationV2WorkActive } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
@@ -127,34 +126,20 @@ function backgroundWorkKindHoldsCompletion(kind: PendingBackgroundWorkTask["kind
   }
 }
 
-const PULL_REQUEST_WATCH_TASK_ID = "pull-request-watch:";
-
-export const isPullRequestWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
-  task.taskId.startsWith(PULL_REQUEST_WATCH_TASK_ID);
-
 /**
  * A monitor wakes the agent once per line, so a progress wake run's completion waits for the
- * monitor to end. A pull request watch wakes only on news and holds while its checks run.
+ * monitor to end.
  */
 export function monitorHoldsWakeCompletion(
   thread: Pick<OrchestrationV2ThreadShell, "latestRunBackgroundWake" | "pendingBackgroundTasks">,
 ): boolean {
   return (
     thread.latestRunBackgroundWake === true &&
-    (thread.pendingBackgroundTasks ?? []).some(
-      (task) => task.kind === "monitor" && !isPullRequestWatchTask(task),
-    )
+    (thread.pendingBackgroundTasks ?? []).some((task) => task.kind === "monitor")
   );
 }
 
 type PendingBackgroundWorkRun = Pick<OrchestrationV2Run, "id" | "ordinal" | "status">;
-
-type PendingBackgroundWorkPullRequest = Pick<
-  ThreadPullRequestLink,
-  "host" | "repository" | "number" | "url" | "source" | "watch"
-> & {
-  readonly snapshot: Pick<NonNullable<ThreadPullRequestLink["snapshot"]>, "state"> | null;
-};
 
 type PendingBackgroundWorkProviderThread = Pick<
   OrchestrationV2ProviderThread,
@@ -286,7 +271,6 @@ export function derivePendingBackgroundWork(input: {
   readonly hasActiveRun?: boolean;
   /** Excludes rolled-back runs; optional only when the caller already filtered them, as SQL shell reads do. */
   readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
-  readonly pullRequests?: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined;
 }): ReadonlyArray<PendingBackgroundWorkTask> {
   const hasActiveRun =
     input.hasActiveRun ??
@@ -296,10 +280,6 @@ export function derivePendingBackgroundWork(input: {
     false;
   if (hasActiveRun) {
     return [];
-  }
-  // A rewind leaves the thread's pull request watches in place.
-  if (input.latestRun == null || input.latestRun.status === "rolled_back") {
-    return pullRequestWatchTasks(input.pullRequests);
   }
   if (!isLatestRunSettledForBackgroundWait(input.latestRun)) {
     return [];
@@ -337,8 +317,6 @@ export function derivePendingBackgroundWork(input: {
 
     byTaskId.set(taskId, pendingTaskFromTurnItem(taskId, item));
   }
-
-  for (const task of pullRequestWatchTasks(input.pullRequests)) byTaskId.set(task.taskId, task);
 
   // Follow-up tasks can share a child thread; the pending list counts agents, not messages.
   const childThreadIds = new Set<ThreadId>();
@@ -406,36 +384,4 @@ export function deriveRunningSubagentCount(input: {
     count += 1;
   }
   return count;
-}
-
-export function pullRequestWatchTaskId(
-  link: Pick<ThreadPullRequestLink, "host" | "repository" | "number">,
-) {
-  return `${PULL_REQUEST_WATCH_TASK_ID}${link.host.toLowerCase()}/${link.repository.toLowerCase()}#${link.number}`;
-}
-
-function pullRequestWatchTasks(
-  pullRequests: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined,
-): Array<PendingBackgroundWorkTask> {
-  return (pullRequests ?? []).flatMap((link) =>
-    link.watch === undefined || link.source === "stack-dismissed"
-      ? []
-      : [
-          {
-            // Links store their normalized identity, and this id only has to be unique within the
-            // thread, so it reads those fields instead of parsing the URL.
-            taskId: pullRequestWatchTaskId(link),
-            description: `Watching pull request #${link.number}`,
-            kind: "monitor" as const,
-            // Once every check finished, a person moves the PR next: the watch stays on but holds
-            // nothing, unless the agent said it acts on the PR itself. A merged PR's watch holds
-            // until its read wakes the agent, so settling on merge waits.
-            ...(link.watch.checksPending === false &&
-            link.watch.until !== "merged" &&
-            link.snapshot?.state !== "merged"
-              ? {}
-              : { awaited: true as const }),
-          },
-        ],
-  );
 }

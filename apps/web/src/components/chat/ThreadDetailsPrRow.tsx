@@ -10,14 +10,7 @@ import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { selectEnvironmentQueryData } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectId, PullRequestRef } from "@t3tools/contracts";
-import {
-  ArrowUpRightIcon,
-  EyeIcon,
-  EyeOffIcon,
-  FileDiffIcon,
-  GitBranchIcon,
-  TriangleAlertIcon,
-} from "lucide-react";
+import { ArrowUpRightIcon, FileDiffIcon, GitBranchIcon, TriangleAlertIcon } from "lucide-react";
 import { AsyncResult } from "effect/reactivity";
 import { useState, type MouseEvent as ReactMouseEvent } from "react";
 
@@ -80,8 +73,6 @@ import { textDirection } from "~/textDirection";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
-  THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
-  THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "./threadDetailsPanelStyles";
 
 // A null checks response is settled; polling cannot find checks.
@@ -98,7 +89,6 @@ export function ThreadDetailsPrRow({
   label,
   onOpen,
   onActed,
-  onStopWatching,
   composerTarget,
 }: {
   environmentId: EnvironmentId;
@@ -110,7 +100,6 @@ export function ThreadDetailsPrRow({
   label: string;
   onOpen: (event: ReactMouseEvent<HTMLElement>) => void;
   onActed?: () => void;
-  onStopWatching?: (() => void) | undefined;
   /** Fix and Resolve write here instead of checking the pull request out in a new thread. */
   composerTarget?: ComposerThreadTarget | undefined;
 }) {
@@ -513,42 +502,6 @@ export function ThreadDetailsPrRow({
               }
             : null;
 
-  const watching =
-    onStopWatching !== undefined && (detail?.state ?? pr?.state ?? "open") === "open";
-  const watchControl = (part: "secondary" | "icon") =>
-    watching ? (
-      <SharedTooltipTrigger
-        render={
-          <ThreadDetailsControl
-            type="button"
-            variant="ghost"
-            size="sm"
-            part={part}
-            className="group/watch"
-            aria-label={gt`Stop watching #${{ number }}`}
-            onClick={onStopWatching}
-          />
-        }
-        label={
-          <>
-            <T>
-              Watching: the agent wakes when checks finish, someone comments, or the branch
-              conflicts. Click to stop.
-            </T>
-          </>
-        }
-      >
-        <EyeIcon
-          aria-hidden
-          className={cn(part === "icon" ? "size-3.5" : "size-4", "group-hover/watch:hidden")}
-        />
-        <EyeOffIcon
-          aria-hidden
-          className={cn(part === "icon" ? "size-3.5" : "size-4", "hidden group-hover/watch:block")}
-        />
-      </SharedTooltipTrigger>
-    ) : null;
-
   const showChecks = detail !== null && checksRollup !== null && !conflicting && !detail.isDraft;
   const openRow = (text: string, part: "row" | "primary" | "heading") => (
     <SharedTooltipTrigger
@@ -586,7 +539,7 @@ export function ThreadDetailsPrRow({
 
   return (
     <>
-      {detail !== null && (showChecks || trailingAction !== null || watching) ? (
+      {detail !== null && (showChecks || trailingAction !== null) ? (
         <div className="flex min-h-9 min-w-0 flex-wrap items-center justify-end gap-x-2 pe-1">
           <div className="flex min-w-0 grow basis-36 flex-col">
             {openRow(detail.title, "heading")}
@@ -599,7 +552,6 @@ export function ThreadDetailsPrRow({
               />
             ) : null}
           </div>
-          {watchControl("icon")}
           {trailingAction ? (
             <SharedTooltipTrigger
               render={
@@ -619,12 +571,6 @@ export function ThreadDetailsPrRow({
               {trailingAction.suffix}
             </SharedTooltipTrigger>
           ) : null}
-        </div>
-      ) : watching ? (
-        <div className={THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS}>
-          {openRow(label, "primary")}
-          <span aria-hidden="true" className={THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS} />
-          {watchControl("secondary")}
         </div>
       ) : (
         openRow(label, "row")

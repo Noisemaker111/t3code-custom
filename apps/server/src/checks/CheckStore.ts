@@ -1,7 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch -- `node scripts/checks.ts` runs this file with no packages installed.
 // Every check run GitHub knows of, kept for good: GitHub drops a run's log after 90 days. Written by
 // T3's server and by `checks collect`, which may run at the same time.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -18,11 +17,12 @@ import {
   type JobInput,
   type RunState,
 } from "../../../../packages/shared/src/checkRuns.ts";
+import type { GitHubWatcher } from "../github/GitHubWatcher.ts";
 
 const DAY = 86_400_000;
 const LOG_DAYS = 90;
-/** The account's 5,000 requests an hour serve every agent; this stops while most are left. */
-const LEAVE_REQUESTS = 2_500;
+/** The App's requests serve every waiting chat first; this stops while half are left. */
+const LEAVE_SHARE = 0.5;
 const AT_ONCE = 8;
 /** GitHub touches old runs long after they end, so a longer time than this is not a real one. */
 const BELIEVABLE_MS = 6 * 3_600_000;
@@ -379,45 +379,21 @@ interface ApiJob extends ApiStep {
   steps?: ApiStep[];
 }
 
-const githubToken = (): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const given = process.env["GH_TOKEN"];
-    if (given) {
-      resolve(given);
-      return;
-    }
-    NodeChildProcess.execFile("gh", ["auth", "token"], { windowsHide: true }, (error, out) =>
-      error ? reject(new Error("GitHub's `gh` is not signed in here.")) : resolve(out.trim()),
-    );
-  });
+const json = async <T>(gh: GitHubWatcher, path: string): Promise<T> => {
+  const answer = await gh.read(`/${path}`);
+  if (answer.status !== 200) throw new Error(`GitHub answered ${answer.status} for ${path}`);
+  return JSON.parse(String(answer.body)) as T;
+};
 
-class GitHub {
-  left = Infinity;
-  private readonly token: string;
-
-  constructor(token: string) {
-    this.token = token;
-  }
-
-  async get(path: string): Promise<Response> {
-    const response = await fetch(`https://api.github.com/${path}`, {
-      headers: {
-        authorization: `Bearer ${this.token}`,
-        "user-agent": "t3-checks",
-        accept: "application/vnd.github+json",
-      },
-      signal: AbortSignal.timeout(60_000),
-    });
-    const left = response.headers.get("x-ratelimit-remaining");
-    if (left) this.left = Number(left);
-    return response;
-  }
-
-  async json<T>(path: string): Promise<T> {
-    const response = await this.get(path);
-    if (!response.ok) throw new Error(`GitHub answered ${response.status} for ${path}`);
-    return (await response.json()) as T;
-  }
+/** A job's log, which GitHub keeps elsewhere and gives the address of. Null once it is gone. */
+async function readLog(gh: GitHubWatcher, path: string): Promise<string | null> {
+  const answer = await gh.read(`/${path}`);
+  if (answer.status === 404 || answer.status === 410) return null;
+  const at = answer.headers["location"];
+  if (answer.status !== 302 || !at) throw new Error(`GitHub answered ${answer.status} for ${path}`);
+  const log = await fetch(at, { signal: AbortSignal.timeout(60_000) });
+  if (!log.ok) throw new Error(`GitHub's log store answered ${log.status} for ${path}`);
+  return log.text();
 }
 
 async function eachOf<T>(items: ReadonlyArray<T>, work: (item: T) => Promise<void>): Promise<void> {
@@ -450,23 +426,22 @@ const toCheckRun = (repo: string, r: ApiRun): CheckRun => {
 };
 
 async function readDetail(
-  gh: GitHub,
+  gh: GitHubWatcher,
   owner: string,
   store: CheckStore,
   run: CheckRun,
 ): Promise<void> {
   const base = `repos/${owner}/${run.repo}/actions`;
-  const answer = await gh.get(`${base}/runs/${run.id.split("/")[1]}/jobs?per_page=100`);
+  const answer = await gh.read(`/${base}/runs/${run.id.split("/")[1]}/jobs?per_page=100`);
   if (answer.status === 404) return store.putDetail(run.id, "none", [], [], null);
-  if (!answer.ok) throw new Error(`GitHub answered ${answer.status} for ${run.id}`);
-  const { jobs } = (await answer.json()) as { jobs: ApiJob[] };
+  if (answer.status !== 200) throw new Error(`GitHub answered ${answer.status} for ${run.id}`);
+  const { jobs } = JSON.parse(String(answer.body)) as { jobs: ApiJob[] };
   const ran = jobs.filter((j) => j.conclusion !== "skipped" && j.started_at && j.completed_at);
   const old = run.startedAt < Date.now() - LOG_DAYS * DAY;
   const inputs = await Promise.all(
     ran.map(async (job): Promise<JobInput> => {
-      const log = old || !job.steps?.length ? null : await gh.get(`${base}/jobs/${job.id}/logs`);
-      if (log && !log.ok && log.status !== 404 && log.status !== 410)
-        throw new Error(`GitHub answered ${log.status} for a log of ${run.id}`);
+      const log =
+        old || !job.steps?.length ? null : await readLog(gh, `${base}/jobs/${job.id}/logs`);
       const at = (text: string | null) => Date.parse(text ?? job.started_at!);
       return {
         name: job.name,
@@ -479,7 +454,7 @@ async function readDetail(
           startedAt: at(s.started_at),
           endedAt: at(s.completed_at),
         })),
-        log: log?.ok ? await log.text() : null,
+        log,
       };
     }),
   );
@@ -505,17 +480,17 @@ export interface Collected {
 /** Brings in runs since the last time, then reads up to `max` of the ones not read yet. */
 export async function collect(
   store: CheckStore,
+  gh: GitHubWatcher,
   { max = 300 }: { max?: number } = {},
 ): Promise<Collected> {
-  const gh = new GitHub(await githubToken());
   const began = Date.now();
   const problems: string[] = [];
   const since = Number(store.mark("collected-at") ?? 0);
   const repos: Array<{ name: string; owner: string; pushedAt: number }> = [];
   for (let page = 1; ; page += 1) {
-    const batch = await gh.json<
-      Array<{ name: string; pushed_at: string; owner: { login: string } }>
-    >(`user/repos?affiliation=owner&sort=pushed&per_page=100&page=${page}`);
+    const { repositories: batch } = await json<{
+      repositories: Array<{ name: string; pushed_at: string; owner: { login: string } }>;
+    }>(gh, `installation/repositories?per_page=100&page=${page}`);
     repos.push(
       ...batch.map((r) => ({
         name: r.name,
@@ -533,7 +508,8 @@ export async function collect(
     try {
       const all = store.mark(`listed:${name}`) !== null;
       for (let page = 1; page <= 30; page += 1) {
-        const { workflow_runs: found } = await gh.json<{ workflow_runs: ApiRun[] }>(
+        const { workflow_runs: found } = await json<{ workflow_runs: ApiRun[] }>(
+          gh,
           `repos/${owner}/${name}/actions/runs?per_page=100&page=${page}`,
         );
         const changed = store.putRuns(found.map((r) => toCheckRun(name, r)));
@@ -544,9 +520,10 @@ export async function collect(
       problems.push(`${name}: ${(error as Error).message}`);
     }
   });
+  const left = () => (gh.limit ? gh.limit.limit - gh.limit.used : Infinity);
   let read = 0;
   await eachOf(store.waiting(max), async (run) => {
-    if (gh.left < LEAVE_REQUESTS) return;
+    if (left() < LEAVE_SHARE * (gh.limit?.limit ?? 0)) return;
     try {
       await readDetail(gh, owner, store, run);
       read += 1;
@@ -556,13 +533,13 @@ export async function collect(
   });
   if (!problems.length) store.setMark("collected-at", String(began));
   store.setMark("last", JSON.stringify({ at: began, problems: problems.slice(0, 5) }));
-  return { repos: due.length, read, left: gh.left, waiting: store.size().waiting, problems };
+  return { repos: due.length, read, left: left(), waiting: store.size().waiting, problems };
 }
 
 /** Reads one run now, for whoever opened it before the collector got there. */
-export async function readNow(store: CheckStore, run: CheckRun): Promise<void> {
+export async function readNow(store: CheckStore, gh: GitHubWatcher, run: CheckRun): Promise<void> {
   const owner = store.mark("owner");
-  if (owner) await readDetail(new GitHub(await githubToken()), owner, store, run);
+  if (owner) await readDetail(gh, owner, store, run);
 }
 
 interface Landing {

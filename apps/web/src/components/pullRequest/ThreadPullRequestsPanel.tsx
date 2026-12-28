@@ -17,15 +17,7 @@ import {
   resolveThreadPullRequestChains,
   visibleThreadPullRequests,
 } from "@t3tools/client-runtime/thread-pull-requests";
-import { canStartThreadPullRequestWatch } from "@t3tools/client-runtime/thread-pull-request-compatibility";
-import {
-  ArrowUpRightIcon,
-  EyeIcon,
-  EyeOffIcon,
-  LinkIcon,
-  MoreHorizontalIcon,
-  PlusIcon,
-} from "lucide-react";
+import { ArrowUpRightIcon, LinkIcon, MoreHorizontalIcon, PlusIcon } from "lucide-react";
 import { LegendList } from "@legendapp/list/react";
 import { msg, T, useGT, useMessages, Var, select, plural, part, type Msg } from "gt-react";
 import { memo, useState } from "react";
@@ -113,9 +105,7 @@ function LinkRowImpl({
   reference,
   speedMode,
   onUnlink,
-  onSetWatching,
   onIntent,
-  canStartWatch,
   showRepository,
 }: {
   line: PullRequestListLine;
@@ -123,9 +113,7 @@ function LinkRowImpl({
   reference: PullRequestRef | null;
   speedMode: boolean;
   onUnlink: (link: ThreadPullRequestLink) => void;
-  onSetWatching: ((link: ThreadPullRequestLink, watching: boolean) => void) | null;
   onIntent: (link: ThreadPullRequestLink | null) => void;
-  canStartWatch: boolean;
   /** Only when the links span several repositories; the number's tooltip names it either way. */
   showRepository: boolean;
 }) {
@@ -147,7 +135,6 @@ function LinkRowImpl({
   const open = status === null || status.state === "open";
   const { checksState, reviewDecision, additions, deletions, author, updatedAt } =
     linkedPullRequestRowDetails(summary, snapshot);
-  const watching = link.watch !== undefined;
   const linkHost =
     sourceControlClients.findByChangeRequestUrl(link.url) ?? UNKNOWN_SOURCE_CONTROL_CLIENT;
   const linkHostActions = linkHost.changeRequestActions;
@@ -261,21 +248,6 @@ function LinkRowImpl({
           signals={
             open ? (
               <>
-                {watching ? (
-                  <SharedTooltipTrigger
-                    render={<span className="inline-flex shrink-0" />}
-                    label={
-                      <>
-                        <T>
-                          Watching: the agent wakes when checks finish, someone comments, or the
-                          branch conflicts
-                        </T>
-                      </>
-                    }
-                  >
-                    <EyeIcon role="img" aria-label={gt`Watching`} className="size-3.5" />
-                  </SharedTooltipTrigger>
-                ) : null}
                 {checksState ? <ChecksGlyph state={checksState} /> : null}
                 {reviewDecision ? (
                   <PullRequestReviewDecisionGlyph decision={reviewDecision} />
@@ -418,12 +390,6 @@ function LinkRowImpl({
               <ArrowUpRightIcon className="size-3.5" />
               <T context="verb, open a link">Open</T>
             </MenuItem>
-            {onSetWatching !== null && open && (watching || canStartWatch) ? (
-              <MenuItem onClick={() => onSetWatching(link, !watching)}>
-                {watching ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
-                {watching ? gt`Stop watching` : gt`Watch for changes`}
-              </MenuItem>
-            ) : null}
             <MenuItem onClick={() => onUnlink(link)}>
               <PullRequestGlyph.unlink className="size-3.5" />
               {link.source === "stack" ? gt`Dismiss from thread` : gt`Unlink from thread`}
@@ -503,7 +469,6 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
     modifiers.shiftKey && !modifiers.metaKey && !modifiers.ctrlKey && !modifiers.altKey;
   const openLinkDialog = () => openLinkPullRequestDialog(threadRef);
   const unlink = useAtomCommand(threadEnvironment.unlinkPullRequest, { reportFailure: true });
-  const watch = useAtomCommand(threadEnvironment.watchPullRequest, { reportFailure: true });
   const capabilities = useServerConfigs().get(threadRef.environmentId)?.environment.capabilities;
   const references = new Map(
     links.map((link) => [
@@ -558,8 +523,6 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
           },
     );
   };
-  const supportsWatch = capabilities?.threadPullRequestWatch === true;
-  const canStartWatch = thread !== null && canStartThreadPullRequestWatch(thread);
   const handleUnlink = (link: ThreadPullRequestLink) => {
     void unlink({
       environmentId: threadRef.environmentId,
@@ -571,24 +534,10 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
       },
     });
   };
-  const handleSetWatching = (link: ThreadPullRequestLink, watching: boolean) => {
-    void watch({
-      environmentId: threadRef.environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        host: link.host,
-        repository: link.repository,
-        number: link.number,
-        watching,
-      },
-    });
-  };
-
   // Legend rows update only for data/extraData changes; include all external inputs.
   const rowInputs = {
     speedMode,
     references,
-    supportsWatch,
     thread,
     opensInApp,
     primaryEnvironmentId,
@@ -660,9 +609,7 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
               reference={references.get(line.link) ?? null}
               speedMode={speedMode}
               onUnlink={handleUnlink}
-              onSetWatching={supportsWatch ? handleSetWatching : null}
               onIntent={intendLink}
-              canStartWatch={canStartWatch}
               showRepository={showRepository}
             />
           )}

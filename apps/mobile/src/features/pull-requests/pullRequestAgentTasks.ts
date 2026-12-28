@@ -40,11 +40,7 @@ export function pullRequestAgentThreadActions(
   ];
 }
 
-export function pullRequestAgentActions(
-  pr: PullRequestDetail,
-  canWatch: boolean,
-  resolve: MessageResolver = mSource,
-) {
+export function pullRequestAgentActions(pr: PullRequestDetail, resolve: MessageResolver = mSource) {
   const term = changeRequestTermKind(sourceControlClients.get(pr.provider).changeRequest);
   return [
     {
@@ -79,7 +75,7 @@ export function pullRequestAgentActions(
         msg`Watch ${select({ term }, { mr: "MR", cr: "change request", other: "PR" })}`,
       ),
       icon: "eye",
-      disabled: pr.state !== "open" || !canWatch,
+      disabled: pr.state !== "open",
     },
   ] as const;
 }

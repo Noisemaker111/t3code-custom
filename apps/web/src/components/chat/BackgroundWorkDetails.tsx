@@ -9,10 +9,7 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import {
-  backgroundWorkHoldsCompletion,
-  isPullRequestWatchTask,
-} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, useMessages, msg } from "gt-react";
 import { useId, useState, type ComponentProps } from "react";
@@ -32,7 +29,6 @@ import { ShellCommandBlock } from "./ShellCommandBlock";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { SubagentTurnItemLink } from "./V2LifecycleRow";
-import { WatchedPullRequests } from "./WatchedPullRequests";
 
 function PendingSubagentStatus({
   environmentId,
@@ -116,52 +112,49 @@ export function BackgroundWorkDetails(props: {
   const streamsOutput = useCommandOutputStreaming(props.environmentId);
   const parentRef = scopeThreadRef(props.environmentId, props.threadId);
   const requests = useChildThreadInputs(open ? parentRef : null);
-  const watches = props.tasks.filter(isPullRequestWatchTask);
-  const sections = props.tasks
-    .filter((task) => !isPullRequestWatchTask(task))
-    .map((task) => {
-      const itemKey = task.nativeItemId ?? task.taskId;
-      const item = props.turnItems.findLast((candidate) =>
-        task.itemId === undefined
-          ? candidate.id === itemKey ||
-            candidate.nativeItemRef?.nativeId === itemKey ||
-            (task.kind === "subagent" &&
-              candidate.type === "subagent" &&
-              candidate.subagentId === task.taskId)
-          : candidate.id === task.itemId,
-      );
-      const command = task.command ?? (item?.type === "command_execution" ? item.input : undefined);
-      const description = task.description?.trim();
-      const describedApart = !!description && description !== command?.trim();
-      const title = describedApart
-        ? description
-        : command
-          ? gt({ context: "title of a background shell command" })`Command`
-          : kindLabel(task.kind);
-      const outputItemId =
-        streamsOutput && item?.type === "command_execution" && item.status === "running"
-          ? item.id
-          : undefined;
-      const agent = task.kind === "subagent" && item?.type === "subagent" ? item : undefined;
-      const childThreadId =
-        task.kind === "subagent" ? (task.childThreadId ?? agent?.childThreadId) : undefined;
-      const addsToLine =
-        (describedApart && description !== props.lineLabel) ||
-        (!!command && command.trim() !== props.lineLabel) ||
-        !!childThreadId ||
-        !!agent;
-      return {
-        task,
-        item,
-        command,
-        commandAsTitle: !!command && !describedApart,
-        title,
-        outputItemId,
-        childThreadId,
-        agent,
-        addsToLine,
-      };
-    });
+  const sections = props.tasks.map((task) => {
+    const itemKey = task.nativeItemId ?? task.taskId;
+    const item = props.turnItems.findLast((candidate) =>
+      task.itemId === undefined
+        ? candidate.id === itemKey ||
+          candidate.nativeItemRef?.nativeId === itemKey ||
+          (task.kind === "subagent" &&
+            candidate.type === "subagent" &&
+            candidate.subagentId === task.taskId)
+        : candidate.id === task.itemId,
+    );
+    const command = task.command ?? (item?.type === "command_execution" ? item.input : undefined);
+    const description = task.description?.trim();
+    const describedApart = !!description && description !== command?.trim();
+    const title = describedApart
+      ? description
+      : command
+        ? gt({ context: "title of a background shell command" })`Command`
+        : kindLabel(task.kind);
+    const outputItemId =
+      streamsOutput && item?.type === "command_execution" && item.status === "running"
+        ? item.id
+        : undefined;
+    const agent = task.kind === "subagent" && item?.type === "subagent" ? item : undefined;
+    const childThreadId =
+      task.kind === "subagent" ? (task.childThreadId ?? agent?.childThreadId) : undefined;
+    const addsToLine =
+      (describedApart && description !== props.lineLabel) ||
+      (!!command && command.trim() !== props.lineLabel) ||
+      !!childThreadId ||
+      !!agent;
+    return {
+      task,
+      item,
+      command,
+      commandAsTitle: !!command && !describedApart,
+      title,
+      outputItemId,
+      childThreadId,
+      agent,
+      addsToLine,
+    };
+  });
   const agents = sections
     .filter((row) => row.task.kind === "subagent")
     .map((row) => {
@@ -347,13 +340,6 @@ export function BackgroundWorkDetails(props: {
                   );
                 })}
               </section>
-            ) : null}
-            {watches.length > 0 ? (
-              <WatchedPullRequests
-                threadRef={parentRef}
-                tasks={watches}
-                onClose={() => setOpen(false)}
-              />
             ) : null}
           </div>
         </ScrollArea>

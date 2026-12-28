@@ -37,7 +37,7 @@ const inputKind = (kind: OrchestrationV2RuntimeRequest["kind"]): MilestoneInputK
   }
 };
 
-/** Turns orchestration events into thread, guest and pull request watch milestones. */
+/** Turns orchestration events into thread and guest milestones. */
 export class OrchestrationMilestones extends Context.Service<
   OrchestrationMilestones,
   {
@@ -195,30 +195,6 @@ const make = Effect.gen(function* () {
         case "thread.deleted":
           out.push(...guestMilestones({ ...event.payload, guestShare: null }, event.occurredAt));
           break;
-        case "message.updated": {
-          const message = event.payload;
-          const source = message.notification?.source;
-          if (source?.kind !== "monitor" || source.pullRequest === undefined) return;
-          if (!isNew(message.createdAt)) return;
-          const stamps = [source.pullRequest, ...(source.otherPullRequests ?? [])];
-          const thread = yield* projections.getThread(event.threadId);
-          out.push({
-            ...envelope(`pr.watch_wake:${message.id}`, thread, message.createdAt, {
-              type: "system",
-              label: "pull request watch",
-            }),
-            type: "pr.watch_wake",
-            pullRequests: stamps.map(({ host, repository, number }) => ({
-              host,
-              repository,
-              number,
-            })),
-            outcome: message.notification!.outcome,
-            summary: message.notification!.summary,
-            watchEnded: stamps.some((stamp) => stamp.watchEnded === true),
-          });
-          break;
-        }
         default:
           return;
       }

@@ -38,11 +38,7 @@ export type LinkedThread = PullRequestLinkedThreadsResult["threads"][number];
 const NO_THREADS = Atom.make(AsyncResult.initial<PullRequestLinkedThreadsResult, never>(false));
 
 /** apps/mobile's pullRequestAgentActions. */
-export function pullRequestAgentActions(
-  pr: PullRequestDetail,
-  canWatch: boolean,
-  resolve: MessageResolver,
-) {
+export function pullRequestAgentActions(pr: PullRequestDetail, resolve: MessageResolver) {
   const term = changeRequestTermKind(changeRequestTerm(pr.provider));
   return [
     {
@@ -77,7 +73,7 @@ export function pullRequestAgentActions(
         msg`Watch ${select({ term }, { mr: "MR", cr: "change request", other: "PR" })}`,
       ),
       icon: "eye",
-      disabled: pr.state !== "open" || !canWatch,
+      disabled: pr.state !== "open",
     },
   ] as const;
 }
@@ -120,10 +116,9 @@ export function usePullRequestAgent(params: PullRequestParams, pr: PullRequestDe
   const canOperate = useEnvironmentScope(params.environmentId, AuthOrchestrationOperateScope);
   const canCheckout = useEnvironmentScope(params.environmentId, AuthSourceControlWriteScope);
   const canAsk = !connected || canOperate;
-  const canWatch = capabilities?.threadPullRequestWatch === true;
   const loading = connected && relations.waiting && threads.length === 0;
   const disabled = pr === null || loading;
-  const actions = pr ? pullRequestAgentActions(pr, canWatch, m) : [];
+  const actions = pr ? pullRequestAgentActions(pr, m) : [];
 
   const openThread = (thread: LinkedThread) =>
     navigation.push("Thread", {
@@ -232,5 +227,5 @@ export function usePullRequestAgent(params: PullRequestParams, pr: PullRequestDe
     if (picked) start(task, picked.id);
   };
 
-  return { threads, canAsk, canWatch, disabled, actions, chooseThread, start, choose, openThread };
+  return { threads, canAsk, disabled, actions, chooseThread, start, choose, openThread };
 }

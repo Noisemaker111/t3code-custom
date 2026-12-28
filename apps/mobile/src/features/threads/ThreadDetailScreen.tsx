@@ -82,7 +82,6 @@ import {
   type BackgroundWorkStopRequest,
   isBackgroundWorkStopPending,
   threadLimitRecoveryOwnsSnooze,
-  compactBackgroundWorkLabels,
   splitPendingBackgroundWork,
   presentProviderGoal,
   providerGoalControls,
@@ -836,9 +835,7 @@ function ThreadDetailBody(
       accessibilityLabel:
         key === "user-action"
           ? work.title
-          : `${work.title}: ${compactBackgroundWorkLabels(work.items, messages)
-              .map((item) => item.label)
-              .join(", ")}`,
+          : `${work.title}: ${work.items.map((item) => item.label).join(", ")}`,
       onOpen: () => {
         Keyboard.dismiss();
         props.onCloseBackground?.();

@@ -285,11 +285,10 @@ describe("Spec: Steering & Completion Races", () => {
 describe("Spec: Thread Stop & Held Queues", () => {
   const story = Story.make({ name: "thread-stop" });
 
-  it.effect("interrupts the active turn, holds queued runs, and clears watched PRs", () => {
+  it.effect("interrupts the active turn and holds queued runs", () => {
     const t1 = Thread.ref("stop-holds-queue");
     return story(
       Story.when(Thread.create(t1)),
-      Story.when(Thread.watchPr(t1, 42)),
       Story.when(Thread.send(t1, "first")),
       Story.turnStarts(t1, "first"),
       Story.when(Thread.queue(t1, "second")),
@@ -298,10 +297,6 @@ describe("Spec: Thread Stop & Held Queues", () => {
       Story.turnInterrupts(t1),
 
       Story.runs(t1, ["interrupted", "queued:held"]),
-      Story.projection(t1, (p) => {
-        const watched = (p.thread.pullRequests ?? []).filter((link) => link.watch !== undefined);
-        assert.deepEqual(watched, []);
-      }),
     );
   });
 

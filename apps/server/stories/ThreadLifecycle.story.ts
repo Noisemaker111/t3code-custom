@@ -268,44 +268,6 @@ describe("Spec: Thread Lifecycle (Settle and Archive)", () => {
     );
   });
 
-  it.effect("keeps a finished thread working in its shell while a PR watch is active", () => {
-    const story = Story.make({ name: "lifecycle-pr-watch-shell" });
-    const t1 = Thread.ref("watched-pr");
-    const environmentId = EnvironmentId.make("environment:watched-pr");
-    return story(
-      Story.runningTurn(t1, "babysit the PR"),
-      Story.emit(Provider.assistantMessage(t1, "Watching CI")),
-      Story.emit(Provider.turnCompleted(t1)),
-
-      Story.when(Thread.watchPr(t1, 7)),
-      Story.shell(t1, (shell) => {
-        assert.deepEqual(shell.pendingBackgroundTasks, [
-          {
-            taskId: "pull-request-watch:github.com/pingdotgg/t3code#7",
-            description: "Watching pull request #7",
-            kind: "monitor",
-            awaited: true,
-          },
-        ]);
-        assert.equal(
-          projectThreadAwarenessV2({ environmentId, project: { title: "Project" }, thread: shell })
-            ?.phase,
-          "running",
-        );
-      }),
-
-      Story.when(Thread.unwatchPr(t1, 7)),
-      Story.shell(t1, (shell) => {
-        assert.deepEqual(shell.pendingBackgroundTasks, []);
-        assert.equal(
-          projectThreadAwarenessV2({ environmentId, project: { title: "Project" }, thread: shell })
-            ?.phase,
-          "completed",
-        );
-      }),
-    );
-  });
-
   it.effect(
     "dates completion at background-work release rather than the earlier root turn end",
     () => {

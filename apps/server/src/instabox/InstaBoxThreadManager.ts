@@ -23,15 +23,10 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import * as GitHubGateway from "../github/GitHubGateway.ts";
 import { type BoxRun, makeBoxBudget, type StartReason } from "./BoxBudget.ts";
 import { BoxConnection, loopbackPortsIn, sentEnvironment } from "./BoxConnection.ts";
-import {
-  type BoxGateway,
-  HUB_KEY_FILE,
-  HUB_PORT,
-  openCodeKeyFiles,
-  startBoxGateway,
-} from "./BoxGateway.ts";
+import { HUB_KEY_FILE, openCodeKeyFiles } from "./BoxGateway.ts";
 import { type BoxShell, openBoxShell } from "./BoxShell.ts";
 import { projectsIn } from "./BoxProjects.ts";
 import { BoxCheckoutSync } from "./BoxSync.ts";
@@ -1401,12 +1396,9 @@ export const layer = Layer.effect(
       snapshotName: hostEnv.T3CODE_INSTABOX_SNAPSHOT ?? INSTABOX_DEFAULT_SNAPSHOT_NAME,
     });
     const boxesDir = NodePath.join(stateDir, "boxes");
-    const gateway: BoxGateway = yield* Effect.acquireRelease(
-      Effect.promise(() =>
-        startBoxGateway({ stateDir: NodePath.join(boxesDir, "gateway"), home, hubPort: HUB_PORT }),
-      ),
-      (opened) => Effect.sync(opened.close),
-    );
+    const { gateway } = yield* GitHubGateway.GitHubGateway;
+    // A box without it could not sign in to anything.
+    if (GitHubGateway.isGatewayError(gateway)) return yield* Effect.die(gateway);
     const tokens = new Map<string, { readonly token: InstaBoxSshToken; readonly at: number }>();
     const connect: MakeInstaBoxThreadManagerOptions["connect"] = Effect.fn(
       "InstaBoxThreadManager.connect",

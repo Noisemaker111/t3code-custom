@@ -8,7 +8,6 @@ import {
   decodeMergeRequestDetailJson,
   decodeMergeRequestDiffsJson,
   decodeMergeRequestListJson,
-  decodeMergeRequestWatchFingerprintJson,
   decodeReferenceCandidatesJson,
   decodeNotesJson,
   decodeListStatesJson,
@@ -605,84 +604,5 @@ describe("decodeGraphqlListSupportJson", () => {
         decodeGraphqlListSupportJson(JSON.stringify({ data: { metadata: { version } } })),
       ),
     ).toBe(supported);
-  });
-});
-
-describe("decodeMergeRequestWatchFingerprintJson", () => {
-  const pipeline = (status: string, downstream: string, failed = 0, moreBridges = false) => ({
-    id: "gid://gitlab/Ci::Pipeline/9",
-    status,
-    succeeded: { count: 3 },
-    failed: { count: failed },
-    stopped: { count: 0 },
-    jobs: {
-      pageInfo: { hasNextPage: moreBridges },
-      nodes: [
-        {
-          name: "deploy",
-          status,
-          downstreamPipeline: { id: "gid://gitlab/Ci::Pipeline/10", status: downstream },
-        },
-      ],
-    },
-  });
-  const edit = (at: string, resolved = false) => ({
-    lastEditedAt: at,
-    lastEditedBy: { username: "reviewer" },
-    resolved,
-  });
-  const read = (overrides: Record<string, unknown>) =>
-    expectSuccess(
-      decodeMergeRequestWatchFingerprintJson(
-        JSON.stringify({
-          data: {
-            project: {
-              mergeRequest: {
-                state: "opened",
-                mergeStatusEnum: "CAN_BE_MERGED",
-                detailedMergeStatus: "MERGEABLE",
-                conflicts: false,
-                diffHeadSha: "a".repeat(40),
-                userPermissions: { updateMergeRequest: true },
-                headPipeline: pipeline("RUNNING", "RUNNING"),
-                userNotesCount: 2,
-                notes: {
-                  nodes: [
-                    edit("2026-07-02T00:00:00Z"),
-                    { lastEditedAt: null, lastEditedBy: null, resolved: null },
-                    edit("2026-07-01T00:00:00Z"),
-                  ],
-                },
-                ...overrides,
-              },
-            },
-          },
-        }),
-      ),
-    );
-
-  // A remarks change makes the watch reread every comment, so pipeline progress must not touch it.
-  it("moves pipeline progress into status and comment edits into remarks", () => {
-    const base = read({});
-    const passed = read({ headPipeline: pipeline("SUCCESS", "RUNNING") });
-    const downstreamPassed = read({ headPipeline: pipeline("SUCCESS", "SUCCESS") });
-    const jobFailed = read({ headPipeline: pipeline("RUNNING", "RUNNING", 1) });
-    const edited = read({ notes: { nodes: [edit("2026-07-03T00:00:00Z")] } });
-    // Resolving a thread restamps its notes without an edit, so it must not reread comments.
-    const resolved = read({
-      notes: { nodes: [edit("2026-07-02T00:00:00Z"), edit("2026-07-03T00:00:00Z", true)] },
-    });
-
-    expect(base?.remarks).toBe("2 2026-07-02T00:00:00Z");
-    expect(passed?.status).not.toBe(base?.status);
-    expect(downstreamPassed?.status).not.toBe(passed?.status);
-    expect(jobFailed?.status).not.toBe(base?.status);
-    expect(passed?.remarks).toBe(base?.remarks);
-    expect(edited?.status).toBe(base?.status);
-    expect(edited?.remarks).not.toBe(base?.remarks);
-    expect(resolved?.remarks).toBe(base?.remarks);
-    expect(read({ userNotesCount: 3 })?.remarks).not.toBe(base?.remarks);
-    // A target branch moving on leaves merge_status at can_be_merged on fast-forward projects.
-    expect(read({ detailedMergeStatus: "NEED_REBASE" })?.status).not.toBe(base?.status);
   });
 });

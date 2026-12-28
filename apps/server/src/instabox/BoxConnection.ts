@@ -10,6 +10,7 @@ import * as NodePath from "node:path";
 
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
 import { SERVER_ONLY, SETTINGS } from "./boxHome.ts";
+import { ghProgram } from "../github/hostGh.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { type BoxRepositories, repositoriesOf } from "./BoxGitHub.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
@@ -284,12 +285,11 @@ export class BoxConnection {
         ]),
         "",
       ].join("\n"),
-      [`${dir}/bin/gh`]: [
-        "#!/bin/sh",
-        `export HTTPS_PROXY=${proxy} SSL_CERT_FILE=${dir}/bundle.pem GH_TOKEN=${github}`,
-        'exec /usr/bin/gh "$@"',
-        "",
-      ].join("\n"),
+      [`${dir}/bin/gh`]: ghProgram("/usr/bin/gh", {
+        HTTPS_PROXY: proxy,
+        SSL_CERT_FILE: `${dir}/bundle.pem`,
+        GH_TOKEN: github,
+      }),
       ...Object.fromEntries(
         keyFiles.map((file) => [
           `${home}/${file}`,

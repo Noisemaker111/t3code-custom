@@ -10,6 +10,7 @@ import * as NodeTest from "node:test";
 import { HUB_KEY_FILE, startBoxGateway } from "./BoxGateway.ts";
 
 const REAL = "real-hub-key";
+const noWatcher = () => Promise.reject(new Error("nothing is watched here"));
 
 NodeTest.test("a box reaches the hub with its own pass only, until it is deleted", async (t) => {
   const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "box-gateway-"));
@@ -32,6 +33,7 @@ NodeTest.test("a box reaches the hub with its own pass only, until it is deleted
     stateDir: NodePath.join(home, "gateway"),
     home,
     hubPort,
+    watched: noWatcher,
   });
   t.after(() => {
     gateway.close();
@@ -84,6 +86,7 @@ NodeTest.test("the proxy says how to sign in to it", async (t) => {
     stateDir: NodePath.join(home, "gateway"),
     home,
     hubPort: 1,
+    watched: noWatcher,
   });
   t.after(() => {
     gateway.close();
@@ -117,6 +120,7 @@ NodeTest.test("a box reads the private files of its own projects, and only those
     stateDir: NodePath.join(home, "gateway"),
     home,
     hubPort: 1,
+    watched: noWatcher,
   });
   t.after(() => {
     gateway.close();

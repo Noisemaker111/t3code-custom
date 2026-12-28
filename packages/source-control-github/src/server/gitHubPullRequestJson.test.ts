@@ -6,7 +6,6 @@ import {
   buildReviewSubmission,
   referenceSearchQuery,
   toRepositoryReferences,
-  toPullRequestWatchFingerprint,
   decodePullRequestFilesJson,
   decodePullRequestStacksJson,
   LenientPullRequestList,
@@ -19,7 +18,6 @@ import {
   toReviewThreadPage,
   toViewerPermissions,
 } from "./gitHubPullRequestJson.ts";
-import { PullRequestWatchFingerprint } from "./pullRequestBatches.graphql.ts";
 import {
   PullRequestActivity,
   PullRequestCore,
@@ -1155,10 +1153,6 @@ describe("host-native stack decoding", () => {
   });
 });
 
-const decodeWatchedResult = Schema.decodeUnknownSync(PullRequestWatchFingerprint.result);
-const decodeWatched = (pullRequest: object) =>
-  decodeWatchedResult({ repository: { pullRequest } }).repository!.pullRequest!;
-
 describe("repository references", () => {
   it.each([['say "hi"', 'repo:o/r in:title "say \\"hi\\"" sort:updated-desc']])(
     "searches %j as %j",
@@ -1189,71 +1183,5 @@ describe("repository references", () => {
       ],
       truncated: true,
     });
-  });
-});
-
-describe("pull request watch fingerprints", () => {
-  it("moves status with checks and queue removals, and remarks with comments, not across", () => {
-    const pullRequest = (input: {
-      readonly running: number;
-      readonly failed: number;
-      readonly commentEditedAt: string | null;
-      readonly reviews: number;
-      readonly removals: number;
-      readonly timelineItems: number;
-    }) => ({
-      state: "OPEN",
-      mergeable: "MERGEABLE",
-      headRefOid: "abc123",
-      comments: { totalCount: 1, nodes: [{ lastEditedAt: input.commentEditedAt }] },
-      reviews: { totalCount: input.reviews, nodes: [] },
-      reviewThreads: { totalCount: 0 },
-      mergeQueueRemovals: { totalCount: input.timelineItems, filteredCount: input.removals },
-      commits: {
-        nodes: [
-          {
-            commit: {
-              statusCheckRollup: {
-                contexts: {
-                  checkRunCountsByState: [
-                    { state: "IN_PROGRESS", count: input.running },
-                    { state: "FAILURE", count: input.failed },
-                    { state: "SUCCESS", count: 0 },
-                  ],
-                  statusContextCountsByState: null,
-                },
-              },
-            },
-          },
-        ],
-      },
-    });
-    const fingerprint = (input: Parameters<typeof pullRequest>[0]) =>
-      toPullRequestWatchFingerprint(decodeWatched(pullRequest(input)));
-    const base = {
-      running: 2,
-      failed: 0,
-      commentEditedAt: null,
-      reviews: 1,
-      removals: 0,
-      timelineItems: 3,
-    };
-    const before = fingerprint(base);
-    const checkFinished = fingerprint({ ...base, running: 1, failed: 1 });
-    const summaryEdited = fingerprint({ ...base, commentEditedAt: "2026-10-05T23:47:43Z" });
-    const replied = fingerprint({ ...base, reviews: 2 });
-
-    expect(checkFinished.status).not.toBe(before.status);
-    expect(checkFinished.remarks).toBe(before.remarks);
-    expect(summaryEdited.remarks).not.toBe(before.remarks);
-    expect(summaryEdited.status).toBe(before.status);
-    expect(replied.remarks).not.toBe(before.remarks);
-    // Queued and dropped between two passes leaves the head and its checks as they were.
-    const dropped = fingerprint({ ...base, removals: 1, timelineItems: 5 });
-    expect(dropped.status).not.toBe(before.status);
-    expect(dropped.remarks).toBe(before.remarks);
-    // GitHub's totalCount counts every timeline item, whatever itemTypes asks for.
-    const queued = fingerprint({ ...base, timelineItems: 4 });
-    expect(queued.status).toBe(before.status);
   });
 });

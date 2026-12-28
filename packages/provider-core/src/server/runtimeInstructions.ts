@@ -11,7 +11,7 @@ const AGENT_FEEDBACK_INSTRUCTIONS = {
 
 /** Session-invariant; harnesses with a native system-prompt append can carry it once per session. */
 export const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
-Link each PR you create, take over or push to with link_pull_request (link_pull_requests for several) as your next call. For PR and CI work prefer T3's pull_request_* and watch_pull_request tools; their descriptions say when to watch.
+Link each PR you create, take over or push to with link_pull_request (link_pull_requests for several) as your next call. For PR and CI work prefer T3's pull_request_* tools. To wait for checks or a run, gh pr checks --watch and gh run watch are fine: T3 answers them.
 </pull_request_linking>`;
 
 /** Omit model and effort when the harness manages them dynamically. */

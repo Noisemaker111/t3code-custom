@@ -201,7 +201,6 @@ export function usePullRequestThreads(
     ...relations,
     threads,
     canAsk,
-    canWatch: config?.environment.capabilities.threadPullRequestWatch === true,
     busy,
     ask,
     openThread,

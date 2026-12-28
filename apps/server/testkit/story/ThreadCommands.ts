@@ -605,40 +605,6 @@ export const Thread = {
       }),
   }),
 
-  watchPr: (threadId: ThreadId, number: number): CommandBuilder => ({
-    _tag: "CommandBuilder",
-    label: `watchPr (#${number})`,
-    threadId,
-    build: (ctx, tid) =>
-      Effect.succeed({
-        type: "thread.pull-request.watch",
-        commandId: ctx.nextCommandId("watch-pr"),
-        threadId: tid,
-        host: "github.com",
-        repository: "pingdotgg/t3code",
-        number,
-        watching: true,
-        link: { url: `https://github.com/pingdotgg/t3code/pull/${number}`, source: "agent" },
-      }),
-  }),
-
-  unwatchPr: (threadId: ThreadId, number: number): CommandBuilder => ({
-    _tag: "CommandBuilder",
-    label: `unwatchPr (#${number})`,
-    threadId,
-    build: (ctx, tid) =>
-      Effect.succeed({
-        type: "thread.pull-request.watch",
-        commandId: ctx.nextCommandId("unwatch-pr"),
-        threadId: tid,
-        host: "github.com",
-        repository: "pingdotgg/t3code",
-        number,
-        watching: false,
-        link: { url: `https://github.com/pingdotgg/t3code/pull/${number}`, source: "agent" },
-      }),
-  }),
-
   visit: (threadId: ThreadId): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "thread.visit",

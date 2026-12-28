@@ -9,6 +9,8 @@ import * as NodePath from "node:path";
 
 import { askChecks, CheckAskError, CHECKS_HELP } from "../apps/server/src/checks/askChecks.ts";
 import { CheckStore, collect, importLandings } from "../apps/server/src/checks/CheckStore.ts";
+import { gitHubAppToken, hasGitHubApp } from "../apps/server/src/github/GitHubAppToken.ts";
+import { GitHubWatcher } from "../apps/server/src/github/GitHubWatcher.ts";
 
 const HELP = `checks: every check run of every project, and where its time went
 
@@ -44,8 +46,10 @@ async function main(): Promise<string> {
         "checks.sqlite",
       ),
   );
+  const watcher = hasGitHubApp(home) ? new GitHubWatcher(gitHubAppToken(home)) : null;
   if (words[0] === "collect") {
-    const done = await collect(store, { max: Number(words[1] ?? 300) });
+    if (watcher === null) throw new CheckAskError("Only the server with T3's GitHub App collects.");
+    const done = await collect(store, watcher, { max: Number(words[1] ?? 300) });
     for (const p of done.problems) console.error(p);
     if (done.problems.length) process.exitCode = 1;
     return `Looked at ${done.repos} projects, read ${done.read} runs, ${done.waiting} still to read. ${done.left} GitHub requests left this hour.`;
@@ -54,7 +58,7 @@ async function main(): Promise<string> {
     if (!words[1]) throw new CheckAskError("Which file?");
     return `Added ${importLandings(store, NodeFS.readFileSync(words[1], "utf8"))} landings.`;
   }
-  return askChecks(store, words);
+  return askChecks(store, words, watcher);
 }
 
 try {

@@ -39,12 +39,20 @@ export const withVendorCliInstallPath = Effect.fnUntraced(function* (
   return { ...env, [key]: [current, ...missing].join(delimiter) };
 });
 
+/** Puts the folder of programs T3 gives its agents in place of the machine's own, such as `gh`, first. */
+const withAgentPrograms = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const folder = env.T3CODE_AGENT_PATH;
+  const key = Object.keys(env).findLast((name) => name.toUpperCase() === "PATH");
+  if (!folder || key === undefined) return env;
+  return { ...env, [key]: `${folder}${folder.includes("\\") ? ";" : ":"}${env[key]}` };
+};
+
 export const mergeProviderInstanceEnvironment = Effect.fn(function* (
   environment: ProviderInstanceEnvironment | undefined,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ) {
   // Commands the agent runs inherit this env; the AppImage mount's libraries would shadow the system's.
-  const hostEnv = stripAppImageRuntimeEnv(baseEnv);
+  const hostEnv = withAgentPrograms(stripAppImageRuntimeEnv(baseEnv));
   if (!environment || environment.length === 0) {
     return hostEnv;
   }

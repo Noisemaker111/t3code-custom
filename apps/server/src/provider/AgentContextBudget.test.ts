@@ -98,6 +98,8 @@ import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
+import { GitHubGateway, GitHubGatewayError } from "../github/GitHubGateway.ts";
+import { linkedReads } from "../github/GitHubLink.ts";
 import * as DocumentText from "./DocumentText.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
@@ -304,6 +306,14 @@ const layerPeersAndHandoff = Layer.mergeAll(
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(layerPeersAndHandoff),
+  // Only the tools' descriptions are read here, so nothing asks GitHub.
+  Layer.provide(
+    Layer.sync(GitHubGateway, () => {
+      const link = linkedReads();
+      const gateway = new GitHubGatewayError({ cause: new Error("not started") });
+      return { gateway, read: link.read, watcher: null, link };
+    }),
+  ),
 );
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");

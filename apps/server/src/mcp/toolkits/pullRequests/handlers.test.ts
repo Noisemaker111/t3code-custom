@@ -47,7 +47,6 @@ import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementSer
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
-import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
@@ -200,12 +199,6 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       return { sequence: 1, storedEvents: [] };
     });
   const layerDependencies = Layer.mergeAll(
-    Layer.succeed(
-      PullRequestWatchService.PullRequestWatchService,
-      PullRequestWatchService.PullRequestWatchService.of({
-        setWatching: () => Effect.die("unused"),
-      }),
-    ),
     Layer.succeed(
       ProjectService.ProjectService,
       ProjectService.ProjectService.of({
@@ -644,7 +637,6 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           number: 3,
           url: "https://github.com/t3tools/t3code/pull/3",
           source: "agent",
-          watching: false,
           state: "open",
           title: "PR 3",
           headBranch: "feat-c",
@@ -1230,46 +1222,6 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           .pipe(Effect.flip);
         expect(unpinned._tag).toBe("PullRequestForgeError");
         expect(actions).toHaveLength(2);
-      }),
-    );
-
-    it.effect("re-running checks reopens a watch that saw its checks finish", () =>
-      Effect.gen(function* () {
-        const watch = {
-          startedAt: "2026-08-20T00:00:00.000Z",
-          headSha: "abc123",
-          failedChecks: ["test"],
-          passed: false,
-          passedChecks: [],
-          remarksThrough: "2026-08-20T00:00:00.000Z",
-          remarkIds: [],
-          conflicting: false,
-          wakes: 0,
-        };
-        const rerun = (checksPending: boolean | undefined, reran: boolean) =>
-          Effect.gen(function* () {
-            const harness = yield* makeHarness({
-              thread: {
-                ...branchThread,
-                pullRequests: [
-                  makeLink(42, {
-                    watch: checksPending === undefined ? watch : { ...watch, checksPending },
-                  }),
-                ],
-              },
-              pullRequests: {
-                rerunChecks: () => Effect.succeed([{ name: "test", rerun: reran, detail: null }]),
-              },
-            });
-            yield* harness.call("ci_rerun", {});
-            return yield* Ref.get(harness.commands);
-          });
-        expect(yield* rerun(false, true)).toMatchObject([
-          { type: "thread.pull-request-watch.checks-reopen", threadId: THREAD_ID },
-        ]);
-        // Nothing re-ran, or the watch has no answer to clear.
-        expect(yield* rerun(false, false)).toEqual([]);
-        expect(yield* rerun(undefined, true)).toEqual([]);
       }),
     );
 

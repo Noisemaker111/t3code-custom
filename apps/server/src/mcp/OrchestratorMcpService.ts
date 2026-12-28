@@ -1127,9 +1127,7 @@ function threadPullRequests(
   return {
     pullRequests: open
       .toSorted(
-        (left, right) =>
-          Number(right.watch !== undefined) - Number(left.watch !== undefined) ||
-          threadPullRequestUpdatedAtMs(right) - threadPullRequestUpdatedAtMs(left),
+        (left, right) => threadPullRequestUpdatedAtMs(right) - threadPullRequestUpdatedAtMs(left),
       )
       .slice(0, THREAD_PULL_REQUEST_PREVIEW_LIMIT)
       .map((link) => ({
@@ -1139,8 +1137,9 @@ function threadPullRequests(
         url: link.url,
         source: link.source,
         state: link.snapshot?.state ?? null,
-        watching: link.watch !== undefined,
-        watchStartedAt: link.watch?.startedAt ?? null,
+        // A linked T3 one release behind still requires these.
+        watching: false,
+        watchStartedAt: null,
       })),
     pullRequestCount: visible.length,
     openPullRequestCount: open.length,

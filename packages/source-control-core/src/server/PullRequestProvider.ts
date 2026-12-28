@@ -1,6 +1,5 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type * as Stream from "effect/Stream";
 import type {
   PullRequestStackMembership,
   PullRequestAction,
@@ -70,13 +69,6 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
   override get message(): string {
     return `${this.provider} failed in ${this.operation}: ${this.detail}`;
   }
-}
-
-export interface ProviderChangeRequestWatchFingerprint {
-  readonly status: string;
-  readonly remarks: string;
-  /** True when `status` changes with every check and mergeability change, so pending work needs no detail read. */
-  readonly coversDetail?: boolean;
 }
 
 export interface PullRequestProviderFailure {
@@ -475,19 +467,6 @@ export interface PullRequestProviderApi {
   readonly getChangeRequestSummary?: (
     input: ProviderRepositoryRef & { readonly number: number },
   ) => Effect.Effect<ProviderChangeRequestSummary, PullRequestProviderError>;
-
-  /** Null means unknown; an absent method requires full watch reads. */
-  readonly getChangeRequestWatchFingerprint?: (
-    input: ProviderRepositoryRef & { readonly number: number },
-  ) => Effect.Effect<ProviderChangeRequestWatchFingerprint | null, PullRequestProviderError>;
-
-  /**
-   * Emits whenever the host says the change request may have changed, and once on connecting.
-   * Ends where the host or account offers no such feed; readers then rely on polling alone.
-   */
-  readonly changeRequestEvents?: (
-    input: ProviderRepositoryRef & { readonly number: number },
-  ) => Stream.Stream<void>;
 
   readonly getChangeRequestStack?: (
     input: ProviderRepositoryRef & { readonly includeDetails?: boolean; readonly number: number },
