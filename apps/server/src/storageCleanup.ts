@@ -1,5 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- readdir withFileTypes returns Dirents, which Effect's readDirectory does not
-import * as NodeFSP from "node:fs/promises";
 import {
   CheckpointScopeId,
   GitCommandError,
@@ -59,6 +57,7 @@ import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.t
 import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
 import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/usageLimitRecovery.ts";
 import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
+import { readFolderEntries } from "./folderEntries.ts";
 import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
@@ -482,40 +481,23 @@ const make = Effect.gen(function* () {
       let directories = 1;
       let bytes = 0;
       let bytesExceeded = false;
-      const readDirectoriesOnly = (target: string) =>
-        Effect.tryPromise({
-          try: () => NodeFSP.readdir(target, { withFileTypes: true }),
-          catch: (cause) => new WorktreeDirectoryReadError({ cause }),
-        }).pipe(
-          Effect.map((dirents) => ({
-            target,
-            bytes: 0,
-            names: dirents.map((entry) => entry.name),
-            children: dirents.filter((entry) => entry.isDirectory()).map((entry) => entry.name),
-            directoriesOnly: true,
-          })),
-        );
+      // Only folders wait here. A file in one that is no link itself cannot lead elsewhere.
       while (pending.length > 0) {
         const inspected = yield* Effect.forEach(
           pending.splice(-8),
-          // Untraced: this runs once per entry, and a worktree can hold millions.
+          // Untraced: this runs once per folder, and a worktree can hold hundreds of thousands.
           Effect.fnUntraced(function* (target) {
-            const empty = { target, bytes: 0, names: [], children: [], directoriesOnly: false };
             const inStore = skipped !== null && (target === skipped || inside(skipped, target));
-            if (inStore && !inspectRepositories) return empty;
-            const stat = yield* fs.lstat(target);
-            if (stat.type === "SymbolicLink") return empty;
-            if ((yield* fs.realPath(target)) !== target) return null;
-            if (stat.type === "Directory") {
-              if (!inStore && !bytesExceeded) {
-                const names = yield* fs.readDirectory(target);
-                return { target, bytes: 0, names, children: names, directoriesOnly: false };
-              }
-              // Excluded from reclaimed bytes; only walk its directories for nested-repo safety.
-              return yield* readDirectoriesOnly(target);
+            if (inStore && !inspectRepositories) {
+              return { target, bytes: 0, names: [], folders: [] };
             }
-            if (bytesExceeded || stat.type !== "File") return empty;
-            return { ...empty, bytes: reclaimableFileBytes(stat) };
+            if ((yield* fs.realPath(target)) !== target) return null;
+            // The store does not count as freed; only its folders matter, for nested repositories.
+            const entries = yield* Effect.tryPromise({
+              try: () => readFolderEntries(target, !inStore && !bytesExceeded),
+              catch: (cause) => new WorktreeDirectoryReadError({ cause }),
+            });
+            return { target, ...entries };
           }),
           { concurrency: "unbounded" },
         );
@@ -530,7 +512,6 @@ const make = Effect.gen(function* () {
             if (isNestedRepository(result.target, names))
               return { bytes: null, reason: "contains a nested Git repository" };
           }
-          let children = result.children;
           if (!bytesExceeded) {
             bytes += result.bytes;
             entries += result.names.length;
@@ -540,13 +521,10 @@ const make = Effect.gen(function* () {
             }
           }
           if (bytesExceeded) {
-            if (!result.directoriesOnly && children.length > 0) {
-              children = (yield* readDirectoriesOnly(result.target)).children;
-            }
-            directories += children.length;
+            directories += result.folders.length;
             if (directories > WORKTREE_BYTES_ENTRY_LIMIT) return incomplete;
           }
-          for (const name of children) {
+          for (const name of result.folders) {
             const child = path.join(result.target, name);
             if (!inside(root, child)) return incomplete;
             if (ownCheckouts.size === 0 || !ownCheckouts.has(pathKey(child))) pending.push(child);
