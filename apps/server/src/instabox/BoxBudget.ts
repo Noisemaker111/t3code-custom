@@ -38,10 +38,12 @@ export function makeBoxBudget(options: {
   readonly client: Pick<InstaBoxClient, "usage" | "owns" | "ownRoom">;
   /** Dollars allowed past the included credit. */
   readonly extraUsd: number;
+  /** Epoch milliseconds after which the extra dollars no longer count; without it they come back every month. */
+  readonly extraUntil?: number | undefined;
   readonly runs: Array<BoxRun>;
   readonly persist: () => void;
 }) {
-  const { client, extraUsd, runs, persist } = options;
+  const { client, extraUsd, extraUntil = Infinity, runs, persist } = options;
   const ownRoom = client.ownRoom ?? Effect.succeed(false);
   let report: { readonly usage: InstaBoxUsage; readonly at: number } | undefined;
 
@@ -61,7 +63,7 @@ export function makeBoxBudget(options: {
 
   const left = Effect.fn("BoxBudget.left")(function* (usage: InstaBoxUsage) {
     const now = yield* Clock.currentTimeMillis;
-    const limit = usage.includedUsd + extraUsd;
+    const limit = usage.includedUsd + (now < extraUntil ? extraUsd : 0);
     return { limit, usd: limit - usage.costUsd - spentSince(runs, usage.countedUntil, now) };
   });
 

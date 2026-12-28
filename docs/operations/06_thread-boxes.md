@@ -59,6 +59,7 @@ After `until` no thread uses them. A thread that is working there then goes on i
 | `INSTABOX_API_KEY`               | The account key. It is also read from `~/.secrets/instabox-api-key.txt`. |
 | `T3CODE_INSTABOX=0`              | Runs every agent on the server.                                          |
 | `T3CODE_INSTABOX_EXTRA_USD`      | Monthly spend allowed past the included credit.                          |
+| `T3CODE_INSTABOX_EXTRA_UNTIL`    | Date after which that extra spend stops; without it, it returns monthly. |
 | `T3CODE_INSTABOX_LINGER_SECONDS` | How long a box stays awake once its agent has exited. The default is 60. |
 
 A thread's execution host `local` runs that thread on the server.

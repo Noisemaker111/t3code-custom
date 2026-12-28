@@ -244,6 +244,7 @@ export interface MakeInstaBoxThreadManagerOptions {
   readonly lingerSeconds: number;
   /** Dollars a month boxes may cost past the plan's included credit. */
   readonly extraUsd: number;
+  readonly extraUntil?: number | undefined;
   readonly hostEnv?: NodeJS.ProcessEnv | undefined;
   readonly connect: (input: {
     readonly machineId: string;
@@ -286,7 +287,7 @@ function readState(statePath: string): PersistedInstaBoxState {
 export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")(function* (
   options: MakeInstaBoxThreadManagerOptions,
 ) {
-  const { stateDir, client, defaultEnabled, poolSize, lingerSeconds, extraUsd, hostEnv, connect } =
+  const { stateDir, client, defaultEnabled, poolSize, lingerSeconds, extraUsd, extraUntil, hostEnv, connect } =
     options;
   const layerScope = yield* Effect.scope;
   const nowMs = () => DateTime.toEpochMillis(DateTime.nowUnsafe());
@@ -349,7 +350,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     NodeFS.renameSync(next, statePath);
     for (const changed of nameWatchers) changed();
   };
-  const budget = makeBoxBudget({ client, extraUsd, runs, persist });
+  const budget = makeBoxBudget({ client, extraUsd, extraUntil, runs, persist });
   const update = (threadId: string, change: Partial<InstaBoxThreadRecord>) => {
     const timestamp = nowIso();
     const existing = records.get(threadId) ?? {
@@ -1574,6 +1575,8 @@ export const layer = Layer.effect(
       poolSize: POOL_SIZE,
       lingerSeconds: Number(hostEnv.T3CODE_INSTABOX_LINGER_SECONDS ?? LINGER_SECONDS),
       extraUsd: Number(hostEnv.T3CODE_INSTABOX_EXTRA_USD ?? 0),
+      // A date that cannot be read allows nothing extra.
+      extraUntil: hostEnv.T3CODE_INSTABOX_EXTRA_UNTIL ? Date.parse(hostEnv.T3CODE_INSTABOX_EXTRA_UNTIL) : undefined,
       hostEnv,
       connect,
     });
