@@ -28,9 +28,12 @@ export interface TranscriptFile {
   readonly mtimeMs: number;
 }
 
-/** Resume only if the same file's bytes before resumeOffset match the guard hash; rewritten files would corrupt totals. */
+/** Resume only if the bytes before resumeOffset match the guard hash; rewritten files would corrupt totals. */
 export interface TranscriptParsePosition {
-  /** Device and inode, so a file renamed over the path never resumes on a matching guard. */
+  /**
+   * Device and inode. A file renamed over the path resumes only on a full guard: every save of a
+   * box brings its growing chats back as new files, and older saved guards are too short to tell.
+   */
   readonly fileId?: string;
   readonly resumeOffset: number;
   readonly guardLength: number;
@@ -48,7 +51,8 @@ export interface TranscriptParseResult {
   readonly resumed: boolean;
 }
 
-export const GUARD_LENGTH = 64;
+/** Long enough to hold a line's own ids and times, which no other chat has at the same offset. */
+export const GUARD_LENGTH = 4096;
 const STREAMING_THRESHOLD_BYTES = 8 * 1024 * 1024;
 const READ_CHUNK_BYTES = 256 * 1024;
 const NEWLINE = 0x0a;
@@ -394,8 +398,9 @@ export async function readTranscriptRecords<State>(
     if (
       !compressed &&
       resumeFrom !== undefined &&
-      resumeFrom.fileId === fileId &&
       resumeFrom.resumeOffset > 0 &&
+      (resumeFrom.fileId === fileId ||
+        resumeFrom.guardLength === Math.min(GUARD_LENGTH, resumeFrom.resumeOffset)) &&
       (codec === undefined || Option.isSome(savedState)) &&
       (await guardMatches(handle, resumeFrom))
     ) {

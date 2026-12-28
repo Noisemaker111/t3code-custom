@@ -658,37 +658,35 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         );
         return rowTransform ? Effect.map(effect, rowTransform) : effect;
       },
-      ...(options.role === "writer" && {
-        // SqlClient.batch already owns a span for the group.
-        executeBatch: Effect.fnUntraced(function* (statements) {
-          if (yield* AtomicWrite) {
-            const batch = statements.map(([sql, params]) => ({
-              sql,
-              params,
-              cached: !hasLargeBinding(params),
-            }));
-            return yield* request({ batch, atomic: true });
+      // SqlClient.batch already owns a span for the group.
+      executeBatch: Effect.fnUntraced(function* (statements) {
+        if (yield* AtomicWrite) {
+          const batch = statements.map(([sql, params]) => ({
+            sql,
+            params,
+            cached: !hasLargeBinding(params),
+          }));
+          return yield* request({ batch, atomic: true });
+        }
+        if (heldForNext(yield* Effect.context<never>(), statements)) {
+          return statements.map(() => []);
+        }
+        let batch: WorkerStatement[] = [];
+        const groups = [batch];
+        let hasLarge = false;
+        for (const [sql, params] of statements) {
+          const large = hasLargeBinding(params);
+          // Avoid cloning multiple large snapshots in one synchronous postMessage.
+          if (large && hasLarge) {
+            batch = [];
+            groups.push(batch);
           }
-          if (heldForNext(yield* Effect.context<never>(), statements)) {
-            return statements.map(() => []);
-          }
-          let batch: WorkerStatement[] = [];
-          const groups = [batch];
-          let hasLarge = false;
-          for (const [sql, params] of statements) {
-            const large = hasLargeBinding(params);
-            // Avoid cloning multiple large snapshots in one synchronous postMessage.
-            if (large && hasLarge) {
-              batch = [];
-              groups.push(batch);
-            }
-            batch.push({ sql, params, cached: !large });
-            hasLarge ||= large;
-          }
-          if (groups.length === 1) return yield* request({ batch });
-          const results = yield* Effect.forEach(groups, (group) => request({ batch: group }));
-          return results.flat();
-        }),
+          batch.push({ sql, params, cached: !large });
+          hasLarge ||= large;
+        }
+        if (groups.length === 1) return yield* request({ batch });
+        const results = yield* Effect.forEach(groups, (group) => request({ batch: group }));
+        return results.flat();
       }),
       executeRaw(sql, params) {
         return request({ sql, params, cached: true, values: false, raw: true });
