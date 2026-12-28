@@ -142,6 +142,8 @@ const KEEP_IDLE_BOX_MS = 3 * 24 * 3_600_000;
 const START_WAITS = 180;
 /** How many boxes that never run a thread is made before it is told. */
 const BOXES_TRIED = 3;
+/** InstaBox may not find a box that runs, so one counts as gone only after this many looks. */
+const GONE_LOOKS = 5;
 const FIRST_RUN_LOOK_MS = 200;
 /** A person writes in a thread when they last did so within this. */
 const WRITES_IN_MS = 24 * 3_600_000;
@@ -458,6 +460,23 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     }
     return yield* new BoxError({ step: "starting", detail: "it did not start in three minutes" });
   });
+  /** The account's box, or null when it is really gone. */
+  const lookUp = Effect.fn("InstaBoxThreadManager.lookUp")(function* (machineId: string) {
+    for (let looks = 1; ; looks += 1) {
+      const machine = yield* client.getMachine(machineId);
+      if (machine !== null || looks === GONE_LOOKS) {
+        if (looks > 1) {
+          yield* Effect.logWarning("InstaBox did not find a box at first", {
+            machineId,
+            looks,
+            state: machine?.state ?? "gone",
+          });
+        }
+        return machine;
+      }
+      yield* Effect.sleep("500 millis");
+    }
+  });
   /**
    * Of what the account does with a box, only its failure. That it succeeded shows in the box itself,
    * and the report of it can come much later or never.
@@ -473,8 +492,10 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   ) {
     const { machineId } = target;
     for (let waited = 0; waited < START_WAITS; waited += 1) {
-      const machine = (waited === 0 ? known : null) ?? (yield* client.getMachine(machineId));
-      if (machine === null) break;
+      const machine = (waited === 0 ? known : null) ?? (yield* lookUp(machineId));
+      if (machine === null) {
+        return yield* new BoxError({ step: "starting", detail: "InstaBox no longer has it" });
+      }
       if (machine.state === "running") {
         yield* budget.started(machineId);
         return yield* connect(target);
@@ -982,8 +1003,22 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   ) {
     if (box.alive) return box;
     const machineId = records.get(threadId)?.machineId;
-    if (machineId === undefined || (yield* client.getMachine(machineId)) === null) return null;
+    if (machineId === undefined || (yield* lookUp(machineId)) === null) return null;
     return yield* ready(threadId);
+  });
+
+  /** Takes a box that is gone off its thread's record, so that nothing shows it as the thread's. */
+  const forgetGone = Effect.fn("InstaBoxThreadManager.forgetGone")(function* (
+    threadId: string,
+    machineId: string,
+  ) {
+    yield* Effect.logWarning("A thread's box is gone, so it gets another", { threadId, machineId });
+    // Should InstaBox have it after all, it would go on costing. One with unsaved work stays.
+    if (records.get(threadId)?.saved === true) {
+      yield* client.deleteMachine(machineId).pipe(Effect.ignore, Effect.forkIn(layerScope));
+    }
+    yield* budget.stopped(machineId);
+    update(threadId, { machineId: undefined, machineName: undefined, image: undefined });
   });
 
   /** The thread's running, connected box; claimed, made, resumed or reconnected as needed. */
@@ -1006,7 +1041,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       yield* discard(threadId);
       machineId = undefined;
     }
-    let machine = machineId === undefined ? null : yield* client.getMachine(machineId);
+    let machine = machineId === undefined ? null : yield* lookUp(machineId);
     if (machineId !== undefined && machine === null) {
       if (existing?.saved === false) {
         yield* Effect.logError("A box disappeared before its last work was saved", {
@@ -1014,9 +1049,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           machineId,
         });
       }
-      machineId = undefined;
+      yield* forgetGone(threadId, machineId);
     }
-    if (machineId === undefined) machine = null;
     let box: ThreadBox | null = null;
     let tried = 0;
     const at = folder ?? existing?.folders?.[0];
@@ -1075,7 +1109,10 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       yield* fillPool(false).pipe(Effect.forkIn(layerScope));
       // One that no longer exists held nothing, so the next one serves.
       const next = records.get(threadId)?.machineId;
-      if (box === null && next !== undefined) machine = yield* client.getMachine(next);
+      if (box === null && next !== undefined) {
+        machine = yield* lookUp(next);
+        if (machine === null) yield* forgetGone(threadId, next);
+      }
     }
     const record = records.get(threadId)!;
     if (box === null) {

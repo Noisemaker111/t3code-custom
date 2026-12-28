@@ -867,6 +867,45 @@ NodeTest.it(
   },
 );
 
+NodeTest.it("a chat keeps a box that InstaBox does not find at first", async () => {
+  const stateDir = tempDir();
+  const { calls, machines, state, client, connect } = fakeBoxes();
+  // No room for a second box, so one that lost its own would wait for good.
+  state.diskGiB = 180;
+  let hidden = 0;
+  const getMachine: InstaBoxClient["getMachine"] = (id) =>
+    Effect.suspend(() => ((hidden -= 1) >= 0 ? Effect.succeed(null) : client.getMachine(id)));
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client: { ...client, getMachine },
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const start = manager.wrapCommand({ ...launch, command: "claude" });
+    yield* manager.releaseUnit((yield* start).unit!);
+    state.connected = false;
+    hidden = 2;
+    const again = yield* start.pipe(Effect.forkDetach({ startImmediately: true }));
+    const { unit } = yield* Fiber.join(again).pipe(Effect.timeout("5 seconds"));
+    NodeAssert.deepEqual([...machines.keys()], ["m1"], "it is the box it had");
+    yield* manager.releaseUnit(unit!);
+
+    // One that is really gone is let go of, and the chat gets another.
+    state.connected = false;
+    machines.delete("m1");
+    calls.length = 0;
+    const next = yield* start.pipe(Effect.forkDetach({ startImmediately: true }));
+    yield* Fiber.join(next).pipe(Effect.timeout("8 seconds"));
+    NodeAssert.deepEqual([...machines.keys()], ["m2"]);
+    NodeAssert.ok(calls.includes("deleted m1"), "it costs nothing should it turn up");
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
 NodeTest.it("a chat whose new box comes to nothing keeps its place in the line", async () => {
   const stateDir = tempDir();
   const { calls, state, client, connect } = fakeBoxes();
