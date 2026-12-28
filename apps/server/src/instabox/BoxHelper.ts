@@ -316,6 +316,48 @@ function processesOf(unit) {
   });
 }
 
+/** Ends processes, frozen ones too. How many are left of them. */
+function end(find) {
+  const signal = (name) => { for (const pid of find()) try { process.kill(Number(pid), name); } catch {} };
+  signal("SIGTERM");
+  signal("SIGCONT");
+  for (let i = 0; i < 30 && find().length > 0; i++) sleep(100);
+  signal("SIGKILL");
+  return find().length;
+}
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** What the keeper of an agent wrote about the commands that go on without it. */
+const JOBS = path.join(path.dirname(process.argv[1]), "jobs");
+const recordFile = (unit) => path.join(JOBS, unit, "jobs.json");
+const keptUnits = () => fs.existsSync(JOBS) ? fs.readdirSync(JOBS).filter((unit) => fs.existsSync(recordFile(unit))) : [];
+const wordsOf = (pid) => { try { return fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\0"); } catch { return []; } };
+const isKeeper = (pid) => wordsOf(pid).slice(0, 4).some((word) => word.endsWith("/keeper.py"));
+function lastOf(file) {
+  try {
+    const { size } = fs.statSync(file);
+    const from = Math.max(0, size - 1500);
+    const fd = fs.openSync(file, "r");
+    const buffer = Buffer.alloc(size - from);
+    fs.readSync(fd, buffer, 0, buffer.length, from);
+    fs.closeSync(fd);
+    return buffer.toString("utf8");
+  } catch { return ""; }
+}
+/** A unit's commands, or null when nobody asks for them any more. */
+function keptOf(unit) {
+  const record = readJson(recordFile(unit));
+  if (record === null) return null;
+  const alive = isKeeper(record.keeper);
+  const jobs = record.jobs.map(({ command, output, code, endedAt }) => ({
+    command: command.slice(0, 600), output, code: code ?? null,
+    // With its keeper gone, as when the box started anew, nobody saw how it ended.
+    over: endedAt !== undefined || !alive,
+    last: output ? lastOf(output) : "",
+  }));
+  return { unit, running: jobs.some(({ over }) => !over), jobs };
+}
+
 const commands = {
   scan: () => scanOf(request()),
 
@@ -668,14 +710,37 @@ const commands = {
 
   left: () => ({ left: processesOf(argument).length }),
 
-  /** Ends everything a launch left running, wherever it moved itself. */
+  /** Ends everything a launch left running, wherever it moved itself. Its commands' output stays. */
   reap() {
-    const find = () => processesOf(argument);
-    const signal = (name) => { for (const pid of find()) try { process.kill(Number(pid), name); } catch {} };
-    signal("SIGTERM");
-    for (let i = 0; i < 30 && find().length > 0; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-    signal("SIGKILL");
-    return { left: find().length };
+    const left = end(() => processesOf(argument));
+    for (const unit of argument === "*" ? keptUnits() : [argument]) {
+      if (fs.existsSync(recordFile(unit))) fs.renameSync(recordFile(unit), path.join(JOBS, unit, "told.json"));
+    }
+    return { left };
+  },
+
+  /** For a new connection: ends what an earlier one left, except agents whose commands go on. */
+  takeOver() {
+    // An agent just cut off decides within moments whether it leaves commands. One whose connection
+    // hangs has not noticed yet.
+    const undecided = () => processesOf("*").filter((pid) => isKeeper(pid) && !keptUnits().some((unit) => readJson(recordFile(unit))?.keeper === Number(pid)));
+    for (const pid of undecided()) try { process.kill(Number(pid), "SIGHUP"); } catch {}
+    for (let i = 0; i < 30 && undecided().length > 0; i++) sleep(100);
+    const kept = keptUnits();
+    const spared = () => new Set(kept.flatMap((unit) => keptOf(unit)?.running ? processesOf(unit) : []));
+    end(() => { const those = spared(); return processesOf("*").filter((pid) => !those.has(pid)); });
+    return kept.map(keptOf).filter((one) => one !== null);
+  },
+
+  /** Answers once no command of a unit runs any more. */
+  async jobs() {
+    const connection = process.ppid;
+    for (;;) {
+      const kept = keptOf(argument);
+      if (kept === null || !kept.running) return { kept };
+      if (process.ppid !== connection) process.exit(1);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
   },
 };
 

@@ -65,6 +65,7 @@ import * as BoxRetirement from "./instabox/BoxRetirement.ts";
 import * as OutsideWaits from "./instabox/OutsideWaits.ts";
 import * as GitHubGateway from "./github/GitHubGateway.ts";
 import * as GitHubLinkHttp from "./github/GitHubLinkHttp.ts";
+import * as BoxJobs from "./instabox/BoxJobs.ts";
 import * as BoxSpace from "./instabox/BoxSpace.ts";
 import * as InstaBoxThreadManager from "./instabox/InstaBoxThreadManager.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -846,6 +847,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   BoxRetirement.layer,
   OutsideWaits.layerWaker,
   BoxSpace.layer,
+  BoxJobs.layer,
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,

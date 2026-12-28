@@ -24,6 +24,7 @@ import {
   makeInstaBoxClient,
 } from "./InstaBoxClient.ts";
 import { withOwnBoxes } from "./OwnBoxes.ts";
+import type { KeptJobs } from "./BoxSync.ts";
 import { BoxError, makeInstaBoxThreadManager, type ThreadBox } from "./InstaBoxThreadManager.ts";
 
 const tempDir = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ibx-"));
@@ -98,6 +99,11 @@ function fakeBoxes() {
     connected: true,
     killsForMemory: 0,
     changed: true,
+    /** Commands that outlived their agent, as the next connection finds them, and when they end. */
+    kept: [] as Array<KeptJobs>,
+    jobsEnd: Promise.resolve(),
+    /** Told when the manager has written down how they ended. */
+    jobsSeen: () => {},
   };
   const set = (id: string, machineState: string) =>
     Effect.sync(() => {
@@ -137,7 +143,16 @@ function fakeBoxes() {
   const connect = () =>
     Effect.sync((): ThreadBox => {
       state.connected = true;
-      const units = new Map<string, BoxLaunch>();
+      const units = new Map<string, BoxLaunch>(
+        state.kept.map(({ unit }) => [unit, { unit, name: "kept", command: "", cwd: "", env: {} }]),
+      );
+      const kept = new Map(state.kept.map((one) => [one.unit, one]));
+      const write = kept.set.bind(kept);
+      kept.set = (unit, one) => {
+        write(unit, one);
+        state.jobsSeen();
+        return kept;
+      };
       const save = async (_folder?: string, rested = false) => {
         if (state.failSaves) throw new Error("disk full");
         if (state.hangingSaves > 0) {
@@ -170,6 +185,7 @@ function fakeBoxes() {
         },
         timings: {},
         units,
+        kept,
         folders: new Set([state.folder]),
         chats: new Set(),
         claim: () => {},
@@ -185,9 +201,15 @@ function fakeBoxes() {
         },
         close: () => void calls.push("closed"),
         sync: {
-          reap: async () => {
+          reap: async (unit) => {
             calls.push("reaped");
+            state.kept = state.kept.filter((one) => unit !== "*" && one.unit !== unit);
             return { left: 0 };
+          },
+          jobs: async (unit) => {
+            await state.jobsEnd;
+            const kept = state.kept.find((one) => one.unit === unit);
+            return { kept: kept === undefined ? null : { ...kept, running: false } };
           },
           left: async () => ({ left: 0 }),
           made: state.made,
@@ -243,6 +265,59 @@ NodeTest.it(
       yield* manager.retire("one", "deleted");
       NodeAssert.deepEqual(calls, ["reaped", "saved", "closed", "deleted m1"]);
       NodeAssert.equal(yield* manager.getThreadRecord("one"), undefined);
+    }).pipe(Effect.scoped, Effect.runPromise);
+    NodeFS.rmSync(stateDir, { recursive: true });
+  },
+);
+
+NodeTest.it(
+  "commands in a box outlive a restart, and their chat is told how they ended",
+  async () => {
+    const stateDir = tempDir();
+    const { calls, state, client, connect } = fakeBoxes();
+    const options = {
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    };
+    const unit = await Effect.gen(function* () {
+      let stopping = false;
+      const manager = yield* makeInstaBoxThreadManager({ ...options, stopping: () => stopping });
+      const agent = yield* manager.wrapCommand({ ...launch, command: "claude" });
+      stopping = true;
+      yield* manager.releaseUnit(agent.unit!);
+      NodeAssert.ok(!calls.includes("reaped"), "a stopping server ends nothing in a box");
+      return agent.unit!;
+    }).pipe(Effect.scoped, Effect.runPromise);
+
+    const job = { command: "make", over: false, code: null, output: "/tmp/out", last: "" };
+    state.kept = [{ unit, running: true, jobs: [job] }];
+    const ended = Promise.withResolvers<void>();
+    state.jobsEnd = ended.promise;
+    const seen = Promise.withResolvers<void>();
+    state.jobsSeen = seen.resolve;
+    await Effect.gen(function* () {
+      const manager = yield* makeInstaBoxThreadManager(options);
+      NodeAssert.equal((yield* manager.takeKeptJobs("one"))[0]?.unit, unit);
+      NodeAssert.deepEqual(yield* manager.takeKeptJobs("one"), [], "it is told once that they run");
+      const next = yield* manager.wrapCommand({ ...launch, command: "claude" });
+      calls.length = 0;
+      yield* manager.releaseUnit(next.unit!);
+      NodeAssert.deepEqual(calls.splice(0), ["reaped"], "only the new agent ends");
+      NodeAssert.equal(state.kept.length, 1);
+      NodeAssert.deepEqual(yield* manager.endedJobs, []);
+      yield* manager.turnEnded("one");
+      ended.resolve();
+      yield* Effect.promise(() => seen.promise);
+      const [over] = yield* manager.endedJobs;
+      NodeAssert.equal(over?.threadId, "one");
+      yield* manager.toldJobs("one", unit);
+      NodeAssert.deepEqual(yield* manager.endedJobs, []);
+      NodeAssert.deepEqual(state.kept, []);
     }).pipe(Effect.scoped, Effect.runPromise);
     NodeFS.rmSync(stateDir, { recursive: true });
   },

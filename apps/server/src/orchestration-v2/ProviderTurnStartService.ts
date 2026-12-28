@@ -41,6 +41,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import { keptJobsNote } from "../instabox/BoxJobs.ts";
+import { InstaBoxThreadManager } from "../instabox/InstaBoxThreadManager.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -485,6 +487,7 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const boxes = yield* InstaBoxThreadManager;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1807,6 +1810,9 @@ export const layer: Layer.Layer<
                 { subagentRunIds: stoppedRunIds },
               )).subagents,
             });
+      const keptJobs = compactionMessageIds().has(run.userMessageId)
+        ? []
+        : yield* boxes.takeKeptJobs(projection.thread.id);
       const restartNote = [
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
@@ -1816,6 +1822,7 @@ export const layer: Layer.Layer<
           ? ""
           : restartCancelledBackgroundWorkNote(restartCancelledWork),
         stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
+        keptJobs.length === 0 ? "" : keptJobsNote(keptJobs),
       ]
         .filter((part) => part !== "")
         .join("\n\n");

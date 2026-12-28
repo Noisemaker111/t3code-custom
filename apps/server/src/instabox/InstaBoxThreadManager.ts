@@ -37,7 +37,7 @@ import {
 import { HUB_KEY_FILE, openCodeKeyFiles } from "./BoxGateway.ts";
 import { type BoxShell, openBoxShell } from "./BoxShell.ts";
 import { projectsIn } from "./BoxProjects.ts";
-import { BoxCheckoutSync } from "./BoxSync.ts";
+import { BoxCheckoutSync, type KeptJobs } from "./BoxSync.ts";
 import { runningLongerThan } from "./boxCommands.ts";
 import {
   InstaBoxApiError,
@@ -252,6 +252,14 @@ export interface InstaBoxThreadManagerShape {
   readonly onAboutThread: (lookUp: AboutThread) => void;
   /** The threads whose box is nearly full, each once, for its agent to be told. */
   readonly lowOnSpace: Effect.Effect<ReadonlyArray<BoxLowSpace & { readonly threadId: string }>>;
+  /**
+   * The commands of the thread's box that outlived the agent that ran them, for the one that starts
+   * now. Those that have ended are not told again.
+   */
+  readonly takeKeptJobs: (threadId: string) => Effect.Effect<ReadonlyArray<KeptJobs>>;
+  /** Such commands that have all ended, until the chat is told. */
+  readonly endedJobs: Effect.Effect<ReadonlyArray<KeptJobs & { readonly threadId: string }>>;
+  readonly toldJobs: (threadId: string, unit: string) => Effect.Effect<void>;
   /** Ends once a thread waits because every box there is room for is in use. */
   readonly wanted: Effect.Effect<void>;
   /** Saves and deletes an archived or deleted thread's box. */
@@ -280,6 +288,9 @@ const disabledManager: InstaBoxThreadManagerShape = {
   openProject: () => Effect.void,
   onAboutThread: () => {},
   lowOnSpace: Effect.succeed([]),
+  takeKeptJobs: () => Effect.succeed([]),
+  endedJobs: Effect.succeed([]),
+  toldJobs: () => Effect.void,
   wanted: Effect.never,
   retire: () => Effect.void,
 };
@@ -298,6 +309,7 @@ export type ThreadBox = Pick<
   | "sshSaid"
   | "timings"
   | "units"
+  | "kept"
   | "folders"
   | "chats"
   | "claim"
@@ -309,7 +321,7 @@ export type ThreadBox = Pick<
   | "forward"
   | "launch"
   | "close"
-> & { readonly sync: Pick<BoxCheckoutSync, "reap" | "left" | "made" | "sync"> };
+> & { readonly sync: Pick<BoxCheckoutSync, "reap" | "jobs" | "left" | "made" | "sync"> };
 
 export interface MakeInstaBoxThreadManagerOptions {
   readonly stateDir: string;
@@ -321,6 +333,8 @@ export interface MakeInstaBoxThreadManagerOptions {
   readonly extraUsd: number;
   readonly extraUntil?: number | undefined;
   readonly hostEnv?: NodeJS.ProcessEnv | undefined;
+  /** The server is stopping, so agents are only let go: their commands go on in their boxes. */
+  readonly stopping?: (() => boolean) | undefined;
   readonly connect: (input: {
     readonly machineId: string;
     readonly image: string;
@@ -375,6 +389,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     extraUsd,
     extraUntil,
     hostEnv,
+    stopping = () => false,
     connect,
   } = options;
   const layerScope = yield* Effect.scope;
@@ -662,6 +677,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
               // It may have started again while this waited.
               if (isWorking(threadId, current)) return false;
               yield* pause(threadId, current);
+            } else if (records.get(threadId)?.saved === false && records.get(threadId)?.image) {
+              // Commands may go on in it that nobody has looked for since this server started.
+              if (isWorking(threadId, yield* ready(threadId))) {
+                kept[threadId] = "commands still run in it";
+                return false;
+              }
             }
             if (records.get(threadId)?.machineId !== machineId) return false;
             yield* discard(threadId);
@@ -1262,7 +1283,69 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     boxes.set(threadId, box);
     leavePlace(threadId);
     wantedAt.set(threadId, nowMs());
+    for (const unit of box.kept.keys()) {
+      yield* awaitJobs(threadId, box, unit).pipe(Effect.forkIn(layerScope));
+    }
     return box;
+  });
+
+  const letGo = (threadId: string, box: ThreadBox, unit: string) => {
+    box.kept.delete(unit);
+    box.units.delete(unit);
+    wantedAt.set(threadId, nowMs());
+  };
+  /** Waits for the commands an earlier agent left running, which keep the box until the chat is told. */
+  const awaitJobs = (threadId: string, box: ThreadBox, unit: string) =>
+    attempt("waiting for what runs in it", () => box.sync.jobs(unit)).pipe(
+      Effect.map(({ kept }) => {
+        if (kept === null) letGo(threadId, box, unit);
+        else box.kept.set(unit, kept);
+      }),
+      Effect.catch((error) =>
+        Effect.suspend(() => {
+          // The next connection finds them again; without this, nothing would make one.
+          letGo(threadId, box, unit);
+          return Effect.logWarning("Lost sight of the commands that go on in a box", {
+            threadId,
+            detail: error.message,
+          });
+        }),
+      ),
+    );
+  const toldJobs: InstaBoxThreadManagerShape["toldJobs"] = (threadId, unit) =>
+    Effect.suspend(() => {
+      const box = boxes.get(threadId);
+      if (box?.kept.has(unit) !== true) return Effect.void;
+      return attempt("putting away what ran in it", () => box.sync.reap(unit)).pipe(
+        // The next connection finds them again then; the chat knows a message it has had by its name.
+        Effect.catch((error) =>
+          Effect.logWarning("Could not put away the commands a chat was told of", {
+            threadId,
+            detail: error.message,
+          }),
+        ),
+        Effect.andThen(Effect.sync(() => letGo(threadId, box, unit))),
+      );
+    });
+  /** Kept agents whose chat knows that their commands still run. */
+  const noted = new Set<string>();
+  const takeKeptJobs: InstaBoxThreadManagerShape["takeKeptJobs"] = Effect.fn(
+    "InstaBoxThreadManager.takeKeptJobs",
+  )(function* (threadId) {
+    const record = records.get(threadId);
+    if (record?.machineId === undefined || record.image === undefined || record.saved !== false) {
+      return [];
+    }
+    const box = yield* locked(threadId, ready(threadId)).pipe(Effect.orElseSucceed(() => null));
+    if (box === null) return [];
+    const kept = [...box.kept.values()].filter(({ unit, running }) => !running || !noted.has(unit));
+    for (const { unit } of kept) noted.add(unit);
+    yield* Effect.forEach(
+      kept.filter(({ running }) => !running),
+      ({ unit }) => toldJobs(threadId, unit),
+      { discard: true },
+    );
+    return kept;
   });
 
   const saveAll = Effect.fn("InstaBoxThreadManager.saveAll")(function* (
@@ -1333,6 +1416,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     threadId: string,
     box: ThreadBox,
   ) {
+    // A new connection may have found commands that go on in it.
+    if (box.units.size > 0) return;
     yield* saveAll(threadId, box).pipe(
       Effect.catch((error) =>
         Effect.logError("A box was paused with unsaved work; it is kept", {
@@ -1540,10 +1625,13 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         shells.get(unit)?.close();
         shells.delete(unit);
         const box = boxes.get(threadId);
-        if (box === undefined) return;
+        // Its commands go on without it, and the next server finds the box as it is.
+        if (box === undefined || stopping()) return;
         heldAt.set(threadId, nowMs());
         const mine = Array.from(box.units.keys()).filter((name) => name.startsWith(`${unit}:`));
         for (const name of [unit, ...mine]) {
+          // The connection was lost and is there again, and this agent's commands went on.
+          if (box.kept.has(name)) continue;
           if (box.alive) yield* reap(threadId, box, name);
           box.units.delete(name);
         }
@@ -1687,6 +1775,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         for (const unit of box.units.keys()) unitThreads.delete(unit);
         yield* attempt("stopping its processes", () => box.sync.reap("*"));
         box.units.clear();
+        box.kept.clear();
         yield* saveAll(threadId, box);
       }
       boxes.get(threadId)?.close();
@@ -1812,6 +1901,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             for (const unit of box.units.keys()) unitThreads.delete(unit);
             yield* reap(threadId, box, "*");
             box.units.clear();
+            box.kept.clear();
           }
           // What it held when its connection dropped is still to be saved.
           const current = yield* reached(threadId, box).pipe(
@@ -1913,6 +2003,18 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         return low === null ? [] : [{ threadId, ...low }];
       }),
     ),
+    takeKeptJobs,
+    endedJobs: Effect.sync(() =>
+      [...boxes].flatMap(([threadId, box]) => {
+        const agents = [...box.units.keys()].some((unit) => !box.kept.has(unit));
+        // An agent that is about to continue is told at its start, before it does them again.
+        if (comesBack(threadId) && !agents) return [];
+        return [...box.kept.values()]
+          .filter(({ running }) => !running)
+          .map((kept) => ({ threadId, ...kept }));
+      }),
+    ),
+    toldJobs,
     waitsFor: (threadId) => Effect.sync(() => waitsFor(threadId)),
     getThreadRecord: (threadId) => Effect.sync(() => records.get(threadId)),
     wrapCommand,
@@ -2055,7 +2157,23 @@ export const layer = Layer.effect(
         ),
       );
     });
+    let stopping = false;
+    const onStop = () => {
+      stopping = true;
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        process.on("SIGINT", onStop);
+        process.on("SIGTERM", onStop);
+      }),
+      () =>
+        Effect.sync(() => {
+          process.off("SIGINT", onStop);
+          process.off("SIGTERM", onStop);
+        }),
+    );
     const manager = yield* makeInstaBoxThreadManager({
+      stopping: () => stopping,
       stateDir,
       client: {
         ...client,
