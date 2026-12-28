@@ -83,8 +83,10 @@ NodeTest.it(
       NodeFS.rmSync(dir, { recursive: true, force: true });
     });
     const control = NodePath.join(home, ".t3box");
-    NodeFS.mkdirSync(NodePath.join(control, "bin"), { recursive: true });
-    NodeFS.copyFileSync(NodePath.join(dir, "state/helper.mjs"), `${control}/helper.mjs`);
+    const { prepare } = box as unknown as { prepare: string };
+    NodeAssert.ok(prepare.length < 65_536, "InstaBox takes no longer command");
+    NodeChildProcess.execFileSync("sh", ["-c", prepare]);
+    NodeAssert.equal(NodeFS.readFileSync(`${control}/helper.mjs`, "utf8"), BOX_HELPER);
     NodeFS.writeFileSync(`${control}/bin/plain`, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
     box.claim({ threadId: "one", threadDir: NodePath.join(dir, "thread") });
     /** Saves as the server does, until the box has nothing more to say. */
