@@ -812,7 +812,10 @@ export async function changedSince(
   // `-newerct` leaves out a file of exactly that time.
   const after = `@${((since - 1) / 1000).toFixed(3)}`;
   const from = folders.map((rel) => NodePath.join(home, rel));
-  const args = [...from, "-ignore_readdir_race", "!", "-type", "d", "-newerct", after, "-print0"];
+  // What a compiler keeps beside a program is as large as all programs together, and no box needs it.
+  const skip = ["-type", "d", "-name", ".blood", "-prune", "-o"];
+  const changed = ["!", "-type", "d", "-newerct", after, "-print0"];
+  const args = [...from, "-ignore_readdir_race", ...skip, ...changed];
   const found = await runProcess("find", args);
   return found
     .toString("utf8")
