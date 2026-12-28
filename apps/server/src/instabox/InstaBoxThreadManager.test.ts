@@ -87,6 +87,8 @@ function fakeBoxes() {
     hangingSaves: 0,
     /** Told when such a save began, and when the box was then found silent. */
     lost: (_what: string) => {},
+    /** Told when the next save begins; that save lasts until it calls what it was given. */
+    hang: null as ((end: () => void) => void) | null,
     costUsd: 0,
     diskGiB: 0,
     madeSoFar: 0,
@@ -143,6 +145,12 @@ function fakeBoxes() {
           state.connected = false;
           state.lost("save");
           return new Promise<never>(() => {});
+        }
+        if (state.hang !== null) {
+          const { hang } = state;
+          state.hang = null;
+          await new Promise<void>(hang);
+          return [];
         }
         calls.push(rested ? "looked here" : "saved");
         return [];
@@ -1412,6 +1420,55 @@ NodeTest.it("the box idle longest makes room though never saved, or says why it 
     yield* Fiber.interrupt(waits);
     NodeFS.rmSync(stateDir, { recursive: true });
   }).pipe(Effect.scoped, Effect.runPromise),
+);
+
+NodeTest.it("one box whose saving never ends does not hold up the line", { timeout: 10_000 }, () =>
+  Effect.gen(function* () {
+    const stateDir = tempDir();
+    const image = "t3os-base-1";
+    const old = (threadId: string, hour: number, saved?: true) => ({
+      threadId,
+      executionHost: "instabox",
+      createdAt: "2026-12-01T00:00:00Z",
+      lastUsedAt: `2026-12-27T0${hour}:00:00Z`,
+      machineId: threadId,
+      machineName: threadId,
+      image,
+      midTurn: false,
+      saved,
+    });
+    const threads = { import: old("import", 2), before: old("before", 3, true) };
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, "instabox-threads.json"),
+      JSON.stringify({ version: 1, threads }),
+    );
+    const { calls, machines, state, client, connect } = fakeBoxes();
+    for (const id of Object.keys(threads)) machines.set(id, { id, name: id, state: "suspended" });
+    state.diskGiB = 160;
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const saving = yield* Queue.unbounded<() => void>();
+    state.hang = (end) => void Queue.offerUnsafe(saving, end);
+    const started = yield* manager
+      .wrapCommand({ ...launch, command: "claude" })
+      .pipe(Effect.forkChild);
+    const end = yield* Queue.take(saving);
+    yield* TestClock.adjust("90 seconds");
+    yield* Fiber.join(started);
+    NodeAssert.deepEqual(
+      calls.filter((call) => call.startsWith("deleted")),
+      ["deleted before"],
+    );
+    // A server that stops waits a while for it.
+    end();
+  }).pipe(Effect.scoped, Effect.provide(TestClock.layer()), Effect.runPromise),
 );
 
 NodeTest.it("an idle box that was never saved is saved and goes before one used later", () =>
