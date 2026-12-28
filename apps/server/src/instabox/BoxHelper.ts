@@ -154,6 +154,31 @@ function refsOf(root) {
   return refs;
 }
 
+/** Refs a fetch moves too, so a copy of one that lost a race is only an older answer from GitHub. */
+const FETCHED = /^refs\/(remotes|tags)\//;
+
+/**
+ * Moves refs. Every worktree and every fetch of a repository shares them, so one may have moved since it
+ * was scanned: it stays as it is, and what it is now is returned.
+ */
+function moveRefs(root, refs, message) {
+  if (refs.length === 0) return {};
+  const line = ({ name, value, old }) => value === null ? "delete " + name + (old ? " " + old : "") : "update " + name + " " + value + (old === undefined ? "" : " " + (old ?? "0".repeat(value.length)));
+  const move = (some) => run(root, ["-c", "core.filesRefLockTimeout=5000", "-c", "core.packedRefsTimeout=5000", "update-ref", "--stdin", "--no-deref", "-m", message], { input: some.map(line).join("\n") + "\n" });
+  if (move(refs).status === 0) return {};
+  const moved = {};
+  for (const ref of refs) {
+    const r = move([ref]);
+    if (r.status === 0) continue;
+    const read = run(root, ["rev-parse", "--verify", "-q", ref.name]);
+    const now = read.status === 0 ? read.stdout.toString().trim() : null;
+    if (now === ref.value) continue;
+    if (!FETCHED.test(ref.name) && (ref.old === undefined || now === ref.old)) fail("git update-ref " + ref.name + " in " + root + ": " + String(r.stderr).trim().slice(0, 600));
+    moved[ref.name] = now;
+  }
+  return moved;
+}
+
 function describe(root, where) {
   const files = {};
   for (const rel of new Set(zlist(git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])))) {
@@ -346,10 +371,7 @@ const commands = {
     fs.rmSync(pack);
     const where = places(root);
     if (where === null) fail(root + " is not a git checkout");
-    if (refs.length > 0) {
-      const lines = refs.map(({ name, value }) => value === null ? "delete " + name : "update " + name + " " + value);
-      git(root, ["update-ref", "--stdin", "--no-deref"], { input: lines.join("\n") + "\n" });
-    }
+    moveRefs(root, refs, "t3: laid out");
     fs.writeFileSync(path.join(where.gitDir, "HEAD"), Buffer.from(admin.HEAD, "base64"));
     if (headOf(root) !== null) git(root, ["-c", "core.hooksPath=/dev/null", "reset", "-q", "--hard"]);
     for (const [rel, content] of Object.entries(admin)) {
@@ -371,10 +393,7 @@ const commands = {
     const { root, state, refs, admin, index, remove, received, plain } = request();
     const where = plain ? { gitDir: root } : places(root);
     if (where === null) fail(root + " is not a git checkout");
-    if (refs.length > 0) {
-      const lines = refs.map(({ name, value, old }) => value === null ? "delete " + name + " " + old : "update " + name + " " + value + (old === undefined ? "" : " " + (old ?? "0".repeat(value.length))));
-      git(root, ["update-ref", "--stdin", "--no-deref", "-m", "t3: from the thread's box"], { input: lines.join("\n") + "\n" });
-    }
+    const moved = moveRefs(root, refs, "t3: from the thread's box");
     for (const [rel, content] of Object.entries(admin)) {
       const file = path.join(where.gitDir, rel);
       if (content === null) { fs.rmSync(file, { force: true }); continue; }
@@ -401,12 +420,13 @@ const commands = {
     }
     for (const rel of remove) delete next.files[rel];
     Object.assign(next.files, received);
-    for (const { name, value } of refs) if (value === null) delete next.refs[name]; else next.refs[name] = value;
+    // One that moved keeps its scanned value, so the next sync sees that this side moved it.
+    for (const { name, value } of refs) if (name in moved) continue; else if (value === null) delete next.refs[name]; else next.refs[name] = value;
     for (const [rel, content] of Object.entries(admin)) if (content === null) delete next.admin[rel]; else next.admin[rel] = content;
     // Built from the scan, not from the disk now, so an edit made since the scan is seen by the next one.
     delete next.left;
     writeJson(path.join(state, "base.json"), next);
-    return {};
+    return moved;
   },
 
   pack() {

@@ -455,6 +455,11 @@ export class BoxCheckoutSync {
     return turn;
   }
 
+  /** Where the box's version of a branch goes when the server's copy stays. */
+  private sideName(name: string): string {
+    return `refs/t3-box/${this.machine}/${name.replace(/^refs\//, "")}`;
+  }
+
   private places(root: string): readonly [string, string] {
     const key = root.replaceAll(/[^A-Za-z0-9]+/g, "-");
     return [
@@ -701,7 +706,7 @@ export class BoxCheckoutSync {
 
     const plan = planSync(server, box, unused);
     const notes: Array<string> = [];
-    const moved = (updates: ReadonlyArray<RefUpdate>) =>
+    const commitsOf = (updates: ReadonlyArray<RefUpdate>) =>
       updates.flatMap((update) => (update.value === null ? [] : [update.value]));
     const commits = (admin: Record<string, string | null>) =>
       Object.values(admin).flatMap((content) => {
@@ -714,7 +719,7 @@ export class BoxCheckoutSync {
 
     const packToBox = {
       root,
-      want: [...moved(plan.refsToBox), ...commits(plan.adminToBox)],
+      want: [...commitsOf(plan.refsToBox), ...commits(plan.adminToBox)],
       have: has(box),
       index: plan.indexTo === "box",
     };
@@ -722,7 +727,7 @@ export class BoxCheckoutSync {
     const packToServer = {
       root,
       want: [
-        ...moved(plan.refsToServer),
+        ...commitsOf(plan.refsToServer),
         ...commits(plan.adminToServer),
         ...plan.contested.map((name) => box.refs[name]!),
       ],
@@ -746,12 +751,11 @@ export class BoxCheckoutSync {
           refsToServer.push({ name, value: b!, old: s ?? null });
           return;
         }
-        const aside = `refs/t3-box/${this.machine}/${name.replace(/^refs\//, "")}`;
-        refsToServer.push({ name: aside, value: b! });
+        refsToServer.push({ name: this.sideName(name), value: b! });
         notes.push(
           `The box moved ${name.replace("refs/heads/", "")}, but the server's copy ${
             server.elsewhere.includes(name) ? "is checked out in another folder" : "moved too"
-          }. The box's commits are saved as ${aside}.`,
+          }. The box's commits are saved as ${this.sideName(name)}.`,
         );
       });
     }
@@ -799,7 +803,7 @@ export class BoxCheckoutSync {
     const signs = (files: ReadonlyArray<string>, from: Scan) =>
       Object.fromEntries(files.map((rel) => [rel, from.changed[rel]]));
 
-    await this.server("apply", {
+    const moved = await this.server<Record<string, string | null>>("apply", {
       root,
       plain,
       state: serverState,
@@ -809,6 +813,13 @@ export class BoxCheckoutSync {
       remove: plan.removeOnServer,
       received: signs(plan.filesToServer, box),
     });
+    for (const { name, value } of refsToServer) {
+      if (!name.startsWith("refs/heads/") || !(name in moved) || value === null) continue;
+      await runProcess("git", ["-C", root, "update-ref", this.sideName(name), value]);
+      notes.push(
+        `The box moved ${name.replace("refs/heads/", "")} while the server's copy moved too. The box's commits are saved as ${this.sideName(name)}.`,
+      );
+    }
     // Its record of the last sync is already right when nothing moved either way.
     if (nothing(plan) && unchanged(box)) return { notes, changed: false };
     await this.box("apply", {

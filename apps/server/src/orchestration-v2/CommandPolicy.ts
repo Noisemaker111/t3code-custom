@@ -109,9 +109,11 @@ export function resolveMessageDispatch(
   projection: OrchestrationV2ThreadProjection,
   message: Pick<
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
-    "dispatchMode" | "deliveryIntent" | "text" | "attachments"
+    "dispatchMode" | "deliveryIntent" | "text" | "attachments" | "notification"
   >,
 ): MessageDispatchMode {
+  // The orchestrator lets a notice join a running turn itself, without ever interrupting it.
+  if (message.notification !== undefined) return message.dispatchMode;
   const mode = resolveMessageDispatchIntent(
     projection,
     message.dispatchMode,

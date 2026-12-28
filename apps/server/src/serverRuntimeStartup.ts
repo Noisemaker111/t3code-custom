@@ -39,6 +39,7 @@ import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import * as RunExecution from "./orchestration-v2/RunExecutionService.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
@@ -199,6 +200,8 @@ interface AutoBootstrapWelcomeTargets {
 // A slow scan that succeeds (e.g. a dirty checkout that stays behind) waits this many times its own
 // duration, so a huge checkout cannot keep Git busy around the clock.
 const AUTO_PULL_DURATION_PACING_FACTOR = 4;
+/** For the saves of turns that finished as the server stops. Its service ends it after 25 seconds. */
+const FINISHED_RUNS_END = "15 seconds";
 const AUTO_PULL_MAX_PACING_DELAY = Duration.minutes(15);
 
 export interface AutoPullPacing {
@@ -496,6 +499,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const keybindings = yield* Keybindings.Keybindings;
   const legacyV1ThreadImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+  const runExecution = yield* RunExecution.RunExecutionServiceV2;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const devices = yield* DeviceService.DeviceService;
@@ -524,6 +528,8 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       if (workerFiber !== null) {
         yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
       }
+      // What still runs after this is cut and continues on the next start.
+      yield* runExecution.finishedRunsEnded.pipe(Effect.timeoutOption(FINISHED_RUNS_END));
       yield* providerRuntimeRecovery.prepareForShutdown.pipe(
         Effect.ensuring(providerSessions.shutdown),
       );
