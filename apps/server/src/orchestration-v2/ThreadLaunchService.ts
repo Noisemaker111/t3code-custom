@@ -2071,11 +2071,9 @@ const make = Effect.gen(function* () {
           : undefined;
     if (commandId !== undefined) yield* prepareRun({ commandId, threadId, runId });
   });
-  yield* threads.streamDomainEvents.pipe(
+  yield* threads.streamDomainEventsOf(["run.created"]).pipe(
     Stream.runForEach((event) =>
-      event.type === "run.created" &&
-      event.payload.status === "preparing" &&
-      event.payload.workspacePreparation !== undefined
+      event.payload.status === "preparing" && event.payload.workspacePreparation !== undefined
         ? prepareStartedHelper(event.threadId, event.payload.id).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Preparing the checkout of a started helper failed", {

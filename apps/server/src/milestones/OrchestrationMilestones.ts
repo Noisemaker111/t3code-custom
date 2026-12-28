@@ -212,7 +212,16 @@ const make = Effect.gen(function* () {
     "OrchestrationMilestones.start",
   )(function* () {
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, handle).pipe(
+      Stream.runForEach(
+        engine.streamDomainEventsOf([
+          "run.updated",
+          "runtime-request.updated",
+          "thread.guest-share-updated",
+          "thread.archived",
+          "thread.deleted",
+        ]),
+        handle,
+      ).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("orchestration milestone stream failed", { cause }),
         ),

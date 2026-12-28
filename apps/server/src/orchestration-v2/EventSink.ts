@@ -272,6 +272,8 @@ export interface EventSinkV2Shape {
     readonly threadId?: ThreadId;
     readonly afterSequence?: number;
     readonly eventType?: OrchestrationV2DomainEvent["type"];
+    /** Live events of these types only, in their order. */
+    readonly eventTypes?: ReadonlyArray<OrchestrationV2DomainEvent["type"]>;
     /** Ends at this sequence instead of following live events. */
     readonly throughSequence?: number;
     /** Bound RPC subscribers; internal workers must not drop their subscription under load. */
@@ -316,19 +318,21 @@ const layerBase: Layer.Layer<
       lookup: (_threadId: ThreadId) =>
         Effect.acquireRelease(PubSub.unbounded<OrchestrationV2StoredEvent>(), PubSub.shutdown),
     });
-    const liveEventsByType = new Map<
-      OrchestrationV2DomainEvent["type"],
-      PubSub.PubSub<OrchestrationV2StoredEvent>
+    // By the types' names. A type a background worker does not want costs it nothing, not a wake.
+    const liveEventsByTypes = new Map<
+      string,
+      {
+        readonly types: ReadonlySet<OrchestrationV2DomainEvent["type"]>;
+        readonly pubsub: PubSub.PubSub<OrchestrationV2StoredEvent>;
+      }
     >();
     const publishLiveEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2StoredEvent>) {
         yield* PubSub.publishAll(liveEvents, events);
-        for (const [type, pubsub] of liveEventsByType) {
-          yield* PubSub.publishAll(
-            pubsub,
-            events.filter((stored) => stored.event.type === type),
-          );
+        for (const { types, pubsub } of liveEventsByTypes.values()) {
+          const wanted = events.filter((stored) => types.has(stored.event.type));
+          if (wanted.length > 0) yield* PubSub.publishAll(pubsub, wanted);
         }
         // Only subscribers create a channel. Borrow it for this publication if it exists.
         for (const [threadId, batch] of Map.groupBy(events, (stored) => stored.event.threadId)) {
@@ -1331,9 +1335,10 @@ const layerBase: Layer.Layer<
 
     const stream = (input?: Parameters<EventSinkV2Shape["stream"]>[0]) => {
       const afterSequence = input?.afterSequence ?? 0;
+      const types = input?.eventType === undefined ? input?.eventTypes : [input.eventType];
       const matches = (stored: OrchestrationV2StoredEvent) =>
         (input?.threadId === undefined || stored.event.threadId === input.threadId) &&
-        (input?.eventType === undefined || stored.event.type === input.eventType);
+        (types === undefined || types.includes(stored.event.type));
       const replay = (throughSequence: number) =>
         catchUp({
           afterSequence,
@@ -1352,14 +1357,15 @@ const layerBase: Layer.Layer<
           const channel = yield* RcMap.get(liveEventsByThread, input.threadId);
           return yield* PubSub.subscribe(channel);
         }
-        if (input?.eventType === undefined) return yield* PubSub.subscribe(liveEvents);
-        let pubsub = liveEventsByType.get(input.eventType);
-        if (pubsub === undefined) {
-          const created = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
-          pubsub = liveEventsByType.get(input.eventType) ?? created;
-          liveEventsByType.set(input.eventType, pubsub);
+        if (types === undefined) return yield* PubSub.subscribe(liveEvents);
+        const key = types.toSorted().join(" ");
+        let channel = liveEventsByTypes.get(key);
+        if (channel === undefined) {
+          const pubsub = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
+          channel = liveEventsByTypes.get(key) ?? { types: new Set(types), pubsub };
+          liveEventsByTypes.set(key, channel);
         }
-        return yield* PubSub.subscribe(pubsub);
+        return yield* PubSub.subscribe(channel.pubsub);
       });
       if (input?.bounded === true) {
         return replayAndBufferProjectedLiveEvents({
@@ -1375,9 +1381,9 @@ const layerBase: Layer.Layer<
         Effect.gen(function* () {
           const subscription = yield* subscribe;
           const highWater = yield* eventStore.latestSequence();
+          const seen = Math.max(highWater, afterSequence);
           const live = Stream.fromSubscription(subscription).pipe(
-            Stream.filter((stored) => stored.sequence > Math.max(highWater, afterSequence)),
-            Stream.filter(matches),
+            Stream.filter((stored) => stored.sequence > seen && matches(stored)),
           );
           return Stream.concat(replay(highWater), live);
         }),

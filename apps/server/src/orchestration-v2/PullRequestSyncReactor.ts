@@ -1074,7 +1074,13 @@ export const make = Effect.gen(function* () {
   const start: PullRequestSyncReactor["Service"]["start"] = Effect.fn(
     "PullRequestSyncReactor.start",
   )(function* () {
-    const events = engine.streamDomainEvents;
+    const events = engine.streamDomainEventsOf([
+      "thread.pull-request-link-updated",
+      "thread.pull-request-synced",
+      "turn-item.updated",
+      "thread.settled",
+      "run.updated",
+    ]);
     // Linking dispatches under the thread's lock, so a busy thread delays only its
     // own reactions. Refreshes queue with them, so each thread's reactions keep event order.
     const threadReactions = yield* KeyedLock.makeRunner<ThreadId>();
