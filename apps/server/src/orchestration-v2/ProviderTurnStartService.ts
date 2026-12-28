@@ -109,6 +109,7 @@ import {
   pendingStoppedDelegatedTasks,
   previousTurnInterruptedOnFailure,
   SERVER_FAILURE_INTERRUPT_NOTE,
+  CUT_TURN_PROMPT,
   restartCancelledBackgroundWorkNote,
   stoppedDelegatedTasksNote,
 } from "./RestartBackgroundNote.ts";
@@ -404,8 +405,6 @@ export const isProviderTurnStartRunStateMissingError = Schema.is(
 );
 
 const RESUME_PROMPT = "Continue where you left off.";
-const RESTART_RESUME_PROMPT =
-  "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
 
 const START_GAVE_UP_MESSAGE =
   "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.";
@@ -3181,7 +3180,7 @@ export const layer: Layer.Layer<
             prompted &&
             (userText === "" || run.restartContinuationOfRunId !== undefined)
               ? run.restartContinuationOfRunId !== undefined
-                ? RESTART_RESUME_PROMPT
+                ? CUT_TURN_PROMPT
                 : RESUME_PROMPT
               : userText;
           const text = slashCommand ? userText : withInlineContext(context, requestText);

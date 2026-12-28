@@ -1,4 +1,5 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
+import { CUT_TURN_PROMPT } from "../RestartBackgroundNote.ts";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -16403,7 +16404,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       type: "user" as const,
                       message: {
                         role: "user" as const,
-                        content: [{ type: "text" as const, text: CLAUDE_RESUME_PROMPT }],
+                        content: [
+                          {
+                            type: "text" as const,
+                            text:
+                              turnInput.restartContinuationOfRunId === undefined
+                                ? CLAUDE_RESUME_PROMPT
+                                : CUT_TURN_PROMPT,
+                          },
+                        ],
                       },
                       parent_tool_use_id: null,
                       uuid: promptUuid,

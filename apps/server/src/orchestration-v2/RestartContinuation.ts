@@ -33,12 +33,10 @@ import {
   cancelledBeforeStart,
   isRestartNoteSource,
   neverStarted,
+  CUT_TURN_PROMPT,
   restartCancelledBackgroundWorkNote,
   restartContinuationNote,
 } from "./RestartBackgroundNote.ts";
-
-const CONTINUE_PROMPT =
-  "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
 
 const MAX_CONTINUATION_CHAIN = 3;
 /** A turn cut sooner than this after it was resumed may itself be what takes the server down. */
@@ -353,7 +351,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         ? undefined
         : restartCancelledBackgroundWorkNote(note.work, input.cause);
     const text =
-      noteText === undefined ? "" : note.settled ? noteText : `${noteText}\n\n${CONTINUE_PROMPT}`;
+      noteText === undefined ? "" : note.settled ? noteText : `${noteText}\n\n${CUT_TURN_PROMPT}`;
     yield* threads
       .dispatch({
         type: "message.dispatch",

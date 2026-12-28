@@ -10,29 +10,10 @@ import * as NodeTimersPromises from "node:timers/promises";
 import { BoxConnection } from "./BoxConnection.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
+import { FAKE_SSH, fakeCommand } from "./fakeBox.ts";
 
 const has = (command: string) =>
   NodeChildProcess.spawnSync(command, ["--version"], { stdio: "ignore" }).status === 0;
-
-/** Plays ssh with this machine as the box. */
-const SSH = `#!/bin/bash
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -M) master=1; shift ;;
-    -S) socket="$2"; shift 2 ;;
-    -o|-i|-p|-R|-L) shift 2 ;;
-    -*) shift ;;
-    *) shift; break ;;
-  esac
-done
-# Full for as long as the file named in "full" is there.
-full="$(dirname "$0")/../full"
-if [ -z "$master" ] && [ -f "$full" ] && [ -e "$(cat "$full")" ]; then
-  case "$*" in *reserve*) ;; *) echo "write failed: No space left on device" >&2; exit 1 ;; esac
-fi
-[ -z "$master" ] || { : > "$socket"; exec sleep 1000; }
-exec sh -c "$*"
-`;
 
 NodeTest.it(
   "a box counts as changed until all of it is saved, and again after an edit",
@@ -43,13 +24,14 @@ NodeTest.it(
     const root = NodePath.join(home, "Projects/repo");
     const bin = NodePath.join(dir, "bin");
     for (const folder of [root, bin]) NodeFS.mkdirSync(folder, { recursive: true });
-    NodeFS.writeFileSync(NodePath.join(bin, "ssh"), SSH, { mode: 0o755 });
+    NodeFS.writeFileSync(NodePath.join(bin, "ssh"), FAKE_SSH, { mode: 0o755 });
     NodeChildProcess.execFileSync("sh", [
       "-c",
       `cd '${root}' && git init -q -b main && echo one > a && git add a && git -c user.name=t -c user.email=t@t commit -qm one`,
     ]);
     const path = process.env.PATH;
     process.env.PATH = `${bin}:${path}`;
+    process.env.HOME_IN_BOX = home;
     const keyFile = NodePath.join(dir, "key");
     NodeFS.writeFileSync(keyFile, "");
     NodeFS.writeFileSync(`${keyFile}.pub`, "");
@@ -75,7 +57,10 @@ NodeTest.it(
         // Else it would end every agent on this machine.
         saved: true,
       },
-      () => Promise.reject(new Error("it is prepared")),
+      async (cmd) => {
+        const { exitCode, stderr } = await fakeCommand("m1", cmd);
+        NodeAssert.equal(exitCode, 0, stderr);
+      },
     );
     test.after(() => {
       box.close();
@@ -83,9 +68,6 @@ NodeTest.it(
       NodeFS.rmSync(dir, { recursive: true, force: true });
     });
     const control = NodePath.join(home, ".t3box");
-    const { prepare } = box as unknown as { prepare: string };
-    NodeAssert.ok(prepare.length < 65_536, "InstaBox takes no longer command");
-    NodeChildProcess.execFileSync("sh", ["-c", prepare]);
     NodeAssert.equal(NodeFS.readFileSync(`${control}/helper.mjs`, "utf8"), BOX_HELPER);
     NodeFS.writeFileSync(`${control}/bin/plain`, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
     box.claim({ threadId: "one", threadDir: NodePath.join(dir, "thread") });
