@@ -169,7 +169,7 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
 
 const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
-    "The one way to wait on a background shell/Monitor (not subagents, dev servers): keeps the thread Working and shows its progress; you resume when it ends. Call it before ending your turn, even if it may have ended: a finished id returns its result in `finished`. Never sleep or poll instead. `needsUserAction` when only the user can end it (a sign-in). `waiting=false` clears.",
+    "The one way to wait on a background shell/Monitor (not subagents, dev servers): keeps the thread Working and shows its progress; you resume when it ends. Only for when nothing else is left to do: work that does not need the result comes first. Then call it before ending your turn, even if it may have ended: a finished id returns its result in `finished`. Never sleep or poll instead. `needsUserAction` when only the user can end it (a sign-in). `waiting=false` clears.",
   parameters: Schema.Struct({
     taskIds: Schema.Array(TrimmedNonEmptyString).check(
       Schema.isMinLength(1),
@@ -322,7 +322,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Message a thread whose modes are within yours; if `readOnly`, message its parent. `mode:'auto'` (default; an agent's `queue` means the same) starts an idle thread; a running turn reads it at its next tool call. If it cannot, `delivery:'queued'` and `note` says so. `steer`: only join a running turn. `restart`: interrupt, restart. A send to a finished child thread starts a new task; returns its `taskId`. A send that starts or queues a run on an agent's thread wakes you when it ends unless `notifyOnCompletion: false` or an external alert owner already watches it. In your reply, name it as its `link` verbatim.",
+    "Message a thread whose modes are within yours; if `readOnly`, message its parent. `mode:'auto'` (default; an agent's `queue` means the same) starts an idle thread; a running turn reads it at its next tool call. If it cannot, `delivery:'queued'` and `note` says so. `steer`: only join a running turn. `restart`: interrupt, restart. A send to a finished child thread starts a new task; returns its `taskId`. It does not wake you when that thread ends; pass `notifyOnCompletion: true` only if your next step needs its result. In your reply, name it as its `link` verbatim.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,

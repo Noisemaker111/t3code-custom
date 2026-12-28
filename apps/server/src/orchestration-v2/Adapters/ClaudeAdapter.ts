@@ -2870,7 +2870,7 @@ function finishedBackgroundOutput(read: ClaudeTaskOutput) {
 // Claude Code defers most MCP tools behind ToolSearch, and the system prompt tells it when
 // to reach for t3_background_wait.
 const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
-Do not detach, split or poll a command to get past a time limit. Wait on background work you do have with \`t3_background_wait\`.
+Do not detach, split or poll a command to get past a time limit. Background work and subagents wake you when they end, so keep working on whatever does not need their result. Only when nothing is left to do, hand a background command to \`t3_background_wait\` and end your turn.
 `;
 
 // The T3 MCP server leaves rarely used tools out of Claude's tool list.

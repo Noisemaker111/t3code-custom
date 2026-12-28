@@ -129,8 +129,8 @@ export class LaunchWatches extends Context.Service<
     /** Removes any open watches from `callerId` to `threadId`. */
     readonly unwatch: (callerId: ThreadId, threadId: ThreadId) => Effect.Effect<void>;
     /**
-     * After a `t3_thread_send` that started or queued a run: watches it, unless
-     * `notifyOnCompletion === false`, an external alert owner already watches it,
+     * After a `t3_thread_send` with `notifyOnCompletion: true` that started or queued a run: watches it, unless
+     * an external alert owner already watches it,
      * the target is a person's thread, or the target already watches the sender.
      */
     readonly watchSend: (
