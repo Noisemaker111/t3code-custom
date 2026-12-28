@@ -12,7 +12,7 @@ import { Command, Flag, GlobalFlag } from "effect/cli";
 
 import * as ServerConfig from "../config.ts";
 import * as GitHubGateway from "../github/GitHubGateway.ts";
-import { deleteBox, oneBoxOnly, tryBox } from "../instabox/BoxTrial.ts";
+import { BoxTrialError, deleteBox, oneBoxOnly, tryBox } from "../instabox/BoxTrial.ts";
 import { type InstaBoxClient, loadInstaBoxApiKey } from "../instabox/InstaBoxClient.ts";
 import * as InstaBoxThreadManager from "../instabox/InstaBoxThreadManager.ts";
 import { isProcessAlive } from "../serverRuntimeState.ts";
@@ -29,8 +29,15 @@ export const tryBoxCommand = Command.make("__try-box", {
   Command.withHandler(
     Effect.fn("tryBox")(function* ({ live, folder }) {
       const env = yield* HostProcess.Environment;
-      if (env.T3CODE_INSTABOX === "0" || loadInstaBoxApiKey(env) === null) {
-        return yield* Console.log("No box tried: this server runs no chats in InstaBoxes");
+      const noKey = env.T3CODE_INSTABOX !== "0" && loadInstaBoxApiKey(env) === null;
+      if (noKey && NodeFS.existsSync(NodePath.join(live, "instabox-threads.json"))) {
+        return yield* new BoxTrialError({
+          detail:
+            "NOT TRIED: this server's chats run in InstaBoxes, but no InstaBox key was found, so nothing is known about this build.",
+        });
+      }
+      if (noKey || env.T3CODE_INSTABOX === "0") {
+        return yield* Console.log("NOT TRIED: this server runs no chats in InstaBoxes");
       }
       const from = yield* Clock.currentTimeMillis;
       const own = NodePath.join(folder, String(process.pid));
