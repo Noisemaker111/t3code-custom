@@ -200,6 +200,10 @@ const NOT_WAL = "ERR_SQLITE_NOT_WAL";
 // Only drain small batches: zero and overflowing counts can vacuum the entire free list.
 const incrementalVacuum = /^\s*PRAGMA\s+incremental_vacuum\s*\(\s*[1-9]\d{0,3}\s*\)/i;
 
+// Text and comments are matched first, so that nothing inside them counts as a comparison.
+const comparedParameter =
+  /'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\/|(=|\bIS(?:\s+NOT)?)(\s*)\?/gi;
+
 // Inline worker source also runs in bundles and single-executable builds without module files.
 const workerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
@@ -230,9 +234,33 @@ try {
   parentPort.postMessage({ type: "unavailable", ...describe(error) });
 }
 const statements = new Map();
-const prepare = (sql, cached) => {
+const texts = new Map();
+// SQLite looks at the value in "x = ?" for a better plan, and then prepares the statement again
+// each time a value is bound: up to 15 times the cost of running it. It does not look past "+?".
+// The few plans that do depend on the value keep their text.
+const keepable = (sql, params) => {
+  const known = texts.get(sql);
+  if (known !== undefined) return known;
+  let text = sql.replace(${comparedParameter}, (all, operator, space) =>
+    operator === undefined ? all : operator + space + "+?");
+  if (text !== sql) {
+    try {
+      const facts = (text) => JSON.stringify([
+        db.prepare("EXPLAIN QUERY PLAN " + text).all(...params).map((step) => step.detail),
+        db.prepare(text).columns().map((column) => column.name),
+      ]);
+      if (facts(text) !== facts(sql)) text = sql;
+    } catch {
+      text = sql;
+    }
+  }
+  if (texts.size >= 2000) texts.clear();
+  texts.set(sql, text);
+  return text;
+};
+const prepare = (sql, cached, params) => {
   if (!cached) return { statement: db.prepare(sql) };
-  const entry = statements.get(sql) ?? { statement: db.prepare(sql) };
+  const entry = statements.get(sql) ?? { statement: db.prepare(keepable(sql, params)) };
   statements.delete(sql);
   if (statements.size >= workerData.prepareCacheSize) statements.delete(statements.keys().next().value);
   statements.set(sql, entry);
@@ -264,7 +292,7 @@ parentPort.on("message", (request) => {
       if (typeof statement === "string") db.exec(statement);
       else {
         sql = statement.sql;
-        prepare(sql, true).statement.run(...statement.params);
+        prepare(sql, true, statement.params).statement.run(...statement.params);
       }
       notBegun = false;
     }
@@ -277,7 +305,7 @@ parentPort.on("message", (request) => {
     for (const query of batch ?? [request]) {
       sql = query.sql;
       operation = "prepare";
-      const entry = prepare(sql, query.cached);
+      const entry = prepare(sql, query.cached, query.params);
       const { statement } = entry;
       operation = "execute";
       entry.hasRows ??= statement.columns().length > 0 || ${incrementalVacuum}.test(sql);
