@@ -55,6 +55,9 @@ Environment=TOOL_OUTPUT_MASK_OFF=1
 ExecStart=%h/.local/bin/t3 serve --host 127.0.0.1 --port 3773 --base-dir %h/.t3
 Restart=always
 RestartSec=5
+# Only the server is told to stop. Its rsync, git and ssh end with the save they are in; told too, they
+# would cut it, and the server would still note the chat's turn as failed.
+KillMode=mixed
 # A box being made holds the old server open for minutes; every chat waits meanwhile.
 TimeoutStopSec=25
 

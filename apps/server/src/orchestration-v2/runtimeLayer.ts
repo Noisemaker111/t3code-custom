@@ -406,6 +406,7 @@ export const layerCore = Layer.mergeAll(
   layerProviderSessionManagerProvided,
   layerProviderAuthServiceProvided,
   layerProviderRuntimeRecoveryProvided,
+  layerRunExecutionServiceProvided,
   layerProjectionMaintenanceProvided,
   layerLegacyV1ThreadImporterProvided,
   layerProviderContinuationWorkerProvided,

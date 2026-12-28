@@ -27,6 +27,7 @@ import {
   type TurnItemId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -770,6 +771,8 @@ export interface RunExecutionServiceV2Shape {
    * Pass the returned effect to `startRootRun`, which awaits it before prompting the provider.
    */
   readonly forkBaseline: (input: RunBaselineInput) => Effect.Effect<Effect.Effect<void>>;
+  /** Ends when every turn that has finished by now has its work saved and its run ended. */
+  readonly finishedRunsEnded: Effect.Effect<void>;
 }
 
 export class RunExecutionServiceV2 extends Context.Service<
@@ -1262,7 +1265,12 @@ export const layer: Layer.Layer<
         );
     });
 
+    const ending = new Set<Deferred.Deferred<void>>();
+
     return RunExecutionServiceV2.of({
+      finishedRunsEnded: Effect.suspend(() =>
+        Effect.forEach([...ending], Deferred.await, { concurrency: "unbounded", discard: true }),
+      ),
       forkBaseline: (input) =>
         captureRunBaseline(input).pipe(
           Effect.forkChild({ startImmediately: true }),
@@ -1501,103 +1509,119 @@ export const layer: Layer.Layer<
               : { retainedRuntimeRequestIds: failed.retainedRuntimeRequestIds }),
           } satisfies ProviderTerminalEvent;
         });
-        const finalizeRootRun = Effect.fn("RunExecutionService.finalizeRootRun")(function* (
-          reported: ProviderTerminalEvent,
-          abandonedProviderTurn?: OrchestrationV2ProviderTurn,
-        ) {
-          if (yield* Ref.get(rootRunFinalized)) {
-            return;
-          }
-          // Whoever waits for this run reads its files here, so its box is saved before it is done.
-          const unsaved =
-            reported.status === "completed"
-              ? yield* boxes
-                  .saveFolder(input.checkpointScope.cwd, {
-                    threadId: input.run.threadId,
-                    ended: true,
-                  })
-                  .pipe(
-                    Effect.as(null),
-                    Effect.catch((error) => Effect.succeed(error)),
-                  )
-              : null;
-          const terminal =
-            unsaved === null
-              ? reported
-              : makeFailedTerminalEvent(
-                  makeProviderFailure({
-                    cause: unsaved,
-                    message: `${unsaved.message} The work is still in the box.`,
-                    class: "unknown",
-                  }),
-                  input.providerTurnOrdinal * 100 + 1,
-                );
-          const providerThread = yield* Ref.get(latestProviderThread);
-          const openSubagents = yield* Ref.get(openRunOwnedSubagents);
-          const writeTerminal = Effect.fnUntraced(
-            function* (settledTerminal: ProviderTerminalEvent) {
-              const restoredHandoffs =
-                settledTerminal.promptDropped === true &&
-                input.loadDroppedInlineHandoffs !== undefined
-                  ? yield* input.loadDroppedInlineHandoffs()
-                  : undefined;
-              return yield* writeFinalRunEvents({
-                run: input.run,
-                rootNode: input.rootNode,
-                checkpointScope: input.checkpointScope,
-                providerThread,
-                attempt: input.attempt,
-                ...(input.shouldFinalizeRun === undefined
-                  ? {}
-                  : {
-                      shouldFinalizeRun: input.shouldFinalizeRun,
-                      // Stop may commit between the ownership read and this
-                      // terminal write. Gate the events and checkpoint together.
-                      writeIfRunCurrent: {
-                        activeAttemptId: input.attempt.id,
-                        expectedStatus: "running" as const,
-                        unlessInterruptRequested: settledTerminal !== terminal,
-                      },
+        const finalizeRootRun = Effect.fn("RunExecutionService.finalizeRootRun")(
+          function* (
+            reported: ProviderTerminalEvent,
+            abandonedProviderTurn?: OrchestrationV2ProviderTurn,
+          ) {
+            if (yield* Ref.get(rootRunFinalized)) {
+              return;
+            }
+            // Whoever waits for this run reads its files here, so its box is saved before it is done.
+            const unsaved =
+              reported.status === "completed"
+                ? yield* boxes
+                    .saveFolder(input.checkpointScope.cwd, {
+                      threadId: input.run.threadId,
+                      ended: true,
+                    })
+                    .pipe(
+                      Effect.as(null),
+                      Effect.catch((error) => Effect.succeed(error)),
+                    )
+                : null;
+            const terminal =
+              unsaved === null
+                ? reported
+                : makeFailedTerminalEvent(
+                    makeProviderFailure({
+                      cause: unsaved,
+                      message: `${unsaved.message} The work is still in the box.`,
+                      class: "unknown",
                     }),
-                ...(input.hasUnpairedRunInterruptRequest === undefined
-                  ? {}
-                  : {
-                      hasUnpairedRunInterruptRequest: input.hasUnpairedRunInterruptRequest,
-                    }),
-                ...(input.loadRunInterruptReason === undefined
-                  ? {}
-                  : { loadRunInterruptReason: input.loadRunInterruptReason }),
-                openRunOwnedSubagents: openSubagents,
-                openRunOwnedSubagentsTerminal: terminal,
-                ...(abandonedProviderTurn === undefined ? {} : { abandonedProviderTurn }),
-                ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
-                terminal: settledTerminal,
-                failureItemPersisted: settledTerminal.status === "failed" && unsaved === null,
-                agentLost: agentLost && settledTerminal.status === "cancelled",
-                refreshAfterTurn,
-              });
-            },
-            (effect) =>
-              effect.pipe(
-                Effect.mapError(
-                  (cause) => new RunExecutionIngestError({ runId: input.run.id, cause }),
+                    input.providerTurnOrdinal * 100 + 1,
+                  );
+            const providerThread = yield* Ref.get(latestProviderThread);
+            const openSubagents = yield* Ref.get(openRunOwnedSubagents);
+            const writeTerminal = Effect.fnUntraced(
+              function* (settledTerminal: ProviderTerminalEvent) {
+                const restoredHandoffs =
+                  settledTerminal.promptDropped === true &&
+                  input.loadDroppedInlineHandoffs !== undefined
+                    ? yield* input.loadDroppedInlineHandoffs()
+                    : undefined;
+                return yield* writeFinalRunEvents({
+                  run: input.run,
+                  rootNode: input.rootNode,
+                  checkpointScope: input.checkpointScope,
+                  providerThread,
+                  attempt: input.attempt,
+                  ...(input.shouldFinalizeRun === undefined
+                    ? {}
+                    : {
+                        shouldFinalizeRun: input.shouldFinalizeRun,
+                        // Stop may commit between the ownership read and this
+                        // terminal write. Gate the events and checkpoint together.
+                        writeIfRunCurrent: {
+                          activeAttemptId: input.attempt.id,
+                          expectedStatus: "running" as const,
+                          unlessInterruptRequested: settledTerminal !== terminal,
+                        },
+                      }),
+                  ...(input.hasUnpairedRunInterruptRequest === undefined
+                    ? {}
+                    : {
+                        hasUnpairedRunInterruptRequest: input.hasUnpairedRunInterruptRequest,
+                      }),
+                  ...(input.loadRunInterruptReason === undefined
+                    ? {}
+                    : { loadRunInterruptReason: input.loadRunInterruptReason }),
+                  openRunOwnedSubagents: openSubagents,
+                  openRunOwnedSubagentsTerminal: terminal,
+                  ...(abandonedProviderTurn === undefined ? {} : { abandonedProviderTurn }),
+                  ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
+                  terminal: settledTerminal,
+                  failureItemPersisted: settledTerminal.status === "failed" && unsaved === null,
+                  agentLost: agentLost && settledTerminal.status === "cancelled",
+                  refreshAfterTurn,
+                });
+              },
+              (effect) =>
+                effect.pipe(
+                  Effect.mapError(
+                    (cause) => new RunExecutionIngestError({ runId: input.run.id, cause }),
+                  ),
                 ),
-              ),
-          );
-          // A workspace handoff detaches the session and stops the turn that asked
-          // for it: the run completes, while its native subagents still settle
-          // as interrupted. The completed write refuses in the same transaction
-          // as a stored Stop request, so a racing Stop stays authoritative.
-          const handedOff = terminal.status === "interrupted" && (yield* workspaceHandedOff);
-          if (!handedOff || !(yield* writeTerminal({ ...terminal, status: "completed" }))) {
-            yield* writeTerminal(terminal);
-          }
-          if (isRunOwnedSubagentTerminalStatus(terminal.status) && !childTurnsContinue(terminal)) {
-            yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
-            idleFlushClosed = true;
-          }
-          yield* Ref.set(rootRunFinalized, true);
-        });
+            );
+            // A workspace handoff detaches the session and stops the turn that asked
+            // for it: the run completes, while its native subagents still settle
+            // as interrupted. The completed write refuses in the same transaction
+            // as a stored Stop request, so a racing Stop stays authoritative.
+            const handedOff = terminal.status === "interrupted" && (yield* workspaceHandedOff);
+            if (!handedOff || !(yield* writeTerminal({ ...terminal, status: "completed" }))) {
+              yield* writeTerminal(terminal);
+            }
+            if (
+              isRunOwnedSubagentTerminalStatus(terminal.status) &&
+              !childTurnsContinue(terminal)
+            ) {
+              yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
+              idleFlushClosed = true;
+            }
+            yield* Ref.set(rootRunFinalized, true);
+          },
+          // A server that stops waits for these: a finished turn ends, it is not continued later.
+          (effect) =>
+            Effect.acquireUseRelease(
+              Effect.tap(Deferred.make<void>(), (ended) => Effect.sync(() => ending.add(ended))),
+              () => Effect.uninterruptible(effect),
+              (ended) =>
+                Effect.andThen(
+                  Effect.sync(() => ending.delete(ended)),
+                  Deferred.succeed(ended, undefined),
+                ),
+            ),
+        );
         // The stored rows of the work this run still tracks as open on the given threads.
         const loadTrackedWork = Effect.fn("RunExecutionService.loadTrackedWork")(function* (
           threadIds: Iterable<ThreadId>,

@@ -142,6 +142,8 @@ export async function pullRequestNews(
   thread: NewsThread,
   links: ReadonlyArray<ThreadPullRequestLink>,
   nowMs: number,
+  /** Repositories whose merge queue tells red checks and conflicts itself (`queueComments.ts`). */
+  queued: ReadonlySet<string> = new Set(),
 ): Promise<ReadonlyArray<string>> {
   if (!hearsNews(thread, nowMs)) return [];
   const since = thread.latestRunRequestedAt;
@@ -159,6 +161,7 @@ export async function pullRequestNews(
           ? [`${url} was closed without being merged. Its comments may say why.`]
           : [];
       }
+      if (queued.has(link.repository.toLowerCase())) return [];
       const said: Array<string> = [];
       if (snapshot.checksState === "failing" && link.host === "github.com") {
         const red = await redChecks(read, link);

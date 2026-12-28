@@ -8823,9 +8823,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     // Deliver background results to a running goal under the thread lock so it
-    // can act on them before it ends. Never interrupt or restart a turn for one.
+    // can act on them before it ends, and to any running turn a notice that asks to join it.
+    // Never interrupt or restart a turn for one.
     const noticeKind = command.notification?.source.kind;
     const goalNotice = command.creationSource === "server" && noticeKind === "command";
+    const joiningNotice = command.notification !== undefined && command.deliveryIntent === "auto";
     if (
       !freshContext &&
       // A steer follow-up was declined by the active turn; steering it again loses it.
@@ -8837,7 +8839,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             const wake = projection.subagents.find((task) => task.id === id)?.completionWake;
             return wake === "always" || wake === "wave_default";
           })
-        : noticeKind === "delegated_task" || goalNotice)
+        : noticeKind === "delegated_task" || goalNotice || joiningNotice)
     ) {
       const active = projection.runs.find((run) => run.status === "running");
       const providerThread = projection.providerThreads.find(
@@ -8866,6 +8868,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           !(yield* stopReachedRun(command, command.threadId, active.id))
         ) {
           dispatchMode = { type: "steer_active", targetRunId: active.id };
+        }
+      } else if (joiningNotice) {
+        const starting = projection.runs.find(
+          (run) => isActiveRun(run) && isBeforeItsTurn(projection, run),
+        );
+        // It waits below for the turn to begin.
+        if (
+          starting !== undefined &&
+          !(yield* stopReachedRun(command, command.threadId, starting.id))
+        ) {
+          dispatchMode = { type: "steer_active", targetRunId: starting.id };
         }
       }
     }
@@ -13899,7 +13912,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (
       queuedMessage.delegatedCompletion !== undefined ||
-      queuedMessage.notification !== undefined
+      // A notice that asked to join a turn only waited for one to begin.
+      (queuedMessage.notification !== undefined && queuedRun.steerWhenReadyRunId === undefined)
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -14141,7 +14155,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events,
       effects,
       projection,
-      modelSelection,
+      modelSelection:
+        queuedMessage.notification === undefined
+          ? modelSelection
+          : (target?.modelSelection ?? modelSelection),
+      ...(queuedMessage.notification === undefined
+        ? {}
+        : { notification: queuedMessage.notification }),
       targetRunId: command.targetRunId,
       messageId: queuedMessage.id,
       text: queuedMessage.text,

@@ -46,6 +46,7 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { mayBeNews, pullRequestNews } from "./pullRequestNews.ts";
+import { queueComments } from "./queueComments.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 
 const SLOW_SYNC_INTERVAL_MS = 15 * 60 * 1_000;
@@ -59,6 +60,8 @@ export const QUIET_SYNC_INTERVAL_MS = 5 * 60 * 1_000;
 const CLOSED_FINAL_AFTER_MS = 24 * 60 * 60 * 1_000;
 // A link whose host read failed waits a sweep, then twice as long after each further failure.
 const FAILED_READ_BACKOFF_MS = 60 * 1_000;
+// How long before this server's start a merge queue's comment is still told: what a restart missed.
+const MISSED_COMMENTS_MS = 30 * 60 * 1_000;
 
 // Where a shell starts a command, past `NAME=value` assignments and wrappers like `timeout 60`.
 // A create command anywhere else, as in `echo "gh pr create"`, is text, not a command that runs.
@@ -539,6 +542,8 @@ export const make = Effect.gen(function* () {
   const missing = new Set<string>();
   // Pause per project and host because credentials are project-specific; leave paused PRs due until reset.
   const pausedUntil = new Map<string, number>();
+  const commentsSinceMs = (yield* Clock.currentTimeMillis) - MISSED_COMMENTS_MS;
+  const toldComments = new Set<string>();
 
   const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean => {
     if ((failedReads.get(key)?.retryAtMs ?? 0) > nowMs) return false;
@@ -572,8 +577,49 @@ export const make = Effect.gen(function* () {
     <E>(cause: Cause.Cause<E>): Effect.Effect<void, E> =>
       Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.logWarning(message, fields);
 
+  /** Tells each chat what the merge queue wrote on its pull requests; returns where a queue writes. */
+  const tellQueueComments = Effect.fn("PullRequestSyncReactor.tellQueueComments")(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const threads = yield* projections.getThreadsWithPullRequests();
+    const { comments, repositories, failures } = yield* Effect.promise(() =>
+      queueComments(github.read, threads, commentsSinceMs, nowMs),
+    );
+    if (failures.length > 0) {
+      yield* Effect.logWarning("reading the merge queue's comments failed", { failures });
+    }
+    for (const { threadId, key, text, summary } of comments) {
+      if (toldComments.has(key)) continue;
+      yield* Effect.gen(function* () {
+        const thread = yield* projections.getThreadShell(threadId);
+        if (thread === null || thread.handoff !== undefined) return;
+        // The ids are the comment's own, so a server that starts again does not tell it twice.
+        yield* engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`server:queue-comment:${key}`),
+          threadId,
+          messageId: MessageId.make(`message:queue-comment:${key}`),
+          text,
+          notification: { source: { kind: "system" }, outcome: "updated", summary, detail: text },
+          attachments: [],
+          deliveryIntent: "auto",
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        toldComments.add(key);
+      }).pipe(
+        Effect.catchCause(
+          logSkipped("telling a thread the merge queue's comment failed", { threadId }),
+        ),
+      );
+    }
+    return repositories;
+  });
+
   // Judged from what is stored, every sweep: an event during a run is told once the run has ended.
-  const tellIdleThreads = Effect.fn("PullRequestSyncReactor.tellIdleThreads")(function* () {
+  const tellIdleThreads = Effect.fn("PullRequestSyncReactor.tellIdleThreads")(function* (
+    queued: ReadonlySet<string>,
+  ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const threads = yield* projections.getThreadsWithPullRequests();
     for (const { id: threadId, pullRequests: links = [] } of threads.filter(isUnsettled)) {
@@ -582,7 +628,7 @@ export const make = Effect.gen(function* () {
         const thread = yield* projections.getThreadShell(threadId);
         if (thread === null) return;
         const lines = yield* Effect.tryPromise({
-          try: () => pullRequestNews(github.read, thread, links, nowMs),
+          try: () => pullRequestNews(github.read, thread, links, nowMs, queued),
           catch: (cause) => new PullRequestVersionError({ cause }),
         });
         if (lines.length === 0) return;
@@ -945,7 +991,7 @@ export const make = Effect.gen(function* () {
     for (const [reason, { count, key }] of skips) {
       yield* Effect.logWarning("pull request sync skipped", { count, key, reason });
     }
-    yield* tellIdleThreads();
+    yield* tellIdleThreads(yield* tellQueueComments());
   });
 
   const worker = yield* makeDrainableWorker((scope: "all" | "requested") =>

@@ -103,6 +103,8 @@ const STATE_FILE_NAME = "instabox-threads.json";
 const UNIT_PREFIX = "instabox:";
 const SAVE_INTERVAL = "30 seconds";
 const TICK = "15 seconds";
+/** What a stopping server gives the copies still running. Its service ends it after 25 seconds. */
+const LAST_SAVE = "20 seconds";
 /**
  * Waiting boxes with one of the projects used last in each; the others are blank. Blank ones serve
  * several chats started together, whether in one project or in several.
@@ -270,6 +272,10 @@ const attempt = <A>(step: string, run: () => Promise<A>) =>
       new BoxError({ step, detail: cause instanceof Error ? cause.message : String(cause) }),
   });
 
+/** A copy between a box and this server. Once begun it ends, also when the server stops meanwhile. */
+const copying = <A>(step: string, run: () => Promise<A>) =>
+  Effect.uninterruptible(attempt(step, run));
+
 /** Images are named for when their filling began, as `<name>-20261227025848` in UTC. */
 export function imageTime(image: string): number {
   const digits = /-(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)$/.exec(image)?.slice(1).map(Number);
@@ -287,8 +293,17 @@ function readState(statePath: string): PersistedInstaBoxState {
 export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")(function* (
   options: MakeInstaBoxThreadManagerOptions,
 ) {
-  const { stateDir, client, defaultEnabled, poolSize, lingerSeconds, extraUsd, extraUntil, hostEnv, connect } =
-    options;
+  const {
+    stateDir,
+    client,
+    defaultEnabled,
+    poolSize,
+    lingerSeconds,
+    extraUsd,
+    extraUntil,
+    hostEnv,
+    connect,
+  } = options;
   const layerScope = yield* Effect.scope;
   const nowMs = () => DateTime.toEpochMillis(DateTime.nowUnsafe());
   const nowIso = () => DateTime.formatIso(DateTime.nowUnsafe());
@@ -897,7 +912,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     threadId: string,
     box: ThreadBox,
   ) {
-    yield* report(threadId, yield* attempt("saving its work", () => box.saveAll()));
+    yield* report(threadId, yield* copying("saving its work", () => box.saveAll()));
     const { machineId, made } = records.get(threadId) ?? {};
     const more = [...box.sync.made].filter((root) => !made?.roots.includes(root));
     // Until an older box's checkouts are in this one, the record must go on saying so.
@@ -914,12 +929,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     box: ThreadBox,
     folder: string,
   ) {
-    yield* report(threadId, yield* attempt("bringing its folder over", () => box.save(folder)));
+    yield* report(threadId, yield* copying("bringing its folder over", () => box.save(folder)));
     const { machineId, made } = records.get(threadId) ?? {};
     if (machineId === undefined || made === undefined || made.machineId === machineId) return;
     const roots = made.roots.filter((root) => NodeFS.existsSync(NodePath.join(root, ".git")));
     for (const root of roots) {
-      yield* attempt("bringing a checkout its agent made over", () => box.sync.sync(root));
+      yield* copying("bringing a checkout its agent made over", () => box.sync.sync(root));
     }
     update(threadId, { made: { machineId, roots } });
   });
@@ -1182,7 +1197,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             }
             yield* report(
               threadId,
-              yield* attempt("saving its work", () => current.save(folder, rested)),
+              yield* copying("saving its work", () => current.save(folder, rested)),
             );
           }),
         );
@@ -1205,7 +1220,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     // With the lock, no save sees half of it.
     yield* locked(
       record.threadId,
-      attempt("opening a project", () => box.openProject(root)),
+      copying("opening a project", () => box.openProject(root)),
     );
   });
 
@@ -1397,10 +1412,20 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     Effect.forkIn(layerScope),
   );
   yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       for (const shell of shells.values()) shell.close();
-      for (const box of boxes.values()) box.close();
       awake?.box.close();
+      // Closing a connection ends the copy that is on it, so each waits for its thread's lock.
+      yield* Effect.forEach(
+        boxes,
+        ([threadId, box]) =>
+          locked(
+            threadId,
+            Effect.sync(() => box.close()),
+          ).pipe(Effect.interruptible, Effect.timeoutOption(LAST_SAVE)),
+        { concurrency: "unbounded", discard: true },
+      );
+      for (const box of boxes.values()) box.close();
     }),
   );
 
@@ -1576,7 +1601,9 @@ export const layer = Layer.effect(
       lingerSeconds: Number(hostEnv.T3CODE_INSTABOX_LINGER_SECONDS ?? LINGER_SECONDS),
       extraUsd: Number(hostEnv.T3CODE_INSTABOX_EXTRA_USD ?? 0),
       // A date that cannot be read allows nothing extra.
-      extraUntil: hostEnv.T3CODE_INSTABOX_EXTRA_UNTIL ? Date.parse(hostEnv.T3CODE_INSTABOX_EXTRA_UNTIL) : undefined,
+      extraUntil: hostEnv.T3CODE_INSTABOX_EXTRA_UNTIL
+        ? Date.parse(hostEnv.T3CODE_INSTABOX_EXTRA_UNTIL)
+        : undefined,
       hostEnv,
       connect,
     });

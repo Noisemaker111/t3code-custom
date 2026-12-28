@@ -63,6 +63,7 @@ function fakeBox() {
     shell,
     `#!/bin/sh
 shift
+case "$*" in *"rsync --server"*) if [ -x "${dir}/meanwhile" ]; then "${dir}/meanwhile"; fi ;; esac
 exec ${namespace?.enter} sh -c 'mount --bind "${boxWork}" "${work}"; exec "$@"' b ${namespace?.leave} sh -c "$*"
 `,
     { mode: 0o755 },
@@ -153,6 +154,57 @@ NodeTest.it(
     await runProcess(...command(`rm -rf '${root}'`));
     await NodeAssert.rejects(sync.sync(root), /removed inside the box/);
     NodeAssert.equal(here("cat c"), "longer from the box");
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it(
+  "saves the chat's work when another box or a fetch moves a ref meanwhile",
+  { skip: !canMount },
+  async () => {
+    const { dir, work, sync, command, sh } = fakeBox();
+    const root = NodePath.join(work, "repo");
+    NodeFS.mkdirSync(root);
+    const inBox = async (script: string) =>
+      (await runProcess(...command(`cd '${root}' && ${script}`))).toString("utf8").trim();
+    const here = sh(root);
+    const commit = (name: string) => `$(git commit-tree HEAD^{tree} -p HEAD -m ${name})`;
+    here(`git init -q -b main && ${identity} && echo one > a && git add . && git commit -qm one`);
+    here("git branch other && git update-ref refs/remotes/origin/score HEAD");
+    await sync.sync(root);
+
+    // Between the look at both sides and the save, both a fetch and another chat write here.
+    await inBox(`git update-ref refs/remotes/origin/score ${commit("box-score")}`);
+    await inBox(`git update-ref refs/remotes/origin/mine ${commit("pushed")}`);
+    await inBox(`git branch -f other ${commit("box-other")}`);
+    await inBox("echo two > a && git commit -qam two && echo loose > b");
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "meanwhile"),
+      `#!/bin/sh
+rm "$0"
+cd "${root}"
+git update-ref refs/remotes/origin/score ${commit("fetched")}
+git update-ref refs/heads/other ${commit("server-other")}
+`,
+      { mode: 0o755 },
+    );
+    const { notes } = await sync.sync(root);
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(dir, "meanwhile")), false, "it ran");
+    const subject = (ref: string) => here(`git log -1 --format=%s ${ref}`);
+    NodeAssert.equal(here("cat a b"), "two\nloose");
+    NodeAssert.deepEqual(["main", "origin/mine", "origin/score", "other"].map(subject), [
+      "two",
+      "pushed",
+      "fetched",
+      "server-other",
+    ]);
+    NodeAssert.equal(subject("refs/t3-box/m1/heads/other"), "box-other");
+    NodeAssert.equal(notes.length, 1);
+
+    // The box then follows the fetch, and the next saves have nothing left to settle.
+    await sync.sync(root);
+    NodeAssert.equal(await inBox("git log -1 --format=%s origin/score"), "fetched");
+    NodeAssert.equal((await sync.sync(root)).changed, false);
     NodeFS.rmSync(dir, { recursive: true, force: true });
   },
 );
