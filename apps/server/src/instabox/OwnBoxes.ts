@@ -15,6 +15,7 @@ import { InstaBoxApiError, type InstaBoxClient, type InstaBoxMachine } from "./I
 const PREFIX = "own_";
 const FIRST_PORT = 2201;
 const LABEL = "t3box";
+const CORES = 4;
 
 export interface OwnBoxesConfig {
   /** Host alias that ssh on this server knows, with an account that may use docker. */
@@ -23,6 +24,8 @@ export interface OwnBoxesConfig {
   readonly address: string;
   readonly image: string;
   readonly slots: number;
+  /** How many cores the server has; each box gets four of them, shared with others past the end. */
+  readonly cores: number;
   /** ISO time after which the server is gone. */
   readonly until: string;
 }
@@ -149,6 +152,7 @@ export function withOwnBoxes(
         const taken = new Set(all.map(({ port }) => port));
         let port = FIRST_PORT;
         while (taken.has(port)) port += 1;
+        const core = ((port - FIRST_PORT) * CORES) % at.cores;
         const id = `${PREFIX}${NodeCrypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
         yield* run(
           at,
@@ -156,7 +160,9 @@ export function withOwnBoxes(
           [
             `docker run -d --init --name ${id} --hostname ${input.name}`,
             `--label ${LABEL} --label port=${port} -p ${port}:22`,
-            "--cpus 4 --memory 8g --memory-swap 8g --pids-limit 8192",
+            // Named cores, not a share: programs count the cores they see to decide how much to start.
+            `--cpuset-cpus ${core}-${core + CORES - 1}`,
+            "--memory 8g --memory-swap 8g --pids-limit 8192",
             "--tmpfs /tmp:exec,mode=1777,size=2g",
             // As in InstaBox's: io_uring for Blood, and mounting a private folder read-only.
             "--security-opt seccomp=unconfined --security-opt apparmor=unconfined",
