@@ -17,7 +17,6 @@ export const SETTINGS = [
   ".gemini/GEMINI.md",
   ".gemini/config",
   ".agents/skills",
-  ".optmem/memory/RULES.txt",
   ".gitconfig",
 ];
 /** Inside those, but only for this server: the password of its own OpenCode service. */

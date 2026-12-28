@@ -39,6 +39,7 @@ import {
   loadInstaBoxApiKey,
   makeInstaBoxClient,
 } from "./InstaBoxClient.ts";
+import { readOwnBoxes, withOwnBoxes } from "./OwnBoxes.ts";
 
 export type ThreadExecutionHost = "instabox" | "local";
 
@@ -119,7 +120,6 @@ const NEXT_AFTER = "5 seconds";
 /** Each box holds 20 GB of the plan's disk, so an idle thread's box is saved and deleted. */
 const KEEP_IDLE_BOX_MS = 3 * 24 * 3_600_000;
 const START_WAITS = 180;
-const ROOM_WAITS = 30;
 /** An agent that stays on this server and ran no command for this long does not need its box awake. */
 const SHELL_IDLE_MS = 2 * 60_000;
 const WARM_SCRIPT = `export PATH="/srv/t3/.local/bin:$PATH"
@@ -309,6 +309,9 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     (nowMs() - (wantedAt.get(threadId) ?? 0) < SHELL_IDLE_MS &&
       [...shells.keys()].some((unit) => unitThreads.get(unit) === threadId));
 
+  /** Threads that wait for a box because every one there is room for is working. */
+  const queued = new Set<string>();
+
   const nameWatchers = new Set<() => void>();
   const boxNames = (): ThreadBoxes => {
     const names: Record<string, string | null> = {};
@@ -318,6 +321,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         names[threadId] = `instabox-${machineName.replace(/^t3-/, "").slice(0, 8)}`;
       } else if (!defaultEnabled) names[threadId] = "instabox";
     }
+    for (const threadId of queued) names[threadId] = "waiting for a box";
     return { names, others: defaultEnabled ? "instabox" : null };
   };
 
@@ -382,7 +386,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         return yield* connect(target);
       }
       if (machine.state === "suspended" || machine.state === "stopped") {
-        yield* budget.allowStart(reason);
+        yield* budget.allowStart(reason, machineId);
         yield* budget.started(machineId);
         const [resumed, early] = yield* Effect.all(
           [Effect.exit(client.resumeMachine(machineId)), Effect.exit(connect(target))],
@@ -406,7 +410,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
    */
   const evictOne = Effect.fn("InstaBoxThreadManager.evictOne")(function* () {
     const oldestFirst = [...records.values()]
-      .filter(({ machineId, image }) => machineId && image)
+      // Nor one whose thread someone has open: they are about to write there.
+      .filter(({ threadId, machineId, image }) => machineId && image && !viewers.has(threadId))
       .toSorted(
         (a, b) =>
           Number(b.saved === true) - Number(a.saved === true) ||
@@ -456,8 +461,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     yield* budget.stopped(entry.machineId);
   });
 
-  /** Waits for room on the plan's disk, making some where it can. */
-  const makeRoom = Effect.gen(function* () {
+  /** Waits its turn for room, making some where it can. A thread that waits says so in the app. */
+  const makeRoom = Effect.fn("InstaBoxThreadManager.makeRoom")(function* (onWait: () => void) {
     let over = yield* budget.boxesOver;
     // Waiting boxes, which here are all of other projects, go before any that a thread used.
     for (const entry of pool.filter(({ ready }) => ready)) {
@@ -466,7 +471,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       yield* dropWaiting(entry);
       over -= 1;
     }
-    for (let waited = 0; over > 0 && waited < ROOM_WAITS; waited += 1) {
+    if (over > 0) onWait();
+    while (over > 0) {
       // The account's own figure may lag behind a deletion, which must not cost another box.
       if (yield* evictOne()) over -= 1;
       else {
@@ -474,11 +480,6 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         over = yield* budget.boxesOver;
       }
     }
-    if (over <= 0) return;
-    return yield* new BoxError({
-      step: "starting",
-      detail: "every box this plan has room for is busy; send the message again in a few minutes",
-    });
   });
 
   /**
@@ -489,10 +490,13 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   const create = Effect.fn("InstaBoxThreadManager.create")(function* (
     reason: StartReason,
     onAccepted: (box: PoolBox) => void,
+    onWait: () => void = () => {},
   ) {
     yield* budget.allowStart(reason);
     const image = yield* client.resolveBaseImage();
-    yield* roomLock.take(1);
+    // The wait can be long, so it is shown, and stopping the thread ends it.
+    if (queued.size > 0) onWait();
+    yield* Effect.interruptible(roomLock.take(1));
     let held = true;
     const release = Effect.suspend(() => {
       if (!held) return Effect.void;
@@ -501,7 +505,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     });
     const context = yield* Effect.context<never>();
     yield* Effect.gen(function* () {
-      if (reason === "needed") yield* makeRoom;
+      if (reason === "needed") yield* Effect.interruptible(makeRoom(onWait));
       else {
         // A spare never costs a thread its box: that thread would set up everything again.
         if ((yield* budget.boxesOver) > 0) {
@@ -798,7 +802,17 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           box = given.box;
           break;
         }
-        yield* create("needed", (entry) => assign(threadId, entry));
+        yield* create(
+          "needed",
+          (entry) => {
+            queued.delete(threadId);
+            assign(threadId, entry);
+          },
+          () => {
+            queued.add(threadId);
+            for (const changed of nameWatchers) changed();
+          },
+        ).pipe(Effect.ensuring(Effect.sync(() => queued.delete(threadId))));
         break;
       }
       box = claimed.box;
@@ -1218,14 +1232,15 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   /** Pauses what nobody needs, and everything when the credit is about to end. */
   const tick = Effect.gen(function* () {
     if (boxes.size === 0 && awake === null) return;
-    const exhausted = yield* budget.exhausted.pipe(Effect.orElseSucceed(() => false));
+    const creditOut = yield* budget.exhausted.pipe(Effect.orElseSucceed(() => false));
     const now = nowMs();
-    if (awake !== null && (exhausted || now - awake.at > AWAKE_MS)) {
+    if (awake !== null && (creditOut || now - awake.at > AWAKE_MS)) {
       yield* quietly("Could not pause an unused box", "none", sleepAwake);
     }
     for (const [threadId, box] of Array.from(boxes)) {
       const working = isWorking(threadId, box);
       const idle = !working && now - (wantedAt.get(threadId) ?? 0) > lingerSeconds * 1000;
+      const exhausted = creditOut && !client.owns?.(records.get(threadId)?.machineId ?? "");
       if (!exhausted && !idle) continue;
       yield* locked(
         threadId,
@@ -1390,11 +1405,16 @@ export const layer = Layer.effect(
     if (apiKey === null) return disabledManager;
     const home = yield* HostProcess.HomeDirectory;
     const { stateDir, attachmentsDir, port } = yield* ServerConfig.ServerConfig;
-    const client = makeInstaBoxClient({
+    const instaBox = makeInstaBoxClient({
       apiKey,
       baseUrl: hostEnv.INSTABOX_API_BASE_URL,
       snapshotName: hostEnv.T3CODE_INSTABOX_SNAPSHOT ?? INSTABOX_DEFAULT_SNAPSHOT_NAME,
     });
+    const client = withOwnBoxes(
+      instaBox,
+      () => readOwnBoxes(NodePath.join(stateDir, "own-boxes.json")),
+      () => DateTime.toEpochMillis(DateTime.nowUnsafe()),
+    );
     const boxesDir = NodePath.join(stateDir, "boxes");
     const { gateway } = yield* GitHubGateway.GitHubGateway;
     // A box without it could not sign in to anything.
