@@ -1181,7 +1181,7 @@ const threadSendCommand = Command.make("send", {
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer unless --no-answer is passed.",
+    "Send a message to a thread. A busy thread reads it in the turn it is on; with --wait or --output-schema it gets a turn of its own after that. A thread waiting on a question gets it as the answer unless --no-answer is passed.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -1214,7 +1214,14 @@ const threadSendCommand = Command.make("send", {
           }
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            {
+              threadId,
+              message,
+              // A turn under a goal can last for hours, so a message left behind it is read too late.
+              // One that waits for its own reply still needs a turn of its own.
+              mode: flags.wait || Option.isSome(flags.outputSchema) ? "queue" : "auto",
+              ...output,
+            },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {

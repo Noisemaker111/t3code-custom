@@ -289,7 +289,7 @@ it.effect("send answers the question a thread waits on instead of queuing behind
   ),
 );
 
-it.effect("send --no-answer skips pending questions and queues a normal message", () =>
+it.effect("send --no-answer skips pending questions and joins the running turn", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -327,7 +327,7 @@ it.effect("send --no-answer skips pending questions and queues a normal message"
     assert.deepStrictEqual(calls, [
       {
         tool: "t3_thread_send",
-        args: { threadId, message: "door: queued", mode: "queue" },
+        args: { threadId, message: "door: queued", mode: "auto" },
       },
     ]);
     assert.strictEqual((yield* TestConsole.logLines).at(-1), "Queued.");
