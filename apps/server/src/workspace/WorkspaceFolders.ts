@@ -1,3 +1,7 @@
+// oxlint-disable effecttsgo/node-builtin-import -- the project scan asks about hundreds of folders and needs what kind each entry is.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import {
   PROJECT_TRACKED_FOLDERS_MAX,
   type ProjectId,
@@ -176,6 +180,45 @@ const readRegularFile = Effect.fnUntraced(function* (filePath: string) {
   );
 });
 
+/** The folders in one, and links that may lead to one. Files are left out by the listing itself. */
+const foldersIn = (folder: string) =>
+  new Promise<ReadonlyArray<string>>((resolve) =>
+    NodeFS.readdir(folder, { withFileTypes: true }, (error, entries) =>
+      resolve(
+        error !== null
+          ? []
+          : entries
+              .filter((entry) => !entry.isFile())
+              .map(({ name }) => name)
+              .filter((name) => !name.startsWith(".") && name !== "node_modules")
+              .toSorted(),
+      ),
+    ),
+  );
+
+/** A linked worktree and a submodule keep `.git` as a file; both follow another repository. */
+const historyOf = (folder: string) =>
+  new Promise<"own" | "shared" | "none">((resolve) =>
+    NodeFS.stat(NodePath.join(folder, ".git"), (error, info) =>
+      resolve(error !== null ? "none" : info.isDirectory() ? "own" : "shared"),
+    ),
+  );
+
+/**
+ * The folder, when it has its own history, or those directly in it that do. Every project is looked
+ * through this way twice a minute, so it asks the disk plainly, one thing at a time.
+ */
+const repositoriesAt = async (folder: string): Promise<ReadonlyArray<string>> => {
+  const history = await historyOf(folder);
+  if (history !== "none") return history === "own" ? [folder] : [];
+  const found: Array<string> = [];
+  for (const name of await foldersIn(folder)) {
+    const nested = NodePath.join(folder, name);
+    if ((await historyOf(nested)) === "own") found.push(nested);
+  }
+  return found;
+};
+
 // Built once per operation: the probes share the caller's file system and path services.
 const folderProbes = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -204,18 +247,7 @@ const folderProbes = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     );
 
-  const childFolders = (folder: string) =>
-    fileSystem.readDirectory(folder).pipe(
-      Effect.orElseSucceed((): ReadonlyArray<string> => []),
-      Effect.map((names) =>
-        names
-          .filter((name) => !name.startsWith(".") && name !== "node_modules")
-          .toSorted()
-          .map((name) => path.join(folder, name)),
-      ),
-    );
-
-  return { exists, realPath, classify, ownsHistory, childFolders };
+  return { exists, realPath, classify, ownsHistory };
 });
 
 const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFolders")(function* (
@@ -256,7 +288,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
 > {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { exists, realPath, classify, ownsHistory, childFolders } = yield* folderProbes;
+  const { exists, realPath, classify } = yield* folderProbes;
   const root = path.resolve(
     expandHomePath(input.workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
   );
@@ -280,25 +312,10 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   // history are offered. A plain child is looked into once: wrappers keep repositories under
   // folders such as `src` or `packages`. Mix clones git dependencies into `deps`.
   const isMixProject = names.includes("mix.exs");
+  const childFolders = yield* Effect.promise(() => foldersIn(root));
   const children = yield* Effect.forEach(
-    names.filter(
-      (name) =>
-        !name.startsWith(".") && name !== "node_modules" && !(isMixProject && name === "deps"),
-    ),
-    (name) => {
-      const folderPath = path.join(root, name);
-      return Effect.gen(function* () {
-        if (yield* ownsHistory(folderPath)) return [{ path: folderPath, name: boundedName(name) }];
-        if (yield* exists(path.join(folderPath, ".git"))) return [];
-        const nested = yield* Effect.filter(yield* childFolders(folderPath), ownsHistory, {
-          concurrency: DETECTION_CONCURRENCY,
-        });
-        return nested.map((nestedPath) => ({
-          path: nestedPath,
-          name: boundedName(path.basename(nestedPath)),
-        }));
-      });
-    },
+    childFolders.filter((name) => !(isMixProject && name === "deps")),
+    (name) => Effect.promise(() => repositoriesAt(path.join(root, name))),
     { concurrency: DETECTION_CONCURRENCY },
   );
   const submodules = new Set(
@@ -310,7 +327,11 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   const resolved = yield* Effect.forEach(
     [
       ...(listed ?? []).map((folder) => ({ ...folder, source: "code-workspace" as const })),
-      ...children.flat().map((folder) => ({ ...folder, source: "child" as const })),
+      ...children.flat().map((folderPath) => ({
+        path: folderPath,
+        name: boundedName(path.basename(folderPath)),
+        source: "child" as const,
+      })),
     ],
     (folder) => realPath(folder.path).pipe(Effect.map((real) => ({ folder, real }))),
     { concurrency: DETECTION_CONCURRENCY },
