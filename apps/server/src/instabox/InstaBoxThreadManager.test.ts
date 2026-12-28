@@ -692,6 +692,20 @@ NodeTest.it("tells an agent whose box was lost from one that ended by itself", a
       yield* manager.releaseUnit(next.unit!);
     }
 
+    const ended = yield* start();
+    const cutOff = (detail: string) => manager.lostAgent("one", detail);
+    NodeAssert.match((yield* cutOff("exited with code 255")) ?? "", /connection .* was lost/);
+    yield* manager.releaseUnit(ended.unit!);
+    for (const [step, detail] of [
+      ["connecting", "Connection timed out during banner exchange"],
+      ["starting", "it did not start in three minutes"],
+    ] as const) {
+      const { message } = new BoxError({ step, detail });
+      NodeAssert.match((yield* cutOff(message)) ?? "", /could not be reached/);
+    }
+    const { message } = new BoxError({ step: "starting", detail: "the credit is used up" });
+    NodeAssert.equal(yield* cutOff(message), undefined);
+
     yield* start();
     state.killsForMemory = 1;
     NodeAssert.match((yield* manager.lostAgent("one", "exited with code 255")) ?? "", /memory/);
@@ -852,6 +866,59 @@ NodeTest.it(
     NodeFS.rmSync(stateDir, { recursive: true });
   },
 );
+
+NodeTest.it("a chat whose new box comes to nothing keeps its place in the line", async () => {
+  const stateDir = tempDir();
+  const { calls, state, client, connect } = fakeBoxes();
+  state.diskGiB = 180;
+  let broken = 1;
+  const createMachine: InstaBoxClient["createMachine"] = (input) =>
+    Effect.gen(function* () {
+      const machine = yield* client.createMachine(input);
+      if (input.onAccepted === undefined || machine.id === "m1" || (broken -= 1) < 0)
+        return machine;
+      return yield* new InstaBoxApiError({
+        status: 500,
+        method: "POST",
+        path: "/machines",
+        detail: "it did not start",
+      });
+    });
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client: { ...client, createMachine },
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const start = (threadId: string) =>
+      manager.wrapCommand({ ...launch, threadId, command: "claude" });
+    const busy = (yield* start("busy")).unit!;
+    const served = yield* Queue.unbounded<string>();
+    for (const threadId of ["a", "b"]) {
+      yield* start(threadId).pipe(
+        Effect.matchEffect({
+          onSuccess: () => Queue.offer(served, threadId),
+          onFailure: (error) => Queue.offer(served, `${threadId} failed: ${error.message}`),
+        }),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* manager.names.pipe(
+        Stream.filter(({ names }) => names[threadId] === "waiting for a box"),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.timeout("3 seconds"),
+      );
+    }
+    yield* manager.releaseUnit(busy);
+    NodeAssert.equal(yield* Queue.take(served).pipe(Effect.timeout("5 seconds")), "a");
+    NodeAssert.ok(calls.includes("deleted m2"), "the box that came to nothing takes no room");
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
 
 NodeTest.it("a chat goes on in its paused box however late its waking is reported", async () => {
   const stateDir = tempDir();
