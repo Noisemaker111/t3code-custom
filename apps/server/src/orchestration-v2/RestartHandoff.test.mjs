@@ -78,7 +78,7 @@ NodeTest.test("a failed turn continues only for the subagents it lost", () => {
 });
 
 /** A lead at restart: its latest run in `status`, with one open item of `type`. */
-const lead = (status, type) => ({
+const lead = (status, type, startedIn = "run") => ({
   thread: {
     providerInstanceId: "claude",
     archivedAt: null,
@@ -117,13 +117,23 @@ const lead = (status, type) => ({
   turnItems: [
     {
       type,
+      input: "sleep 20",
       origin: "provider_native",
       status: "running",
-      runId: "run",
+      runId: startedIn,
       providerThreadId: "thread",
     },
   ],
 });
+
+NodeTest.test(
+  "a lead is woken for a lost command its last turn started, not for an older one",
+  () => {
+    const command = "command_execution";
+    NodeAssert.equal(restartContinuationRun(lead("completed", command), 0)?.id, "run");
+    NodeAssert.equal(restartContinuationRun(lead("completed", command, "older"), 0), undefined);
+  },
+);
 
 NodeTest.test("a lead whose turn failed is woken for the subagents still running", () => {
   NodeAssert.equal(restartContinuationRun(lead("failed", "subagent"), 0)?.id, "run");

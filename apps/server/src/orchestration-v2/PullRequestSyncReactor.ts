@@ -1,5 +1,6 @@
 import {
   CommandId,
+  MessageId,
   isOrchestrationV2WorkActive,
   type OrchestrationV2TurnItem,
   type PullRequestSummary,
@@ -44,6 +45,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { mayBeNews, pullRequestNews } from "./pullRequestNews.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 
 const SLOW_SYNC_INTERVAL_MS = 15 * 60 * 1_000;
@@ -391,6 +393,19 @@ function withKnownMergeability(
   return known === undefined || known === "unknown" ? fields : { ...fields, mergeability: known };
 }
 
+function withConflictStart(
+  previous: ThreadPullRequestSnapshot | null,
+  fields: SnapshotFields,
+  nowIso: string,
+): SnapshotFields {
+  if (fields.state !== "open" || fields.mergeability === "mergeable") return fields;
+  const known =
+    previous?.conflictingSince ??
+    (previous?.mergeability === "conflicting" ? previous.syncedAt : undefined);
+  const since = known ?? (fields.mergeability === "conflicting" ? nowIso : undefined);
+  return since === undefined ? fields : { ...fields, conflictingSince: since };
+}
+
 // Rotating ghe.com avatar tokens should not make otherwise identical snapshots differ.
 function avatarIdentity(avatarUrl: string | null | undefined): string | null {
   if (avatarUrl === null || avatarUrl === undefined) return null;
@@ -557,6 +572,48 @@ export const make = Effect.gen(function* () {
     <E>(cause: Cause.Cause<E>): Effect.Effect<void, E> =>
       Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.logWarning(message, fields);
 
+  // Judged from what is stored, every sweep: an event during a run is told once the run has ended.
+  const tellIdleThreads = Effect.fn("PullRequestSyncReactor.tellIdleThreads")(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const threads = yield* projections.getThreadsWithPullRequests();
+    for (const { id: threadId, pullRequests: links = [] } of threads.filter(isUnsettled)) {
+      if (!links.some((link) => mayBeNews(link, nowMs))) continue;
+      yield* Effect.gen(function* () {
+        const thread = yield* projections.getThreadShell(threadId);
+        if (thread === null) return;
+        const lines = yield* Effect.tryPromise({
+          try: () => pullRequestNews(github.read, thread, links, nowMs),
+          catch: (cause) => new PullRequestVersionError({ cause }),
+        });
+        if (lines.length === 0) return;
+        const text = lines.join("\n");
+        // One message per run it follows, however often this is asked.
+        const key = `${threadId}:${thread.latestRunId}`;
+        yield* engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`server:pull-request-news:${key}`),
+          threadId,
+          messageId: MessageId.make(`message:pull-request-news:${key}`),
+          text,
+          notification: {
+            source: { kind: "system" },
+            outcome: "updated",
+            summary: "News on this thread's pull request",
+            detail: text,
+          },
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+      }).pipe(
+        Effect.catchCause(
+          logSkipped("telling a thread its pull request news failed", { threadId }),
+        ),
+      );
+    }
+  });
+
   const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested") {
     const threads = yield* projections.getThreadsWithPullRequests();
     const now = yield* DateTime.now;
@@ -606,7 +663,11 @@ export const make = Effect.gen(function* () {
       summary: PullRequestSummary,
     ) {
       const { thread, link } = entry;
-      const fields = withKnownMergeability(link.snapshot, hostFields, summary.provider);
+      const fields = withConflictStart(
+        link.snapshot,
+        withKnownMergeability(link.snapshot, hostFields, summary.provider),
+        nowIso,
+      );
       const nextStack = fetchedStack === null ? link.stack : fetchedStack.stack;
       const url = hostUrlFor(link, summary);
       const changed =
@@ -884,6 +945,7 @@ export const make = Effect.gen(function* () {
     for (const [reason, { count, key }] of skips) {
       yield* Effect.logWarning("pull request sync skipped", { count, key, reason });
     }
+    yield* tellIdleThreads();
   });
 
   const worker = yield* makeDrainableWorker((scope: "all" | "requested") =>
