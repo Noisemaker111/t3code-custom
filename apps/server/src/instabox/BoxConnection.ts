@@ -7,6 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeReadline from "node:readline";
 
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
 import { SERVER_ONLY, SETTINGS } from "./boxHome.ts";
@@ -53,6 +54,13 @@ const OPENCODE = "opencode";
 const UNUSED = "unused";
 /** Left free in a box, for builds, after a project of a folder comes over. */
 const KEPT_FREE_BYTES = 1 << 30;
+/** With less free than this, the agent is told while it can still act. */
+const LOW_BYTES = 2 * 1024 ** 3;
+/** Set aside in the box, so that a save has room when nothing else is left. */
+const RESERVE_BYTES = 512 * 1024 ** 2;
+const FULL_DISK = /ENOSPC|No space left on device|disk is full/;
+/** How often a box that stays full is cleaned again, and its chat told that its work is not saved. */
+const TELL_AGAIN_MS = 10 * 60 * 1000;
 /** How the files and folders of one Claude chat start. */
 const CLAUDE_CHAT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 /** Less than this and saving a box fails half way. */
@@ -115,6 +123,12 @@ export interface BoxAddress {
   readonly host: string;
   readonly port: number;
   readonly token: string;
+}
+
+/** A box whose disk is nearly full, or with `unsaved` so full that its work could not be saved. */
+export interface BoxLowSpace {
+  readonly freeBytes: number;
+  readonly unsaved: boolean;
 }
 
 /** The thread a box serves. A box waiting for a thread has none. */
@@ -210,6 +224,8 @@ export class BoxConnection {
   private watched = "";
   private watching = false;
   private news = true;
+  private low: BoxLowSpace | null = null;
+  private toldFull = 0;
 
   private constructor(input: BoxConnectionInput) {
     this.input = input;
@@ -484,6 +500,9 @@ export class BoxConnection {
     const { home } = this.input;
     const what = JSON.stringify({
       everyMs: WATCH_SAYS_MS,
+      reserve: `${this.control}/reserve`,
+      lowBytes: LOW_BYTES,
+      reserveBytes: RESERVE_BYTES,
       folders: [...new Set([...this.projectFolders, ...this.folders])],
       chats: [
         ...[...this.folders].map((cwd) => NodePath.join(home, claudeChats(cwd))),
@@ -504,11 +523,36 @@ export class BoxConnection {
     watcher.stdin.on("error", gone);
     watcher.on("error", gone);
     watcher.on("exit", gone);
-    watcher.stdout.on("data", () => {
+    NodeReadline.createInterface({ input: watcher.stdout }).on("line", (line) => {
       if (this.watcher !== watcher) return;
+      const free = /^low (\d+)$/.exec(line)?.[1];
+      if (free !== undefined) {
+        this.low ??= { freeBytes: Number(free), unsaved: false };
+        return;
+      }
       this.watching = true;
       this.news = true;
     });
+  }
+
+  /** Once for each time the disk became nearly full, while an agent runs, or too full to save. */
+  takeLowSpace(): BoxLowSpace | null {
+    const { low } = this;
+    if (low?.unsaved === false && this.units.size === 0) return null;
+    this.low = null;
+    return low;
+  }
+
+  /** Gives a full box room again: what was set aside for this, and what rebuilds itself. */
+  private async makeRoom(): Promise<void> {
+    const { home } = this.input;
+    const cleaner = quote(`${home}/.local/bin/compute`);
+    await this.link.run(
+      [
+        `rm -rf ${quote(`${this.control}/reserve`)} ${quote(`${home}/.npm/_cacache`)}`,
+        `[ ! -x ${cleaner} ] || timeout 60 ${cleaner} clean --apply >/dev/null 2>&1 || true`,
+      ].join("; "),
+    );
   }
 
   private stopWatching(): void {
@@ -619,9 +663,29 @@ export class BoxConnection {
 
   /**
    * Makes a folder's work and chat files the same on both sides. With `rested`, the caller knows the
-   * box has nothing new, so the box is only asked when this server's side changed.
+   * box has nothing new, so the box is only asked when this server's side changed. A full box is given
+   * room and saved once more.
    */
   async save(cwd: string, rested = false): Promise<ReadonlyArray<string>> {
+    try {
+      return await this.saveOnce(cwd, rested);
+    } catch (cause) {
+      const tried = Date.now() - this.toldFull < TELL_AGAIN_MS;
+      if (tried || !FULL_DISK.test(String(cause))) throw cause;
+    }
+    await this.makeRoom();
+    try {
+      return await this.saveOnce(cwd, false);
+    } catch (cause) {
+      if (FULL_DISK.test(String(cause))) {
+        this.toldFull = Date.now();
+        this.low = { freeBytes: 0, unsaved: true };
+      }
+      throw cause;
+    }
+  }
+
+  private async saveOnce(cwd: string, rested: boolean): Promise<ReadonlyArray<string>> {
     const wasUntouched = this.untouched;
     const boxUntouched = wasUntouched || rested;
     // Until this save is whole, the next one must look at both sides.
@@ -629,13 +693,16 @@ export class BoxConnection {
     const waiting = this.owner === null ? "waiting" : "taken";
     const unused = this.seen.get(UNUSED) === "yes" ? waiting : undefined;
     await this.showProjects(cwd);
-    const [notes] = await Promise.all([
+    const parts = [
       this.timed("checkout", this.sync.syncFolder(cwd, boxUntouched, this.projectFolders, unused)),
       this.timed("sessions", this.syncSessions(cwd, boxUntouched)),
       this.homeReady.then(() => this.timed("settings", this.bringHome("settings"))),
       this.bringAttachments(),
       this.allowRepositories([cwd, ...projectsIn(cwd).filter((root) => this.sync.has(root))]),
-    ]);
+    ] as const;
+    // One that failed must not leave the others copying into the next try.
+    await Promise.allSettled(parts);
+    const [notes] = await Promise.all(parts);
     this.folders.add(cwd);
     this.untouched = wasUntouched && this.units.size === 0;
     return notes;
