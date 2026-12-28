@@ -19,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
@@ -377,15 +378,16 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     persist();
   };
 
+  const lockOf = (threadId: string) => {
+    let lock = locks.get(threadId);
+    if (lock === undefined) {
+      lock = Semaphore.makeUnsafe(1);
+      locks.set(threadId, lock);
+    }
+    return lock;
+  };
   const locked = <A, E>(threadId: string, effect: Effect.Effect<A, E>) =>
-    Effect.suspend(() => {
-      let lock = locks.get(threadId);
-      if (lock === undefined) {
-        lock = Semaphore.makeUnsafe(1);
-        locks.set(threadId, lock);
-      }
-      return lock.withPermits(1)(effect);
-    });
+    Effect.suspend(() => lockOf(threadId).withPermits(1)(effect));
 
   const report = (threadId: string, notes: ReadonlyArray<string>) =>
     Effect.forEach(notes, (note) => Effect.logWarning("Box save", { threadId, note }), {
@@ -448,8 +450,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       if (box !== undefined && isWorking(threadId, box)) continue;
       // Deleting one that is already gone would free nothing.
       if ((yield* client.getMachine(machineId!)) === null) continue;
-      const gone = yield* locked(
-        threadId,
+      // A thread that is being given its box holds its lock and may itself wait for this room.
+      const gone = yield* lockOf(threadId).withPermitsIfAvailable(1)(
         Effect.gen(function* () {
           const current = boxes.get(threadId);
           if (current !== undefined) {
@@ -462,6 +464,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           return true;
         }),
       ).pipe(
+        Effect.map(Option.getOrElse(() => false)),
         Effect.catch((error) =>
           Effect.logWarning("A box is kept although its room is needed", {
             threadId,
