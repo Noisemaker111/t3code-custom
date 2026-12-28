@@ -67,6 +67,9 @@ const PROGRAM_FILES = [
   ".4thwall-githooks",
 ];
 
+/** The few of them that are small and change often, so a box that works for hours gets them too. */
+const LAUNCHERS = [".blood/bin"];
+
 const SENT_ALWAYS = ["T3CODE_THREAD_ID", "TOOL_OUTPUT_MASK_OFF"];
 /**
  * Every variable an agent gets in a box, by the name it is launched under. Exact names only, and no
@@ -135,6 +138,26 @@ for arg in "$@"; do
   escaped=$(printf "%s." "$arg" | sed "s/'/'\\\\''/g"); remote="$remote '${"${escaped%.}"}'"
 done
 exec "$@" "$prelude$remote"`;
+
+/**
+ * The box's `~/.profile`. A login shell, which some agents run every command in, starts by setting the
+ * image's own PATH: without this it finds a `gh` that is not signed in and the image's older programs.
+ */
+export const BOX_PROFILE = `[ -z "\${T3CODE_BOX_PATH:-}" ] || export PATH="$T3CODE_BOX_PATH"
+`;
+
+/** What a program started in the box finds programs with, in a login shell too. */
+export const boxPath = (control: string, path: string | undefined) => {
+  const folders = [
+    `${control}/bin`,
+    ...(path ?? "").split(":"),
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+  ];
+  const joined = [...new Set(folders.filter(Boolean))].join(":");
+  return { PATH: joined, T3CODE_BOX_PATH: joined };
+};
 
 interface BoxConnectionInput {
   readonly address: BoxAddress;
@@ -289,6 +312,7 @@ export class BoxConnection {
         "",
       ].join("\n"),
       [`${dir}/helper.mjs`]: BOX_HELPER,
+      [`${home}/.profile`]: BOX_PROFILE,
       [`${dir}/bin/plain`]: PLAIN_VIEW,
       [`${dir}/gateway`]: proxy,
       [`${dir}/ca.pem`]: gateway.certificate,
@@ -441,7 +465,10 @@ export class BoxConnection {
     this.master = null;
   }
 
-  /** All settings the first time, then what changed here since; programs only since the image. */
+  /**
+   * All settings the first time, then what changed here since; programs only since the image. Each save
+   * looks at the settings and the launchers, not at the gigabytes.
+   */
   private async bringHome(scope: "all" | "settings" = "all"): Promise<void> {
     const { home, stateDir, imageTime } = this.input;
     const stamp = NodePath.join(stateDir, "home");
@@ -451,8 +478,11 @@ export class BoxConnection {
       files.filter((rel) => NodeFS.existsSync(NodePath.join(home, rel)));
     const settings =
       before === null ? present(SETTINGS) : changedSince(home, present(SETTINGS), before);
-    const programs =
-      scope === "all" ? changedSince(home, present(PROGRAM_FILES), before ?? imageTime) : [];
+    const programs = changedSince(
+      home,
+      present(scope === "all" ? PROGRAM_FILES : LAUNCHERS),
+      before ?? imageTime,
+    );
     const files = [...settings, ...programs].filter((rel) => !SERVER_ONLY.includes(rel));
     await this.sync.rsync("toBox", home, files, [
       "-r",
@@ -638,16 +668,9 @@ export class BoxConnection {
     this.remember(UNUSED, "no");
     if (launch.name.startsWith("opencode")) this.remember(OPENCODE, "ran");
     this.units.set(launch.unit, launch);
-    const paths = [
-      `${this.control}/bin`,
-      ...(launch.env.PATH ?? "").split(":"),
-      "/usr/local/bin",
-      "/usr/bin",
-      "/bin",
-    ];
     const set: Record<string, string> = {
       HOME: home,
-      PATH: [...new Set(paths.filter(Boolean))].join(":"),
+      ...boxPath(this.control, launch.env.PATH),
       GIT_CONFIG_GLOBAL: `${this.control}/gitconfig`,
       T3CODE_BOX_UNIT: launch.unit,
       // Its model keys belong to sites, so only the gateway can use them.
