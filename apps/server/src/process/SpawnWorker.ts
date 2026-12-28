@@ -320,6 +320,7 @@ class SpawnWorker {
     this.pool = pool;
     this.worker = new NodeWorkerThreads.Worker(workerSource, {
       eval: true,
+      name: "spawn",
       workerData: { lock: pool.platform === "win32" ? windowsSpawnLock : undefined },
     });
     this.threadId = this.worker.threadId;

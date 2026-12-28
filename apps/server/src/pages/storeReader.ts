@@ -21,6 +21,7 @@ export function readStore(request: StoreRequest): Promise<StoreAnswer> {
   const entry = import.meta.url.endsWith(".ts") ? "../pages-worker.ts" : "./pages-worker.mjs";
   return new Promise((resolve, reject) => {
     const worker = new NodeWorkerThreads.Worker(new URL(entry, import.meta.url), {
+      name: "pages",
       workerData: request,
     });
     worker.once("message", (answer: StoreAnswer) => resolve(answer));

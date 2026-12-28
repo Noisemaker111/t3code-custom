@@ -1,8 +1,10 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Reads /proc beside a profile, outside any Effect.
 /**
- * What this server's one thread spends its time on, and how long saving an event takes. The profile
- * is read in a thread of its own: the source maps are megabytes, and looking must not slow what it
+ * What this server's main thread spends its time on, how much each other thread uses, and how long
+ * saving an event takes. The profile is read in a thread of its own: the source maps are megabytes, and looking must not slow what it
  * looks at.
  */
+import * as NodeFS from "node:fs";
 import * as NodeInspectorPromises from "node:inspector/promises";
 import * as NodeWorkerThreads from "node:worker_threads";
 
@@ -12,7 +14,7 @@ const fs = require("node:fs");
 const { SourceMap } = require("node:module");
 const { fileURLToPath } = require("node:url");
 const { parentPort, workerData } = require("node:worker_threads");
-const { profile, seconds, cpuMs, traceFiles, since } = workerData;
+const { profile, seconds, cpuMs, threads, traceFiles, since } = workerData;
 
 const maps = new Map();
 const mapOf = (url) => {
@@ -93,6 +95,7 @@ const often = [...spans].map(([name, ms]) => [name, ms.length, ms.reduce((a, b) 
 parentPort.postMessage([
   "Process: " + (cpuMs / seconds / 10).toFixed(1) + "% of one core over " + seconds + " s, its other threads included. Its main thread was busy " + (busy / seconds / 10).toFixed(1) + "%.",
   "",
+  ...(threads.length > 0 ? ["Threads, percent of one core:", ...threads.map(({ name, ms }) => (ms / seconds / 10).toFixed(1).padStart(6) + "  " + name), ""] : []),
   "Saving an event, last " + minutes.toFixed(0) + " minutes at most (the trace keeps less when busy):",
   ...(saves.length > 0 ? saves : ["no save in the trace"]),
   "",
@@ -112,6 +115,32 @@ export interface ServerProfileOptions {
   readonly wait: (ms: number) => Promise<void>;
 }
 
+/** Linux counts a thread's processor time in hundredths of a second. */
+const TICK_MS = 10;
+const readOrNull = (file: string) => {
+  try {
+    return NodeFS.readFileSync(file, "utf8");
+  } catch {
+    // The thread ended meanwhile.
+    return null;
+  }
+};
+/** Processor time of each of this process's threads so far, or nothing where the system does not say. */
+function threadTimes(): ReadonlyMap<string, { readonly name: string; readonly ms: number }> {
+  const all = "/proc/self/task";
+  const ids = NodeFS.existsSync(all) ? NodeFS.readdirSync(all) : [];
+  return new Map(
+    ids.flatMap((id) => {
+      const stat = readOrNull(`${all}/${id}/stat`);
+      if (stat === null) return [];
+      // The name stands in brackets and may hold any character itself.
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      const ms = (Number(fields[11]) + Number(fields[12])) * TICK_MS;
+      return [[id, { name: stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")")), ms }]];
+    }),
+  );
+}
+
 let running = false;
 
 export async function profileServer(options: ServerProfileOptions): Promise<string> {
@@ -123,16 +152,25 @@ export async function profileServer(options: ServerProfileOptions): Promise<stri
     await session.post("Profiler.enable");
     await session.post("Profiler.setSamplingInterval", { interval: 1000 });
     const before = process.cpuUsage();
+    const threadsBefore = threadTimes();
     await session.post("Profiler.start");
     await options.wait(options.seconds * 1000);
     const { profile } = await session.post("Profiler.stop");
     const used = process.cpuUsage(before);
+    const byName = new Map<string, number>();
+    for (const [id, { name, ms }] of threadTimes()) {
+      byName.set(name, (byName.get(name) ?? 0) + ms - (threadsBefore.get(id)?.ms ?? 0));
+    }
+    const threads = [...byName]
+      .map(([name, ms]) => ({ name, ms }))
+      .filter(({ ms }) => ms > 0)
+      .toSorted((a, b) => b.ms - a.ms);
     const { seconds, traceFiles, since } = options;
     const cpuMs = (used.user + used.system) / 1000;
     return await new Promise<string>((resolve, reject) => {
       const reader = new NodeWorkerThreads.Worker(READER, {
         eval: true,
-        workerData: { profile, seconds, cpuMs, traceFiles, since },
+        workerData: { profile, seconds, cpuMs, threads, traceFiles, since },
       });
       reader.once("message", resolve);
       reader.once("error", reject);
