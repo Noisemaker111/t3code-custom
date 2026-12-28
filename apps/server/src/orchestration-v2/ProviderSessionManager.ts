@@ -78,6 +78,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
   awaitingProviderThreadId,
+  awaitedByLatestRun,
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
   latestStartedRun,
@@ -1617,21 +1618,22 @@ export const layerWithOptions = (
             ...lostTasks.map((task) => ({
               providerThreadId: released.providerThreadId,
               work: cancelledRosterTaskWork(task),
+              startedIn: task.runId,
             })),
             ...turnItems.flatMap((item) => {
               const work = lostItemIds.has(item.id) ? cancelledTurnItemWork(item) : undefined;
               const providerThreadId = awaitingProviderThreadId(item, runs);
               return work === undefined || providerThreadId == null
                 ? []
-                : [{ providerThreadId, work }];
+                : [{ providerThreadId, work, startedIn: item.runId }];
             }),
           ];
           const workByRun = new Map<RunId, { run: OrchestrationV2Run; work: Array<Work> }>();
-          for (const { providerThreadId, work } of lost) {
+          for (const { providerThreadId, work, startedIn } of lost) {
             const run = latestStartedRun(runs, providerThreadId);
             if (run === undefined) continue;
             const entry = workByRun.get(run.id) ?? { run, work: [] };
-            entry.work.push(work);
+            entry.work.push(awaitedByLatestRun(work, startedIn, run));
             workByRun.set(run.id, entry);
           }
           if (workByRun.size === 0) return;

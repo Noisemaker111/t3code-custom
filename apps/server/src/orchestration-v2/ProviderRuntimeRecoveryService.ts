@@ -4,6 +4,7 @@ import {
   isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
+  type RunId,
   type RunAttemptId,
   type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2Subagent,
@@ -37,6 +38,7 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import {
   awaitingProviderThreadId,
+  awaitedByLatestRun,
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
   mergeRestartCancelledBackgroundWork,
@@ -349,9 +351,15 @@ export const make = Effect.gen(function* () {
       const cancelledBackgroundNativeIds = new Set<string>();
       const recordCancelledBackgroundWork = (
         providerThreadId: ProviderThreadId | null | undefined,
-        work: OrchestrationV2RestartCancelledBackgroundWork,
+        lost: OrchestrationV2RestartCancelledBackgroundWork,
+        startedIn: RunId | null | undefined,
       ) => {
         if (providerThreadId == null) return;
+        const work = awaitedByLatestRun(
+          lost,
+          startedIn,
+          latestStartedRun(projection.runs, providerThreadId),
+        );
         const existing = cancelledBackgroundWork.get(providerThreadId);
         if (existing === undefined) cancelledBackgroundWork.set(providerThreadId, [work]);
         else existing.push(work);
@@ -385,6 +393,7 @@ export const make = Effect.gen(function* () {
         recordCancelledBackgroundWork(
           awaitingId,
           rosterTask?.awaited === true ? { ...work, awaited: true } : work,
+          item.runId,
         );
         if (nativeId != null) {
           cancelledBackgroundNativeIds.add(nativeId);
@@ -948,7 +957,11 @@ export const make = Effect.gen(function* () {
             )
               continue;
             cancelledBackgroundNativeIds.add(task.taskId);
-            recordCancelledBackgroundWork(providerThread.id, cancelledRosterTaskWork(task));
+            recordCancelledBackgroundWork(
+              providerThread.id,
+              cancelledRosterTaskWork(task),
+              task.runId,
+            );
           }
         }
         events.push({

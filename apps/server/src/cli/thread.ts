@@ -1032,7 +1032,12 @@ const threadListCommand = Command.make("list", {
           return yield* printJson(threads);
         }
         for (const thread of threads) {
-          const status = thread.waitingForInput === true ? "needs input" : thread.status;
+          const status =
+            thread.waitingForInput === true
+              ? "needs input"
+              : thread.status === "completed" && (thread.pendingBackgroundTasks ?? []).length > 0
+                ? "waiting"
+                : thread.status;
           yield* Console.log(`${thread.threadId}  ${status.padEnd(11)}  ${thread.title}`);
         }
       }),
@@ -1292,6 +1297,11 @@ const threadShowCommand = Command.make("show", {
           }
           if (thread.pendingRequestCount > 0) {
             yield* Console.log(`Waiting for ${thread.pendingRequestCount} answer(s).`);
+          }
+          for (const task of thread.pendingBackgroundTasks ?? []) {
+            yield* Console.log(
+              `Still running, and wakes this thread when it ends: ${task.description ?? task.taskId}`,
+            );
           }
           if (error !== null) {
             yield* Console.log(`Error: ${error}`);
