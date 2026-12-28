@@ -11,7 +11,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Fiber from "effect/Fiber";
 
-import { makeBoxBudget, spentSince } from "./BoxBudget.ts";
+import { type BoxRun, makeBoxBudget, spentSince } from "./BoxBudget.ts";
 import { type BoxLaunch, sentEnvironment } from "./BoxConnection.ts";
 import {
   InstaBoxApiError,
@@ -239,6 +239,8 @@ NodeTest.it("tells the app which box each thread runs in as it changes", async (
     );
     NodeAssert.deepEqual(yield* Queue.take(seen), { names: {}, others: "instabox" });
     yield* manager.wrapCommand({ ...launch, command: "claude" });
+    const first = { names: { one: "waiting for a box" }, others: "instabox" };
+    NodeAssert.deepEqual(yield* Queue.take(seen), first);
     const named = (yield* Queue.take(seen)) as { names: Record<string, string> };
     NodeAssert.match(named.names.one!, /^instabox-[0-9a-f]{8}$/);
     yield* manager.setExecutionHost("two", "local");
@@ -538,8 +540,8 @@ NodeTest.it("a spare box never takes the place of a thread's own", async () => {
   // Asked again only after the first spare was turned down.
   const refused = Promise.withResolvers<void>();
   let looks = 0;
-  const resolveBaseImage: typeof client.resolveBaseImage = () =>
-    client.resolveBaseImage().pipe(
+  const usage: typeof client.usage = () =>
+    client.usage().pipe(
       Effect.tap(() =>
         Effect.sync(() => {
           looks += 1;
@@ -550,7 +552,7 @@ NodeTest.it("a spare box never takes the place of a thread's own", async () => {
   await Effect.gen(function* () {
     yield* makeInstaBoxThreadManager({
       stateDir,
-      client: { ...client, resolveBaseImage },
+      client: { ...client, usage },
       connect,
       defaultEnabled: true,
       poolSize: 2,
@@ -804,6 +806,51 @@ NodeTest.it("fails instead of running on the server, and honours the local setti
   NodeFS.rmSync(stateDir, { recursive: true });
 });
 
+NodeTest.it(
+  "every chat without a box waits in one line, shown, first come first served",
+  async () => {
+    const stateDir = tempDir();
+    const { state, client, connect } = fakeBoxes();
+    // Room for one box, and spares that want it too.
+    state.diskGiB = 180;
+    await Effect.gen(function* () {
+      const manager = yield* makeInstaBoxThreadManager({
+        stateDir,
+        client: { ...client, exec: () => Effect.succeed({ exitCode: 0 } as InstaBoxExecResult) },
+        connect,
+        defaultEnabled: true,
+        poolSize: 3,
+        lingerSeconds: 180,
+        extraUsd: 0,
+      });
+      const start = (threadId: string) =>
+        manager.wrapCommand({ ...launch, threadId, command: "claude" });
+      let working = (yield* start("busy")).unit!;
+      const served = yield* Queue.unbounded<{ readonly threadId: string; readonly unit: string }>();
+      for (const threadId of ["a", "b", "c", "d"]) {
+        yield* start(threadId).pipe(
+          Effect.flatMap(({ unit }) => Queue.offer(served, { threadId, unit: unit! })),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* manager.names.pipe(
+          Stream.filter(({ names }) => names[threadId] === "waiting for a box"),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.timeout("3 seconds"),
+        );
+      }
+      yield* manager.wanted.pipe(Effect.timeout("3 seconds"));
+      for (const threadId of ["a", "b", "c", "d"]) {
+        yield* manager.releaseUnit(working);
+        const next = yield* Queue.take(served).pipe(Effect.timeout("5 seconds"));
+        NodeAssert.equal(next.threadId, threadId);
+        working = next.unit;
+      }
+    }).pipe(Effect.scoped, Effect.runPromise);
+    NodeFS.rmSync(stateDir, { recursive: true });
+  },
+);
+
 NodeTest.it("a box from before images makes room, once its work is kept", async () => {
   const stateDir = tempDir();
   const old = { threadId: "old", executionHost: "instabox", machineId: "o1", machineName: "t3-o" };
@@ -996,3 +1043,118 @@ NodeTest.it("extra box money ends on its date instead of coming back every month
     NodeAssert.equal(yield* budget(Number.NaN).exhausted, true);
   }).pipe(Effect.runPromise);
 });
+
+NodeTest.it(
+  "a chat a person writes in goes first, and past the plan's disk if paid for",
+  async () => {
+    for (const extraUsd of [0, 10]) {
+      const stateDir = tempDir();
+      const { machines, state, client, connect } = fakeBoxes();
+      // Room for one box.
+      state.diskGiB = 180;
+      let wroteLate = false;
+      await Effect.gen(function* () {
+        const manager = yield* makeInstaBoxThreadManager({
+          stateDir,
+          client,
+          connect,
+          defaultEnabled: true,
+          poolSize: 0,
+          lingerSeconds: 180,
+          extraUsd,
+        });
+        const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
+        manager.onWrittenAt((threadId) =>
+          Effect.sync(() =>
+            threadId === "hq" || (threadId === "late" && wroteLate)
+              ? now
+              : threadId === "old"
+                ? now - 2 * 24 * 3_600_000
+                : null,
+          ),
+        );
+        const start = (threadId: string) =>
+          manager.wrapCommand({ ...launch, threadId, command: "claude" });
+        const served = yield* Queue.unbounded<{
+          readonly threadId: string;
+          readonly unit: string;
+        }>();
+        const ask = (threadId: string) =>
+          start(threadId).pipe(
+            Effect.flatMap(({ unit }) => Queue.offer(served, { threadId, unit: unit! })),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+        const shown = (threadId: string) =>
+          manager.names.pipe(
+            Stream.filter(({ names }) => names[threadId] === "waiting for a box"),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+        const next = Queue.take(served).pipe(Effect.timeout("5 seconds"));
+        const builder = (yield* start("builder")).unit!;
+        yield* ask("old");
+        yield* shown("old");
+        yield* ask("late");
+        yield* shown("late");
+        yield* manager.wanted;
+        yield* ask("hq");
+        if (extraUsd === 0) {
+          yield* shown("hq");
+          NodeAssert.equal(machines.size, 1, "no money was approved, so it waits, but first");
+          yield* manager.releaseUnit(builder);
+        }
+        const hq = yield* next;
+        NodeAssert.equal(hq.threadId, "hq");
+        if (extraUsd > 0) {
+          NodeAssert.equal(machines.size, 2);
+          NodeAssert.equal(yield* Queue.size(served), 0, "the builders still wait");
+          // One place past the plan, not one for each. The first to end only brings it back inside.
+          yield* manager.releaseUnit(builder);
+        }
+        wroteLate = true;
+        yield* manager.releaseUnit(hq.unit);
+        NodeAssert.equal((yield* next).threadId, "late", "written in while it waited");
+      }).pipe(Effect.scoped, Effect.runPromise);
+      NodeFS.rmSync(stateDir, { recursive: true });
+    }
+  },
+);
+
+NodeTest.it(
+  "disk past the plan is paid out of the extra money, also while boxes are paused",
+  async () => {
+    const HOUR = 3_600_000;
+    const usage = {
+      costUsd: 5,
+      includedUsd: 5,
+      countedUntil: 0,
+      allocatedDiskGiB: 220,
+      includedDiskGiB: 200,
+      startsLeftShare: 1,
+    };
+    const runs: Array<BoxRun> = [];
+    const budget = makeBoxBudget({
+      client: { usage: () => Effect.succeed({ ...usage }) },
+      extraUsd: 1,
+      runs,
+      persist: () => {},
+    });
+    await Effect.gen(function* () {
+      NodeAssert.equal(yield* budget.boxesOver, 2);
+      NodeAssert.equal(yield* budget.extraLeft, true);
+      const { from } = runs[0]!;
+      NodeAssert.ok(Math.abs(spentSince(runs, 0, from + 10 * HOUR) - 0.02) < 1e-9);
+      yield* budget.boxesOver;
+      NodeAssert.equal(runs.length, 1, "counted once");
+      usage.allocatedDiskGiB = 200;
+      yield* budget.boxesOver;
+      NodeAssert.ok(
+        runs.every(({ to }) => to !== null),
+        "ends when the disk fits again",
+      );
+      usage.costUsd = 6;
+      yield* budget.boxesOver;
+      NodeAssert.equal(yield* budget.extraLeft, false);
+    }).pipe(Effect.runPromise);
+  },
+);

@@ -72,6 +72,7 @@ import {
   expandEnvironmentReferences,
 } from "../mcp/mcpEnvironmentReferences.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
+import { InstaBoxThreadManager } from "../instabox/InstaBoxThreadManager.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -99,6 +100,8 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+/** A message that waited for the turn to end starts the next one well within this. */
+const NEXT_TURN_WITHIN = "5 seconds";
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
 const NO_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
@@ -558,6 +561,7 @@ export const layerWithOptions = (
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const threadViewers = yield* ThreadViewers.ThreadViewers;
+      const boxes = yield* InstaBoxThreadManager;
       const agentScope = yield* AgentScope;
       const portDiscovery = yield* Effect.serviceOption(PortScanner.PortDiscovery);
       const hasListeningAgentServerFor = (threadIds: ReadonlySet<ThreadId>) =>
@@ -762,15 +766,25 @@ export const layerWithOptions = (
           }
           return true;
         });
-        let update = requestIdleRelease;
+        // Its agent need not sit idle in a box that another thread waits for.
+        const boxWanted = Effect.gen(function* () {
+          yield* Effect.sleep(NEXT_TURN_WITHIN);
+          yield* boxes.wanted;
+          const entry = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
+          const held = yield* Effect.forEach(entry?.attachedThreadIds ?? [], (threadId) =>
+            boxes.getThreadRecord(threadId),
+          );
+          if (!held.some((record) => record?.machineId !== undefined)) return yield* Effect.never;
+        });
+        let update: Effect.Effect<void> | undefined =
+          requestIdleRelease === undefined
+            ? boxWanted
+            : Effect.raceFirst(Deferred.await(requestIdleRelease), boxWanted);
         do {
           const ready =
             update === undefined
               ? yield* wait
-              : yield* Effect.raceFirst(
-                  wait,
-                  Deferred.await(update).pipe(Effect.as("update" as const)),
-                );
+              : yield* Effect.raceFirst(wait, update.pipe(Effect.as("update" as const)));
           if (!ready) return;
           // Keep listening across timer retries, but consume the update only once while pinned.
           if (ready === "update") update = undefined;

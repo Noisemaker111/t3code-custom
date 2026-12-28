@@ -16,22 +16,26 @@ const RESERVE_USD = 0.25;
 const EXTRAS_KEEP = 0.3;
 const REPORT_AGE = 5 * 60_000;
 const BOX_DISK_GIB = 20;
+/** Disk past what the plan includes, which is charged for paused boxes too. */
+const DISK_USD_PER_GIB_HOUR = 0.0001;
+const DISK_RUN = "disk past the plan";
 
 export interface BoxRun {
   readonly machineId: string;
   readonly from: number;
   readonly to: number | null;
+  /** What it costs when that is not a box's own price. */
+  readonly usdPerHour?: number | undefined;
 }
 
 /** `needed` for a thread that waits for it; `extra` for one started ahead. */
 export type StartReason = "needed" | "extra";
 
 export function spentSince(runs: ReadonlyArray<BoxRun>, counted: number, now: number): number {
-  const time = runs.reduce(
-    (sum, run) => sum + Math.max(0, (run.to ?? now) - Math.max(run.from, counted)),
-    0,
-  );
-  return (time / HOUR) * BOX_USD_PER_HOUR;
+  return runs.reduce((sum, run) => {
+    const time = Math.max(0, (run.to ?? now) - Math.max(run.from, counted));
+    return sum + (time / HOUR) * (run.usdPerHour ?? BOX_USD_PER_HOUR);
+  }, 0);
 }
 
 export function makeBoxBudget(options: {
@@ -58,6 +62,14 @@ export function makeBoxBudget(options: {
     report = { usage, at: now };
     const kept = runs.filter((run) => run.to === null || run.to > usage.countedUntil);
     runs.splice(0, runs.length, ...kept);
+    const pastGiB = Math.max(0, usage.allocatedDiskGiB - usage.includedDiskGiB);
+    const usdPerHour = pastGiB * DISK_USD_PER_GIB_HOUR;
+    const disk = runs.findIndex((run) => run.machineId === DISK_RUN && run.to === null);
+    if ((runs[disk]?.usdPerHour ?? 0) !== usdPerHour) {
+      if (disk !== -1) runs[disk] = { ...runs[disk]!, to: now };
+      if (pastGiB > 0) runs.push({ machineId: DISK_RUN, from: now, to: null, usdPerHour });
+      persist();
+    }
     return usage;
   });
 
@@ -96,6 +108,12 @@ export function makeBoxBudget(options: {
       return Math.ceil(
         (usage.allocatedDiskGiB + BOX_DISK_GIB - usage.includedDiskGiB) / BOX_DISK_GIB,
       );
+    }),
+    /** Whether money was approved past the plan's credit, and some of it is left. */
+    extraLeft: Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      if (!(extraUsd > 0 && now < extraUntil)) return false;
+      return (yield* left(yield* read(REPORT_AGE))).usd > RESERVE_USD;
     }),
     /** Nothing may keep running: the credit is about to end. */
     exhausted: read(REPORT_AGE).pipe(
