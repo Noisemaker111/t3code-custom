@@ -179,10 +179,9 @@ export function restartCancelledBackgroundWorkNote(
     ...others.slice(0, MAX_NOTE_ENTRIES),
   ];
   return [
-    `Note: ${cause === "provider_exit" ? "the agent runtime process exited" : "the T3 server restarted"}, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:`,
+    `Note: ${cause === "provider_exit" ? "the agent runtime process exited" : "the T3 server restarted"}, and this background work was cancelled before it finished. ${NOBODY_STOPPED_YOU} It will not report back on its own, so resume or restart what you still need and wait for its result:`,
     ...listed.map((entry) => `- ${entry.kind}: ${entry.label}`),
     ...(omitted > 0 ? [`- and ${omitted} more`] : []),
-    NOBODY_STOPPED_YOU,
   ].join("\n");
 }
 
