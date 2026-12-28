@@ -451,27 +451,29 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       // Deleting one that is already gone would free nothing.
       if ((yield* client.getMachine(machineId!)) === null) continue;
       // A thread that is being given its box holds its lock and may itself wait for this room.
-      const gone = yield* lockOf(threadId).withPermitsIfAvailable(1)(
-        Effect.gen(function* () {
-          const current = boxes.get(threadId);
-          if (current !== undefined) {
-            // It may have started again while this waited.
-            if (isWorking(threadId, current)) return false;
-            yield* pause(threadId, current);
-          }
-          if (records.get(threadId)?.machineId !== machineId) return false;
-          yield* discard(threadId);
-          return true;
-        }),
-      ).pipe(
-        Effect.map(Option.getOrElse(() => false)),
-        Effect.catch((error) =>
-          Effect.logWarning("A box is kept although its room is needed", {
-            threadId,
-            detail: error.message,
-          }).pipe(Effect.as(false)),
-        ),
-      );
+      const gone = yield* lockOf(threadId)
+        .withPermitsIfAvailable(1)(
+          Effect.gen(function* () {
+            const current = boxes.get(threadId);
+            if (current !== undefined) {
+              // It may have started again while this waited.
+              if (isWorking(threadId, current)) return false;
+              yield* pause(threadId, current);
+            }
+            if (records.get(threadId)?.machineId !== machineId) return false;
+            yield* discard(threadId);
+            return true;
+          }),
+        )
+        .pipe(
+          Effect.map(Option.getOrElse(() => false)),
+          Effect.catch((error) =>
+            Effect.logWarning("A box is kept although its room is needed", {
+              threadId,
+              detail: error.message,
+            }).pipe(Effect.as(false)),
+          ),
+        );
       if (gone) return true;
     }
     return false;
