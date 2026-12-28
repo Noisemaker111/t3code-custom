@@ -65,8 +65,10 @@ NodeTest.test("decideWatchSend suppresses external owners and notifyOnCompletion
     externallyWatched: false,
   };
 
-  // Normal agent-to-agent send still watches
-  NodeAssert.equal(decideWatchSend(base), "watch");
+  // A send watches only when the sender asks to be woken
+  NodeAssert.equal(decideWatchSend(base), "skip");
+  const asked = { ...base, notifyOnCompletion: true };
+  NodeAssert.equal(decideWatchSend(asked), "watch");
 
   // Explicit opt-out unwatches any existing watch
   NodeAssert.equal(decideWatchSend({ ...base, notifyOnCompletion: false }), "unwatch");
@@ -79,10 +81,10 @@ NodeTest.test("decideWatchSend suppresses external owners and notifyOnCompletion
   );
 
   // Steer does not register a new watch; user-created threads are never watched
-  NodeAssert.equal(decideWatchSend({ ...base, delivery: "steered" }), "skip");
-  NodeAssert.equal(decideWatchSend({ ...base, targetCreatedBy: "user" }), "skip");
-  NodeAssert.equal(decideWatchSend({ ...base, taskId: "node:1" }), "skip");
-  NodeAssert.equal(decideWatchSend({ ...base, hasReverseWatch: true }), "skip");
+  NodeAssert.equal(decideWatchSend({ ...asked, delivery: "steered" }), "skip");
+  NodeAssert.equal(decideWatchSend({ ...asked, targetCreatedBy: "user" }), "skip");
+  NodeAssert.equal(decideWatchSend({ ...asked, taskId: "node:1" }), "skip");
+  NodeAssert.equal(decideWatchSend({ ...asked, hasReverseWatch: true }), "skip");
 });
 
 NodeTest.test(

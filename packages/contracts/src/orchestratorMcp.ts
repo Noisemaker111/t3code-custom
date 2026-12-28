@@ -762,7 +762,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   notifyOnCompletion: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "Whether to wake you when the run ends. Set false to suppress completion wakes; threads watched by an external alert owner (such as HQ) are suppressed automatically.",
+        "Set true to be woken when the run ends. Left out, you are not; false also drops a wake you asked for earlier.",
     }),
   ),
 });

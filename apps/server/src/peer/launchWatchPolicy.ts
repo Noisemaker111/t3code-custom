@@ -78,7 +78,10 @@ export const decideWatchSend = (input: WatchSendInput): "watch" | "unwatch" | "s
   if (input.notifyOnCompletion === false || input.externallyWatched) {
     return "unwatch";
   }
-  if (input.delivery !== "started" && input.delivery !== "queued") {
+  if (
+    input.notifyOnCompletion !== true ||
+    (input.delivery !== "started" && input.delivery !== "queued")
+  ) {
     return "skip";
   }
   if (input.hasReverseWatch || input.targetCreatedBy !== "agent") {
