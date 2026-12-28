@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { BOX_LAUNCH_SCRIPT } from "./BoxConnection.ts";
+import { BOX_LAUNCH_SCRIPT, BOX_PROFILE, boxPath } from "./BoxConnection.ts";
 import { PLAIN_VIEW, projectsIn } from "./BoxProjects.ts";
 import { BoxCheckoutSync, runProcess } from "./BoxSync.ts";
 
@@ -47,6 +47,30 @@ NodeTest.it(
     NodeAssert.deepEqual(JSON.parse(out.toString()), args);
   },
 );
+
+NodeTest.it("finds the box's own programs in a login shell as in any other", () => {
+  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-home-"));
+  const control = NodePath.join(home, ".t3box");
+  const blood = NodePath.join(home, ".blood/bin");
+  for (const [folder, name] of [
+    [NodePath.join(control, "bin"), "gh"],
+    [blood, "blood"],
+  ] as const) {
+    NodeFS.mkdirSync(folder, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(folder, name), "#!/bin/sh\n", { mode: 0o755 });
+  }
+  NodeFS.writeFileSync(NodePath.join(home, ".profile"), BOX_PROFILE);
+  const find = (shell: string, how: string) =>
+    NodeChildProcess.execFileSync(shell, [how, "command -v gh; command -v blood"], {
+      env: { HOME: home, ...boxPath(control, `${blood}:/usr/bin`) },
+      encoding: "utf8",
+    });
+  const own = `${control}/bin/gh\n${blood}/blood\n`;
+  for (const shell of ["bash", "sh"]) {
+    for (const how of ["-c", "-lc"]) NodeAssert.equal(find(shell, how), own, `${shell} ${how}`);
+  }
+  NodeFS.rmSync(home, { recursive: true });
+});
 
 const identity = "git config user.name t && git config user.email t@t";
 
