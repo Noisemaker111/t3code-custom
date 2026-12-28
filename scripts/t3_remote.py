@@ -288,7 +288,8 @@ def resumed(run, since):
 
 
 def require_resumed(cut, since):
-    """Every turn the restart cut is running again, or the release goes no further."""
+    """Waits for the turns the restart cut to run again. When most do not, the release is at fault and goes back;
+    a few that do not are named: going back would cut every other turn a second time and bring none of them back."""
     left = dict(cut)
     deadline = time.monotonic() + 90
     while left and time.monotonic() < deadline:
@@ -297,7 +298,10 @@ def require_resumed(cut, since):
             time.sleep(1)
     print(f"{len(cut) - len(left)} of {len(cut)} threads resumed", flush=True)
     if left:
-        raise RuntimeError("Did not resume: " + "; ".join(left.values()))
+        said = "Did not resume, send them a message: " + "; ".join(left.values())
+        if len(left) * 2 > len(cut):
+            raise RuntimeError(said)
+        print(said, flush=True)
 
 
 def systemctl(*args):
