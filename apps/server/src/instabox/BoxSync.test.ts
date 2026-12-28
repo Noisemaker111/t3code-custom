@@ -8,7 +8,8 @@ import * as NodeTest from "node:test";
 
 import { BOX_LAUNCH_SCRIPT, BOX_PROFILE, boxPath } from "./BoxConnection.ts";
 import { PLAIN_VIEW, projectsIn } from "./BoxProjects.ts";
-import { BoxCheckoutSync, runProcess } from "./BoxSync.ts";
+import { runProcess } from "./boxCommands.ts";
+import { BoxCheckoutSync } from "./BoxSync.ts";
 
 const has = (command: string, ...args: ReadonlyArray<string>) =>
   NodeChildProcess.spawnSync(command, args, { stdio: "ignore" }).status === 0;

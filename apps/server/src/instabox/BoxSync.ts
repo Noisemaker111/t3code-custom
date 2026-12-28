@@ -3,12 +3,12 @@
  * Both sides remember the last sync, so a change is known by who made it. The box wins when both changed
  * one file, after the server's version is set aside; the server only deletes what the box had and deleted.
  */
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { BOX_HELPER } from "./BoxHelper.ts";
 import { projectsIn } from "./BoxProjects.ts";
+import { pipeline, runProcess } from "./boxCommands.ts";
 
 export const BOX_STATE = ".t3box";
 
@@ -201,76 +201,6 @@ function nothing(plan: SyncPlan): boolean {
 }
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
-
-export function runProcess(
-  command: string,
-  args: ReadonlyArray<string>,
-  input?: string | Buffer,
-): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const child = NodeChildProcess.spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
-    const out: Array<Buffer> = [];
-    let err = "";
-    child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => {
-      err = (err + chunk.toString("utf8")).slice(-2000);
-    });
-    child.on("error", reject);
-    // A program that exits early closes its input; its exit code says why.
-    child.stdin.on("error", () => {});
-    child.on("close", (code) =>
-      code === 0
-        ? resolve(Buffer.concat(out))
-        : reject(
-            Object.assign(
-              new Error(
-                `${NodePath.basename(command)} ${args.slice(0, 2).join(" ")} exited ${code}: ${err.trim()}`,
-              ),
-              { code },
-            ),
-          ),
-    );
-    child.stdin.end(input ?? "");
-  });
-}
-
-function pipeline(
-  [fromCommand, fromArgs]: readonly [string, ReadonlyArray<string>],
-  fromInput: string,
-  [toCommand, toArgs]: readonly [string, ReadonlyArray<string>],
-  before: Buffer = Buffer.alloc(0),
-): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const from = NodeChildProcess.spawn(fromCommand, fromArgs, { stdio: ["pipe", "pipe", "pipe"] });
-    const to = NodeChildProcess.spawn(toCommand, toArgs, { stdio: ["pipe", "pipe", "pipe"] });
-    const out: Array<Buffer> = [];
-    to.stdout.on("data", (chunk: Buffer) => out.push(chunk));
-    let err = "";
-    const note = (chunk: Buffer) => {
-      err = (err + chunk.toString("utf8")).slice(-2000);
-    };
-    from.stderr.on("data", note);
-    to.stderr.on("data", note);
-    from.stdin.on("error", () => {});
-    to.stdin.on("error", () => {});
-    to.stdin.write(before);
-    from.stdout.pipe(to.stdin);
-    from.stdin.end(fromInput);
-    const ended = (child: NodeChildProcess.ChildProcess) =>
-      new Promise<number>((done) => {
-        child.on("error", (cause) => {
-          err += String(cause);
-          done(-1);
-        });
-        child.on("close", (code) => done(code ?? -1));
-      });
-    void Promise.all([ended(from), ended(to)]).then(([a, b]) =>
-      a === 0 && b === 0
-        ? resolve(Buffer.concat(out))
-        : reject(new Error(`Copying git objects failed (${a}, ${b}): ${err.trim()}`)),
-    );
-  });
-}
 
 export interface BoxSyncResult {
   /** Things the thread's owner should know, in plain words. */

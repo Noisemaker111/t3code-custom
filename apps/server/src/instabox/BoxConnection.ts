@@ -15,7 +15,8 @@ import type { BoxGateway } from "./BoxGateway.ts";
 import { type BoxRepositories, repositoriesOf } from "./BoxGitHub.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
 import { PLAIN_VIEW, projectsIn, showProjects } from "./BoxProjects.ts";
-import { BoxCheckoutSync, type BoxLink, runProcess } from "./BoxSync.ts";
+import { runProcess } from "./boxCommands.ts";
+import { BoxCheckoutSync, type BoxLink } from "./BoxSync.ts";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 const SSH_OPTIONS = [
@@ -476,13 +477,10 @@ export class BoxConnection {
     const before = NodeFS.existsSync(stamp) ? Number(NodeFS.readFileSync(stamp, "utf8")) : null;
     const present = (files: ReadonlyArray<string>) =>
       files.filter((rel) => NodeFS.existsSync(NodePath.join(home, rel)));
-    const settings =
-      before === null ? present(SETTINGS) : changedSince(home, present(SETTINGS), before);
-    const programs = changedSince(
-      home,
-      present(scope === "all" ? PROGRAM_FILES : LAUNCHERS),
-      before ?? imageTime,
-    );
+    const [settings, programs] = await Promise.all([
+      before === null ? present(SETTINGS) : changedSince(home, present(SETTINGS), before),
+      changedSince(home, present(scope === "all" ? PROGRAM_FILES : LAUNCHERS), before ?? imageTime),
+    ]);
     const files = [...settings, ...programs].filter((rel) => !SERVER_ONLY.includes(rel));
     await this.sync.rsync("toBox", home, files, [
       "-r",
@@ -730,24 +728,26 @@ function fileState(home: string, files: ReadonlyArray<string>): string {
   return out.join("\n");
 }
 
-/** Change time, not modification time: installers keep the latter from their archives. */
-export function changedSince(
+/**
+ * Change time, not modification time: installers keep the latter from their archives. `find` walks
+ * the thousands of files, because every save of every box asks.
+ */
+export async function changedSince(
   home: string,
   folders: ReadonlyArray<string>,
   since: number,
-): ReadonlyArray<string> {
-  const found: Array<string> = [];
-  const visit = (rel: string) => {
-    const info = NodeFS.lstatSync(NodePath.join(home, rel), { throwIfNoEntry: false });
-    if (info === undefined) return;
-    if (info.isDirectory()) {
-      for (const name of NodeFS.readdirSync(NodePath.join(home, rel))) visit(`${rel}/${name}`);
-    } else if (info.ctimeMs >= since) {
-      found.push(rel);
-    }
-  };
-  folders.forEach(visit);
-  return found;
+): Promise<ReadonlyArray<string>> {
+  if (folders.length === 0) return [];
+  // `-newerct` leaves out a file of exactly that time.
+  const after = `@${((since - 1) / 1000).toFixed(3)}`;
+  const from = folders.map((rel) => NodePath.join(home, rel));
+  const args = [...from, "-ignore_readdir_race", "!", "-type", "d", "-newerct", after, "-print0"];
+  const found = await runProcess("find", args);
+  return found
+    .toString("utf8")
+    .split("\0")
+    .filter(Boolean)
+    .map((file) => NodePath.relative(home, file));
 }
 
 /** Services on this server's own loopback that the provider settings point at. */

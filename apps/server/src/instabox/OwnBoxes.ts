@@ -3,13 +3,13 @@
  * Boxes on a server of our own, beside InstaBox's: containers there, from an image filled the same way.
  * `<T3 state>/own-boxes.json` names the server; without it, or past its `until`, there are none.
  */
-import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
+import { tryProcess } from "./boxCommands.ts";
 import { InstaBoxApiError, type InstaBoxClient, type InstaBoxMachine } from "./InstaBoxClient.ts";
 
 const PREFIX = "own_";
@@ -39,27 +39,17 @@ type Run = (command: string, timeoutSeconds?: number) => Promise<Done>;
 
 const overSsh =
   (host: string): Run =>
-  (command, timeoutSeconds = 60) =>
-    new Promise((resolve) => {
-      const options = [
-        "BatchMode=yes",
-        "ConnectTimeout=10",
-        "ServerAliveInterval=15",
-        "LogLevel=ERROR",
-      ].flatMap((option) => ["-o", option]);
-      const child = NodeChildProcess.spawn("ssh", ["-T", ...options, host, "bash -s"], {
-        stdio: ["pipe", "pipe", "pipe"],
-        timeout: timeoutSeconds * 1000,
-      });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
-      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
-      child.on("error", (cause) => resolve({ code: 255, stdout, stderr: String(cause) }));
-      child.on("close", (code) => resolve({ code: code ?? 255, stdout, stderr }));
-      child.stdin.on("error", () => {});
-      child.stdin.end(command);
-    });
+  async (command, timeoutSeconds = 60) => {
+    const options = [
+      "BatchMode=yes",
+      "ConnectTimeout=10",
+      "ServerAliveInterval=15",
+      "LogLevel=ERROR",
+    ].flatMap((option) => ["-o", option]);
+    const args = ["-T", ...options, host, "bash -s"];
+    const { code, out, err } = await tryProcess("ssh", args, command, timeoutSeconds * 1000);
+    return { code: code ?? 255, stdout: out, stderr: err };
+  };
 
 export const readOwnBoxes = (file: string): OwnBoxesConfig | null =>
   NodeFS.existsSync(file)
@@ -144,35 +134,35 @@ export function withOwnBoxes(
       );
     }),
     createMachine: Effect.fn("OwnBoxes.createMachine")(function* (input) {
-        const at = open();
-        const all = at === null ? null : yield* list(at).pipe(Effect.orElseSucceed(() => null));
-        if (at === null || all === null || all.length >= at.slots) {
-          return yield* base.createMachine(input);
-        }
-        const taken = new Set(all.map(({ port }) => port));
-        let port = FIRST_PORT;
-        while (taken.has(port)) port += 1;
-        const core = ((port - FIRST_PORT) * CORES) % at.cores;
-        const id = `${PREFIX}${NodeCrypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-        yield* run(
-          at,
-          "create",
-          [
-            `docker run -d --init --name ${id} --hostname ${input.name}`,
-            `--label ${LABEL} --label port=${port} -p ${port}:22`,
-            // Named cores, not a share: programs count the cores they see to decide how much to start.
-            `--cpuset-cpus ${core}-${core + CORES - 1}`,
-            "--memory 8g --memory-swap 8g --pids-limit 8192",
-            "--tmpfs /tmp:exec,mode=1777,size=2g",
-            // As in InstaBox's: io_uring for Blood, and mounting a private folder read-only.
-            "--security-opt seccomp=unconfined --security-opt apparmor=unconfined",
-            "--cap-add SYS_ADMIN --device /dev/fuse",
-            at.image,
-          ].join(" "),
-        );
-        input.onAccepted?.(id);
-        return machine(id, "running");
-      }, creating.withPermit),
+      const at = open();
+      const all = at === null ? null : yield* list(at).pipe(Effect.orElseSucceed(() => null));
+      if (at === null || all === null || all.length >= at.slots) {
+        return yield* base.createMachine(input);
+      }
+      const taken = new Set(all.map(({ port }) => port));
+      let port = FIRST_PORT;
+      while (taken.has(port)) port += 1;
+      const core = ((port - FIRST_PORT) * CORES) % at.cores;
+      const id = `${PREFIX}${NodeCrypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+      yield* run(
+        at,
+        "create",
+        [
+          `docker run -d --init --name ${id} --hostname ${input.name}`,
+          `--label ${LABEL} --label port=${port} -p ${port}:22`,
+          // Named cores, not a share: programs count the cores they see to decide how much to start.
+          `--cpuset-cpus ${core}-${core + CORES - 1}`,
+          "--memory 8g --memory-swap 8g --pids-limit 8192",
+          "--tmpfs /tmp:exec,mode=1777,size=2g",
+          // As in InstaBox's: io_uring for Blood, and mounting a private folder read-only.
+          "--security-opt seccomp=unconfined --security-opt apparmor=unconfined",
+          "--cap-add SYS_ADMIN --device /dev/fuse",
+          at.image,
+        ].join(" "),
+      );
+      input.onAccepted?.(id);
+      return machine(id, "running");
+    }, creating.withPermit),
     getMachine: (id) =>
       ours(id)
         ? Effect.map(find(id), (found) => (found === null ? null : machine(id, found.state)))
