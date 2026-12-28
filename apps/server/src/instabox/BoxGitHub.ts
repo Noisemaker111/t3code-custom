@@ -3,7 +3,7 @@
  * reads of those its project names. For everything else GitHub sees no sign-in, so only public things open.
  * GraphQL is the exception: it names no repository in its address, so it still reaches all of them.
  */
-import { runProcess } from "./BoxSync.ts";
+import { runProcess } from "./boxCommands.ts";
 
 export interface BoxRepositories {
   /** `owner/name` in small letters. */
