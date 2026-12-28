@@ -18,6 +18,7 @@ import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Option from "effect/Option";
@@ -467,7 +468,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const inLine = records.get(threadId)?.inLine;
     if (inLine !== undefined) update(threadId, { inLine: { ...inLine, left: nowMs() } });
   };
-  /** Threads whose idle box could not be saved when its room was needed, so it is still there. */
+  /** Threads whose idle box could not go when its room was needed, so it is still there. */
   const stuck = new Map<string, { readonly at: number; readonly why: string }>();
   /** The idle boxes that could not make room, as last logged. */
   let toldKept = "";
@@ -480,7 +481,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     if (waiter?.making) return `its new box to start, ${minutes(waiter.since)}`;
     if (waiter !== undefined) {
       const kept = [...stuck].map(
-        ([other, { why }]) => `. The idle box of ${other} could not be saved to make room: ${why}`,
+        ([other, { why }]) => `. The idle box of ${other} could not make room: ${why}`,
       );
       return `a free box, number ${at + 1} of ${line.length} in the line, ${minutes(waiter.since)}${kept.join("")}`;
     }
@@ -635,9 +636,26 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     return yield* new BoxError({ step: "starting", detail: "it did not start in three minutes" });
   });
 
+  /** Takes a box that is gone off its thread's record, so that nothing shows it as the thread's. */
+  const forgetGone = Effect.fn("InstaBoxThreadManager.forgetGone")(function* (
+    threadId: string,
+    machineId: string,
+  ) {
+    yield* Effect.logWarning("A thread's box is gone, so it gets another", { threadId, machineId });
+    // Should InstaBox have it after all, it would go on costing. One with unsaved work stays.
+    if (records.get(threadId)?.saved === true) {
+      yield* client.deleteMachine(machineId).pipe(Effect.ignore, Effect.forkIn(layerScope));
+    }
+    yield* budget.stopped(machineId);
+    update(threadId, { machineId: undefined, machineName: undefined, image: undefined });
+  });
+
+  /** A box a chat was given and no agent began in. The first version's records do not say so. */
+  const unused = ({ saved, folders }: InstaBoxThreadRecord) =>
+    saved === true && folders?.length === 0;
   /**
-   * Deletes the box used longest ago that is not working, saving it first when it holds anything new. Its
-   * thread gets another when it returns. False when none could go.
+   * Deletes a box no agent worked in, else the one used longest ago that is not working, saving it first
+   * when it holds anything new. Its thread gets another when it returns. False when none could go.
    */
   const evictOne = Effect.fn("InstaBoxThreadManager.evictOne")(function* () {
     const oldestFirst = [...records.values()]
@@ -648,6 +666,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       .toSorted(
         (a, b) =>
           Number(viewers.has(a.threadId)) - Number(viewers.has(b.threadId)) ||
+          Number(unused(b)) - Number(unused(a)) ||
           a.lastUsedAt.localeCompare(b.lastUsedAt),
       );
     const kept: Record<string, string> = {};
@@ -655,14 +674,32 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       const box = boxes.get(threadId);
       if (box !== undefined && isWorking(threadId, box)) continue;
       const failed = stuck.get(threadId);
-      const why = comesBack(threadId)
+      let why = comesBack(threadId)
         ? "its turn has not ended"
         : failed !== undefined && nowMs() - failed.at < STUCK_AGAIN_MS
           ? failed.why
-          : // Deleting one that is already gone would free nothing.
-            (yield* client.getMachine(machineId!)) === null
-            ? "InstaBox does not find it"
-            : null;
+          : null;
+      if (why === null) {
+        const found = yield* lookUp(machineId!).pipe(Effect.result);
+        if (Result.isFailure(found)) why = `InstaBox was asked for it: ${found.failure.message}`;
+        else if (found.success === null) {
+          why = "InstaBox does not find it";
+          // Deleting it would free nothing, and its chat gets another either way.
+          const forgotten = yield* lockOf(threadId).withPermitsIfAvailable(1)(
+            Effect.suspend(() => {
+              const record = records.get(threadId);
+              if (record?.machineId !== machineId || record?.saved === false) {
+                return Effect.succeed(false);
+              }
+              boxes.get(threadId)?.close();
+              boxes.delete(threadId);
+              return Effect.as(forgetGone(threadId, machineId!), true);
+            }),
+          );
+          if (Option.getOrElse(forgotten, () => false)) continue;
+        }
+        if (why !== null) stuck.set(threadId, { at: nowMs(), why });
+      }
       if (why !== null) {
         kept[threadId] = why;
         continue;
@@ -1162,20 +1199,6 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const machineId = records.get(threadId)?.machineId;
     if (machineId === undefined || (yield* lookUp(machineId)) === null) return null;
     return yield* ready(threadId);
-  });
-
-  /** Takes a box that is gone off its thread's record, so that nothing shows it as the thread's. */
-  const forgetGone = Effect.fn("InstaBoxThreadManager.forgetGone")(function* (
-    threadId: string,
-    machineId: string,
-  ) {
-    yield* Effect.logWarning("A thread's box is gone, so it gets another", { threadId, machineId });
-    // Should InstaBox have it after all, it would go on costing. One with unsaved work stays.
-    if (records.get(threadId)?.saved === true) {
-      yield* client.deleteMachine(machineId).pipe(Effect.ignore, Effect.forkIn(layerScope));
-    }
-    yield* budget.stopped(machineId);
-    update(threadId, { machineId: undefined, machineName: undefined, image: undefined });
   });
 
   /** The thread's running, connected box; claimed, made, resumed or reconnected as needed. */

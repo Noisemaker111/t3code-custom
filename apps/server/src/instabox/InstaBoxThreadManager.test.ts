@@ -1490,7 +1490,7 @@ NodeTest.it("the box idle longest makes room though never saved, or says why it 
     );
     NodeAssert.match(
       (yield* manager.waitsFor("two"))!,
-      /The idle box of import could not be saved to make room: .*disk full/,
+      /The idle box of import could not make room: .*disk full/,
     );
     yield* Fiber.interrupt(waits);
     NodeFS.rmSync(stateDir, { recursive: true });
@@ -1895,4 +1895,76 @@ NodeTest.it(
       NodeAssert.equal(yield* budget.extraLeft, false);
     }).pipe(Effect.runPromise);
   },
+);
+
+NodeTest.it("boxes that hold nothing make room first, and none hides behind another", () =>
+  Effect.gen(function* () {
+    const stateDir = tempDir();
+    const image = "t3os-base-1";
+    const record = (threadId: string, hour: number, more: object) => ({
+      [threadId]: {
+        threadId,
+        executionHost: "instabox",
+        machineId: threadId,
+        machineName: threadId,
+        createdAt: "2026-12-27T00:00:00Z",
+        lastUsedAt: `2026-12-27T0${hour}:00:00Z`,
+        midTurn: false,
+        ...more,
+      },
+    });
+    const threads = {
+      // From the first version, which wrote neither an image nor whether an agent ran.
+      ...record("gone", 1, {}),
+      ...record("lost", 2, { image, saved: false, folders: ["/w"] }),
+      ...record("silent", 3, { image, saved: true, folders: ["/w"] }),
+      ...record("worked", 4, { image, saved: true, folders: ["/w"] }),
+      ...record("unused", 5, { image, saved: true, folders: [] }),
+    };
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, "instabox-threads.json"),
+      JSON.stringify({ version: 1, threads }),
+    );
+    const { calls, machines, state, client, connect } = fakeBoxes();
+    for (const id of ["silent", "worked", "unused"]) {
+      machines.set(id, { id, name: id, state: "suspended" });
+    }
+    state.diskGiB = 140;
+    const getMachine: InstaBoxClient["getMachine"] = (id) =>
+      id === "silent"
+        ? Effect.fail(
+            new InstaBoxApiError({ status: 500, method: "GET", path: "/machines", detail: "busy" }),
+          )
+        : client.getMachine(id);
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client: { ...client, getMachine },
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const deleted = () => calls.filter((call) => call.startsWith("deleted"));
+    yield* manager.wrapCommand({ ...launch, command: "claude" });
+    NodeAssert.deepEqual(deleted(), ["deleted unused"], "the one no agent worked in goes first");
+    yield* manager.wrapCommand({ ...launch, threadId: "two", command: "claude" });
+    NodeAssert.deepEqual(deleted(), ["deleted unused", "deleted worked"]);
+    NodeAssert.equal((yield* manager.getThreadRecord("gone"))?.machineId, undefined);
+    NodeAssert.equal((yield* manager.getThreadRecord("lost"))?.machineId, "lost");
+    const waits = yield* manager
+      .wrapCommand({ ...launch, threadId: "three", command: "claude" })
+      .pipe(Effect.forkChild);
+    yield* manager.names.pipe(
+      Stream.filter(({ names }) => names.three === "waiting for a box"),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.timeout("3 seconds"),
+    );
+    const said = (yield* manager.waitsFor("three"))!;
+    NodeAssert.match(said, /idle box of lost could not make room: InstaBox does not find it/);
+    NodeAssert.match(said, /idle box of silent could not make room: InstaBox was asked for it/);
+    yield* Fiber.interrupt(waits);
+    NodeFS.rmSync(stateDir, { recursive: true });
+  }).pipe(Effect.scoped, Effect.runPromise),
 );
