@@ -37,6 +37,8 @@ import * as Stream from "effect/Stream";
 
 import * as GitManager from "../git/GitManager.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
+import { GitHubGateway } from "../github/GitHubGateway.ts";
+import { versionOf } from "../github/GitHubWatcher.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -47,7 +49,7 @@ import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 const SLOW_SYNC_INTERVAL_MS = 15 * 60 * 1_000;
 // Every server polls every open linked pull request, and most of them sit untouched for days.
 // One nobody has updated for QUIET_AFTER_MS is read on the quiet cadence instead of each sweep;
-// requested refreshes, watches and a host CLI's merge command still read it at once.
+// requested refreshes and a host CLI's merge command still read it at once.
 export const QUIET_AFTER_MS = 30 * 60 * 1_000;
 export const QUIET_SYNC_INTERVAL_MS = 5 * 60 * 1_000;
 // A pull request closed this long ago is rarely reopened, so the sweep stops reading it, as it
@@ -75,12 +77,6 @@ const CREATE_COMMANDS = sourceControlDefinitions.definitions.flatMap(
 );
 const createCommandCount = (code: string) =>
   CREATE_COMMANDS.reduce((count, { run }) => count + [...code.matchAll(run)].length, 0);
-// A push, directly or through a stack tool, that can start checks on a linked pull request.
-const PUSH_COMMAND = new RegExp(
-  `${COMMAND_START}(?:git(?:\\s+-[cC]\\s+\\S+)*\\s+push|gh\\s+stack\\s+(?:push|submit)|cafe\\s+stack\\s+submit|jj\\s+git\\s+push)(?=$|[\\s;&|)])`,
-  "u",
-);
-
 // Codex runs each command as `/bin/zsh -lc <script>`, quoting the script in pieces such as
 // `"a "'`b`'" c"`.
 const SHELL_WRAPPER = /^\s*(?:\S*\/)?(?:ba|z|da|k)?sh\s+-l?c\s+(?=["'])([\s\S]*)$/u;
@@ -271,8 +267,6 @@ function shellSegments(script: string): ReadonlyArray<string> {
   segments.push(slice(start, script.length));
   return segments;
 }
-
-const isPushCommand = (input: string) => PUSH_COMMAND.test(shellCode(shellScript(input)));
 
 type CommandExecution = Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>;
 
@@ -484,6 +478,15 @@ function isUnsettled(thread: ProjectionStore.ProjectionThreadPullRequests): bool
   return thread.settledOverride !== "settled" && thread.settledAt === null;
 }
 
+class PullRequestVersionError extends Schema.TaggedError<PullRequestVersionError>()(
+  "PullRequestVersionError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `T3's GitHub watcher cannot answer: ${this.cause instanceof Error ? this.cause.message : String(this.cause)}`;
+  }
+}
+
 export class PullRequestSyncReactor extends Context.Service<
   PullRequestSyncReactor,
   {
@@ -502,7 +505,12 @@ export const make = Effect.gen(function* () {
   const git = yield* GitManager.GitManager;
   const random = yield* SecureRandom.SecureRandom;
 
+  const github = yield* GitHubGateway;
+
   const lastSyncedAt = new Map<string, number>();
+  // What GitHub's pull requests were at their last read. The sweep reads one again only once the
+  // watcher, whose question GitHub does not count, says it changed.
+  const readVersions = new Map<string, { readonly version: string; readonly atMs: number }>();
   const requested = new Set<string>();
   // Requests arriving during a host read wait for the next sweep.
   const pendingRequests = new Set<string>();
@@ -577,6 +585,7 @@ export const make = Effect.gen(function* () {
     pendingRequests.clear();
 
     for (const key of lastSyncedAt.keys()) if (!groups.has(key)) lastSyncedAt.delete(key);
+    for (const key of readVersions.keys()) if (!groups.has(key)) readVersions.delete(key);
     for (const key of retryStacks) if (!groups.has(key)) retryStacks.delete(key);
     for (const key of failedReads.keys()) if (!groups.has(key)) failedReads.delete(key);
     for (const key of missing) if (!groups.has(key)) missing.delete(key);
@@ -660,8 +669,29 @@ export const make = Effect.gen(function* () {
       const missingMergedAt = entries.some(
         (entry) => entry.link.snapshot?.state === "merged" && entry.link.snapshot.mergedAt == null,
       );
+      const read = readVersions.get(key);
+      const version =
+        ref.host === "github.com" && !refreshRequested
+          ? yield* Effect.tryPromise({
+              try: () => versionOf(github.read, ref),
+              catch: (cause) => new PullRequestVersionError({ cause }),
+            })
+          : undefined;
+      const unchanged = version !== undefined && read?.version === version;
+      if (
+        unchanged &&
+        nowMs - read.atMs < SLOW_SYNC_INTERVAL_MS &&
+        !missingMergedAt &&
+        !retryStacks.has(key) &&
+        entries.every((entry) => entry.link.snapshot !== null)
+      ) {
+        lastSyncedAt.set(key, nowMs);
+        failedReads.delete(key);
+        return;
+      }
       // A stack retry reads past the cache, or it could get back the layer list it is retrying.
-      const invalidated = refreshRequested || missingMergedAt || retryStacks.has(key);
+      const invalidated =
+        refreshRequested || missingMergedAt || retryStacks.has(key) || (read && !unchanged);
       if (invalidated) yield* pullRequests.invalidate({ reference: ref });
       const summary = yield* pullRequests.summary(ref, { recoverTransientFailure: false }).pipe(
         Effect.tapError((error) =>
@@ -750,6 +780,8 @@ export const make = Effect.gen(function* () {
       }
       // The host answered, so the cadence clock ticks even if a dispatch below is rejected.
       lastSyncedAt.set(key, nowMs);
+      if (version === undefined) readVersions.delete(key);
+      else readVersions.set(key, { version, atMs: nowMs });
       failedReads.delete(key);
       requested.delete(key);
       yield* Effect.forEach(
@@ -931,37 +963,11 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  // A push can start new checks, so the thread's watches forget whether checks were running and
-  // hold the thread until they read the pull request again. The run is still going, so the
-  // thread never shows as done in between.
-  const reopenWatchedChecks = Effect.fn("PullRequestSyncReactor.reopenWatchedChecks")(
-    function* (threadId: ThreadId, item: CommandExecution) {
-      if (isOrchestrationV2WorkActive(item.status) || !isPushCommand(item.input)) return;
-      const threads = yield* projections.getThreadsWithPullRequests(threadId);
-      const answered = threads.some((thread) =>
-        (thread.pullRequests ?? []).some((link) => link.watch?.checksPending !== undefined),
-      );
-      if (!answered) return;
-      yield* engine.dispatch({
-        type: "thread.pull-request-watch.checks-reopen",
-        // Stable per command, so a repeated settlement clears an answer read since only once.
-        commandId: CommandId.make(`server:pr-push-checks:${threadId}:${item.id}`),
-        threadId,
-      });
-    },
-    (effect, threadId) =>
-      effect.pipe(
-        Effect.catchCause(
-          logSkipped("reopening a watch's checks after a push failed", { threadId }),
-        ),
-      ),
-  );
-
   const start: PullRequestSyncReactor["Service"]["start"] = Effect.fn(
     "PullRequestSyncReactor.start",
   )(function* () {
     const events = engine.streamDomainEvents;
-    // Linking and reopening dispatch under the thread's lock, so a busy thread delays only its
+    // Linking dispatches under the thread's lock, so a busy thread delays only its
     // own reactions. Refreshes queue with them, so each thread's reactions keep event order.
     const threadReactions = yield* KeyedLock.makeRunner<ThreadId>();
     const inThreadOrder = <E>(threadId: ThreadId, reaction: Effect.Effect<void, E>) =>
@@ -1000,21 +1006,21 @@ export const make = Effect.gen(function* () {
           case "turn-item.updated": {
             const item = event.payload;
             if (item.type !== "command_execution") return Effect.void;
-            let reaction = Effect.andThen(
-              linkCreatedChangeRequests(event.threadId, item),
-              reopenWatchedChecks(event.threadId, item),
-            );
+            const linked = linkCreatedChangeRequests(event.threadId, item);
+            let refreshed = Effect.void as ReturnType<typeof refreshUnmergedLinks>;
             const active = isOrchestrationV2WorkActive(item.status);
             if (isChangeRequestCloseCommand(item.input)) {
               const ended = closeCommands.get(event.threadId) ?? new Set<string>();
               closeCommands.set(event.threadId, ended);
               if (!active && !ended.has(item.id)) {
                 ended.add(item.id);
-                reaction = Effect.andThen(reaction, refreshUnmergedLinks(event.threadId));
+                refreshed = refreshUnmergedLinks(event.threadId);
               }
             }
             // Every reaction skips a running command, so only an ended one forks.
-            return active ? Effect.void : inThreadOrder(event.threadId, reaction);
+            return active
+              ? Effect.void
+              : inThreadOrder(event.threadId, Effect.andThen(linked, refreshed));
           }
           // Settled threads are not swept, so read their links once to settle with fresh status.
           case "thread.settled":

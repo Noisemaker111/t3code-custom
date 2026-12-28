@@ -34,27 +34,6 @@ export const CheckConclusionState = Schema.Literals(["ACTION_REQUIRED", "CANCELL
 export type CheckConclusionState = typeof CheckConclusionState.Type
 
 /**
- * The possible states of a check run in a status rollup.
- *
- * - `ACTION_REQUIRED`: The check run requires action.
- * - `CANCELLED`: The check run has been cancelled.
- * - `COMPLETED`: The check run has been completed.
- * - `FAILURE`: The check run has failed.
- * - `IN_PROGRESS`: The check run is in progress.
- * - `NEUTRAL`: The check run was neutral.
- * - `PENDING`: The check run is in pending state.
- * - `QUEUED`: The check run has been queued.
- * - `SKIPPED`: The check run was skipped.
- * - `STALE`: The check run was marked stale by GitHub. Only GitHub can use this conclusion.
- * - `STARTUP_FAILURE`: The check run has failed at startup.
- * - `SUCCESS`: The check run has succeeded.
- * - `TIMED_OUT`: The check run has timed out.
- * - `WAITING`: The check run is in waiting state.
- */
-export const CheckRunState = Schema.Literals(["ACTION_REQUIRED", "CANCELLED", "COMPLETED", "FAILURE", "IN_PROGRESS", "NEUTRAL", "PENDING", "QUEUED", "SKIPPED", "STALE", "STARTUP_FAILURE", "SUCCESS", "TIMED_OUT", "WAITING"])
-export type CheckRunState = typeof CheckRunState.Type
-
-/**
  * The possible states for a check suite or run status.
  *
  * - `COMPLETED`: The check suite or run has been completed.

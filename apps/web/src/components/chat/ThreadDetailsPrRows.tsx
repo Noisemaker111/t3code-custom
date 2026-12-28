@@ -23,8 +23,6 @@ import {
 
 import type { ComposerThreadTarget } from "~/composerDraftStore";
 import { useProjects, useQuietThreadShell } from "~/state/entities";
-import { threadEnvironment } from "~/state/threads";
-import { useAtomCommand } from "~/state/use-atom-command";
 import { setThreadDetailsExpanded, useThreadDetailsExpanded } from "~/threadDetailsExpandedStore";
 
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
@@ -42,7 +40,6 @@ function ThreadDetailsPrLinkRow({
   link,
   onOpen,
   onActed,
-  onStopWatching,
   composerTarget,
 }: {
   environmentId: EnvironmentId;
@@ -50,7 +47,6 @@ function ThreadDetailsPrLinkRow({
   link: ThreadPullRequestLink;
   onOpen: (event: ReactMouseEvent<HTMLElement>) => void;
   onActed?: (() => void) | undefined;
-  onStopWatching?: (() => void) | undefined;
   composerTarget?: ComposerThreadTarget | undefined;
 }) {
   const m = useMessages();
@@ -75,7 +71,6 @@ function ThreadDetailsPrLinkRow({
       project={project}
       label={`#${link.number}${pr?.title ? `: ${pr.title}` : ""}`}
       onOpen={onOpen}
-      onStopWatching={onStopWatching}
       composerTarget={composerTarget}
       {...(onActed ? { onActed } : {})}
     />
@@ -97,22 +92,7 @@ function ThreadDetailsPrRows({
   onOpenLink: (event: ReactMouseEvent<HTMLElement>, url: string) => void;
 }) {
   const expanded = useThreadDetailsExpanded(threadRef, "pullRequests");
-  const watch = useAtomCommand(threadEnvironment.watchPullRequest, { reportFailure: true });
-  const stopWatching = (link: ThreadPullRequestLink | null) =>
-    link?.watch === undefined
-      ? undefined
-      : () =>
-          void watch({
-            environmentId: threadRef.environmentId,
-            input: {
-              threadId: threadRef.threadId,
-              host: link.host,
-              repository: link.repository,
-              number: link.number,
-              watching: false,
-            },
-          });
-  const currentRow = <ThreadDetailsPrRow {...row} onStopWatching={stopWatching(currentLink)} />;
+  const currentRow = <ThreadDetailsPrRow {...row} />;
   const rest =
     currentLink === null
       ? []
@@ -141,7 +121,6 @@ function ThreadDetailsPrRows({
               link={link}
               onOpen={(event) => onOpenLink(event, link.url)}
               onActed={row.onActed}
-              onStopWatching={stopWatching(link)}
               composerTarget={row.composerTarget}
             />
           ))}

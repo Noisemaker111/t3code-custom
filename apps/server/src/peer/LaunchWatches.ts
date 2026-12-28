@@ -14,7 +14,6 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -40,7 +39,6 @@ import {
   decideWatchSend,
   EMPTY_EXTERNAL_WATCHERS,
   isExternallyWatched,
-  isPausedOnPullRequest,
   launchNoticeText,
   parseExternalWatchers,
   replaceWatchesForPair,
@@ -60,8 +58,6 @@ const Watch = Schema.Struct({
   title: Schema.optional(Schema.String),
   prompt: Schema.optional(Schema.String),
   kind: Schema.optional(Schema.Literals(["launch", "send"])),
-  /** Its run ended with a pull request still merging, so the newest run is followed instead. */
-  paused: Schema.optional(Schema.Boolean),
 });
 export type Watch = typeof Watch.Type;
 const WatchList = Schema.fromJsonString(Schema.Array(Watch));
@@ -70,8 +66,6 @@ const encodeWatches = Schema.encodeEffect(WatchList);
 
 /** One wait on the thread; a run longer than this is simply waited on again. */
 const LOCAL_WAIT_MS = 10 * 60 * 1_000;
-/** How often a thread paused on its pull request is looked at again. */
-const PAUSED_POLL = Duration.seconds(15);
 /** A report this recent already tells the launcher how the run ended. */
 const JUST_REPORTED_MS = 5 * 60 * 1_000;
 const RETRY_MAX = Duration.minutes(5);
@@ -243,56 +237,6 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const newestRunOf = Effect.fn("LaunchWatches.newestRunOf")(function* (watch: Watch) {
-    if (watch.environmentId !== undefined) {
-      const { thread } = yield* readRemote(watch, watch.environmentId);
-      return thread.latestRunId ?? undefined;
-    }
-    const { runs } = yield* threads.getThreadRecords(watch.threadId, ["runs"]);
-    return runs.toSorted((a, b) => b.ordinal - a.ordinal)[0]?.id;
-  });
-
-  const pausedOnPullRequest = Effect.fn("LaunchWatches.pausedOnPullRequest")(function* (
-    watch: Watch,
-    run: { readonly id: RunId; readonly status: string },
-  ) {
-    if (run.status !== "completed") return false;
-    if (watch.environmentId !== undefined) {
-      const { thread, items } = yield* readRemote(watch, watch.environmentId);
-      const reply = items.findLast(
-        (item) => item.type === "assistant_message" && (item.text ?? "").trim().length > 0,
-      )?.text;
-      return isPausedOnPullRequest({
-        status: run.status,
-        reply: reply ?? undefined,
-        watchesPullRequest: (thread.pullRequests ?? []).some((link) => link.watching),
-      });
-    }
-    const { thread } = yield* threads.getThreadRecords(watch.threadId, []);
-    const watchesPullRequest = visibleThreadPullRequests(thread.pullRequests ?? []).some(
-      (link) => link.watch !== undefined,
-    );
-    if (!watchesPullRequest) return false;
-    const { messages } = yield* threads.getThreadRecords(watch.threadId, ["messages"], {
-      messageRoles: ["assistant"],
-      messageRunIds: [run.id],
-    });
-    const reply = messages.findLast((message) => message.text.trim().length > 0)?.text;
-    return isPausedOnPullRequest({ status: run.status, reply, watchesPullRequest });
-  });
-
-  /** Keeps following a paused thread; false when nobody waits for it any more. */
-  const keepFollowing = Effect.fn("LaunchWatches.keepFollowing")(function* (key: string) {
-    const current = open.get(key);
-    if (current === undefined) return false;
-    if (current.paused !== true) {
-      open.set(key, { ...current, paused: true });
-      yield* save;
-    }
-    yield* Effect.sleep(PAUSED_POLL);
-    return true;
-  });
-
   /** True when the thread wrote to `callerId` just now, so a notice that it ended repeats it. */
   const justReported = Effect.fn("LaunchWatches.justReported")(function* (watch: Watch) {
     const now = yield* Clock.currentTimeMillis;
@@ -309,11 +253,9 @@ const make = Effect.gen(function* () {
   /** The run's outcome and settled run id, or "gone" when its thread or run no longer exists. */
   const ended = Effect.fn("LaunchWatches.ended")(
     function* (watch: Watch) {
-      const key = keyOf(watch);
-      const newest = open.get(key)?.paused === true ? yield* newestRunOf(watch) : undefined;
       const wait = {
         threadId: watch.threadId,
-        runId: newest ?? watch.runId,
+        runId: watch.runId,
         untilDelegatedWorkSettled: true,
       };
       if (watch.environmentId === undefined) {
@@ -328,11 +270,6 @@ const make = Effect.gen(function* () {
         const run = result.timedOut ? undefined : (result.resultRun ?? result.run);
         if (run == null) return undefined;
         const status = runOutcome(run);
-        if (yield* pausedOnPullRequest(watch, { id: run.id, status })) {
-          return (yield* keepFollowing(key))
-            ? undefined
-            : { status: "gone", settledRunId: run.id as string };
-        }
         return { status, settledRunId: run.id as string };
       }
       const scope = yield* callerScope(watch.callerId);
@@ -343,11 +280,6 @@ const make = Effect.gen(function* () {
       if (result.timedOut) return undefined;
       const status = result.resultRun?.status ?? result.status;
       const settledRun = result.resultRun?.runId ?? wait.runId;
-      if (yield* pausedOnPullRequest(watch, { id: settledRun, status })) {
-        return (yield* keepFollowing(key))
-          ? undefined
-          : { status: "gone", settledRunId: settledRun as string };
-      }
       return { status, settledRunId: settledRun as string };
     },
     (effect, watch) =>

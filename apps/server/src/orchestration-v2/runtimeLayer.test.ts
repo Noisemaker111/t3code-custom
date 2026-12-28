@@ -5007,7 +5007,7 @@ it.layer(Layer.fresh(layerSharedApplicationDataPlaneTest))("PR link events", (it
       });
       const key = { host: "github.com", repository: "pingdotgg/t3code" };
       const repositoryWebUrl = "https://github.com/pingdotgg/t3code/pull/2";
-      for (const number of [1, 2]) {
+      for (const number of [1, 2, 3]) {
         yield* orchestrator.dispatch({
           type: "thread.pull-request.link",
           commandId: CommandId.make(`compact-pr-link-${number}`),
@@ -5019,28 +5019,6 @@ it.layer(Layer.fresh(layerSharedApplicationDataPlaneTest))("PR link events", (it
           ...(number === 2 ? { repositoryWebUrl } : {}),
         });
       }
-      const watchedLink = {
-        url: "https://github.com/pingdotgg/t3code/pull/3",
-        repositoryWebUrl: "https://github.com/pingdotgg/t3code/pull/3",
-        source: "manual" as const,
-      };
-      yield* orchestrator.dispatch({
-        type: "thread.pull-request.watch",
-        commandId: CommandId.make("compact-pr-watch-new"),
-        threadId,
-        ...key,
-        number: 3,
-        watching: true,
-        link: watchedLink,
-      });
-      yield* orchestrator.dispatch({
-        type: "thread.pull-request.watch",
-        commandId: CommandId.make("compact-pr-watch-existing"),
-        threadId,
-        ...key,
-        number: 2,
-        watching: true,
-      });
       const before = yield* orchestrator.getThreadShell(threadId);
       yield* orchestrator.dispatch({
         type: "thread.pull-request-link.sync",
@@ -5081,7 +5059,6 @@ it.layer(Layer.fresh(layerSharedApplicationDataPlaneTest))("PR link events", (it
       assert.deepEqual(after?.pullRequests?.[2], before?.pullRequests?.[2]);
       assert.equal(after?.pullRequests?.[1]?.stack?.id, "updated");
       assert.propertyVal(after?.pullRequests?.[1], "repositoryWebUrl", repositoryWebUrl);
-      assert.deepInclude(after?.pullRequests?.[2], watchedLink);
       assert.isTrue((yield* maintenance.rebuild).valid);
       assert.deepEqual(
         (yield* orchestrator.getThreadShell(threadId))?.pullRequests,

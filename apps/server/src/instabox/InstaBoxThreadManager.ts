@@ -1397,6 +1397,8 @@ export const layer = Layer.effect(
     });
     const boxesDir = NodePath.join(stateDir, "boxes");
     const { gateway } = yield* GitHubGateway.GitHubGateway;
+    // A box without it could not sign in to anything.
+    if (GitHubGateway.isGatewayError(gateway)) return yield* Effect.die(gateway);
     const tokens = new Map<string, { readonly token: InstaBoxSshToken; readonly at: number }>();
     const connect: MakeInstaBoxThreadManagerOptions["connect"] = Effect.fn(
       "InstaBoxThreadManager.connect",

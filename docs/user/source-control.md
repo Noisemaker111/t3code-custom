@@ -65,16 +65,16 @@ Turn on **Settings → Source control & issues → Review guides** to add a **Gu
 
 Disabled by default. In **Settings → Environments → Pull request sharing** (**Pull request routing** on mobile), opt in trusted environments to **Read PRs** or **Read and act** so review reads/actions can route through another connected environment signed into the same account on the same host (credentials never leave their machines). Enable on both source and target environments; only grant **Read and act** to environments you control.
 
-## Linked pull requests and watching
+## Linked pull requests and waiting for checks
 
 Threads can link multiple PRs (even across repos on the same host). Creating a PR via Git actions, `gh pr create`, `glab mr create`, or an agent's `link_pull_request` links it automatically; manage links from **Linked items** or the command palette.
 For a custom review URL, give the agent the full URL, repository path, and numeric review ID.
 Without a supported hosting integration, the link is saved but its status cannot be tracked.
 
 - **Agent PR tools**: Agents can read, open, update, comment on, and merge PRs in the thread's repo using your configured sign-in (refusing merges if the head moved since last read).
-- **Watch / babysit a PR**: Ask an agent to watch or babysit a PR (or toggle it in **Linked items** / click the eye icon in thread details). The server polls every 2 minutes and wakes the agent on failed checks, passed required checks, new comments/reviews from others, conflicts, merge-queue drops, or merge/close.
-  - Watched threads stay in the **Working** section while checks run (or until merge/close if the agent is waiting to act) and never auto-settle.
-  - Watching stops automatically on merge/close, Stop, settle/archive, 10 comment-only wakes in a row, or 8 consecutive read failures. Subagents cannot watch PRs—the parent thread watches instead.
+- **Wait for checks**: Ask an agent to wait for a pull request's checks or a workflow run. It uses `gh pr checks --watch` or `gh run watch` as anywhere else, and T3 Code answers them on GitHub: one watcher on the server asks GitHub once for all threads, with conditional requests that GitHub does not count while nothing changes. The agent continues within about 20 seconds of the end, and its thread stays in **Working** meanwhile.
+  - The watcher signs in as a GitHub App of your own, with read access to Actions, checks, commit statuses and pull requests: put its `github-app.json` and `github-app.pem` in `~/.secrets` of one server. Linked machines and cloud boxes are answered by that server.
+  - Where it cannot answer, `gh` fails with `T3's GitHub watcher cannot answer` and the reason. It never falls back to asking GitHub with your account.
 
 ## GitHub stacks
 

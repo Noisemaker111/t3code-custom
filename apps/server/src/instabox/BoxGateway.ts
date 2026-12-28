@@ -119,10 +119,14 @@ async function listenOn(server: NodeHttp.Server, portFile: string): Promise<numb
   return port;
 }
 
-/** Git for Windows brings one that is not on the PATH. */
-const opensslProgram = (windows = false) =>
-  (windows ? ["mingw64", "usr"] : [])
-    .map((folder) => `C:\\Program Files\\Git\\${folder}\\bin\\openssl.exe`)
+/** Git for Windows brings one that is not on the PATH, though its `git` is. */
+const opensslProgram = (path: string) =>
+  path
+    .split(";")
+    .filter((folder) => NodeFS.existsSync(NodePath.join(folder, "git.exe")))
+    .flatMap((folder) =>
+      ["mingw64", "usr"].map((part) => NodePath.join(folder, "..", part, "bin", "openssl.exe")),
+    )
     .find((file) => NodeFS.existsSync(file)) ?? "openssl";
 
 const isPublic = (address: string) =>
@@ -138,6 +142,8 @@ export async function startBoxGateway(input: {
   /** Runs, checks and pull requests, from the one place that asks GitHub about them. */
   readonly watched: GitHubRead;
   readonly windows?: boolean;
+  /** This machine's PATH, where Windows has to look for a program itself. */
+  readonly path?: string;
   /** How other requests to sites leave this machine. */
   readonly send?: typeof NodeHttps.request;
 }): Promise<BoxGateway> {
@@ -145,9 +151,13 @@ export async function startBoxGateway(input: {
   NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const file = (name: string) => NodePath.join(stateDir, name);
   const openssl = (...args: ReadonlyArray<string>) =>
-    NodeChildProcess.execFileSync(opensslProgram(input.windows), args, {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    NodeChildProcess.execFileSync(
+      input.windows ? opensslProgram(input.path ?? "") : "openssl",
+      args,
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
   if (!NodeFS.existsSync(file("secret"))) {
     NodeFS.writeFileSync(file("secret"), NodeCrypto.randomBytes(32), { mode: 0o600 });
   }

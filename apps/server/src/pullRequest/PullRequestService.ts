@@ -103,7 +103,6 @@ import {
   type ProviderFilterOptionPage,
   type ProviderListCursor,
   type ProviderChangeRequestSummary,
-  type ProviderChangeRequestWatchFingerprint,
   type PullRequestProviderApi,
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
@@ -260,15 +259,11 @@ export class PullRequestService extends Context.Service<
     readonly checks: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestChecks | null, PullRequestError>;
-    readonly watchFingerprint: (
-      input: PullRequestRef,
-    ) => Effect.Effect<ProviderChangeRequestWatchFingerprint | null, PullRequestError>;
     readonly activity: (
       input: PullRequestRef,
       mode?: "conversation" | ProviderRemarkCursor,
     ) => Effect.Effect<ProviderChangeRequestActivity, PullRequestError>;
     /** Emits when the host reports a change; empty where the host has no event feed. */
-    readonly changes: (input: PullRequestRef) => Stream.Stream<void>;
     /** Whether the project's checkout is on a forge T3 reads change requests from. */
     readonly servesProject: (projectId: ProjectId) => Effect.Effect<boolean>;
     /** The project as `servesProject` sees it: identity resolved, its forge refined. */
@@ -657,18 +652,6 @@ function withRateLimitBackoff(
     ...(api.getChangeRequestStack === undefined
       ? {}
       : { getChangeRequestStack: wrap("getChangeRequestStack", api.getChangeRequestStack) }),
-    ...(api.getChangeRequestWatchFingerprint === undefined
-      ? {}
-      : {
-          getChangeRequestWatchFingerprint: wrap(
-            "getChangeRequestWatchFingerprint",
-            api.getChangeRequestWatchFingerprint,
-          ),
-        }),
-    // A long-lived feed, not a read: the quota guard would hold its lease for hours.
-    ...(api.changeRequestEvents === undefined
-      ? {}
-      : { changeRequestEvents: api.changeRequestEvents }),
     getChangeRequestActivity: wrap("getChangeRequestActivity", api.getChangeRequestActivity),
     ...(api.getReviewThreadComments === undefined
       ? {}
@@ -1443,23 +1426,6 @@ const make = Effect.gen(function* () {
           ? own.project
           : { ...own.project, repositoryIdentity: { ...identity, provider: own.kind } };
       }),
-    );
-
-  const changes: PullRequestService["Service"]["changes"] = (input) =>
-    Stream.unwrap(
-      requireProject(input).pipe(
-        Effect.map((project) =>
-          project.api.changeRequestEvents === undefined
-            ? Stream.empty
-            : project.api.changeRequestEvents({
-                cwd: project.project.workspaceRoot,
-                repository: project.repository,
-                host: project.host,
-                number: input.number,
-              }),
-        ),
-        Effect.orElseSucceed(() => Stream.empty),
-      ),
     );
 
   // Access can change after page load; recheck every write.
@@ -3810,30 +3776,6 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const watchFingerprintCache = yield* Cache.makeWith(
-    (key: string) => {
-      const input = refOfCacheKey(key);
-      return requireProject(input).pipe(
-        Effect.flatMap((project) =>
-          project.api.getChangeRequestWatchFingerprint === undefined
-            ? Effect.succeed(null)
-            : project.api
-                .getChangeRequestWatchFingerprint({
-                  cwd: project.project.workspaceRoot,
-                  repository: project.repository,
-                  host: project.host,
-                  number: input.number,
-                })
-                .pipe(Effect.mapError(toPullRequestError("watchFingerprint"))),
-        ),
-      );
-    },
-    {
-      capacity: DETAIL_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? CHECKS_CACHE_TTL : Duration.zero),
-    },
-  );
-
   const detailCache = yield* Cache.makeWith(
     (key: string) => {
       const statsKey = statsCacheKey(key);
@@ -4979,11 +4921,7 @@ const make = Effect.gen(function* () {
     refreshAfterTurn,
     detail: credentialCached(detail),
     checks: credentialCached((input) => Cache.get(checksCache, refCacheKey(input))),
-    watchFingerprint: credentialCached((input) =>
-      Cache.get(watchFingerprintCache, refCacheKey(input)),
-    ),
     activity: credentialCached(activity),
-    changes,
     servesProject,
     addressedProject,
     preview: credentialCached(preview),

@@ -206,40 +206,6 @@ it.effect("tells each thread transition once, with its lineage", () =>
       };
       return { ...base(id, parentThreadId), type, payload };
     };
-    const wake = {
-      ...base("event:wake", parentThreadId),
-      type: "message.updated",
-      payload: {
-        id: MessageId.make("message:pr-wake"),
-        threadId: parentThreadId,
-        runId: null,
-        nodeId: null,
-        role: "user",
-        text: "Checks finished on #7.",
-        attachments: [],
-        streaming: false,
-        createdAt: now,
-        updatedAt: now,
-        createdBy: "system",
-        creationSource: "server",
-        notification: {
-          source: {
-            kind: "monitor",
-            pullRequest: {
-              host: "github.com",
-              repository: "me/app",
-              number: 7,
-              watchStartedAt: DateTime.formatIso(now),
-              headSha: "abc",
-              watchEnded: true,
-            },
-          },
-          outcome: "completed",
-          summary: "#7: checks passed",
-        },
-      },
-    } satisfies OrchestrationV2DomainEvent;
-
     for (const event of [
       ended("event:parent-done", parentRun, "completed"),
       // A later update of a settled run is not a second settlement.
@@ -259,8 +225,6 @@ it.effect("tells each thread transition once, with its lineage", () =>
       shared("event:guest-archived", null, "thread.archived"),
       shared("event:guest-asked-before-delete", [guestMessage("guest:four", "pending")]),
       shared("event:guest-deleted", [guestMessage("guest:four", "pending")], "thread.deleted"),
-      wake,
-      wake,
       ended("event:step-done", stepRun, "completed"),
     ]) {
       yield* feeder.handle(event);
@@ -287,7 +251,6 @@ it.effect("tells each thread transition once, with its lineage", () =>
         ["thread.guest_request_resolved:guest:three", parentThreadId, null, false],
         ["thread.guest_request:guest:four", parentThreadId, null, false],
         ["thread.guest_request_resolved:guest:four", parentThreadId, null, false],
-        ["pr.watch_wake:message:pr-wake", parentThreadId, null, false],
         [`thread.run_settled:${stepRun.id}`, stepThreadId, null, false],
       ],
     );
@@ -297,7 +260,7 @@ it.effect("tells each thread transition once, with its lineage", () =>
       ),
       [stepThreadId],
     );
-    const [, child, asked, answered, , sent, , closed, , archived, , deleted, woke] = events;
+    const [, child, asked, answered, , sent, , closed, , archived, , deleted] = events;
     assert.deepInclude(child, { outcome: "failed", projectId: parent.projectId });
     assert.deepInclude(asked, { kind: "approval" });
     assert.deepInclude(answered, { resolution: "resolved", actor: { type: "user" } });
@@ -305,11 +268,6 @@ it.effect("tells each thread transition once, with its lineage", () =>
     assert.deepInclude(closed, { resolution: "closed" });
     assert.deepInclude(archived, { resolution: "closed" });
     assert.deepInclude(deleted, { resolution: "closed" });
-    assert.deepInclude(woke, {
-      pullRequests: [{ host: "github.com", repository: "me/app", number: 7 }],
-      watchEnded: true,
-      summary: "#7: checks passed",
-    });
     // A subscriber that did not ask for children never hears of the child's run.
     assert.notInclude(
       (yield* hub.recent()).events.map((event) => event.threadId),

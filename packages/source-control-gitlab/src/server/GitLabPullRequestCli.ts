@@ -61,7 +61,6 @@ import {
   decodeMergeRequestGraphqlListJson,
   decodeMergeRequestListJson,
   decodeMergeRequestFileStatsJson,
-  decodeMergeRequestWatchFingerprintJson,
   decodeMergeRequestStatsJson,
   decodeMutationErrorsJson,
   decodeNotesJson,
@@ -81,7 +80,6 @@ import {
   LABEL_PERMISSION_GRAPHQL_QUERY,
   MERGE_MESSAGES_GRAPHQL_QUERY,
   MERGE_REQUEST_FILE_STATS_GRAPHQL_QUERY,
-  MERGE_REQUEST_WATCH_FINGERPRINT_GRAPHQL_QUERY,
   MERGE_REQUEST_STATS_GRAPHQL_QUERY,
   REPOSITORY_BLOBS_GRAPHQL_QUERY,
   LIST_ITEM_GRAPHQL_FIELDS,
@@ -100,7 +98,6 @@ import {
   type ProviderCheckReference,
   type ProviderCheckRerun,
   type ProviderChangeRequestSummary,
-  type ProviderChangeRequestWatchFingerprint,
   type ProviderFileStats,
   type ProviderListCursor,
   type ProviderRepositoryRef,
@@ -479,13 +476,6 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly repository: string;
       readonly number: number;
     }) => Effect.Effect<ProviderFileStats, GitLabPullRequestCliError>;
-
-    readonly getMergeRequestWatchFingerprint: (input: {
-      readonly cwd: string;
-      readonly host?: string | undefined;
-      readonly repository: string;
-      readonly number: number;
-    }) => Effect.Effect<ProviderChangeRequestWatchFingerprint | null, GitLabPullRequestCliError>;
 
     readonly listNotes: (input: {
       readonly cwd: string;
@@ -2519,19 +2509,6 @@ export const make = Effect.gen(function* () {
 
     getMergeRequestFileStats: Effect.fn("GitLabPullRequestCli.getMergeRequestFileStats")(
       mergeRequestFileStats,
-    ),
-
-    getMergeRequestWatchFingerprint: Effect.fn(
-      "GitLabPullRequestCli.getMergeRequestWatchFingerprint",
-    )((input) =>
-      graphqlRead({
-        cwd: input.cwd,
-        host: input.host,
-        operation: "getMergeRequestWatchFingerprint",
-        query: MERGE_REQUEST_WATCH_FINGERPRINT_GRAPHQL_QUERY,
-        variables: { fullPath: input.repository, iid: String(input.number) },
-        decode: decodeMergeRequestWatchFingerprintJson,
-      }),
     ),
 
     listNotes: Effect.fn("GitLabPullRequestCli.listNotes")(function (input) {

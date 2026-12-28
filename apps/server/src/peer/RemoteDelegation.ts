@@ -621,7 +621,7 @@ const make = Effect.gen(function* () {
 
   /**
    * Stops the task's own thread there as its Stop button does: its running turn, queued
-   * messages, pull request watches and delegated tasks. `key` names the stop (the follower
+   * messages and delegated tasks. `key` names the stop (the follower
    * sends one, each cancel its own), and each is recorded there once however often it is sent.
    */
   const stopThere = (

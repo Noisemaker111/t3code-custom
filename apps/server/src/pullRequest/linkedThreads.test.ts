@@ -252,9 +252,6 @@ it("signals linked-thread changes only when a linked answer could change", () =>
     [
       event("thread.metadata-updated", { title: "Unlinked rename" }),
       event("thread.pull-request-synced", { pullRequests: [link] }),
-      event("thread.pull-request-synced", {
-        pullRequests: [{ ...link, watch: { since: "2026-11-12T00:00:00.000Z" } as never }],
-      }),
       event("thread.visited", { pullRequests: [link] }),
       event("thread.pinned", { pullRequests: [link], settledAt: now }),
       { type: "thread.pull-request-link-updated", threadId, payload: link } as never,

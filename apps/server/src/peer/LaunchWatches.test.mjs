@@ -4,7 +4,6 @@ import * as NodeTest from "node:test";
 import {
   decideWatchSend,
   isExternallyWatched,
-  isPausedOnPullRequest,
   launchNoticeText,
   parseExternalWatchers,
   replaceWatchesForPair,
@@ -148,11 +147,3 @@ NodeTest.test(
     NodeAssert.match(notice("completed", "One two. ".repeat(400)), /two\.\n\n\[Cut here\. Read/);
   },
 );
-
-NodeTest.test("a turn that ends with its pull request still merging is a pause", () => {
-  const base = { status: "completed", reply: "PR is in the queue.", watchesPullRequest: true };
-  NodeAssert.equal(isPausedOnPullRequest(base), true);
-  NodeAssert.equal(isPausedOnPullRequest({ ...base, watchesPullRequest: false }), false);
-  NodeAssert.equal(isPausedOnPullRequest({ ...base, status: "failed" }), false);
-  NodeAssert.equal(isPausedOnPullRequest({ ...base, reply: "Merge it anyway?" }), false);
-});

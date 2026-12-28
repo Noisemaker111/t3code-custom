@@ -154,6 +154,7 @@ async function makeMachine(
     home,
     hubPort: 1,
     windows: process.platform === "win32",
+    path: process.env["PATH"] ?? "",
     watched,
     send: github.send,
   });
@@ -167,20 +168,24 @@ async function makeMachine(
   const wrote = writeHostGh({
     folder,
     path,
-    proxy: gateway.forHost,
-    certificate: gateway.certificate,
+    through: gateway,
     windows: process.platform === "win32",
   });
   NodeAssert.ok(wrote, "this test needs the real gh");
-  return (words: string) =>
+  return (words: string, powershell = false) =>
     new Promise<{ code: number | null; text: string; ms: number }>((resolve) => {
       const began = Date.now();
       const env = { ...process.env, GH_TOKEN: "the-chat's-own", GH_CONFIG_DIR: home, HOME: home };
       const shell = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "sh";
       const program = NodePath.join(folder, "gh").replaceAll("\\", "/");
-      const child = NodeChildProcess.spawn(shell, ["-c", `'${program}' ${words} -R me/thing`], {
-        env,
-      });
+      const command = `${words} -R me/thing`;
+      const child = powershell
+        ? NodeChildProcess.spawn(
+            "powershell.exe",
+            ["-NoProfile", "-Command", `& '${program}.cmd' ${command}; exit $LASTEXITCODE`],
+            { env },
+          )
+        : NodeChildProcess.spawn(shell, ["-c", `'${program}' ${command}`], { env });
       let text = "";
       for (const out of [child.stdout, child.stderr])
         out.on("data", (part) => (text += String(part)));
@@ -193,10 +198,13 @@ NodeTest.test("ten chats waiting on one run and its pull request cost what one d
   t.after(() => github.close());
   const watcher = new GitHubWatcher(async () => "the-app's", github.fetch);
   const gh = await makeMachine(t, github, watcher.read);
-  const waits = Array.from({ length: 5 }, () => [
-    gh("run watch 5 --exit-status --interval 60"),
-    gh("pr checks 9 --watch"),
-  ]).flat();
+  const waits = Array.from({ length: 5 }, (_, chat) => {
+    const powershell = process.platform === "win32" && chat % 2 === 1;
+    return [
+      gh("run watch 5 --exit-status --interval 60", powershell),
+      gh("pr checks 9 --watch", powershell),
+    ];
+  }).flat();
   await new Promise((resolve) => setTimeout(resolve, 10_000));
   const ended = Date.now();
   github.end();
@@ -277,3 +285,31 @@ NodeTest.test("a linked machine's gh is answered by the server's watcher", async
   const rest = github.asked.filter(({ path }) => path !== "/graphql");
   NodeAssert.ok(rest.every(({ authorization }) => authorization === "Bearer the-app's"));
 });
+
+NodeTest.test(
+  "a machine whose gateway did not start says so instead of asking GitHub",
+  async (t) => {
+    const folder = temporary(t);
+    const windows = process.platform === "win32";
+    const real = NodePath.join(folder, windows ? "gh.exe" : "gh");
+    NodeFS.writeFileSync(real, "#!/bin/sh\necho asked GitHub\n", { mode: 0o700 });
+    const programs = NodePath.join(folder, "programs");
+    writeHostGh({
+      folder: programs,
+      path: folder,
+      through: "T3's watcher cannot answer: why",
+      windows,
+    });
+    const shell = windows ? "C:\\Program Files\\Git\\bin\\bash.exe" : "sh";
+    const run = (words: string) =>
+      NodeChildProcess.spawnSync(
+        shell,
+        ["-c", `'${NodePath.join(programs, "gh").replaceAll("\\", "/")}' ${words}`],
+        { encoding: "utf8" },
+      );
+    const watch = run("run watch 5");
+    NodeAssert.equal(watch.status, 1);
+    NodeAssert.match(watch.stderr, /T3's watcher cannot answer: why/);
+    if (!windows) NodeAssert.match(run("pr create").stdout, /asked GitHub/);
+  },
+);

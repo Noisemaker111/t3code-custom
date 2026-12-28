@@ -10,7 +10,6 @@ import {
   ThreadId,
   TurnItemId,
   type OrchestrationV2Command as OrchestrationCommand,
-  type OrchestrationV2InternalCommand,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2AppThread,
@@ -33,6 +32,7 @@ import * as Ref from "effect/Ref";
 import { TestClock } from "effect/testing";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { GitHubGateway } from "../github/GitHubGateway.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as EventSink from "./EventSink.ts";
@@ -55,11 +55,6 @@ type SyncCommand = Extract<
   { readonly type: "thread.pull-request-link.sync" }
 >;
 type LinkCommand = Extract<OrchestrationCommand, { readonly type: "thread.pull-request.link" }>;
-type ChecksReopenCommand = Extract<
-  OrchestrationV2InternalCommand,
-  { readonly type: "thread.pull-request-watch.checks-reopen" }
->;
-
 const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(1));
 
 function makeThread(
@@ -229,7 +224,6 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
   const shellSnapshotReads = yield* Ref.make(0);
   const syncCommands = yield* Ref.make<ReadonlyArray<SyncCommand>>([]);
   const linkCommands = yield* Ref.make<ReadonlyArray<LinkCommand>>([]);
-  const reopenCommands = yield* Queue.unbounded<ChecksReopenCommand>();
   const summaryCalls = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
   const stackCalls = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
   const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
@@ -293,11 +287,6 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
               Effect.andThen(orchestrator.dispatch(command)),
             );
           }
-          if (command.type === "thread.pull-request-watch.checks-reopen") {
-            return Queue.offer(reopenCommands, command).pipe(
-              Effect.andThen(orchestrator.dispatch(command)),
-            );
-          }
           return Effect.die(new Error(`Unexpected command: ${command.type}`));
         },
         streamDomainEvents: Stream.fromQueue(domainEvents),
@@ -318,6 +307,20 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
       subscribeStateChanges: Effect.succeed(Stream.fromQueue(stateChanges)),
     }),
     gitManagerTestLayer(),
+    // Every question gets a new answer, so every sweep finds its pull requests changed.
+    Layer.effect(
+      GitHubGateway,
+      Effect.sync(() => {
+        let asked = 0;
+        const read = () =>
+          Promise.resolve({
+            status: 200,
+            headers: { etag: String(asked++) },
+            body: Buffer.from('{"head":{"sha":"abc"}}'),
+          });
+        return { read } as unknown as GitHubGateway["Service"];
+      }),
+    ),
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
   );
@@ -333,7 +336,6 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
     shellSnapshotReads,
     syncCommands,
     linkCommands,
-    reopenCommands,
     summaryCalls,
     stackCalls,
     domainEvents,
@@ -999,69 +1001,6 @@ describe("PullRequestSyncReactor", () => {
           ]),
           [[7, "merged"]],
         );
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("reopens a watch's checks when its thread's agent pushes", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const watch = {
-        startedAt: NOW,
-        headSha: "aaaaaaaaaa",
-        failedChecks: [],
-        passed: true,
-        passedChecks: ["test"],
-        remarksThrough: NOW,
-        remarkIds: [],
-        conflicting: false,
-        wakes: 0,
-      };
-      const watchedLink = makeLink(
-        7,
-        { state: "open" },
-        { watch: { ...watch, checksPending: false } },
-      );
-      const fixture = yield* makeHarness({
-        threads: [
-          makeThread("agent-heredoc", { pullRequests: [watchedLink] }),
-          makeThread("agent-push", { pullRequests: [watchedLink] }),
-          makeThread("agent-stack", { pullRequests: [watchedLink] }),
-          makeThread("unread", {
-            pullRequests: [makeLink(8, { state: "open" }, { watch })],
-          }),
-        ],
-      });
-
-      yield* Effect.gen(function* () {
-        yield* startAndSweep(fixture);
-        const agentHeredoc = ThreadId.make("agent-heredoc");
-        const agentPush = ThreadId.make("agent-push");
-        const agentStack = ThreadId.make("agent-stack");
-        yield* Queue.offerAll(fixture.domainEvents, [
-          commandRan(agentHeredoc, "git status && echo 'then git push'", undefined, "status"),
-          // A watch that has not read its checks yet has no answer to forget.
-          commandRan(ThreadId.make("unread"), "git push", undefined, "unread-push"),
-          commandRan(
-            agentHeredoc,
-            "cat <<'EOF' > /tmp/msg && git push\nmsg\nEOF",
-            undefined,
-            "heredoc",
-          ),
-          commandRan(agentPush, "cd app && git -C . push --force-with-lease", undefined, "push"),
-          commandRan(agentStack, '/bin/zsh -lc "gh stack submit --auto"', undefined, "stack"),
-        ]);
-        for (const [threadId, item] of [
-          [agentHeredoc, "heredoc"],
-          [agentPush, "push"],
-          [agentStack, "stack"],
-        ] as const) {
-          const command = yield* Queue.take(fixture.reopenCommands);
-          assert.deepStrictEqual(
-            [command.threadId, command.commandId],
-            [threadId, `server:pr-push-checks:${threadId}:item:${threadId}:${item}`],
-          );
-        }
       }).pipe(Effect.provide(fixture.layer));
     }),
   );

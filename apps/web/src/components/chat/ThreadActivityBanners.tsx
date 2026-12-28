@@ -12,7 +12,6 @@ import {
   type SideThreadOpenIntent,
 } from "@t3tools/client-runtime/side-thread";
 import {
-  compactBackgroundWorkLabels,
   presentPendingBackgroundWork,
   presentProviderGoal,
   providerGoalControls,
@@ -336,7 +335,7 @@ function backgroundWorkNowItem(
       presentation.title
     ),
     description: forUser ? (
-      compactBackgroundWorkLabels(rows, resolve).map((row, index) => (
+      rows.map((row, index) => (
         <Fragment key={row.taskId}>
           {index > 0 ? ", " : null}
           {row.label}
@@ -349,7 +348,7 @@ function backgroundWorkNowItem(
         {newest.label}: {newest.activity}
       </>
     ) : (
-      compactBackgroundWorkLabels(rows, resolve).map((row, index) => (
+      rows.map((row, index) => (
         <Fragment key={row.taskId}>
           {index > 0 ? ", " : null}
           {row.label}

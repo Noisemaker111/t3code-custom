@@ -46,10 +46,7 @@ import {
 import type { ProviderChangeRequestSummary } from "@t3tools/source-control-core/server/PullRequestProvider";
 
 import type * as GitHubSchema from "../../schema/github.graphql.ts";
-import type {
-  PullRequestSummaryFields,
-  PullRequestWatchFingerprintRepositoryPullRequestPullRequest as WatchedPullRequest,
-} from "./pullRequestBatches.graphql.ts";
+import type { PullRequestSummaryFields } from "./pullRequestBatches.graphql.ts";
 import {
   PageInfo as ListingPageInfo,
   PullRequestList,
@@ -1070,51 +1067,6 @@ export function toPullRequestSummary(
     checksState: rollupChecksState(rollupStates(pr.commits)),
     mergeability: toMergeability(pr.mergeable),
     ...(pr.stack === undefined ? {} : { stack: toStackMembership(pr) ?? null }),
-  };
-}
-
-export interface GitHubPullRequestWatchFingerprint {
-  readonly status: string;
-  readonly remarks: string;
-}
-
-type EditedConnection = WatchedPullRequest["comments"] | WatchedPullRequest["reviews"];
-type StateCounts = ReadonlyArray<{ readonly state: string; readonly count: number }> | null;
-
-const newestEdit = (connection: EditedConnection) =>
-  (connection?.nodes ?? []).reduce(
-    (newest, node) =>
-      node?.lastEditedAt != null && node.lastEditedAt > newest ? node.lastEditedAt : newest,
-    "",
-  );
-
-const stateCounts = (counts: StateCounts) =>
-  (counts ?? [])
-    .filter(({ count }) => count > 0)
-    .map(({ state, count }) => `${state}:${count}`)
-    .toSorted()
-    .join(",");
-
-export function toPullRequestWatchFingerprint(
-  pr: WatchedPullRequest,
-): GitHubPullRequestWatchFingerprint {
-  const contexts = pr.commits.nodes?.[0]?.commit.statusCheckRollup?.contexts;
-  return {
-    status: [
-      pr.state,
-      pr.mergeable,
-      pr.headRefOid,
-      stateCounts(contexts?.checkRunCountsByState ?? null),
-      stateCounts(contexts?.statusContextCountsByState ?? null),
-      pr.mergeQueueRemovals?.filteredCount ?? 0,
-    ].join(" "),
-    remarks: [
-      pr.comments.totalCount,
-      newestEdit(pr.comments),
-      pr.reviews?.totalCount ?? 0,
-      newestEdit(pr.reviews),
-      pr.reviewThreads.totalCount,
-    ].join(" "),
   };
 }
 

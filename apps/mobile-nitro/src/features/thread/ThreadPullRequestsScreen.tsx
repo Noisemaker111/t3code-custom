@@ -11,10 +11,7 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  canStartThreadPullRequestWatch,
-  planThreadPullRequestMutation,
-} from "@t3tools/client-runtime/thread-pull-request-compatibility";
+import { planThreadPullRequestMutation } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import {
   openFirstPullRequestListLines,
   type PullRequestListLine,
@@ -113,9 +110,6 @@ function LinkedPullRequestRow(props: {
               </Text>
             </View>
           ) : null}
-          {isOpenLink(link) && link.watch !== undefined ? (
-            <Icon name="eye" size={13} color={theme.muted} />
-          ) : null}
         </View>
         <Text fontSize={16} fontWeight="medium" color={theme.foreground} numberOfLines={2}>
           {snapshot?.title ?? m(msg("Waiting for host state"))}
@@ -153,8 +147,6 @@ export function ThreadPullRequestsScreen() {
   );
   const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const canEdit = canOperate && capabilities !== undefined;
-  const canWatch = canOperate && capabilities?.threadPullRequestWatch === true;
-  const canStartWatch = canWatch && thread !== null && canStartThreadPullRequestWatch(thread);
   const terminology = sourceControlClients.get(project?.repositoryIdentity?.provider).changeRequest;
   const term = changeRequestTermKind(terminology.singular);
 
@@ -239,19 +231,9 @@ export function ThreadPullRequestsScreen() {
   };
 
   const menu = (link: ThreadPullRequestLink): MenuEntry[] => {
-    const watching = link.watch !== undefined;
     return [
       { id: "copy", title: m(msg("Copy link")), systemImage: "link" },
       { id: "browser", title: m(msg("Open in browser")), systemImage: "safari" },
-      ...((watching ? canWatch : canStartWatch) && isOpenLink(link)
-        ? [
-            {
-              id: "watch",
-              title: watching ? m(msg("Stop watching")) : m(msg("Watch for changes")),
-              systemImage: watching ? "eye.slash" : "eye",
-            },
-          ]
-        : []),
       ...(canEdit
         ? [
             {
@@ -272,25 +254,6 @@ export function ThreadPullRequestsScreen() {
     if (id === "copy") copyText(link.url);
     else if (id === "browser") openUrl(link.url);
     else if (id === "unlink") setLinked(link, false);
-    else if (id === "watch" && thread !== null)
-      void report(
-        mNow(msg("Couldn't change watching")),
-        runAtomCommand(
-          appAtomRegistry,
-          threadEnvironment.watchPullRequest,
-          {
-            environmentId: thread.environmentId,
-            input: {
-              threadId: thread.id,
-              host: link.host,
-              repository: link.repository,
-              number: link.number,
-              watching: link.watch === undefined,
-            },
-          },
-          { reportFailure: false },
-        ),
-      );
   };
 
   const open = (link: ThreadPullRequestLink) => {

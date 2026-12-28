@@ -377,7 +377,6 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         const pullRequestLink = (
           number: number,
           state: "open" | "merged",
-          watched: boolean,
         ): ThreadPullRequestLink => ({
           host: "github.com",
           repository: "acme/web",
@@ -395,29 +394,14 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             syncedAt: `2026-08-04T11:0${number}:00.000Z`,
           },
           stack: null,
-          ...(watched
-            ? {
-                watch: {
-                  startedAt: "2026-08-04T11:30:00.000Z",
-                  headSha: null,
-                  failedChecks: [],
-                  passed: false,
-                  passedChecks: [],
-                  remarksThrough: "2026-08-04T11:30:00.000Z",
-                  remarkIds: [],
-                  conflicting: false,
-                  wakes: 0,
-                },
-              }
-            : {}),
         });
         const baseParentShell = makeShell({
           threadId: parentThreadId,
           title: "Parent",
           pullRequests: [
-            pullRequestLink(1, "merged", false),
-            pullRequestLink(2, "open", true),
-            ...[3, 4, 5, 6, 7, 8].map((number) => pullRequestLink(number, "open", false)),
+            pullRequestLink(1, "merged"),
+            pullRequestLink(2, "open"),
+            ...[3, 4, 5, 6, 7, 8].map((number) => pullRequestLink(number, "open")),
           ],
         });
         let currentRuns: ReadonlyArray<OrchestrationV2Run> = [
@@ -473,15 +457,11 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(result.thread.pendingBackgroundTasks).toEqual([
             { taskId: "task-subagent", kind: "subagent", childThreadId },
           ]);
-          // Every page read must not repeat each linked PR, and an open PR shows whether it is watched.
-          // A thread with many open PRs previews a few, watched first, then newest.
+          // Every page read must not repeat each linked PR. A thread with many open PRs previews
+          // the newest few.
           const listed = result.thread.pullRequests ?? [];
-          expect(listed.map((link) => link.number)).toEqual([2, 8, 7, 6, 5]);
+          expect(listed.map((link) => link.number)).toEqual([8, 7, 6, 5, 4]);
           expect(result.thread.openPullRequestCount).toBe(7);
-          expect(listed.find((link) => link.number === 2)).toMatchObject({
-            watching: true,
-            watchStartedAt: "2026-08-04T11:30:00.000Z",
-          });
           const laterPage = yield* service.readThread(makeScope(), {
             threadId: parentThreadId,
             afterPosition: 0,

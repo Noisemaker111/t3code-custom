@@ -116,14 +116,6 @@ export const shouldNotifyLaunchWatch = (input: NotifyDecisionInput): boolean => 
 const asksQuestion = (reply: string | undefined): boolean =>
   /\?[*_`"')\]]*$/.test(reply?.trim() ?? "");
 
-/** A turn that ended while its pull request is still being merged is a pause, not an ending. */
-export const isPausedOnPullRequest = (input: {
-  readonly status: string;
-  readonly reply: string | undefined;
-  readonly watchesPullRequest: boolean;
-}): boolean =>
-  input.status === "completed" && input.watchesPullRequest && !asksQuestion(input.reply);
-
 const NOTICE_MESSAGE_CHARS = 2_000;
 
 /** The longest run of whole sentences or lines that fits; a single longer one is cut at a word. */

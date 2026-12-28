@@ -166,6 +166,31 @@ interface Subject {
 }
 
 /**
+ * Changes whenever what it is about does: a pull request with its head's checks, or any pull request
+ * of the repository. Free as long as it stays the same.
+ */
+export async function versionOf(
+  read: GitHubRead,
+  { repository, number }: Subject,
+  within?: number,
+): Promise<string> {
+  const ask = (path: string) => read(`/repos/${repository}/${path}`, undefined, within);
+  const mark = (one: GitHubAnswer) => {
+    if (one.status !== 200) throw new Error(`GitHub answered ${one.status} for ${repository}`);
+    return one.headers["etag"] ?? String(one.body);
+  };
+  if (number === undefined) {
+    return mark(await ask("pulls?state=all&sort=updated&direction=desc&per_page=1"));
+  }
+  const pull = await ask(`pulls/${number}`);
+  const { head } = JSON.parse(String(pull.body)) as { head?: { sha: string } };
+  const checks = await Promise.all(
+    ["check-runs", "status"].map((what) => ask(`commits/${head?.sha}/${what}?per_page=100`)),
+  );
+  return [pull, ...checks].map(mark).join(" ");
+}
+
+/**
  * `gh` asks about pull requests in GraphQL, which has no "has this changed?". The same question gets the
  * same answer until what it is about changes in what `read` gives.
  */
@@ -199,22 +224,6 @@ export function pullRequestAnswers(read: GitHubRead) {
       if (pull?.id && pull.number) known.set(pull.id, { repository, number: pull.number });
     }
   };
-  const versionOf = async ({ repository, number }: Subject, within: number) => {
-    const ask = (path: string) => read(`/repos/${repository}/${path}`, undefined, within);
-    const mark = (one: GitHubAnswer) => {
-      if (one.status !== 200) throw new Error(`GitHub answered ${one.status} for ${repository}`);
-      return one.headers["etag"] ?? String(one.body);
-    };
-    if (number === undefined) {
-      return mark(await ask("pulls?state=all&sort=updated&direction=desc&per_page=1"));
-    }
-    const pull = await ask(`pulls/${number}`);
-    const { head } = JSON.parse(String(pull.body)) as { head?: { sha: string } };
-    const checks = await Promise.all(
-      ["check-runs", "status"].map((what) => ask(`commits/${head?.sha}/${what}?per_page=100`)),
-    );
-    return [pull, ...checks].map(mark).join(" ");
-  };
 
   /** The answer for one GraphQL request, `ask` being the way to GitHub. Null when it is not one of these. */
   return async (
@@ -232,7 +241,7 @@ export function pullRequestAnswers(read: GitHubRead) {
       return answer;
     }
     const answered = async () => {
-      const version = subject === undefined ? "schema" : await versionOf(subject, within);
+      const version = subject === undefined ? "schema" : await versionOf(read, subject, within);
       const before = kept.get(body);
       const lasts = schema ? SCHEMA_MS : PULL_MS;
       if (before?.version === version && Date.now() - before.at < lasts) return before.answer;

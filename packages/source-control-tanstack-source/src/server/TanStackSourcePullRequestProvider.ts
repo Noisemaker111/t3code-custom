@@ -21,7 +21,6 @@ import * as Schema from "effect/Schema";
 
 import { definition, pullRequestRepository } from "../shared/definition.ts";
 import * as TanStackSourceApi from "./TanStackSourceApi.ts";
-import * as Events from "./tanStackSourceEvents.ts";
 import * as Hosts from "./tanStackSourceHosts.ts";
 import * as Json from "./tanStackSourceJson.ts";
 import * as Listing from "./tanStackSourceListing.ts";
@@ -69,7 +68,6 @@ type PullRef = ProviderRepositoryRef & { readonly number: number };
 
 export const make = Effect.gen(function* () {
   const api = yield* TanStackSourceApi.TanStackSourceApi;
-  const events = yield* Events.make;
 
   const failure = (operation: string, detail: string, cause?: unknown) =>
     new PullRequestProviderError({
@@ -476,8 +474,6 @@ export const make = Effect.gen(function* () {
         return { checks, state: pull.state };
       },
     ),
-
-    changeRequestEvents: (input) => events(input),
 
     getChangeRequestStack: Effect.fn("TanStackSourcePullRequestProvider.getChangeRequestStack")(
       function* (input) {

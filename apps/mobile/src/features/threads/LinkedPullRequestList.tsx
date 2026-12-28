@@ -81,7 +81,6 @@ export const LinkedPullRequestRow = memo(function LinkedPullRequestRow(props: {
           messages,
         )
       : null;
-  const watching = open && link.watch !== undefined;
   const additions = snapshot?.additions ?? 0;
   const deletions = snapshot?.deletions ?? 0;
   const term = changeRequestTermKind(
@@ -117,7 +116,6 @@ export const LinkedPullRequestRow = memo(function LinkedPullRequestRow(props: {
               },
             )}`
           : undefined,
-        watching ? gt`watching` : undefined,
         checks === null
           ? undefined
           : snapshot?.checksState === "passing"
@@ -187,9 +185,6 @@ export const LinkedPullRequestRow = memo(function LinkedPullRequestRow(props: {
               />
               <Text className="text-2xs tabular-nums text-foreground-muted">{stack.size}</Text>
             </View>
-          ) : null}
-          {watching ? (
-            <SymbolView name="eye" size={13} tintColorClassName="accent-foreground-muted" />
           ) : null}
           {checks ? (
             <SymbolView name={checks.icon} size={13} tintColorClassName={checks.tint} />

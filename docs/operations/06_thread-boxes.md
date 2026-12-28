@@ -23,6 +23,8 @@ On GitHub a box may change only its thread's own repositories: the remotes of it
 
 Files a project needs that may not go on GitHub, such as a game's own art, stay on the server in `~/private-files/<owner>/<name>`, in small letters. A box that may read that repository reads them at `$HTTPS_PROXY/files/<owner>/<name>/`, any range of them, and cannot change them; `rclone mount` shows them as a folder without copying them. The code is in [`BoxFiles.ts`](../../apps/server/src/instabox/BoxFiles.ts).
 
+What `gh` asks about runs, checks and pull requests never leaves with the server's own GitHub sign-in: the one watcher ([`GitHubWatcher.ts`](../../apps/server/src/github/GitHubWatcher.ts)) answers it with a read-only GitHub App's token, for boxes, for agents on the server and, over the link, for agents on linked machines. Its key files are `~/.secrets/github-app.json` and `~/.secrets/github-app.pem`.
+
 **Known gap:** GraphQL is not limited yet. `gh` uses it for most of its commands, and a GraphQL request does not name a repository in its address, so through it a box can still read and change every repository this server's GitHub sign-in can.
 
 Antigravity's Google sign-in works only where it was made, so `agy` itself runs on the server. The shells it finds run each command in the thread's box, with a save before and after. If the box or a save fails, the command fails; it never runs on the server.
