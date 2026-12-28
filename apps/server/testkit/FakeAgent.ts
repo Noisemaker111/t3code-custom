@@ -44,10 +44,14 @@ export interface FakeTurn {
 export const make = Effect.gen(function* () {
   const turns = yield* Queue.unbounded<FakeTurn>();
   const steers = yield* Queue.unbounded<string>();
+  const ended = yield* Queue.unbounded<void>();
+  /** What it left running in the background, which ends with its process. */
+  const left: { waits: ReadonlyArray<ProviderAdapter.ProviderAdapterPendingWait> } = { waits: [] };
   const openSession = Effect.fnUntraced(function* (input: {
     readonly providerSessionId: ProviderSessionId;
   }) {
     const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent, Cause.Done>();
+    yield* Effect.addFinalizer(() => Queue.offer(ended, undefined));
     let interrupt: Effect.Effect<void> = Effect.void;
     const startTurn = Effect.fnUntraced(function* (turn: ProviderAdapter.ProviderAdapterTurnInput) {
       const providerTurnId = ProviderTurnId.make(`turn:${turn.attemptId}`);
@@ -106,6 +110,9 @@ export const make = Effect.gen(function* () {
         status: "ready",
       }),
       events: Stream.fromQueue(events),
+      backgroundTasksEndWithProcess: true,
+      hasPendingBackgroundWork: Effect.sync(() => left.waits.length > 0),
+      pendingWaits: Effect.sync(() => left.waits),
       ensureThread: Effect.fnUntraced(function* (thread) {
         const now = yield* DateTime.now;
         return {
@@ -139,6 +146,9 @@ export const make = Effect.gen(function* () {
     } satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
   });
   return {
+    left,
+    /** The next end of its process. */
+    ended: Queue.take(ended),
     /** The next turn the server starts. */
     next: Queue.take(turns),
     /** The next message that joins the turn it is in. */
