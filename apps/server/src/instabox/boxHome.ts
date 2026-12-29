@@ -4,6 +4,7 @@
 export const SETTINGS = [
   ".claude/settings.json",
   ".claude/CLAUDE.md",
+  ".claude/hooks",
   ".claude/skills",
   ".claude/output-styles",
   ".claude/plugins",

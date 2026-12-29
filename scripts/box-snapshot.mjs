@@ -141,6 +141,10 @@ printf '[Unit]\\nRequiresMountsFor=/data\\n[Mount]\\nWhat=/data/home-t3\\nWhere=
 sudo systemctl daemon-reload
 sudo systemctl enable --now $unit 2>/dev/null
 mountpoint -q ${HOME}
+if [ -L /usr/include/x86_64-linux-gnu/asm/bitsperlong.h ] && [ ! -f /usr/local/include/asm/bitsperlong.h ]; then
+  sudo mkdir -p /usr/local/include/asm
+  sudo cp -rL /usr/include/x86_64-linux-gnu/asm/. /usr/local/include/asm/
+fi
 `;
 
 const started = Date.now();
