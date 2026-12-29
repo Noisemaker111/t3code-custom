@@ -10,6 +10,7 @@ import * as NodeTimersPromises from "node:timers/promises";
 import { BoxConnection } from "./BoxConnection.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
+import { antigravityOutputFiles } from "./BoxShell.ts";
 
 const has = (command: string) =>
   NodeChildProcess.spawnSync(command, ["--version"], { stdio: "ignore" }).status === 0;
@@ -157,4 +158,134 @@ NodeTest.it("the box's own look tells once that its disk is nearly full", async 
   NodeAssert.equal(nearlyFull, 1);
   NodeAssert.equal(NodeFS.statSync(NodePath.join(dir, "reserve")).size, 4096);
   NodeFS.rmSync(dir, { recursive: true, force: true });
+});
+
+NodeTest.it(
+  "verifies critical launchers and hook configs by content on first connect even when older than image",
+  { skip: !has("rsync") },
+  async (test) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-verify-"));
+    const home = NodePath.join(dir, "home");
+    const boxHome = NodePath.join(dir, "box-home");
+    const bin = NodePath.join(dir, "bin");
+    for (const folder of [
+      NodePath.join(home, ".blood/bin"),
+      NodePath.join(home, ".blood/prof"),
+      NodePath.join(home, ".local/bin"),
+      NodePath.join(home, ".codex"),
+      NodePath.join(home, ".claude"),
+      NodePath.join(boxHome, ".blood/bin"),
+      NodePath.join(boxHome, ".blood/prof"),
+      NodePath.join(boxHome, ".local/bin"),
+      NodePath.join(boxHome, ".codex"),
+      NodePath.join(boxHome, ".claude"),
+      bin,
+    ]) {
+      NodeFS.mkdirSync(folder, { recursive: true });
+    }
+    const critical: ReadonlyArray<readonly [string, string, string]> = [
+      [".blood/bin/blood", "#!/bin/sh\necho NEW1\n", "#!/bin/sh\necho OLD1\n"],
+      [".blood/prof/libprof.so", "PROF-NEW", "PROF-OLD"],
+      [".blood/prof/libcnt.so", "CNT-NEW!", "CNT-OLD!"],
+      [".local/bin/agent-guard", "#!/bin/sh\necho NEW2\n", "#!/bin/sh\necho OLD2\n"],
+      [".codex/hooks.json", '{"v":"new3"}\n', '{"v":"old3"}\n'],
+      [".codex/AGENTS.md", "# AGENTS NEW\n", "# AGENTS OLD\n"],
+      [".claude/settings.json", '{"v":"new4"}\n', '{"v":"old4"}\n'],
+      [".claude/CLAUDE.md", "# CLAUDE NEW\n", "# CLAUDE OLD\n"],
+    ];
+    const oldEpochSeconds = 1_797_724_800; // 2026-12-20T00:00:00Z
+    for (const [rel, serverBody, staleBoxBody] of critical) {
+      const serverFile = NodePath.join(home, rel);
+      const boxFile = NodePath.join(boxHome, rel);
+      NodeFS.writeFileSync(serverFile, serverBody);
+      NodeFS.writeFileSync(boxFile, staleBoxBody);
+      // Same size and identical old mtime, both older than imageTime.
+      NodeFS.utimesSync(serverFile, oldEpochSeconds, oldEpochSeconds);
+      NodeFS.utimesSync(boxFile, oldEpochSeconds, oldEpochSeconds);
+    }
+    // Fake ssh that rewrites destination home to boxHome so rsync copies server home -> boxHome.
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "ssh"),
+      `#!/bin/bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -M) master=1; shift ;;
+    -S) socket="$2"; shift 2 ;;
+    -o|-i|-p|-R|-L) shift 2 ;;
+    -*) shift ;;
+    *) shift; break ;;
+  esac
+done
+[ -z "$master" ] || { : > "$socket"; exec sleep 1000; }
+cmd=$(printf '%s' "$*" | sed "s|${home}|${boxHome}|g")
+exec sh -c "$cmd"
+`,
+      { mode: 0o755 },
+    );
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    const keyFile = NodePath.join(dir, "key");
+    NodeFS.writeFileSync(keyFile, "");
+    NodeFS.writeFileSync(`${keyFile}.pub`, "");
+    const gateway = {
+      port: 1,
+      certificate: "",
+      secretFor: () => "pass",
+      placeholder: () => "none",
+      target: (port: number) => port,
+      allow: () => {},
+    } as unknown as BoxGateway;
+    const control = NodePath.join(boxHome, ".t3box");
+    NodeFS.mkdirSync(NodePath.join(control, "bin"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(control, "bin/plain"), '#!/bin/sh\nexec "$@"\n', {
+      mode: 0o755,
+    });
+    const box = await BoxConnection.open(
+      {
+        address: { machineId: "m1", host: "none", port: 1, token: "none" },
+        home,
+        // Image is NEWER than the files' timestamps, and files have same size + mtime on both sides.
+        imageTime: 1_798_416_000_000, // 2026-12-28T00:00:00Z
+        stateDir: NodePath.join(dir, "state"),
+        attachmentsDir: NodePath.join(dir, "attachments"),
+        keyFile,
+        loopbackPorts: [],
+        gateway,
+        keyFiles: [],
+        saved: true,
+      },
+      async () => {},
+    );
+    test.after(() => {
+      box.close();
+      process.env.PATH = path;
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    });
+    await box.homeReady;
+    for (const [rel, serverBody] of critical) {
+      NodeAssert.equal(
+        NodeFS.readFileSync(NodePath.join(boxHome, rel), "utf8"),
+        serverBody,
+        `${rel} must be verified by content on first connect`,
+      );
+    }
+  },
+);
+
+NodeTest.it("extracts only the active thread's Antigravity generated output files", () => {
+  const profile = "/srv/t3/.t3/userdata/providers/antigravity/abc";
+  const step = `${profile}/antigravity-acp/brain/conv-1/.system_generated/steps/4/output.txt`;
+  const task = `${profile}/antigravity-acp/brain/conv-1/.system_generated/tasks/t1.log`;
+  const other = `${profile}/antigravity-acp/brain/conv-2/.system_generated/steps/1/output.txt`;
+  const token = `${profile}/antigravity-acp/acp_token.json`;
+  const escape = `${profile}/antigravity-acp/brain/conv-1/.system_generated/steps/../../acp_token.json`;
+  const first = antigravityOutputFiles(
+    ["-c", `cat '${step}' "${task}" ${token} ${escape}`],
+    profile,
+    undefined,
+  );
+  NodeAssert.equal(first.convId, "conv-1");
+  NodeAssert.deepEqual(first.files, [step, task]);
+  const second = antigravityOutputFiles(["-c", `cat '${other}'`], profile, first.convId);
+  NodeAssert.deepEqual(second.files, []);
 });

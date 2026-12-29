@@ -13,10 +13,12 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
+import * as Metric from "effect/Metric";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -28,10 +30,12 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import * as GitHubGateway from "../github/GitHubGateway.ts";
 import {
+  boxBridgeDuration,
   boxOperationDuration,
   boxOperationsTotal,
   boxRsyncFilesTotal,
   increment,
+  metricAttributes,
   withMetrics,
 } from "../observability/Metrics.ts";
 import { type BoxRun, makeBoxBudget, type StartReason } from "./BoxBudget.ts";
@@ -43,7 +47,7 @@ import {
   sentEnvironment,
 } from "./BoxConnection.ts";
 import { HUB_KEY_FILE, openCodeKeyFiles } from "./BoxGateway.ts";
-import { type BoxShell, openBoxShell } from "./BoxShell.ts";
+import { antigravityOutputFiles, type BoxShell, openBoxShell } from "./BoxShell.ts";
 import { projectsIn } from "./BoxProjects.ts";
 import { BoxCheckoutSync, type KeptJobs } from "./BoxSync.ts";
 import { runningLongerThan } from "./boxCommands.ts";
@@ -332,8 +336,11 @@ export type ThreadBox = Pick<
   | "launch"
   | "close"
 > & {
+  readonly syncCheckout?: BoxConnection["syncCheckout"];
+  readonly bringFiles?: BoxConnection["bringFiles"];
   readonly sync: Pick<BoxCheckoutSync, "reap" | "jobs" | "left" | "made" | "sync"> & {
     readonly rsyncFiles?: { toBox: number; toServer: number };
+    readonly bridgeMs?: { local: number; ssh: number };
   };
 };
 
@@ -483,18 +490,38 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   };
   /** Threads whose idle box could not go when its room was needed, so it is still there. */
   const stuck = new Map<string, { readonly at: number; readonly why: string }>();
-  /** Drains per-box rsync file counts into OTLP metrics. */
+  /** Drains per-box rsync file counts and local/ssh bridge spans into OTLP metrics. */
   const flushRsyncCounts = Effect.fn("InstaBoxThreadManager.flushRsyncCounts")(function* (
     box: ThreadBox,
   ) {
     const counts = box.sync.rsyncFiles;
-    if (counts === undefined) return;
-    const toBox = counts.toBox;
-    const toServer = counts.toServer;
-    counts.toBox = 0;
-    counts.toServer = 0;
-    if (toBox > 0) yield* increment(boxRsyncFilesTotal, { direction: "toBox" }, toBox);
-    if (toServer > 0) yield* increment(boxRsyncFilesTotal, { direction: "toServer" }, toServer);
+    if (counts !== undefined) {
+      const toBox = counts.toBox;
+      const toServer = counts.toServer;
+      counts.toBox = 0;
+      counts.toServer = 0;
+      if (toBox > 0) yield* increment(boxRsyncFilesTotal, { direction: "toBox" }, toBox);
+      if (toServer > 0) yield* increment(boxRsyncFilesTotal, { direction: "toServer" }, toServer);
+    }
+    const bridge = box.sync.bridgeMs;
+    if (bridge !== undefined) {
+      const local = bridge.local;
+      const ssh = bridge.ssh;
+      bridge.local = 0;
+      bridge.ssh = 0;
+      if (local > 0) {
+        yield* Metric.update(
+          Metric.withAttributes(boxBridgeDuration, metricAttributes({ hop: "local" })),
+          Duration.millis(local),
+        );
+      }
+      if (ssh > 0) {
+        yield* Metric.update(
+          Metric.withAttributes(boxBridgeDuration, metricAttributes({ hop: "ssh" })),
+          Duration.millis(ssh),
+        );
+      }
+    }
   });
   /** The idle boxes that could not make room, as last logged. */
   let toldKept = "";
@@ -1597,15 +1624,23 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             agents.delete(threadId);
             if (NodePath.basename(command) === "agy") {
               let count = 0;
+              const geminiIdx = args.indexOf("--gemini-dir");
+              const profileDir =
+                geminiIdx !== -1 && typeof args[geminiIdx + 1] === "string"
+                  ? args[geminiIdx + 1]
+                  : undefined;
+              let convId = continues;
               const context = yield* Effect.context<never>();
               const run = Effect.runPromiseWith(context);
               const opened = yield* attempt("setting up its shell", () =>
                 openBoxShell(
                   NodePath.join(stateDir, "boxes", "shells", hashOf(unit)),
-                  async (shell, from) => {
+                  async (shell, from, shellArgs) => {
                     count += 1;
+                    const output = antigravityOutputFiles(shellArgs, profileDir, convId);
+                    convId = output.convId;
                     const started = await run(
-                      runInBox(threadId, cwd, `${unit}:${count}`, shell, from).pipe(
+                      runInBox(threadId, cwd, `${unit}:${count}`, shell, from, output.files).pipe(
                         Effect.mapError(asBoxError),
                       ),
                     );
@@ -1664,6 +1699,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     unit: string,
     shell: string,
     cwd: string,
+    extraFiles: ReadonlyArray<string> = [],
   ) {
     const box = yield* locked(
       threadId,
@@ -1671,8 +1707,22 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         const opened = yield* ready(threadId, "needed", folder);
         // The agent edits files here itself, so the box needs those first.
         settled.delete(threadId);
-        yield* bring(threadId, opened, folder);
-        update(threadId, { saved: false });
+        if (opened.syncCheckout !== undefined && opened.folders.has(folder)) {
+          yield* report(
+            threadId,
+            yield* copying("bringing its folder over", () => opened.syncCheckout!(folder, false)),
+          );
+          yield* flushRsyncCounts(opened);
+        } else {
+          yield* bring(threadId, opened, folder);
+        }
+        if (extraFiles.length > 0 && opened.bringFiles !== undefined) {
+          yield* copying("bringing provider output files over", () =>
+            opened.bringFiles!(extraFiles),
+          );
+          yield* flushRsyncCounts(opened);
+        }
+        if (records.get(threadId)?.saved !== false) update(threadId, { saved: false });
         return opened;
       }),
     );
@@ -1692,7 +1742,21 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           const { left } = yield* attempt("looking at a command", () => current.sync.left(unit));
           // Something it left running can still change files, so the box is not at rest yet.
           if (left === 0) box.units.delete(unit);
-          yield* saveAll(threadId, current);
+          // Always run a synchronous checkout sync after shell commands so immediate provider reads never see stale files.
+          if (
+            !stopped &&
+            left === 0 &&
+            current.syncCheckout !== undefined &&
+            current.folders.has(folder)
+          ) {
+            yield* report(
+              threadId,
+              yield* copying("saving its work", () => current.syncCheckout!(folder, false)),
+            );
+            yield* flushRsyncCounts(current);
+          } else {
+            yield* saveAll(threadId, current);
+          }
           wantedAt.set(threadId, nowMs());
         }),
       );

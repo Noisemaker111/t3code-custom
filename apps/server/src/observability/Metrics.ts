@@ -157,6 +157,10 @@ export const boxRsyncFilesTotal = Metric.counter("t3_box_rsync_files_total", {
   incremental: true,
 });
 
+export const boxBridgeDuration = Metric.timer("t3_box_bridge_duration", {
+  description: "Wall time of T3 <-> box bridge hops, split by local vs ssh.",
+});
+
 export const metricAttributes = (
   attributes: Readonly<Record<string, unknown>>,
 ): ReadonlyArray<[string, string]> => Object.entries(compactMetricAttributes(attributes));

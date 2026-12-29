@@ -72,6 +72,8 @@ const CLAUDE_CHAT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 const FULL_MIB = 512;
 /** A busy agent writes all the time, and one word about it every few seconds is enough. */
 const WATCH_SAYS_MS = 5000;
+/** Avoid re-scanning settings and launchers with `find` more often than this per box. */
+const SETTINGS_CHECK_MS = 15_000;
 const NOT_PREPARED = "t3box-not-prepared";
 
 /** Gigabytes the image already has, so only what changed here since then is worth looking at. */
@@ -80,11 +82,24 @@ const PROGRAM_FILES = [
   ".local/lib/node_modules",
   ".blood/bin",
   ".blood/default",
+  ".blood/prof",
   ".4thwall-githooks",
 ];
 
 /** The few of them that are small and change often, so a box that works for hours gets them too. */
-const LAUNCHERS = [".blood/bin", ".local/bin", ".4thwall-githooks"];
+const LAUNCHERS = [".blood/bin", ".blood/prof", ".local/bin", ".4thwall-githooks"];
+
+/** Critical launchers, profiling libs, and instruction/hook configs verified by content on first connect even if older than the image. */
+const ALWAYS_VERIFY_ON_FIRST_CONNECT = [
+  ".blood/bin/blood",
+  ".blood/prof/libprof.so",
+  ".blood/prof/libcnt.so",
+  ".local/bin/agent-guard",
+  ".codex/hooks.json",
+  ".codex/AGENTS.md",
+  ".claude/settings.json",
+  ".claude/CLAUDE.md",
+];
 
 const SENT_ALWAYS = ["T3CODE_THREAD_ID", "TOOL_OUTPUT_MASK_OFF"];
 /**
@@ -233,6 +248,7 @@ export class BoxConnection {
   private news = true;
   private low: BoxLowSpace | null = null;
   private toldFull = 0;
+  private lastSettingsCheckAt = 0;
 
   private constructor(input: BoxConnectionInput) {
     this.input = input;
@@ -357,6 +373,9 @@ export class BoxConnection {
       [`${dir}/gateway`]: proxy,
       [`${dir}/ca.pem`]: gateway.certificate,
       [`${dir}/gitconfig`]: [
+        // Default for new branches in boxes without an upstream; user and repo configs override it.
+        "[push]",
+        "\tautoSetupRemote = true",
         "[include]",
         `\tpath = ${home}/.gitconfig`,
         ...["github.com", "gist.github.com"].flatMap((host) => [
@@ -419,7 +438,7 @@ export class BoxConnection {
         // A full disk takes no files, so nothing could be saved from it. Caches rebuild themselves.
         `[ "$(df --output=avail -m ${quote(this.input.home)} | tail -1)" -gt ${FULL_MIB} ] || rm -rf ${quote(this.input.home)}/.cache/*`,
         // A dropped connection would otherwise hold the forwarded ports until it times out.
-        `old=$(cat sshd.pid 2>/dev/null) && kill "$old" 2>/dev/null && sleep 0.3`,
+        `old=$(cat sshd.pid 2>/dev/null) && kill "$old" 2>/dev/null && { i=0; while [ $i -lt 15 ] && kill -0 "$old" 2>/dev/null; do sleep 0.02; i=$((i+1)); done; }`,
         "echo $$ > sshd.pid",
         `exec /usr/sbin/sshd -i -f ${this.control}/sshd_config`,
       ].join("; "),
@@ -603,10 +622,11 @@ export class BoxConnection {
    * launchers or settings are synced once instead of re-uploaded on every save.
    */
   private async bringHome(scope: "all" | "settings" = "all"): Promise<void> {
+    const from = Date.now();
+    if (scope === "settings" && from - this.lastSettingsCheckAt < SETTINGS_CHECK_MS) return;
     const { home, stateDir, imageTime } = this.input;
     const stamp = NodePath.join(stateDir, "home");
     const settingsStamp = NodePath.join(stateDir, "home-settings");
-    const from = Date.now();
     const before = NodeFS.existsSync(stamp) ? Number(NodeFS.readFileSync(stamp, "utf8")) : null;
     const settingsBefore = NodeFS.existsSync(settingsStamp)
       ? Number(NodeFS.readFileSync(settingsStamp, "utf8"))
@@ -621,6 +641,7 @@ export class BoxConnection {
       changedSince(home, present(scope === "all" ? PROGRAM_FILES : LAUNCHERS), since),
     ]);
     const files = [...settings, ...programs].filter((rel) => !SERVER_ONLY.includes(rel));
+    const verified = initialFull ? present(ALWAYS_VERIFY_ON_FIRST_CONNECT) : [];
     await this.sync.rsync(
       "toBox",
       home,
@@ -634,9 +655,14 @@ export class BoxConnection {
       // On initial full sync, the image already has SETTINGS; let rsync skip unchanged files by size+mtime.
       { ignoreTimes: !initialFull },
     );
+    // Run sequentially after the initial --delete pass to avoid concurrent writes to overlapping paths.
+    if (verified.length > 0) {
+      await this.sync.rsync("toBox", home, verified, ["--checksum"], { ignoreTimes: false });
+    }
     // Advance settings stamp so changed launchers/settings sync once; full stamp tracks PROGRAM_FILES too.
     if (scope === "all") NodeFS.writeFileSync(stamp, String(from));
     NodeFS.writeFileSync(settingsStamp, String(from));
+    this.lastSettingsCheckAt = from;
   }
 
   /** A thread's own chat files, both ways; the newer copy of each wins, and both only ever grow. */
@@ -706,6 +732,42 @@ export class BoxConnection {
       mode: 0o600,
     });
     NodeFS.renameSync(`${file}.new`, file);
+  }
+
+  /** Copies specific server files under `home` into the box at the exact same absolute paths. */
+  async bringFiles(files: ReadonlyArray<string>): Promise<void> {
+    const { home } = this.input;
+    const prefix = `${home}${NodePath.sep}`;
+    const rels = [
+      ...new Set(
+        files
+          .map((file) => NodePath.resolve(file))
+          .filter((file) => file.startsWith(prefix))
+          .filter((file) => NodeFS.lstatSync(file, { throwIfNoEntry: false })?.isFile() === true)
+          .map((file) => NodePath.relative(home, file)),
+      ),
+    ];
+    if (rels.length === 0) return;
+    await this.sync.rsync("toBox", home, rels);
+  }
+
+  /** Fast-path checkout sync for per-command shell runs: skips sessions and attachments, throttles settings. */
+  async syncCheckout(cwd: string, rested = false): Promise<ReadonlyArray<string>> {
+    const wasUntouched = this.untouched;
+    const boxUntouched = wasUntouched || rested;
+    this.untouched = false;
+    const waiting = this.owner === null ? "waiting" : "taken";
+    const unused = this.seen.get(UNUSED) === "yes" ? waiting : undefined;
+    await this.showProjects(cwd);
+    const [notes] = await Promise.all([
+      this.timed("checkout", this.sync.syncFolder(cwd, boxUntouched, this.projectFolders, unused)),
+      this.homeReady.then(() => this.timed("settings", this.bringHome("settings"))),
+    ]);
+    Object.assign(this.timings, this.sync.timings);
+    this.folders.add(cwd);
+    // When nothing is running in the box, this synchronous sync proves the box matches the server.
+    this.untouched = this.units.size === 0;
+    return notes;
   }
 
   /**

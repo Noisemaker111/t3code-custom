@@ -252,6 +252,7 @@ const PARALLEL_CHECKOUTS = 6;
 const ALWAYS_COPY = "--ignore-times";
 
 const checkoutTurns = new Map<string, Promise<void>>();
+const cachedRoots = new Map<string, string>();
 
 export class BoxCheckoutSync {
   private readonly helper: string;
@@ -264,6 +265,8 @@ export class BoxCheckoutSync {
   readonly timings: Record<string, number> = {};
   /** Files transferred via rsync since the last reset. */
   readonly rsyncFiles = { toBox: 0, toServer: 0 };
+  /** Cumulative bridge milliseconds since the last flush, split by local vs ssh hop. */
+  readonly bridgeMs = { local: 0, ssh: 0 };
   /** What `keepAside` last saved of each project. */
   private readonly aside = new Map<string, string>();
 
@@ -297,13 +300,27 @@ export class BoxCheckoutSync {
   }
 
   private async server<A>(command: string, request: unknown): Promise<A> {
+    const from = performance.now();
     const [bin, args] = this.serverCommand(command);
-    return JSON.parse((await runProcess(bin, args, JSON.stringify(request))).toString("utf8")) as A;
+    const result = JSON.parse(
+      (await runProcess(bin, args, JSON.stringify(request))).toString("utf8"),
+    ) as A;
+    const elapsed = Math.round(performance.now() - from);
+    this.bridgeMs.local += elapsed;
+    this.timings["localMs"] = (this.timings["localMs"] ?? 0) + elapsed;
+    return result;
   }
 
   private async box<A>(command: string, request: unknown, argument = ""): Promise<A> {
+    const from = performance.now();
     const [bin, args] = this.boxCommand(command, argument);
-    return JSON.parse((await runProcess(bin, args, JSON.stringify(request))).toString("utf8")) as A;
+    const result = JSON.parse(
+      (await runProcess(bin, args, JSON.stringify(request))).toString("utf8"),
+    ) as A;
+    const elapsed = Math.round(performance.now() - from);
+    this.bridgeMs.ssh += elapsed;
+    this.timings["sshMs"] = (this.timings["sshMs"] ?? 0) + elapsed;
+    return result;
   }
 
   private async pack(
@@ -379,17 +396,25 @@ export class BoxCheckoutSync {
       // 24: a file was deleted while rsync was at it, which the next sync sees.
       if (cause.code !== 24) throw cause;
     });
+    const elapsed = Math.round(performance.now() - from);
     const key = direction === "toBox" ? "rsyncToBoxMs" : "rsyncToServerMs";
-    this.timings[key] = (this.timings[key] ?? 0) + Math.round(performance.now() - from);
+    this.timings[key] = (this.timings[key] ?? 0) + elapsed;
+    this.bridgeMs.ssh += elapsed;
+    this.timings["sshMs"] = (this.timings["sshMs"] ?? 0) + elapsed;
     this.rsyncFiles[direction] += files.length;
   }
 
   /** The checkout a folder belongs to, or null when it is not under git. */
   static async rootOf(cwd: string): Promise<string | null> {
-    return runProcess("git", ["-C", cwd, "rev-parse", "--show-toplevel"]).then(
+    const cached = cachedRoots.get(cwd);
+    if (cached !== undefined && NodeFS.existsSync(NodePath.join(cached, ".git"))) return cached;
+    const found = await runProcess("git", ["-C", cwd, "rev-parse", "--show-toplevel"]).then(
       (out) => out.toString("utf8").trim(),
       () => null,
     );
+    if (found !== null) cachedRoots.set(cwd, found);
+    else cachedRoots.delete(cwd);
+    return found;
   }
 
   /** The folder of the repository a folder belongs to, the same for all its worktrees; else itself. */
