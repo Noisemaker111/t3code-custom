@@ -368,6 +368,9 @@ export class BoxConnection {
       [`${dir}/gateway`]: proxy,
       [`${dir}/ca.pem`]: gateway.certificate,
       [`${dir}/gitconfig`]: [
+        // Default for new branches in boxes without an upstream; user and repo configs override it.
+        "[push]",
+        "\tautoSetupRemote = true",
         "[include]",
         `\tpath = ${home}/.gitconfig`,
         ...["github.com", "gist.github.com"].flatMap((host) => [
@@ -725,6 +728,23 @@ export class BoxConnection {
       mode: 0o600,
     });
     NodeFS.renameSync(`${file}.new`, file);
+  }
+
+  /** Copies specific server files under `home` into the box at the exact same absolute paths. */
+  async bringFiles(files: ReadonlyArray<string>): Promise<void> {
+    const { home } = this.input;
+    const prefix = `${home}${NodePath.sep}`;
+    const rels = [
+      ...new Set(
+        files
+          .map((file) => NodePath.resolve(file))
+          .filter((file) => file.startsWith(prefix))
+          .filter((file) => NodeFS.lstatSync(file, { throwIfNoEntry: false })?.isFile() === true)
+          .map((file) => NodePath.relative(home, file)),
+      ),
+    ];
+    if (rels.length === 0) return;
+    await this.sync.rsync("toBox", home, rels);
   }
 
   /** Fast-path checkout sync for per-command shell runs: skips sessions, settings, and attachments. */

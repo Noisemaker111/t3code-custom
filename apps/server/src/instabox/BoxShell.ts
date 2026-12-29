@@ -34,7 +34,7 @@ socket.on("data", (chunk) => {
   }
 });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { child?.kill(signal); process.exit(130); });
-send({ shell: ${JSON.stringify(name)}, cwd: process.cwd() });
+send({ shell: ${JSON.stringify(name)}, cwd: process.cwd(), args: process.argv.slice(2) });
 `;
 
 export interface BoxShellRun {
@@ -50,10 +50,43 @@ export interface BoxShell {
   readonly close: () => void;
 }
 
+/**
+ * Extracts Antigravity generated output/log files referenced by a shell command, strictly scoped to
+ * `<profileDir>/antigravity-acp/brain/<convId>/.system_generated/(steps|tasks)/...` for one thread.
+ */
+export function antigravityOutputFiles(
+  args: ReadonlyArray<string>,
+  profileDir: string | undefined,
+  allowedConvId: string | undefined,
+): { readonly files: ReadonlyArray<string>; readonly convId: string | undefined } {
+  if (profileDir === undefined || args.length === 0) return { files: [], convId: allowedConvId };
+  const brainPrefix = `${NodePath.resolve(profileDir, "antigravity-acp", "brain")}${NodePath.sep}`;
+  const escaped = brainPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `${escaped}([A-Za-z0-9_-]+)/\\.system_generated/(?:steps|tasks)/[^\\s'"\`|;&<>()]+`,
+    "g",
+  );
+  let convId = allowedConvId;
+  const found = new Set<string>();
+  for (const arg of args) {
+    for (const match of arg.matchAll(pattern)) {
+      const candidate = match[0]!;
+      const matchedConv = match[1]!;
+      if (candidate.includes("..")) continue;
+      if (convId !== undefined && matchedConv !== convId) continue;
+      convId ??= matchedConv;
+      const resolved = NodePath.resolve(candidate);
+      const expectedPrefix = `${brainPrefix}${convId}${NodePath.sep}.system_generated${NodePath.sep}`;
+      if (resolved.startsWith(expectedPrefix)) found.add(resolved);
+    }
+  }
+  return { files: [...found], convId };
+}
+
 /** Makes the shells for one agent process. `start` brings the box up to date and says how to run in it. */
 export async function openBoxShell(
   folder: string,
-  start: (shell: string, cwd: string) => Promise<BoxShellRun>,
+  start: (shell: string, cwd: string, args: ReadonlyArray<string>) => Promise<BoxShellRun>,
 ): Promise<BoxShell> {
   NodeFS.rmSync(folder, { recursive: true, force: true });
   NodeFS.mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -85,10 +118,18 @@ export async function openBoxShell(
       text += chunk.toString("utf8");
       const end = text.indexOf("\n");
       if (end === -1) return;
-      const message = JSON.parse(text.slice(0, end)) as { shell?: string; cwd?: string };
+      const message = JSON.parse(text.slice(0, end)) as {
+        shell?: string;
+        cwd?: string;
+        args?: ReadonlyArray<string>;
+      };
       text = text.slice(end + 1);
       if (run === undefined) {
-        start(message.shell ?? "bash", message.cwd ?? "/").then((started) => {
+        start(
+          message.shell ?? "bash",
+          message.cwd ?? "/",
+          Array.isArray(message.args) ? message.args : [],
+        ).then((started) => {
           run = started;
           if (gone) stop();
           else say({ command: started.command, args: started.args });

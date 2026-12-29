@@ -47,7 +47,7 @@ import {
   sentEnvironment,
 } from "./BoxConnection.ts";
 import { HUB_KEY_FILE, openCodeKeyFiles } from "./BoxGateway.ts";
-import { type BoxShell, openBoxShell } from "./BoxShell.ts";
+import { antigravityOutputFiles, type BoxShell, openBoxShell } from "./BoxShell.ts";
 import { projectsIn } from "./BoxProjects.ts";
 import { BoxCheckoutSync, type KeptJobs } from "./BoxSync.ts";
 import { runningLongerThan } from "./boxCommands.ts";
@@ -337,6 +337,7 @@ export type ThreadBox = Pick<
   | "close"
 > & {
   readonly syncCheckout?: BoxConnection["syncCheckout"];
+  readonly bringFiles?: BoxConnection["bringFiles"];
   readonly sync: Pick<BoxCheckoutSync, "reap" | "jobs" | "left" | "made" | "sync"> & {
     readonly rsyncFiles?: { toBox: number; toServer: number };
     readonly bridgeMs?: { local: number; ssh: number };
@@ -1623,15 +1624,23 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             agents.delete(threadId);
             if (NodePath.basename(command) === "agy") {
               let count = 0;
+              const geminiIdx = args.indexOf("--gemini-dir");
+              const profileDir =
+                geminiIdx !== -1 && typeof args[geminiIdx + 1] === "string"
+                  ? args[geminiIdx + 1]
+                  : undefined;
+              let convId = continues;
               const context = yield* Effect.context<never>();
               const run = Effect.runPromiseWith(context);
               const opened = yield* attempt("setting up its shell", () =>
                 openBoxShell(
                   NodePath.join(stateDir, "boxes", "shells", hashOf(unit)),
-                  async (shell, from) => {
+                  async (shell, from, shellArgs) => {
                     count += 1;
+                    const output = antigravityOutputFiles(shellArgs, profileDir, convId);
+                    convId = output.convId;
                     const started = await run(
-                      runInBox(threadId, cwd, `${unit}:${count}`, shell, from).pipe(
+                      runInBox(threadId, cwd, `${unit}:${count}`, shell, from, output.files).pipe(
                         Effect.mapError(asBoxError),
                       ),
                     );
@@ -1690,6 +1699,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     unit: string,
     shell: string,
     cwd: string,
+    extraFiles: ReadonlyArray<string> = [],
   ) {
     const box = yield* locked(
       threadId,
@@ -1706,6 +1716,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           yield* flushRsyncCounts(opened);
         } else {
           yield* bring(threadId, opened, folder);
+        }
+        if (extraFiles.length > 0 && opened.bringFiles !== undefined) {
+          yield* copying("bringing provider output files over", () =>
+            opened.bringFiles!(extraFiles),
+          );
+          yield* flushRsyncCounts(opened);
         }
         if (records.get(threadId)?.saved !== false) update(threadId, { saved: false });
         return opened;

@@ -10,6 +10,7 @@ import * as NodeTimersPromises from "node:timers/promises";
 import { BoxConnection } from "./BoxConnection.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
+import { antigravityOutputFiles } from "./BoxShell.ts";
 
 const has = (command: string) =>
   NodeChildProcess.spawnSync(command, ["--version"], { stdio: "ignore" }).status === 0;
@@ -264,3 +265,21 @@ exec sh -c "$cmd"
     }
   },
 );
+
+NodeTest.it("extracts only the active thread's Antigravity generated output files", () => {
+  const profile = "/srv/t3/.t3/userdata/providers/antigravity/abc";
+  const step = `${profile}/antigravity-acp/brain/conv-1/.system_generated/steps/4/output.txt`;
+  const task = `${profile}/antigravity-acp/brain/conv-1/.system_generated/tasks/t1.log`;
+  const other = `${profile}/antigravity-acp/brain/conv-2/.system_generated/steps/1/output.txt`;
+  const token = `${profile}/antigravity-acp/acp_token.json`;
+  const escape = `${profile}/antigravity-acp/brain/conv-1/.system_generated/steps/../../acp_token.json`;
+  const first = antigravityOutputFiles(
+    ["-c", `cat '${step}' "${task}" ${token} ${escape}`],
+    profile,
+    undefined,
+  );
+  NodeAssert.equal(first.convId, "conv-1");
+  NodeAssert.deepEqual(first.files, [step, task]);
+  const second = antigravityOutputFiles(["-c", `cat '${other}'`], profile, first.convId);
+  NodeAssert.deepEqual(second.files, []);
+});
