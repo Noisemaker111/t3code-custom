@@ -100,7 +100,9 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 
-const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+/** Minimum time an actively viewed thread's harness stays warm even without a custom adapter policy. */
+const DEFAULT_VIEWED_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 /** A message that waited for the turn to end starts the next one well within this. */
 const NEXT_TURN_WITHIN = "5 seconds";
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
@@ -751,32 +753,54 @@ export const layerWithOptions = (
           override ?? (canResume ? DEFAULT_IDLE_TIMEOUT_MS : NO_RESUME_IDLE_TIMEOUT_MS),
         );
         const startedAt =
-          override === undefined && canResume ? yield* Clock.currentTimeMillis : undefined;
+          options.idleTimeoutMs === undefined && canResume
+            ? yield* Clock.currentTimeMillis
+            : undefined;
         const wait = Effect.gen(function* () {
           yield* Effect.sleep(Duration.millis(timeout));
           while (true) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
             if (entry?.runtime !== runtime) return false;
+            if (startedAt === undefined || !isViewed(entry, providerThreadId)) break;
             const policy = entry.viewedIdlePolicy;
-            if (startedAt === undefined || !policy || !isViewed(entry, providerThreadId)) break;
-            const remaining = startedAt + policy.timeoutMs - (yield* Clock.currentTimeMillis);
-            if (remaining <= 0) break;
-            const invalidated = yield* policy.invalidated.pipe(
-              Effect.timeoutOption(Math.min(timeout, remaining)),
+            const viewedTimeoutMs = Math.max(
+              timeout,
+              policy?.timeoutMs ?? DEFAULT_VIEWED_IDLE_TIMEOUT_MS,
             );
-            if (Option.isSome(invalidated)) break;
+            const remaining = startedAt + viewedTimeoutMs - (yield* Clock.currentTimeMillis);
+            if (remaining <= 0) break;
+            const step = Math.min(timeout, remaining);
+            if (policy !== undefined) {
+              const invalidated = yield* policy.invalidated.pipe(Effect.timeoutOption(step));
+              if (Option.isSome(invalidated)) break;
+            } else {
+              yield* Effect.sleep(Duration.millis(step));
+            }
           }
           return true;
         });
         // Its agent need not sit idle in a box that another thread waits for.
         const boxWanted = Effect.gen(function* () {
+          // Antigravity runs on the T3 server (only its shell commands use a box), so tearing it down frees no box.
+          if (runtime.driver === "antigravity") return yield* Effect.never;
           yield* Effect.sleep(NEXT_TURN_WITHIN);
-          yield* boxes.wanted;
-          const entry = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
-          const held = yield* Effect.forEach(entry?.attachedThreadIds ?? [], (threadId) =>
-            boxes.getThreadRecord(threadId),
-          );
-          if (!held.some((record) => record?.machineId !== undefined)) return yield* Effect.never;
+          while (true) {
+            yield* boxes.wanted;
+            const entry = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
+            if (entry?.runtime !== runtime) return yield* Effect.never;
+            // Never tear down the harness of a thread someone is actively viewing.
+            if (isViewed(entry, providerThreadId)) {
+              yield* Effect.sleep(NEXT_TURN_WITHIN);
+              continue;
+            }
+            const held = yield* Effect.forEach(entry.attachedThreadIds, (threadId) =>
+              boxes.getThreadRecord(threadId),
+            );
+            if (!held.some((record) => record?.machineId !== undefined)) {
+              return yield* Effect.never;
+            }
+            return;
+          }
         });
         let update: Effect.Effect<void> | undefined =
           requestIdleRelease === undefined
