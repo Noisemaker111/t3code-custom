@@ -13,6 +13,7 @@ import * as Queue from "effect/Queue";
 import * as FakeAgent from "../../testkit/FakeAgent.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import { InstaBoxThreadManager } from "./InstaBoxThreadManager.ts";
 import { makeOutsideWaits, OutsideWaits, wakeEnded } from "./OutsideWaits.ts";
 
@@ -97,11 +98,14 @@ NodeTest.test(
     await Effect.gen(function* () {
       const agent = yield* FakeAgent.makeWith({ perThread: true });
       const manager = yield* InstaBoxThreadManager;
-      const inBoxes = Layer.succeed(InstaBoxThreadManager, {
-        ...manager,
-        getThreadRecord: () => Effect.succeed({ machineId: "m1" }),
-        wanted: Effect.void,
-      });
+      const inBoxes = Layer.mergeAll(
+        Layer.succeed(InstaBoxThreadManager, {
+          ...manager,
+          getThreadRecord: () => Effect.succeed({ machineId: "m1" }),
+          wanted: Effect.void,
+        }),
+        ThreadViewers.layer,
+      );
       yield* Effect.gen(function* () {
         const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -267,5 +271,41 @@ NodeTest.test(
     NodeAssert.deepEqual(await Effect.runPromise(waits.ended), []);
 
     NodeFS.rmSync(dir, { recursive: true });
+  },
+);
+
+NodeTest.test(
+  "a thread someone is actively viewing keeps its harness warm even while another chat waits for a box",
+  async () => {
+    await Effect.gen(function* () {
+      const agent = yield* FakeAgent.make;
+      const manager = yield* InstaBoxThreadManager;
+      const inBoxes = Layer.mergeAll(
+        Layer.succeed(InstaBoxThreadManager, {
+          ...manager,
+          getThreadRecord: () => Effect.succeed({ machineId: "m1" }),
+          wanted: Effect.void,
+        }),
+        ThreadViewers.layer,
+      );
+      yield* Effect.gen(function* () {
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const viewers = yield* ThreadViewers.ThreadViewers;
+        yield* FakeAgent.createThread();
+        // Hold a viewer open on this thread while another chat waits for a box.
+        yield* viewers.view(FakeAgent.threadId);
+        yield* FakeAgent.send("Keep me warm");
+        const first = yield* agent.next;
+        const id = first.input.providerThread.providerSessionId;
+        yield* first.complete;
+        // Wait past NEXT_TURN_WITHIN (5 seconds): a viewed chat must not be torn down.
+        yield* Effect.sleep("6 seconds");
+        NodeAssert.equal(
+          yield* sessions.isLive(id),
+          true,
+          "viewed thread harness must stay warm while boxes.wanted is open",
+        );
+      }).pipe(Effect.provide(FakeAgent.layer(agent.registry).pipe(Layer.provideMerge(inBoxes))));
+    }).pipe(Effect.timeout("40 seconds"), Effect.scoped, Effect.runPromise);
   },
 );
