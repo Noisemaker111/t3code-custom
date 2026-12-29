@@ -289,3 +289,63 @@ NodeTest.it("extracts only the active thread's Antigravity generated output file
   const second = antigravityOutputFiles(["-c", `cat '${other}'`], profile, first.convId);
   NodeAssert.deepEqual(second.files, []);
 });
+
+NodeTest.it(
+  "syncCheckout does not mark a touched box as untouched",
+  { skip: !has("rsync") },
+  async (test) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-sync-checkout-"));
+    const home = NodePath.join(dir, "home");
+    const root = NodePath.join(home, "Projects/repo");
+    const bin = NodePath.join(dir, "bin");
+    for (const folder of [root, bin]) NodeFS.mkdirSync(folder, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(bin, "ssh"), SSH, { mode: 0o755 });
+    NodeChildProcess.execFileSync("sh", [
+      "-c",
+      `cd '${root}' && git init -q -b main && echo one > a && git add a && git -c user.name=t -c user.email=t@t commit -qm one`,
+    ]);
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    const keyFile = NodePath.join(dir, "key");
+    NodeFS.writeFileSync(keyFile, "");
+    NodeFS.writeFileSync(`${keyFile}.pub`, "");
+    const gateway = {
+      port: 1,
+      certificate: "",
+      secretFor: () => "pass",
+      placeholder: () => "none",
+      target: (port: number) => port,
+      allow: () => {},
+    } as unknown as BoxGateway;
+    const box = await BoxConnection.open(
+      {
+        address: { machineId: "m1", host: "none", port: 1, token: "none" },
+        home,
+        imageTime: 0,
+        stateDir: NodePath.join(dir, "state"),
+        attachmentsDir: NodePath.join(dir, "attachments"),
+        keyFile,
+        loopbackPorts: [],
+        gateway,
+        keyFiles: [],
+        // Else it would end every agent on this machine.
+        saved: true,
+      },
+      () => Promise.reject(new Error("it is prepared")),
+    );
+    test.after(() => {
+      box.close();
+      process.env.PATH = path;
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    });
+    const control = NodePath.join(home, ".t3box");
+    const { prepare } = box as unknown as { prepare: string };
+    NodeChildProcess.execFileSync("sh", ["-c", prepare]);
+    NodeFS.writeFileSync(`${control}/bin/plain`, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+    box.claim({ threadId: "one", threadDir: NodePath.join(dir, "thread") });
+    (box as unknown as { untouched: boolean }).untouched = false;
+    await box.syncCheckout(root, false);
+    const { untouched } = box as unknown as { untouched: boolean };
+    NodeAssert.equal(untouched, false, "syncCheckout alone must not mark a touched box untouched");
+  },
+);
