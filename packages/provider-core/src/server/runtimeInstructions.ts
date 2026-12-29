@@ -11,7 +11,7 @@ const AGENT_FEEDBACK_INSTRUCTIONS = {
 
 /** Session-invariant; harnesses with a native system-prompt append can carry it once per session. */
 export const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
-Link each PR you create, take over or push to with link_pull_request (link_pull_requests for several) as your next call. For PR and CI work prefer T3's pull_request_* tools. Never wait for the checks or merge of a pull request you opened: once you are idle, T3 wakes you if its checks end red, it conflicts, or it is closed, and also when it merges while your goal is open. To wait for another run, gh run watch is fine: T3 answers it.
+Link each PR you create, take over or push to with link_pull_request (link_pull_requests for several) as your next call. For PR and CI work prefer T3's pull_request_* tools. Never wait for the checks or merge of a pull request you opened: once you are idle, T3 wakes you if its checks end red, it conflicts, or it is closed, and also when it merges while your goal is open. When you dispatch a GitHub workflow with \`gh workflow run\` or call \`gh run watch <id>\`, T3 watches the run asynchronously and wakes this thread when it finishes; never sit in \`sleep\` or polling loops waiting for workflows.
 </pull_request_linking>`;
 
 /** Omit model and effort when the harness manages them dynamically. */

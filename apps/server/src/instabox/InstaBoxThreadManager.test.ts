@@ -1968,3 +1968,78 @@ NodeTest.it("boxes that hold nothing make room first, and none hides behind anot
     NodeFS.rmSync(stateDir, { recursive: true });
   }).pipe(Effect.scoped, Effect.runPromise),
 );
+
+NodeTest.it("evicts retired boxes ahead of idle boxes while preserving unsaved boxes on save failure", () =>
+  Effect.gen(function* () {
+    const stateDir = tempDir();
+    const image = "t3os-base-1";
+    const threads = {
+      idle: {
+        threadId: "idle",
+        executionHost: "instabox",
+        machineId: "m-idle",
+        machineName: "t3-idle",
+        image,
+        saved: true,
+        folders: ["/w"],
+        createdAt: "2026-12-27T01:00:00Z",
+        lastUsedAt: "2026-12-27T01:00:00Z",
+      },
+      archived: {
+        threadId: "archived",
+        executionHost: "instabox",
+        machineId: "m-arch",
+        machineName: "t3-arch",
+        image,
+        saved: true,
+        retired: "archived" as const,
+        folders: ["/w"],
+        createdAt: "2026-12-27T02:00:00Z",
+        lastUsedAt: "2026-12-27T02:00:00Z",
+      },
+      unsaved: {
+        threadId: "unsaved",
+        executionHost: "instabox",
+        machineId: "m-unsaved",
+        machineName: "t3-unsaved",
+        image,
+        saved: false,
+        folders: ["/w"],
+        createdAt: "2026-12-27T03:00:00Z",
+        lastUsedAt: "2026-12-27T03:00:00Z",
+      },
+    };
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, "instabox-threads.json"),
+      JSON.stringify({ version: 1, threads }),
+    );
+    const { calls, machines, state, client, connect } = fakeBoxes();
+    for (const id of ["m-idle", "m-arch", "m-unsaved"]) {
+      machines.set(id, { id, name: id, state: "suspended" });
+    }
+    state.diskGiB = 140;
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    // Retired box is evicted before the older live idle box.
+    yield* manager.wrapCommand({ ...launch, command: "claude" });
+    NodeAssert.deepEqual(
+      calls.filter((call) => call.startsWith("deleted")),
+      ["deleted m-arch"],
+      "retired box goes before idle live boxes",
+    );
+
+    // An unsaved box is never force-deleted when saving fails.
+    state.failSaves = true;
+    yield* manager.retire("unsaved", "archived");
+    yield* manager.retire("unsaved", "archived");
+    NodeAssert.ok(machines.has("m-unsaved"), "unsaved archived box is preserved on save failure");
+    NodeFS.rmSync(stateDir, { recursive: true });
+  }).pipe(Effect.scoped, Effect.runPromise),
+);

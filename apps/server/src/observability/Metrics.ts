@@ -143,6 +143,20 @@ export const secretRefsConsumedTotal = Metric.counter("t3_secret_refs_consumed_t
   incremental: true,
 });
 
+export const boxOperationsTotal = Metric.counter("t3_box_operations_total", {
+  description: "Total InstaBox lifecycle and transfer operations, by operation and outcome.",
+  incremental: true,
+});
+
+export const boxOperationDuration = Metric.timer("t3_box_operation_duration", {
+  description: "Wall time of InstaBox operations (create, start, bring, save, retire).",
+});
+
+export const boxRsyncFilesTotal = Metric.counter("t3_box_rsync_files_total", {
+  description: "Total files transferred via rsync between server and boxes, by direction.",
+  incremental: true,
+});
+
 export const metricAttributes = (
   attributes: Readonly<Record<string, unknown>>,
 ): ReadonlyArray<[string, string]> => Object.entries(compactMetricAttributes(attributes));

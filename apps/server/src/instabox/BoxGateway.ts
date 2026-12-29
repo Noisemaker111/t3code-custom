@@ -110,6 +110,26 @@ function readKeyFiles(
 const idOf = (file: string) =>
   NodeCrypto.createHash("sha256").update(file).digest("hex").slice(0, 12);
 
+export type BoxWatchRequest =
+  | {
+      readonly kind: "run";
+      readonly threadId: string;
+      readonly repository: string;
+      readonly runId: string;
+    }
+  | {
+      readonly kind: "workflow";
+      readonly threadId: string;
+      readonly repository: string;
+      readonly workflow: string;
+      readonly ref?: string | undefined;
+    };
+
+export interface BoxWatchResponse {
+  readonly status: number;
+  readonly body: string;
+}
+
 export interface BoxGateway {
   readonly port: number;
   /** Where a box's connection to one of this server's loopback ports ends. */
@@ -126,6 +146,10 @@ export interface BoxGateway {
   readonly allow: (machineId: string, repositories: BoxRepositories) => void;
   /** What to do when something in a box opens a project that is only here. A failure says why. */
   readonly onProject: (open: (machineId: string, root: string) => Promise<void>) => void;
+  /** Registers an asynchronous GitHub run or workflow watch for a thread. */
+  readonly onWatch: (watch: (request: BoxWatchRequest) => Promise<BoxWatchResponse>) => void;
+  /** Resolves a box machineId to its owning threadId for passive workflow-dispatch watching. */
+  readonly onThreadForMachine: (resolve: (machineId: string) => string | undefined) => void;
   readonly close: () => void;
 }
 
@@ -196,6 +220,8 @@ export async function startBoxGateway(input: {
   let openProject: (machineId: string, root: string) => Promise<void> = async () => {
     throw new Error("the server is still starting; try again");
   };
+  let watchHandler: ((request: BoxWatchRequest) => Promise<BoxWatchResponse>) | null = null;
+  let threadForMachine: (machineId: string) => string | undefined = () => undefined;
 
   if (!NodeFS.existsSync(file("ca.pem"))) {
     openssl(
@@ -470,6 +496,7 @@ export async function startBoxGateway(input: {
       };
       let headers: NodeHttp.OutgoingHttpHeaders = { ...request.headers };
       let signedIn = ofHost;
+      let boxMachineId: string | undefined;
       try {
         if (!ofHost) headers = swapAll(request.headers, host);
         if (
@@ -479,7 +506,8 @@ export async function startBoxGateway(input: {
           const { authorization = "" } = request.headers;
           const shown = secretIn(authorization) || authorization;
           const secret = /t3box_([0-9a-f]{64})_/.exec(shown)?.[1] ?? "";
-          signedIn = await signedInAtGitHub({ host, method, url: path }, issued.get(secret));
+          boxMachineId = issued.get(secret);
+          signedIn = await signedInAtGitHub({ host, method, url: path }, boxMachineId);
           if (!signedIn) delete headers.authorization;
         }
       } catch (cause) {
@@ -489,6 +517,41 @@ export async function startBoxGateway(input: {
       }
       const to = { host, port: 443, method, path, headers };
       if (host === "api.github.com" && signedIn) {
+        const dispatchMatch =
+          method === "POST"
+            ? /^\/repos\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/actions\/workflows\/([^/?]+)\/dispatches(?:$|\?)/.exec(
+                path,
+              )
+            : null;
+        if (dispatchMatch !== null && !ofHost && boxMachineId !== undefined && watchHandler) {
+          const threadId = threadForMachine(boxMachineId);
+          if (threadId !== undefined) {
+            const parts: Array<Buffer> = [];
+            for await (const part of request) parts.push(part as Buffer);
+            const body = Buffer.concat(parts).toString("utf8");
+            delete headers["transfer-encoding"];
+            delete headers["accept-encoding"];
+            headers["content-length"] = Buffer.byteLength(body);
+            try {
+              const answer = await ask(to, body);
+              changedAt = Date.now();
+              if (answer.status >= 200 && answer.status < 300) {
+                const parsed = record(Option.getOrUndefined(decodeLenient(body)));
+                const ref = typeof parsed.ref === "string" ? parsed.ref : undefined;
+                void watchHandler({
+                  kind: "workflow",
+                  threadId,
+                  repository: dispatchMatch[1]!.toLowerCase(),
+                  workflow: decodeURIComponent(dispatchMatch[2]!),
+                  ref,
+                }).catch(() => {});
+              }
+              return give(response, answer);
+            } catch (cause) {
+              return refuseGh(502, cause instanceof Error ? cause.message : String(cause));
+            }
+          }
+        }
         try {
           if (isWatched(method, path)) {
             return give(response, await watched(path, request.headers.accept, within()));
@@ -531,7 +594,8 @@ export async function startBoxGateway(input: {
   const proxy = NodeHttp.createServer(async (request, response) => {
     const refuse = refusal(response);
     const files = request.url?.startsWith("/files/") === true;
-    if (!files && (request.method !== "POST" || request.url !== "/project")) {
+    const isWatch = request.method === "POST" && request.url === "/watch";
+    if (!files && !isWatch && (request.method !== "POST" || request.url !== "/project")) {
       return refuse(405, "HTTPS only");
     }
     const machineId = issued.get(secretIn(request.headers.authorization));
@@ -540,6 +604,55 @@ export async function startBoxGateway(input: {
       return refuse(401, "this box's pass is missing");
     }
     if (files) return serveBoxFile(home, repositories.get(machineId), request, response);
+    if (isWatch) {
+      if (watchHandler === null) return refuse(503, "workflow watcher is not ready");
+      let raw = "";
+      for await (const part of request) raw += String(part);
+      const parsed = record(Option.getOrUndefined(decodeLenient(raw)));
+      const kind = parsed.kind;
+      const threadId = typeof parsed.threadId === "string" ? parsed.threadId.trim() : "";
+      const repository =
+        typeof parsed.repository === "string" ? parsed.repository.trim().toLowerCase() : "";
+      if (threadId === "" || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repository)) {
+        return refuse(400, "invalid watch request");
+      }
+      if (machineId !== HOST) {
+        try {
+          await signedInAtGitHub(
+            { host: "api.github.com", method: "GET", url: `/repos/${repository}/actions/runs` },
+            machineId,
+          );
+        } catch (cause) {
+          return refuse(403, cause instanceof Error ? cause.message : String(cause));
+        }
+      }
+      let watchReq: BoxWatchRequest;
+      if (kind === "run") {
+        const runId = typeof parsed.runId === "string" ? parsed.runId.trim() : "";
+        if (!/^\d+$/.test(runId)) return refuse(400, "invalid runId");
+        watchReq = { kind: "run", threadId, repository, runId };
+      } else if (kind === "workflow") {
+        const workflow = typeof parsed.workflow === "string" ? parsed.workflow.trim() : "";
+        const ref =
+          typeof parsed.ref === "string" && parsed.ref.trim() !== ""
+            ? parsed.ref.trim()
+            : undefined;
+        if (workflow === "") return refuse(400, "invalid workflow");
+        watchReq = { kind: "workflow", threadId, repository, workflow, ref };
+      } else {
+        return refuse(400, "unknown watch kind");
+      }
+      return watchHandler(watchReq).then(
+        (result) => {
+          response.writeHead(result.status, { "content-type": "text/plain" });
+          response.end(result.body);
+        },
+        (cause) => {
+          response.writeHead(500, { "content-type": "text/plain" });
+          response.end(cause instanceof Error ? cause.message : String(cause));
+        },
+      );
+    }
     let root = "";
     for await (const part of request) root += String(part);
     return openProject(machineId, root).then(
@@ -615,6 +728,12 @@ export async function startBoxGateway(input: {
     allow: (machineId, allowed) => void repositories.set(machineId, allowed),
     onProject: (open) => {
       openProject = open;
+    },
+    onWatch: (watch) => {
+      watchHandler = watch;
+    },
+    onThreadForMachine: (resolve) => {
+      threadForMachine = resolve;
     },
     revoke: (machineId) => {
       issued.delete(secretFor(machineId));
