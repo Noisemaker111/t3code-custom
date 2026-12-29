@@ -481,16 +481,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const inLine = records.get(threadId)?.inLine;
     if (inLine !== undefined) update(threadId, { inLine: { ...inLine, left: nowMs() } });
   };
-  /** Threads whose idle or retired box could not go when its room was needed, so it is still there. */
-  const stuck = new Map<
-    string,
-    { readonly at: number; readonly why: string; readonly count: number }
-  >();
-  const recordStuck = (threadId: string, why: string) => {
-    const count = (stuck.get(threadId)?.count ?? 0) + 1;
-    stuck.set(threadId, { at: nowMs(), why, count });
-    return count;
-  };
+  /** Threads whose idle box could not go when its room was needed, so it is still there. */
+  const stuck = new Map<string, { readonly at: number; readonly why: string }>();
   /** Drains per-box rsync file counts into OTLP metrics. */
   const flushRsyncCounts = Effect.fn("InstaBoxThreadManager.flushRsyncCounts")(function* (
     box: ThreadBox,
@@ -705,13 +697,13 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           a.lastUsedAt.localeCompare(b.lastUsedAt),
       );
     const kept: Record<string, string> = {};
-    for (const { threadId, machineId, retired } of oldestFirst) {
+    for (const { threadId, machineId } of oldestFirst) {
       const box = boxes.get(threadId);
       if (box !== undefined && isWorking(threadId, box)) continue;
       const failed = stuck.get(threadId);
       let why = comesBack(threadId)
         ? "its turn has not ended"
-        : retired === undefined && failed !== undefined && nowMs() - failed.at < STUCK_AGAIN_MS
+        : failed !== undefined && nowMs() - failed.at < STUCK_AGAIN_MS
           ? failed.why
           : null;
       if (why === null) {
@@ -733,7 +725,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           );
           if (Option.getOrElse(forgotten, () => false)) continue;
         }
-        if (why !== null) recordStuck(threadId, why);
+        if (why !== null) stuck.set(threadId, { at: nowMs(), why });
       }
       if (why !== null) {
         kept[threadId] = why;
@@ -773,7 +765,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             }),
           ),
           Effect.catch((error) => {
-            recordStuck(threadId, error.message);
+            stuck.set(threadId, { at: nowMs(), why: error.message });
             return Effect.logWarning("A box is kept although its room is needed", {
               threadId,
               machineId,
@@ -787,7 +779,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       const gone = yield* Fiber.join(going).pipe(Effect.timeoutOption(MAKES_ROOM_MS));
       if (Option.isNone(gone)) {
         const why = `saving it takes longer than ${MAKES_ROOM_MS / 1000} seconds and goes on`;
-        recordStuck(threadId, why);
+        stuck.set(threadId, { at: nowMs(), why });
         kept[threadId] = why;
       } else if (gone.value) return true;
       else kept[threadId] ??= stuck.get(threadId)?.why ?? "it was needed again";
@@ -1882,51 +1874,11 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     stuck.delete(threadId);
   });
 
-  /** Deletes a retired box even though saving it failed, so a broken symlink or disk never locks a slot. */
-  const forceDiscard = Effect.fn("InstaBoxThreadManager.forceDiscard")(function* (
-    threadId: string,
-    why: string,
-  ) {
-    const record = records.get(threadId);
-    if (record?.machineId === undefined) return;
-    const { machineId, retired } = record;
-    yield* Effect.logError("Force-reaping a retired box after save failure", {
-      threadId,
-      machineId,
-      reason: retired ?? "unknown",
-      detail: why,
-    });
-    boxes.get(threadId)?.close();
-    boxes.delete(threadId);
-    wantedAt.delete(threadId);
-    yield* client.deleteMachine(machineId).pipe(Effect.ignore);
-    yield* budget.stopped(machineId);
-    stuck.delete(threadId);
-    if (retired === "deleted") {
-      records.delete(threadId);
-      persist();
-      NodeFS.rmSync(threadDirOf(threadId), { recursive: true, force: true });
-      return;
-    }
-    update(threadId, { machineId: undefined, machineName: undefined, image: undefined });
-  });
-
   const retireNow = Effect.fn("InstaBoxThreadManager.retireNow")(
     function* (threadId: string) {
       const reason = records.get(threadId)?.retired;
       if (reason === undefined) return;
-      const failed = yield* discard(threadId).pipe(
-        Effect.as(null),
-        Effect.catch((error) => Effect.succeed(error)),
-      );
-      if (failed !== null) {
-        const attempts = recordStuck(threadId, failed.message);
-        if (attempts >= 2) {
-          yield* forceDiscard(threadId, failed.message);
-          return;
-        }
-        return yield* failed;
-      }
+      yield* discard(threadId);
       if (reason === "archived") return;
       records.delete(threadId);
       persist();

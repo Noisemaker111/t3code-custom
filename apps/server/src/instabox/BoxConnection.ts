@@ -396,7 +396,7 @@ export class BoxConnection {
       // Skips Claude's first-run questions; it holds no account.
       `test -f ${quote(`${home}/.claude.json`)} || echo '{"hasCompletedOnboarding":true}' > ${quote(`${home}/.claude.json`)}`,
       // Debian 13 symlinks x86_64-linux-gnu/asm/* into /usr/lib/linux/uapi, which Blood's header check rejects.
-      "if [ -L /usr/include/x86_64-linux-gnu/asm/bitsperlong.h ] && [ ! -f /usr/local/include/asm/bitsperlong.h ] && [ -w /usr/local/include ]; then mkdir -p /usr/local/include/asm && cp -rL /usr/include/x86_64-linux-gnu/asm/. /usr/local/include/asm/ || true; fi",
+      "if [ -L /usr/include/x86_64-linux-gnu/asm/bitsperlong.h ] && [ ! -f /usr/local/include/asm/bitsperlong.h ]; then if [ -w /usr/local/include ]; then mkdir -p /usr/local/include/asm && cp -rL /usr/include/x86_64-linux-gnu/asm/. /usr/local/include/asm/ || true; elif sudo -n true 2>/dev/null; then sudo -n mkdir -p /usr/local/include/asm && sudo -n cp -rL /usr/include/x86_64-linux-gnu/asm/. /usr/local/include/asm/ || true; fi; fi",
     ].join("\n");
   }
 

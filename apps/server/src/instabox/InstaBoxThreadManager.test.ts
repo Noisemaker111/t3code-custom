@@ -1969,32 +1969,44 @@ NodeTest.it("boxes that hold nothing make room first, and none hides behind anot
   }).pipe(Effect.scoped, Effect.runPromise),
 );
 
-NodeTest.it("force-reaps retired boxes after repeated save failures so no slot stays locked", () =>
+NodeTest.it("evicts retired boxes ahead of idle boxes while preserving unsaved boxes on save failure", () =>
   Effect.gen(function* () {
     const stateDir = tempDir();
     const image = "t3os-base-1";
     const threads = {
+      idle: {
+        threadId: "idle",
+        executionHost: "instabox",
+        machineId: "m-idle",
+        machineName: "t3-idle",
+        image,
+        saved: true,
+        folders: ["/w"],
+        createdAt: "2026-12-27T01:00:00Z",
+        lastUsedAt: "2026-12-27T01:00:00Z",
+      },
       archived: {
         threadId: "archived",
         executionHost: "instabox",
         machineId: "m-arch",
         machineName: "t3-arch",
         image,
-        saved: false,
-        folders: ["/w"],
-        createdAt: "2026-12-27T01:00:00Z",
-        lastUsedAt: "2026-12-27T01:00:00Z",
-      },
-      gone: {
-        threadId: "gone",
-        executionHost: "instabox",
-        machineId: "m-del",
-        machineName: "t3-del",
-        image,
-        saved: false,
+        saved: true,
+        retired: "archived" as const,
         folders: ["/w"],
         createdAt: "2026-12-27T02:00:00Z",
         lastUsedAt: "2026-12-27T02:00:00Z",
+      },
+      unsaved: {
+        threadId: "unsaved",
+        executionHost: "instabox",
+        machineId: "m-unsaved",
+        machineName: "t3-unsaved",
+        image,
+        saved: false,
+        folders: ["/w"],
+        createdAt: "2026-12-27T03:00:00Z",
+        lastUsedAt: "2026-12-27T03:00:00Z",
       },
     };
     NodeFS.writeFileSync(
@@ -2002,9 +2014,10 @@ NodeTest.it("force-reaps retired boxes after repeated save failures so no slot s
       JSON.stringify({ version: 1, threads }),
     );
     const { calls, machines, state, client, connect } = fakeBoxes();
-    machines.set("m-arch", { id: "m-arch", name: "t3-arch", state: "suspended" });
-    machines.set("m-del", { id: "m-del", name: "t3-del", state: "suspended" });
-    state.failSaves = true;
+    for (const id of ["m-idle", "m-arch", "m-unsaved"]) {
+      machines.set(id, { id, name: id, state: "suspended" });
+    }
+    state.diskGiB = 160;
     const manager = yield* makeInstaBoxThreadManager({
       stateDir,
       client,
@@ -2014,18 +2027,19 @@ NodeTest.it("force-reaps retired boxes after repeated save failures so no slot s
       lingerSeconds: 180,
       extraUsd: 0,
     });
-    // First failure keeps the box for one retry; second consecutive failure force-reaps it.
-    yield* manager.retire("gone", "deleted");
-    NodeAssert.equal(calls.includes("deleted m-del"), false, "kept on first failure");
-    yield* manager.retire("gone", "deleted");
-    NodeAssert.ok(calls.includes("deleted m-del"), "deleted thread box is force-reaped on repeat");
-    NodeAssert.equal(yield* manager.getThreadRecord("gone"), undefined);
+    // Retired box is evicted before the older live idle box.
+    yield* manager.wrapCommand({ ...launch, command: "claude" });
+    NodeAssert.deepEqual(
+      calls.filter((call) => call.startsWith("deleted")),
+      ["deleted m-arch"],
+      "retired box goes before idle live boxes",
+    );
 
-    yield* manager.retire("archived", "archived");
-    NodeAssert.equal(calls.includes("deleted m-arch"), false, "kept on first failure");
-    yield* manager.retire("archived", "archived");
-    NodeAssert.ok(calls.includes("deleted m-arch"), "archived box force-reaped on repeat failure");
-    NodeAssert.equal((yield* manager.getThreadRecord("archived"))?.machineId, undefined);
+    // An unsaved box is never force-deleted when saving fails.
+    state.failSaves = true;
+    yield* manager.retire("unsaved", "archived");
+    yield* manager.retire("unsaved", "archived");
+    NodeAssert.ok(machines.has("m-unsaved"), "unsaved archived box is preserved on save failure");
     NodeFS.rmSync(stateDir, { recursive: true });
   }).pipe(Effect.scoped, Effect.runPromise),
 );
