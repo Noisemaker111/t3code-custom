@@ -2591,7 +2591,10 @@ function QuietExchangeTimelineRow({
   row: Extract<TimelineRow, { kind: "quiet-exchange" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const gt = useGT();
   const Chevron = row.expanded ? ChevronDownIcon : ChevronRightIcon;
+  const count = row.earlierReplies + 1;
+  const label = count > 1 ? gt`${{ count }} background updates` : gt`Background update`;
 
   return (
     <div
@@ -2606,13 +2609,10 @@ function QuietExchangeTimelineRow({
         aria-expanded={row.expanded}
         data-scroll-anchor-ignore
         onClick={() => ctx.onToggleTurnFold(row.runId)}
-        className="flex w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 py-1 text-start text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        className="flex w-full cursor-pointer select-none items-center gap-1.5 rounded-md px-2 py-1 text-start text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       >
         <Chevron aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{row.line}</span>
-        {row.earlierReplies > 0 ? (
-          <span className="shrink-0 text-xs opacity-70">+{row.earlierReplies}</span>
-        ) : null}
+        <span className="min-w-0 truncate">{label}</span>
         <TimelineRowTimestamp
           createdAt={row.createdAt}
           timestampFormat={ctx.timestampFormat}

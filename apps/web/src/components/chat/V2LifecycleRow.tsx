@@ -11,7 +11,7 @@ import {
 import { use, useState, type ReactNode } from "react";
 import { useTurnItemDetail } from "../../state/queries";
 import { AgentHandoffCard } from "./AgentHandoffRow";
-import { textExceedsInlinePreview, type AgentHandoffStatus } from "./agentHandoff.logic";
+import type { AgentHandoffStatus } from "./agentHandoff.logic";
 import { useThreadShell, useProject } from "../../state/entities";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
@@ -671,10 +671,7 @@ function SubagentTimelineLink(props: {
       props.promptOmitted || agent?.promptOmitted || props.resultOmitted || agent?.resultOmitted,
     ) && fetchedSubagent === null;
   const canExpand =
-    textExceedsInlinePreview(fullPrompt) ||
-    textExceedsInlinePreview(rawDetail) ||
-    mayHaveMore ||
-    expanded;
+    Boolean(fullPrompt?.trim()) || Boolean(rawDetail?.trim()) || mayHaveMore || expanded;
   const targetTitleNode = (
     <Tooltip>
       <TooltipTrigger
