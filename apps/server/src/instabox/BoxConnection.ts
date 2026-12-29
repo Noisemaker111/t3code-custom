@@ -18,7 +18,7 @@ import { type BoxRepositories, repositoriesOf } from "./BoxGitHub.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
 import { BOX_KEEPER } from "./BoxKeeper.ts";
 import { PLAIN_VIEW, projectsIn, showProjects } from "./BoxProjects.ts";
-import { runProcess } from "./boxCommands.ts";
+import { runProcess, tryProcess } from "./boxCommands.ts";
 import { BoxCheckoutSync, type BoxLink, type KeptJobs } from "./BoxSync.ts";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -486,18 +486,29 @@ export class BoxConnection {
    */
   async probe(): Promise<number | null> {
     if (!this.alive) return null;
-    let timer: NodeJS.Timeout | undefined;
-    const silence = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), PROBE_MS);
-    });
-    const answer = this.link.run(OUT_OF_MEMORY).then(
-      (out) => Number(out.toString()),
-      () => null,
+    const { host, port, token } = this.input.address;
+    // A connection of its own through the gateway: one sent over the shared connection waits
+    // behind any folder copy in progress, and its silence then says nothing about the box.
+    const answer = await tryProcess(
+      "ssh",
+      [
+        ...SSH_QUIET,
+        "-o",
+        "ConnectTimeout=20",
+        "-p",
+        String(port),
+        `${token}@${host}`,
+        OUT_OF_MEMORY,
+      ],
+      "",
+      PROBE_MS,
     );
-    const kills = await Promise.race([answer, silence]);
-    clearTimeout(timer);
-    // The next command then connects anew instead of waiting on this one.
-    if (kills === null) this.close();
+    const kills = answer.code === 0 ? Number(answer.out.trim()) : NaN;
+    if (!Number.isFinite(kills)) {
+      // The next command then connects anew instead of waiting on this one.
+      this.close();
+      return null;
+    }
     return kills;
   }
 
