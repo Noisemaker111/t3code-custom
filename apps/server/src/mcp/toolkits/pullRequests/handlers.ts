@@ -30,6 +30,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as GitManager from "../../../git/GitManager.ts";
+import { InstaBoxThreadManager } from "../../../instabox/InstaBoxThreadManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import { resolveTarget, type ResolvedTarget } from "../../../pullRequest/pullRequestTarget.ts";
@@ -429,6 +430,7 @@ const make = Effect.gen(function* () {
   const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const git = yield* GitManager.GitManager;
+  const boxes = Option.getOrUndefined(yield* Effect.serviceOption(InstaBoxThreadManager));
   const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1274,6 +1276,18 @@ const make = Effect.gen(function* () {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
         const cwd = yield* pullRequestCwd(thread, project);
+        // Sync an InstaBox thread's checkout back to this host before reading or pushing its branch.
+        if (boxes !== undefined) {
+          yield* boxes.saveFolder(cwd, { threadId: thread.id }).pipe(
+            Effect.mapError(
+              (error) =>
+                new PullRequestForgeError({
+                  detail: `Could not save the thread's box before opening the PR: ${error.message}`,
+                  cause: error,
+                }),
+            ),
+          );
+        }
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]

@@ -765,8 +765,8 @@ export class BoxConnection {
     ]);
     Object.assign(this.timings, this.sync.timings);
     this.folders.add(cwd);
-    // When nothing is running in the box, this synchronous sync proves the box matches the server.
-    this.untouched = this.units.size === 0;
+    // Only a full saveAll with watch running proves the whole box is untouched.
+    this.untouched = wasUntouched && this.units.size === 0;
     return notes;
   }
 
