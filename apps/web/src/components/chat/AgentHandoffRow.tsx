@@ -33,11 +33,7 @@ import { useTurnItemDetail } from "../../state/queries";
 import ChatMarkdown from "../ChatMarkdown";
 import { T3Wordmark } from "../T3Wordmark";
 import { Spinner } from "../ui/spinner";
-import {
-  extractAgentHandoffData,
-  textExceedsInlinePreview,
-  type AgentHandoffStatus,
-} from "./agentHandoff.logic";
+import { extractAgentHandoffData, type AgentHandoffStatus } from "./agentHandoff.logic";
 import { MESSAGE_HEADING_LEVEL, TimelineRowTimestamp } from "./TimelineRowParts";
 import { TimelineRowCtx, type TimelineWorkEntry } from "./timelineRowContext";
 
@@ -132,6 +128,7 @@ export function AgentHandoffCard(props: AgentHandoffCardProps) {
   const stopped = props.status === "stopped";
   const hasPrompt = Boolean(props.prompt?.trim());
   const hasReply = Boolean(props.reply?.trim());
+  const expandable = props.canExpand || hasPrompt || hasReply;
 
   const statusText = running
     ? props.status === "queued"
@@ -143,34 +140,60 @@ export function AgentHandoffCard(props: AgentHandoffCardProps) {
         ? gt`Stopped`
         : null;
 
+  const statusIcon = failed ? (
+    <XIcon aria-hidden className="size-3.5 shrink-0 text-destructive" />
+  ) : running ? (
+    <Spinner size="sm" tone="muted" aria-label={statusText ?? gt`Running`} />
+  ) : stopped ? (
+    <CircleStopIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+  ) : (
+    <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success" />
+  );
+
+  const Chevron = props.expanded ? ChevronDownIcon : ChevronRightIcon;
+
   return (
     <div
       data-v2-item-type={props["data-v2-item-type"]}
       data-work-entry-id={props["data-work-entry-id"]}
       data-agent-handoff={props["data-agent-handoff"] ?? "true"}
-      className={cn(
-        "my-1 min-w-0 w-full rounded-lg border border-border/55 border-s-2 bg-muted/20 px-3 py-2 text-sm",
-        failed
-          ? "border-s-destructive/80"
-          : running
-            ? "border-s-info/80"
-            : "border-s-foreground/25",
-      )}
+      className="my-0.5 min-w-0 w-full"
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="flex shrink-0 items-center justify-center">{props.icon}</span>
-        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-          <span className="shrink-0 text-xs font-medium text-muted-foreground">{props.verb}</span>
-          <span className="min-w-0 wrap-anywhere font-medium text-foreground">
-            {props.targetName}
-          </span>
+      <div
+        onClick={(event) => {
+          if (!expandable) return;
+          if (event.target instanceof Element && event.target.closest("a, button")) return;
+          props.onToggleExpand();
+        }}
+        className={cn(
+          "flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors",
+          expandable && "cursor-pointer hover:bg-muted/40 hover:text-foreground",
+        )}
+      >
+        {expandable ? (
+          <button
+            type="button"
+            aria-expanded={props.expanded}
+            aria-label={props.expanded ? gt`Collapse details` : gt`Expand details`}
+            onClick={props.onToggleExpand}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <Chevron aria-hidden className="size-3.5 shrink-0" />
+            {statusIcon}
+          </button>
+        ) : (
+          <span className="inline-flex shrink-0 items-center">{statusIcon}</span>
+        )}
+        <div className="flex min-w-0 flex-1 items-baseline gap-1.5 truncate">
+          <span className="shrink-0 font-medium text-muted-foreground">{props.verb}</span>
+          <span className="min-w-0 truncate font-medium text-foreground">{props.targetName}</span>
           {props.statusNote ? (
-            <span className="shrink-0 text-xs text-muted-foreground">· {props.statusNote}</span>
+            <span className="shrink-0 text-muted-foreground">· {props.statusNote}</span>
           ) : null}
           {statusText ? (
             <span
               className={cn(
-                "shrink-0 text-xs font-medium",
+                "shrink-0 font-medium",
                 failed ? "text-destructive" : running ? "text-info" : "text-muted-foreground",
               )}
             >
@@ -180,91 +203,62 @@ export function AgentHandoffCard(props: AgentHandoffCardProps) {
         </div>
         <div className="ms-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
           {props.trailingMeta}
-          {failed ? (
-            <XIcon aria-hidden className="size-3.5 text-destructive" />
-          ) : running ? (
-            <Spinner size="sm" tone="muted" aria-label={statusText ?? gt`Running`} />
-          ) : stopped ? (
-            <CircleStopIcon aria-hidden className="size-3.5 text-muted-foreground" />
-          ) : (
-            <CheckIcon aria-hidden className="size-3.5 text-success" />
-          )}
           {props.openAction}
         </div>
       </div>
 
-      {hasPrompt ? (
-        <div className="mt-2 min-w-0">
-          <div className="mb-0.5 text-xs font-medium text-muted-foreground">
-            {props.promptLabel ?? gt`Prompt`}
-          </div>
-          <div
-            className={cn(
-              "min-w-0 select-text whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-foreground/90",
-              !props.expanded && "line-clamp-4",
-            )}
-          >
-            {props.prompt}
-          </div>
-        </div>
-      ) : null}
+      {props.expanded ? (
+        <div
+          className={cn(
+            "ms-5 mt-1 min-w-0 rounded-md border border-border/55 border-s-2 bg-muted/20 px-3 py-2 text-sm",
+            failed
+              ? "border-s-destructive/80"
+              : running
+                ? "border-s-info/80"
+                : "border-s-foreground/25",
+          )}
+        >
+          {hasPrompt ? (
+            <div className="min-w-0">
+              <div className="mb-0.5 text-xs font-medium text-muted-foreground">
+                {props.promptLabel ?? gt`Prompt`}
+              </div>
+              <div className="min-w-0 select-text whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-foreground/90">
+                {props.prompt}
+              </div>
+            </div>
+          ) : null}
 
-      {hasReply ? (
-        <div className={cn("min-w-0", hasPrompt ? "mt-2 border-t border-border/45 pt-2" : "mt-2")}>
-          <div
-            className={cn(
-              "mb-0.5 text-xs font-medium",
-              failed ? "text-destructive" : "text-muted-foreground",
-            )}
-          >
-            {props.replyLabel ?? gt`Reply`}
-          </div>
-          <div
-            className={cn(
-              "min-w-0 select-text wrap-anywhere text-sm leading-relaxed text-foreground/90",
-              !props.expanded && "line-clamp-5",
-            )}
-          >
-            <ChatMarkdown
-              text={props.reply!}
-              cwd={props.markdownCwd}
-              threadRef={props.threadRef ?? undefined}
-              headingLevelOffset={MESSAGE_HEADING_LEVEL}
-              lineBreaks
-            />
-          </div>
-        </div>
-      ) : null}
+          {hasReply ? (
+            <div className={cn("min-w-0", hasPrompt && "mt-2 border-t border-border/45 pt-2")}>
+              <div
+                className={cn(
+                  "mb-0.5 text-xs font-medium",
+                  failed ? "text-destructive" : "text-muted-foreground",
+                )}
+              >
+                {props.replyLabel ?? gt`Reply`}
+              </div>
+              <div className="min-w-0 select-text wrap-anywhere text-sm leading-relaxed text-foreground/90">
+                <ChatMarkdown
+                  text={props.reply!}
+                  cwd={props.markdownCwd}
+                  threadRef={props.threadRef ?? undefined}
+                  headingLevelOffset={MESSAGE_HEADING_LEVEL}
+                  lineBreaks
+                />
+              </div>
+            </div>
+          ) : null}
 
-      {props.loadingDetail ? (
-        <p className="mt-1.5 text-xs text-muted-foreground italic">
-          <T>Loading full text…</T>
-        </p>
-      ) : null}
-      {props.detailError ? (
-        <p className="mt-1.5 text-xs text-destructive">{props.detailError}</p>
-      ) : null}
-
-      {props.canExpand ? (
-        <div className="mt-1.5 flex items-center">
-          <button
-            type="button"
-            aria-expanded={props.expanded}
-            onClick={props.onToggleExpand}
-            className="inline-flex min-h-6 cursor-pointer select-none items-center gap-1 rounded-sm py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            {props.expanded ? (
-              <>
-                <ChevronDownIcon aria-hidden className="size-3.5 shrink-0" />
-                <T>Show less</T>
-              </>
-            ) : (
-              <>
-                <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
-                <T>Show full</T>
-              </>
-            )}
-          </button>
+          {props.loadingDetail ? (
+            <p className="mt-1.5 text-xs text-muted-foreground italic">
+              <T>Loading full text…</T>
+            </p>
+          ) : null}
+          {props.detailError ? (
+            <p className="mt-1.5 text-xs text-destructive">{props.detailError}</p>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -386,8 +380,8 @@ export const AgentHandoffWorkRow = memo(function AgentHandoffWorkRow({
     ) : null;
 
   const canExpand =
-    textExceedsInlinePreview(data.prompt) ||
-    textExceedsInlinePreview(data.reply) ||
+    Boolean(data.prompt?.trim()) ||
+    Boolean(data.reply?.trim()) ||
     data.mayHaveMorePrompt ||
     data.mayHaveMoreReply ||
     expanded;
