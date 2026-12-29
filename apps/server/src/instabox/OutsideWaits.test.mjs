@@ -180,7 +180,7 @@ NodeTest.test(
   "watchRun and watchWorkflow wake threads asynchronously and keep remaining watches alive",
   async () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-wf-waits-"));
-    const now = Date.now();
+    const dispatchedAt = 4_102_444_800_000;
     const runs = {
       101: { id: 101, status: "in_progress", conclusion: null },
       102: { id: 102, status: "completed", conclusion: "success" },
@@ -189,7 +189,7 @@ NodeTest.test(
         status: "in_progress",
         conclusion: null,
         head_branch: "main",
-        created_at: new Date(now + 1000).toISOString(),
+        created_at: new Date(dispatchedAt + 1000).toISOString(),
       },
     };
     const workflowRuns = { "atm10.yml": [] };
@@ -237,7 +237,7 @@ NodeTest.test(
         repository: "me/mine",
         workflow: "atm10.yml",
         ref: "main",
-        dispatchedAt: now,
+        dispatchedAt,
       }),
     );
     NodeAssert.equal(w2.state, "watching");

@@ -492,23 +492,18 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     return count;
   };
   /** Drains per-box rsync file counts into OTLP metrics. */
-  const flushRsyncCounts = (box: ThreadBox) => {
+  const flushRsyncCounts = Effect.fn("InstaBoxThreadManager.flushRsyncCounts")(function* (
+    box: ThreadBox,
+  ) {
     const counts = box.sync.rsyncFiles;
-    if (counts === undefined) return Effect.void;
+    if (counts === undefined) return;
     const toBox = counts.toBox;
     const toServer = counts.toServer;
     counts.toBox = 0;
     counts.toServer = 0;
-    return Effect.all(
-      [
-        toBox > 0 ? increment(boxRsyncFilesTotal, { direction: "toBox" }, toBox) : Effect.void,
-        toServer > 0
-          ? increment(boxRsyncFilesTotal, { direction: "toServer" }, toServer)
-          : Effect.void,
-      ],
-      { discard: true },
-    );
-  };
+    if (toBox > 0) yield* increment(boxRsyncFilesTotal, { direction: "toBox" }, toBox);
+    if (toServer > 0) yield* increment(boxRsyncFilesTotal, { direction: "toServer" }, toServer);
+  });
   /** The idle boxes that could not make room, as last logged. */
   let toldKept = "";
   /** What the start of each thread's agent is at, and since when. */
