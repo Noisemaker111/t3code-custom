@@ -280,11 +280,12 @@ NodeTest.test(
     await Effect.gen(function* () {
       const agent = yield* FakeAgent.make;
       const manager = yield* InstaBoxThreadManager;
+      const wantedChecked = yield* Queue.unbounded();
       const inBoxes = Layer.mergeAll(
         Layer.succeed(InstaBoxThreadManager, {
           ...manager,
           getThreadRecord: () => Effect.succeed({ machineId: "m1" }),
-          wanted: Effect.void,
+          wanted: Queue.offer(wantedChecked, undefined).pipe(Effect.asVoid),
         }),
         ThreadViewers.layer,
       );
@@ -298,8 +299,9 @@ NodeTest.test(
         const first = yield* agent.next;
         const id = first.input.providerThread.providerSessionId;
         yield* first.complete;
-        // Wait past NEXT_TURN_WITHIN (5 seconds): a viewed chat must not be torn down.
-        yield* Effect.sleep("6 seconds");
+        // Wait for boxWanted to wake and check twice past NEXT_TURN_WITHIN without tearing down.
+        yield* Queue.take(wantedChecked);
+        yield* Queue.take(wantedChecked);
         NodeAssert.equal(
           yield* sessions.isLive(id),
           true,
