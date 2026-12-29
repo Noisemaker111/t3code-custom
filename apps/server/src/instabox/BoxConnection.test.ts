@@ -170,10 +170,12 @@ NodeTest.it(
     const bin = NodePath.join(dir, "bin");
     for (const folder of [
       NodePath.join(home, ".blood/bin"),
+      NodePath.join(home, ".blood/prof"),
       NodePath.join(home, ".local/bin"),
       NodePath.join(home, ".codex"),
       NodePath.join(home, ".claude"),
       NodePath.join(boxHome, ".blood/bin"),
+      NodePath.join(boxHome, ".blood/prof"),
       NodePath.join(boxHome, ".local/bin"),
       NodePath.join(boxHome, ".codex"),
       NodePath.join(boxHome, ".claude"),
@@ -183,9 +185,13 @@ NodeTest.it(
     }
     const critical: ReadonlyArray<readonly [string, string, string]> = [
       [".blood/bin/blood", "#!/bin/sh\necho NEW1\n", "#!/bin/sh\necho OLD1\n"],
+      [".blood/prof/libprof.so", "PROF-NEW", "PROF-OLD"],
+      [".blood/prof/libcnt.so", "CNT-NEW!", "CNT-OLD!"],
       [".local/bin/agent-guard", "#!/bin/sh\necho NEW2\n", "#!/bin/sh\necho OLD2\n"],
       [".codex/hooks.json", '{"v":"new3"}\n', '{"v":"old3"}\n'],
+      [".codex/AGENTS.md", "# AGENTS NEW\n", "# AGENTS OLD\n"],
       [".claude/settings.json", '{"v":"new4"}\n', '{"v":"old4"}\n'],
+      [".claude/CLAUDE.md", "# CLAUDE NEW\n", "# CLAUDE OLD\n"],
     ];
     const oldDate = new Date("2026-12-20T00:00:00Z");
     for (const [rel, serverBody, staleBoxBody] of critical) {

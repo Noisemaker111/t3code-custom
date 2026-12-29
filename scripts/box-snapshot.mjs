@@ -68,6 +68,7 @@ function programs() {
     ".local/opt",
     ".blood/bin",
     ".blood/default",
+    ".blood/prof",
     ".blood/toolchains",
     ".4thwall-githooks",
     ".agents/skills",

@@ -82,18 +82,23 @@ const PROGRAM_FILES = [
   ".local/lib/node_modules",
   ".blood/bin",
   ".blood/default",
+  ".blood/prof",
   ".4thwall-githooks",
 ];
 
 /** The few of them that are small and change often, so a box that works for hours gets them too. */
-const LAUNCHERS = [".blood/bin", ".local/bin", ".4thwall-githooks"];
+const LAUNCHERS = [".blood/bin", ".blood/prof", ".local/bin", ".4thwall-githooks"];
 
-/** Critical launchers and hook configs verified by content on first connect even if older than the image. */
+/** Critical launchers, profiling libs, and instruction/hook configs verified by content on first connect even if older than the image. */
 const ALWAYS_VERIFY_ON_FIRST_CONNECT = [
   ".blood/bin/blood",
+  ".blood/prof/libprof.so",
+  ".blood/prof/libcnt.so",
   ".local/bin/agent-guard",
   ".codex/hooks.json",
+  ".codex/AGENTS.md",
   ".claude/settings.json",
+  ".claude/CLAUDE.md",
 ];
 
 const SENT_ALWAYS = ["T3CODE_THREAD_ID", "TOOL_OUTPUT_MASK_OFF"];
