@@ -188,17 +188,25 @@ NodeTest.it(
       [".blood/prof/libprof.so", "PROF-NEW", "PROF-OLD"],
       [".blood/prof/libcnt.so", "CNT-NEW!", "CNT-OLD!"],
       [".local/bin/agent-guard", "#!/bin/sh\necho NEW2\n", "#!/bin/sh\necho OLD2\n"],
+      [".local/bin/openark", "#!/bin/sh\necho NEW5\n", "#!/bin/sh\necho OLD5\n"],
       [".codex/hooks.json", '{"v":"new3"}\n', '{"v":"old3"}\n'],
       [".codex/AGENTS.md", "# AGENTS NEW\n", "# AGENTS OLD\n"],
       [".claude/settings.json", '{"v":"new4"}\n', '{"v":"old4"}\n'],
       [".claude/CLAUDE.md", "# CLAUDE NEW\n", "# CLAUDE OLD\n"],
     ];
+    const executables = new Set([
+      ".blood/bin/blood",
+      ".local/bin/agent-guard",
+      ".local/bin/openark",
+    ]);
     const oldEpochSeconds = 1_797_724_800; // 2026-12-20T00:00:00Z
     for (const [rel, serverBody, staleBoxBody] of critical) {
       const serverFile = NodePath.join(home, rel);
       const boxFile = NodePath.join(boxHome, rel);
-      NodeFS.writeFileSync(serverFile, serverBody);
-      NodeFS.writeFileSync(boxFile, staleBoxBody);
+      const serverMode = executables.has(rel) ? { mode: 0o755 } : undefined;
+      const boxMode = executables.has(rel) ? { mode: 0o644 } : undefined;
+      NodeFS.writeFileSync(serverFile, serverBody, serverMode);
+      NodeFS.writeFileSync(boxFile, staleBoxBody, boxMode);
       // Same size and identical old mtime, both older than imageTime.
       NodeFS.utimesSync(serverFile, oldEpochSeconds, oldEpochSeconds);
       NodeFS.utimesSync(boxFile, oldEpochSeconds, oldEpochSeconds);
@@ -263,11 +271,19 @@ exec sh -c "$cmd"
     });
     await box.homeReady;
     for (const [rel, serverBody] of critical) {
+      const boxFile = NodePath.join(boxHome, rel);
       NodeAssert.equal(
-        NodeFS.readFileSync(NodePath.join(boxHome, rel), "utf8"),
+        NodeFS.readFileSync(boxFile, "utf8"),
         serverBody,
         `${rel} must be verified by content on first connect`,
       );
+      if (executables.has(rel)) {
+        NodeAssert.equal(
+          NodeFS.statSync(boxFile).mode & 0o777,
+          0o755,
+          `${rel} must preserve executable mode 0755`,
+        );
+      }
     }
   },
 );
