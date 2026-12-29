@@ -3866,11 +3866,8 @@
     ]
   ],
   "7160327ea6c0726c": "Ouvrir dans le navigateur",
-  "37cf0f199f9afac1": "Arrêter la surveillance",
-  "7d81dfc4935197f7": "Surveiller les changements",
   "4b45e056cfaefaf6": "Écarter du fil",
   "3891abbe6d922b98": "Dissocier du fil",
-  "4f605ca23f5b9a99": "Impossible de modifier le suivi",
   "b5140c5243da2f01": [
     [
       "term",
@@ -8095,6 +8092,13 @@
   "775c4a4f12684201": "Attend votre réponse",
   "7648cd8201317d85": "Échec",
   "cfc3f175863ddf0f": "Arrêté",
+  "702923571a96bd29": "Waiting for a free box",
+  "e1d2fcb61b387f28": ["Waiting for a free box (", ["place"], " of ", ["total"], " in line)"],
+  "5ea68ba6607691fe": "Starting this thread's box",
+  "e0678610b9099f78": "Making a new box for this thread",
+  "6f6a2723638ebfb0": "Waking this thread's box",
+  "a468031105181f1e": "Copying this thread's folder into its box",
+  "f30dded3dcca982f": "Setting up this thread's box",
   "914c456caa0095e0": ["Chargement des plugins de ", ["provider"]],
   "51922e4821d3a5fd": ["Démarrage des serveurs MCP de ", ["provider"]],
   "c357fbf49a743a2a": ["Chargement des hooks de ", ["provider"]],
@@ -12568,7 +12572,6 @@
       }
     ]
   ],
-  "9f88f92f3dc304d1": "suivi",
   "97210a58e2dd7845": "Appuyez longuement pour les actions.",
   "d9154846aa52a7cf": [
     [
@@ -14116,7 +14119,6 @@
   "b3e9819921187846": "Impossible d’ouvrir l’appareil photo.",
   "ee904ce2d9eb12e8": "Impossible de charger cette image.",
   "3b4425712658dc07": "Autorisez T3 Code à ajouter des photos dans Réglages.",
-  "9cbfb8fc9be6b579": ["Suivi des demandes de fusion ", ["references"]],
   "8aa9ad39cfb09049": "Le relais limite les mises à jour d'activité de l'agent provenant de cet environnement.",
   "a00650204a67f954": "Seule une adresse trouvée par T3 Connect peut être associée directement.",
   "3706b4712aa54731": "Connectez-vous à cet environnement avant de l’associer directement.",

@@ -28,8 +28,12 @@ export interface AgentScopeShape {
     readonly listenPort?: number | undefined;
     /** The agent's own id of the chat it continues, when it is known before the agent starts. */
     readonly continues?: string | undefined;
-    /** Runs first when the machine the command goes to is not awake yet. */
-    readonly onSlowStart?: Effect.Effect<void> | undefined;
+    /**
+     * Reports each step before the agent process starts on a machine that is not awake
+     * yet, such as waiting for a free box or copying the folder into it. Called with
+     * undefined once the command is ready to start.
+     */
+    readonly onStartupPhase?: (phase: string | undefined) => Effect.Effect<void>;
     /** Terminals may survive restarts; agents must remain eligible for orphan cleanup. */
     readonly survivesRestart?: boolean | undefined;
     /**

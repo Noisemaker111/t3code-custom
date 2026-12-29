@@ -3734,11 +3734,8 @@
     ]
   ],
   "7160327ea6c0726c": "브라우저에서 열기",
-  "37cf0f199f9afac1": "지켜보기 중지",
-  "7d81dfc4935197f7": "변경 사항 지켜보기",
   "4b45e056cfaefaf6": "스레드에서 제외",
   "3891abbe6d922b98": "스레드에서 연결 해제",
-  "4f605ca23f5b9a99": "지켜보기를 변경할 수 없습니다",
   "b5140c5243da2f01": [
     [
       "term",
@@ -7533,6 +7530,13 @@
   "775c4a4f12684201": "입력 필요",
   "7648cd8201317d85": "실패",
   "cfc3f175863ddf0f": "중지됨",
+  "702923571a96bd29": "Waiting for a free box",
+  "e1d2fcb61b387f28": ["Waiting for a free box (", ["place"], " of ", ["total"], " in line)"],
+  "5ea68ba6607691fe": "Starting this thread's box",
+  "e0678610b9099f78": "Making a new box for this thread",
+  "6f6a2723638ebfb0": "Waking this thread's box",
+  "a468031105181f1e": "Copying this thread's folder into its box",
+  "f30dded3dcca982f": "Setting up this thread's box",
   "914c456caa0095e0": [["provider"], " 플러그인 불러오는 중"],
   "51922e4821d3a5fd": [["provider"], " MCP 서버 시작 중"],
   "c357fbf49a743a2a": [["provider"], " 훅 불러오는 중"],
@@ -11762,7 +11766,6 @@
       }
     ]
   ],
-  "9f88f92f3dc304d1": "지켜보는 중",
   "97210a58e2dd7845": "길게 눌러 작업 보기.",
   "d9154846aa52a7cf": [
     [
@@ -13234,7 +13237,6 @@
   "b3e9819921187846": "카메라를 열 수 없습니다.",
   "ee904ce2d9eb12e8": "이 이미지를 불러올 수 없습니다.",
   "3b4425712658dc07": "설정에서 T3 Code가 사진을 추가하도록 허용하세요.",
-  "9cbfb8fc9be6b579": ["풀 리퀘스트 ", ["references"], " 감시 중"],
   "8aa9ad39cfb09049": "릴레이가 이 환경의 에이전트 활동 업데이트를 제한하고 있습니다.",
   "a00650204a67f954": "T3 Connect가 찾은 주소만 직접 페어링할 수 있습니다.",
   "3706b4712aa54731": "직접 페어링하기 전에 이 환경에 연결하세요.",

@@ -2045,9 +2045,8 @@ export const makeLayerQueryRunner = (
                 env: queryOptions.env,
                 cwd: queryOptions.cwd,
                 continues: queryOptions.resume,
-                onSlowStart: input.onStartupPhase?.("box"),
+                onStartupPhase: (phase) => input.onStartupPhase?.(phase) ?? Effect.void,
               });
-        if (launch !== undefined) yield* input.onStartupPhase?.(undefined) ?? Effect.void;
         const options =
           launch === undefined || launch.args.length === 0
             ? queryOptions

@@ -7399,7 +7399,23 @@
   "0a85b907cb9dc873": "Fertig",
   "7648cd8201317d85": "Fehlgeschlagen",
   "cfc3f175863ddf0f": "Gestoppt",
+  "702923571a96bd29": "Waiting for a free box",
+  "e1d2fcb61b387f28": [
+    "Waiting for a free box (",
+    [
+      "place"
+    ],
+    " of ",
+    [
+      "total"
+    ],
+    " in line)"
+  ],
   "5ea68ba6607691fe": "Starting this thread's box",
+  "e0678610b9099f78": "Making a new box for this thread",
+  "6f6a2723638ebfb0": "Waking this thread's box",
+  "a468031105181f1e": "Copying this thread's folder into its box",
+  "f30dded3dcca982f": "Setting up this thread's box",
   "914c456caa0095e0": [
     [
       "provider"
@@ -19038,13 +19054,6 @@
       }
     ]
   ],
-  "29271645ae45d161": [
-    "Beobachtung von #",
-    [
-      "number"
-    ],
-    " beenden"
-  ],
   "4d9d14fdf6313400": [
     [
       "term",
@@ -19082,7 +19091,6 @@
       "v": "v"
     }
   ],
-  "159ddd0d146a0f22": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat. Klicke zum Beenden.",
   "1cbc8b5db51b4c77": "Mergen",
   "9f6da3c4955bdd3a": "Nicht begonnen",
   "8e87a705b94895b2": "Läuft",
@@ -25859,7 +25867,6 @@
   "3b86a20ad2f01d95": "Im Stack gefunden",
   "edd5611a96a67013": "Verworfen",
   "3d6039f3e56f6448": "Warte auf Status des Hosts",
-  "e1a0ce2e00552177": "Beobachtet",
   "ec8cd2e1f02440f1": [
     [
       "host"
@@ -25902,8 +25909,6 @@
       "number"
     ]
   ],
-  "37cf0f199f9afac1": "Beobachtung beenden",
-  "7d81dfc4935197f7": "Auf Änderungen beobachten",
   "4b45e056cfaefaf6": "Aus dem Thread entfernen",
   "5f029a6440de2840": "Verknüpfte Elemente nicht verfügbar",
   "f4c3f09d10b451b3": "Die Umgebung des Threads ist nicht verfügbar.",
@@ -25947,7 +25952,6 @@
       }
     ]
   ],
-  "106c1bf3308a8c33": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat",
   "15a560968264b0ed": "Öffnen",
   "a4e0e1e0bad3dcd8": "Keine verknüpften Pull Requests",
   "973b668999e33451": "Pull Requests, die der Agent aus diesem Thread öffnet, landen hier. Verknüpfe selbst einen über URL oder Nummer.",
@@ -38736,13 +38740,6 @@
   "466fedece1f482ae": "Modell",
   "b04d07a7e53f477b": "Das OpenRouter-Modell, das dein Diktat transkribiert.",
   "e7099a2abf7a2773": "tts text to speech sprachausgabe vorlesen sprechen stimme wiedergabe Grok OpenRouter ElevenLabs",
-  "9cbfb8fc9be6b579": [
-    "Pull Requests ",
-    [
-      "references"
-    ],
-    " werden beobachtet"
-  ],
   "8aa9ad39cfb09049": "Das Relay begrenzt Agentenaktivitäts-Updates von dieser Umgebung.",
   "a00650204a67f954": "Nur eine Adresse, die T3 Connect gefunden hat, kann direkt gekoppelt werden.",
   "3706b4712aa54731": "Verbinde dich mit dieser Umgebung, bevor du direkt koppelst.",

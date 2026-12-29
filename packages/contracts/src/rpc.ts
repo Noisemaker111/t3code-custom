@@ -2744,6 +2744,11 @@ export const ThreadBoxes = Schema.Struct({
   names: Schema.Record(Schema.String, Schema.NullOr(Schema.String)),
   /** What to call where any other thread runs; null when that is the server itself. */
   others: Schema.NullOr(Schema.String),
+  /**
+   * Threads waiting for their box to be free or ready, by thread: the step they wait at
+   * (`box-queue:2/5`, `box-make`, `box-wake`, `box-sync`, `box-shell`).
+   */
+  waits: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 export type ThreadBoxes = typeof ThreadBoxes.Type;
 

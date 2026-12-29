@@ -7488,7 +7488,23 @@
   "0a85b907cb9dc873": "Klar",
   "7648cd8201317d85": "Misslyckades",
   "cfc3f175863ddf0f": "Stoppad",
+  "702923571a96bd29": "Waiting for a free box",
+  "e1d2fcb61b387f28": [
+    "Waiting for a free box (",
+    [
+      "place"
+    ],
+    " of ",
+    [
+      "total"
+    ],
+    " in line)"
+  ],
   "5ea68ba6607691fe": "Starting this thread's box",
+  "e0678610b9099f78": "Making a new box for this thread",
+  "6f6a2723638ebfb0": "Waking this thread's box",
+  "a468031105181f1e": "Copying this thread's folder into its box",
+  "f30dded3dcca982f": "Setting up this thread's box",
   "914c456caa0095e0": [
     "Läser in plugins för ",
     [
@@ -19002,12 +19018,6 @@
     ],
     ")"
   ],
-  "29271645ae45d161": [
-    "Sluta bevaka #",
-    [
-      "number"
-    ]
-  ],
   "4d9d14fdf6313400": [
     "Merga ",
     [
@@ -19047,7 +19057,6 @@
       "v": "v"
     }
   ],
-  "159ddd0d146a0f22": "Bevakar: agenten vaknar när kontrollerna är klara, någon kommenterar eller grenen får konflikter. Klicka för att sluta.",
   "1cbc8b5db51b4c77": "Merga",
   "9f6da3c4955bdd3a": "Inte påbörjad",
   "8e87a705b94895b2": "Pågår",
@@ -25831,7 +25840,6 @@
   "3b86a20ad2f01d95": "Hittad i stacken",
   "edd5611a96a67013": "Avfärdad",
   "3d6039f3e56f6448": "Väntar på värdens status",
-  "e1a0ce2e00552177": "Bevakar",
   "ec8cd2e1f02440f1": [
     [
       "host"
@@ -25864,8 +25872,6 @@
       "number"
     ]
   ],
-  "37cf0f199f9afac1": "Sluta bevaka",
-  "7d81dfc4935197f7": "Bevaka ändringar",
   "4b45e056cfaefaf6": "Avfärda från tråden",
   "5f029a6440de2840": "Länkade objekt är inte tillgängliga",
   "f4c3f09d10b451b3": "Trådens miljö är inte tillgänglig.",
@@ -25909,7 +25915,6 @@
       }
     ]
   ],
-  "106c1bf3308a8c33": "Bevakar: agenten vaknar när kontrollerna är klara, någon kommenterar eller grenen får konflikter",
   "15a560968264b0ed": "Öppna",
   "a4e0e1e0bad3dcd8": "Inga länkade pull requests",
   "973b668999e33451": "Pull requests som agenten öppnar från den här tråden hamnar här. Länka en själv från en URL eller ett nummer.",
@@ -38673,12 +38678,6 @@
   "466fedece1f482ae": "Modell",
   "b04d07a7e53f477b": "OpenRouter-modellen som transkriberar din diktering.",
   "e7099a2abf7a2773": "tts text till tal uppläsning läs upp röst uppspelning Grok OpenRouter ElevenLabs",
-  "9cbfb8fc9be6b579": [
-    "Bevakar pull requests ",
-    [
-      "references"
-    ]
-  ],
   "8aa9ad39cfb09049": "Reläet begränsar uppdateringar av agentaktivitet från den här miljön.",
   "a00650204a67f954": "Bara en adress som T3 Connect hittat kan parkopplas direkt.",
   "3706b4712aa54731": "Anslut till den här miljön innan du parkopplar direkt.",
