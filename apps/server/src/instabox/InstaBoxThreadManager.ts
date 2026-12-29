@@ -1707,11 +1707,10 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         const opened = yield* ready(threadId, "needed", folder);
         // The agent edits files here itself, so the box needs those first.
         settled.delete(threadId);
-        const rested = !opened.changed && opened.units.size === 0;
         if (opened.syncCheckout !== undefined && opened.folders.has(folder)) {
           yield* report(
             threadId,
-            yield* copying("bringing its folder over", () => opened.syncCheckout!(folder, rested)),
+            yield* copying("bringing its folder over", () => opened.syncCheckout!(folder, false)),
           );
           yield* flushRsyncCounts(opened);
         } else {
@@ -1743,17 +1742,20 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           const { left } = yield* attempt("looking at a command", () => current.sync.left(unit));
           // Something it left running can still change files, so the box is not at rest yet.
           if (left === 0) box.units.delete(unit);
-          // Read-only commands leave the box untouched; skip the post-command sync when nothing changed.
-          if (stopped || left > 0 || current.changed) {
-            if (current.syncCheckout !== undefined && current.folders.has(folder)) {
-              yield* report(
-                threadId,
-                yield* copying("saving its work", () => current.syncCheckout!(folder, false)),
-              );
-              yield* flushRsyncCounts(current);
-            } else {
-              yield* saveAll(threadId, current);
-            }
+          // Always run a synchronous checkout sync after shell commands so immediate provider reads never see stale files.
+          if (
+            !stopped &&
+            left === 0 &&
+            current.syncCheckout !== undefined &&
+            current.folders.has(folder)
+          ) {
+            yield* report(
+              threadId,
+              yield* copying("saving its work", () => current.syncCheckout!(folder, false)),
+            );
+            yield* flushRsyncCounts(current);
+          } else {
+            yield* saveAll(threadId, current);
           }
           wantedAt.set(threadId, nowMs());
         }),

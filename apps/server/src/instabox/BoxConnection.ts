@@ -637,24 +637,23 @@ export class BoxConnection {
     ]);
     const files = [...settings, ...programs].filter((rel) => !SERVER_ONLY.includes(rel));
     const verified = initialFull ? present(ALWAYS_VERIFY_ON_FIRST_CONNECT) : [];
-    await Promise.all([
-      this.sync.rsync(
-        "toBox",
-        home,
-        files,
-        [
-          "-r",
-          // The image may still have a setting that is gone here. Nothing of the box's own is there yet.
-          ...(initialFull ? ["--delete"] : []),
-          ...SERVER_ONLY.map((rel) => `--exclude=/${rel}`),
-        ],
-        // On initial full sync, the image already has SETTINGS; let rsync skip unchanged files by size+mtime.
-        { ignoreTimes: !initialFull },
-      ),
-      verified.length > 0
-        ? this.sync.rsync("toBox", home, verified, ["--checksum"], { ignoreTimes: false })
-        : null,
-    ]);
+    await this.sync.rsync(
+      "toBox",
+      home,
+      files,
+      [
+        "-r",
+        // The image may still have a setting that is gone here. Nothing of the box's own is there yet.
+        ...(initialFull ? ["--delete"] : []),
+        ...SERVER_ONLY.map((rel) => `--exclude=/${rel}`),
+      ],
+      // On initial full sync, the image already has SETTINGS; let rsync skip unchanged files by size+mtime.
+      { ignoreTimes: !initialFull },
+    );
+    // Run sequentially after the initial --delete pass to avoid concurrent writes to overlapping paths.
+    if (verified.length > 0) {
+      await this.sync.rsync("toBox", home, verified, ["--checksum"], { ignoreTimes: false });
+    }
     // Advance settings stamp so changed launchers/settings sync once; full stamp tracks PROGRAM_FILES too.
     if (scope === "all") NodeFS.writeFileSync(stamp, String(from));
     NodeFS.writeFileSync(settingsStamp, String(from));
@@ -747,7 +746,7 @@ export class BoxConnection {
     await this.sync.rsync("toBox", home, rels);
   }
 
-  /** Fast-path checkout sync for per-command shell runs: skips sessions, settings, and attachments. */
+  /** Fast-path checkout sync for per-command shell runs: skips sessions and attachments, throttles settings. */
   async syncCheckout(cwd: string, rested = false): Promise<ReadonlyArray<string>> {
     const wasUntouched = this.untouched;
     const boxUntouched = wasUntouched || rested;
@@ -755,13 +754,14 @@ export class BoxConnection {
     const waiting = this.owner === null ? "waiting" : "taken";
     const unused = this.seen.get(UNUSED) === "yes" ? waiting : undefined;
     await this.showProjects(cwd);
-    const notes = await this.timed(
-      "checkout",
-      this.sync.syncFolder(cwd, boxUntouched, this.projectFolders, unused),
-    );
+    const [notes] = await Promise.all([
+      this.timed("checkout", this.sync.syncFolder(cwd, boxUntouched, this.projectFolders, unused)),
+      this.homeReady.then(() => this.timed("settings", this.bringHome("settings"))),
+    ]);
     Object.assign(this.timings, this.sync.timings);
     this.folders.add(cwd);
-    this.untouched = wasUntouched && this.units.size === 0;
+    // When nothing is running in the box, this synchronous sync proves the box matches the server.
+    this.untouched = this.units.size === 0;
     return notes;
   }
 
