@@ -95,6 +95,7 @@ const ALWAYS_VERIFY_ON_FIRST_CONNECT = [
   ".blood/prof/libprof.so",
   ".blood/prof/libcnt.so",
   ".local/bin/agent-guard",
+  ".local/bin/openark",
   ".codex/hooks.json",
   ".codex/AGENTS.md",
   ".claude/settings.json",
