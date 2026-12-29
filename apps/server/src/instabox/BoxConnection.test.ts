@@ -193,15 +193,15 @@ NodeTest.it(
       [".claude/settings.json", '{"v":"new4"}\n', '{"v":"old4"}\n'],
       [".claude/CLAUDE.md", "# CLAUDE NEW\n", "# CLAUDE OLD\n"],
     ];
-    const oldDate = new Date("2026-12-20T00:00:00Z");
+    const oldEpochSeconds = 1_797_724_800; // 2026-12-20T00:00:00Z
     for (const [rel, serverBody, staleBoxBody] of critical) {
       const serverFile = NodePath.join(home, rel);
       const boxFile = NodePath.join(boxHome, rel);
       NodeFS.writeFileSync(serverFile, serverBody);
       NodeFS.writeFileSync(boxFile, staleBoxBody);
       // Same size and identical old mtime, both older than imageTime.
-      NodeFS.utimesSync(serverFile, oldDate, oldDate);
-      NodeFS.utimesSync(boxFile, oldDate, oldDate);
+      NodeFS.utimesSync(serverFile, oldEpochSeconds, oldEpochSeconds);
+      NodeFS.utimesSync(boxFile, oldEpochSeconds, oldEpochSeconds);
     }
     // Fake ssh that rewrites destination home to boxHome so rsync copies server home -> boxHome.
     NodeFS.writeFileSync(
@@ -245,7 +245,7 @@ exec sh -c "$cmd"
         address: { machineId: "m1", host: "none", port: 1, token: "none" },
         home,
         // Image is NEWER than the files' timestamps, and files have same size + mtime on both sides.
-        imageTime: Date.parse("2026-12-28T00:00:00Z"),
+        imageTime: 1_798_416_000_000, // 2026-12-28T00:00:00Z
         stateDir: NodePath.join(dir, "state"),
         attachmentsDir: NodePath.join(dir, "attachments"),
         keyFile,
