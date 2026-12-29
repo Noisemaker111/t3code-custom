@@ -2017,7 +2017,7 @@ NodeTest.it("evicts retired boxes ahead of idle boxes while preserving unsaved b
     for (const id of ["m-idle", "m-arch", "m-unsaved"]) {
       machines.set(id, { id, name: id, state: "suspended" });
     }
-    state.diskGiB = 160;
+    state.diskGiB = 140;
     const manager = yield* makeInstaBoxThreadManager({
       stateDir,
       client,
