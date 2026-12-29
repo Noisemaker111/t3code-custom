@@ -84,7 +84,7 @@ const PROGRAM_FILES = [
 ];
 
 /** The few of them that are small and change often, so a box that works for hours gets them too. */
-const LAUNCHERS = [".blood/bin"];
+const LAUNCHERS = [".blood/bin", ".local/bin", ".4thwall-githooks"];
 
 const SENT_ALWAYS = ["T3CODE_THREAD_ID", "TOOL_OUTPUT_MASK_OFF"];
 /**
@@ -395,6 +395,8 @@ export class BoxConnection {
       `test -f ${quote(`${dir}/host_key`)} || ssh-keygen -q -t ed25519 -N '' -f ${quote(`${dir}/host_key`)}`,
       // Skips Claude's first-run questions; it holds no account.
       `test -f ${quote(`${home}/.claude.json`)} || echo '{"hasCompletedOnboarding":true}' > ${quote(`${home}/.claude.json`)}`,
+      // Debian 13 symlinks x86_64-linux-gnu/asm/* into /usr/lib/linux/uapi, which Blood's header check rejects.
+      "if [ -L /usr/include/x86_64-linux-gnu/asm/bitsperlong.h ] && [ ! -f /usr/local/include/asm/bitsperlong.h ] && [ -w /usr/local/include ]; then mkdir -p /usr/local/include/asm && cp -rL /usr/include/x86_64-linux-gnu/asm/. /usr/local/include/asm/ || true; fi",
     ].join("\n");
   }
 
@@ -597,28 +599,44 @@ export class BoxConnection {
 
   /**
    * All settings the first time, then what changed here since; programs only since the image. Each save
-   * looks at the settings and the launchers, not at the gigabytes.
+   * looks at the settings and the launchers, not at the gigabytes, and advances its own stamp so changed
+   * launchers or settings are synced once instead of re-uploaded on every save.
    */
   private async bringHome(scope: "all" | "settings" = "all"): Promise<void> {
     const { home, stateDir, imageTime } = this.input;
     const stamp = NodePath.join(stateDir, "home");
+    const settingsStamp = NodePath.join(stateDir, "home-settings");
     const from = Date.now();
     const before = NodeFS.existsSync(stamp) ? Number(NodeFS.readFileSync(stamp, "utf8")) : null;
+    const settingsBefore = NodeFS.existsSync(settingsStamp)
+      ? Number(NodeFS.readFileSync(settingsStamp, "utf8"))
+      : null;
+    const since =
+      scope === "all" ? (before ?? imageTime) : Math.max(settingsBefore ?? 0, before ?? imageTime);
     const present = (files: ReadonlyArray<string>) =>
       files.filter((rel) => NodeFS.existsSync(NodePath.join(home, rel)));
+    const initialFull = scope === "all" && before === null;
     const [settings, programs] = await Promise.all([
-      before === null ? present(SETTINGS) : changedSince(home, present(SETTINGS), before),
-      changedSince(home, present(scope === "all" ? PROGRAM_FILES : LAUNCHERS), before ?? imageTime),
+      initialFull ? present(SETTINGS) : changedSince(home, present(SETTINGS), since),
+      changedSince(home, present(scope === "all" ? PROGRAM_FILES : LAUNCHERS), since),
     ]);
     const files = [...settings, ...programs].filter((rel) => !SERVER_ONLY.includes(rel));
-    await this.sync.rsync("toBox", home, files, [
-      "-r",
-      // The image may still have a setting that is gone here. Nothing of the box's own is there yet.
-      ...(before === null ? ["--delete"] : []),
-      ...SERVER_ONLY.map((rel) => `--exclude=/${rel}`),
-    ]);
-    // A settings-only look must not hide a program change from the next full one.
+    await this.sync.rsync(
+      "toBox",
+      home,
+      files,
+      [
+        "-r",
+        // The image may still have a setting that is gone here. Nothing of the box's own is there yet.
+        ...(initialFull ? ["--delete"] : []),
+        ...SERVER_ONLY.map((rel) => `--exclude=/${rel}`),
+      ],
+      // On initial full sync, the image already has SETTINGS; let rsync skip unchanged files by size+mtime.
+      { ignoreTimes: !initialFull },
+    );
+    // Advance settings stamp so changed launchers/settings sync once; full stamp tracks PROGRAM_FILES too.
     if (scope === "all") NodeFS.writeFileSync(stamp, String(from));
+    NodeFS.writeFileSync(settingsStamp, String(from));
   }
 
   /** A thread's own chat files, both ways; the newer copy of each wins, and both only ever grow. */
@@ -644,7 +662,7 @@ export class BoxConnection {
     await Promise.all([
       this.seen.get(cwd) === state
         ? null
-        : this.sync.rsync("toBox", home, files, ["-r", "--update"]),
+        : this.sync.rsync("toBox", home, files, ["-r", "--update"], { ignoreTimes: false }),
       boxUntouched
         ? null
         : this.sync.rsync(
@@ -652,6 +670,7 @@ export class BoxConnection {
             home,
             [claude, ".codex/sessions"],
             ["-r", "--update", "--ignore-missing-args"],
+            { ignoreTimes: false },
           ),
       this.syncOpenCode(boxUntouched),
     ]);
@@ -731,6 +750,7 @@ export class BoxConnection {
     // One that failed must not leave the others copying into the next try.
     await Promise.allSettled(parts);
     const [notes] = await Promise.all(parts);
+    Object.assign(this.timings, this.sync.timings);
     this.folders.add(cwd);
     this.untouched = wasUntouched && this.units.size === 0;
     return notes;

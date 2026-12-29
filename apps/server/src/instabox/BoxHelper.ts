@@ -14,6 +14,12 @@ const ADMIN_FILES = ["HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "CHERRY_PI
 const ADMIN_FOLDERS = ["rebase-merge", "rebase-apply", "sequencer"];
 const IGNORED_FOLDER_BYTES = 20 * 1024 * 1024;
 const IGNORED_FOLDER_FILES = 2000;
+/** Build/cache directories that are never synced when ignored or in plain folders. */
+const SKIP_IGNORED_DIRS = new Set([
+  "node_modules", ".git", ".blood", ".cache", ".vite-plus",
+  ".next", ".nuxt", ".turbo", "__pycache__", ".pytest_cache",
+  ".mypy_cache", ".ruff_cache", ".gradle", ".venv", "venv", "target",
+]);
 const CHECKOUT_DEPTH = 4;
 /** Programs that walk whole folders. One that does not name a project is not looking for that project. */
 const SEARCHERS = ["grep", "rg", "ripgrep", "ugrep", "ag", "find", "fd", "fdfind", "du", "tree", "ls", "wc"];
@@ -82,12 +88,19 @@ function ignoredFolder(root, rel, files) {
     for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
       const child = dir + entry.name;
       if (entry.isDirectory()) {
-        if (entry.name === "node_modules" || entry.name === ".git") return false;
+        if (SKIP_IGNORED_DIRS.has(entry.name)) return false;
         queue.push(child + "/");
         continue;
       }
-      const info = lstat(path.join(root, child));
-      const sign = info && signature(path.join(root, child), info);
+      const full = path.join(root, child);
+      const info = lstat(full);
+      if (!info) continue;
+      if (info.isSymbolicLink()) {
+        // A link into a machine's own cache means nothing on the other machine.
+        const target = path.resolve(path.dirname(full), fs.readlinkSync(full));
+        if (!target.startsWith(root + path.sep)) continue;
+      }
+      const sign = signature(full, info);
       if (!sign) continue;
       bytes += info.size;
       found.push([child, sign]);
@@ -113,7 +126,7 @@ function describePlain(root) {
       if (info?.isDirectory()) {
         // A project of the server's that has not come over.
         if ((info.mode & 0o777) === 0) continue;
-        if (path.basename(rel) === "node_modules" || lstat(path.join(file, ".git")) !== null) continue;
+        if (SKIP_IGNORED_DIRS.has(path.basename(rel)) || lstat(path.join(file, ".git")) !== null) continue;
         for (const name of fs.readdirSync(file)) queue.push(rel + "/" + name);
         continue;
       }
@@ -194,7 +207,7 @@ function describe(root, where) {
   for (const rel of zlist(git(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]))) {
     if (rel.endsWith("/")) {
       let kept = false;
-      try { kept = path.basename(rel) !== "node_modules" && ignoredFolder(root, rel, files); } catch {}
+      try { kept = !SKIP_IGNORED_DIRS.has(path.basename(rel)) && ignoredFolder(root, rel, files); } catch {}
       if (!kept) left.push(rel);
       continue;
     }
@@ -650,7 +663,7 @@ const commands = {
       if (where === null) return;
       const ignored = new Set(zlist(git(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])).filter((rel) => rel.endsWith("/")));
       under(root, (dir, name) => {
-        if (name === ".git" || name === "node_modules" || lstat(path.join(dir, ".git")) !== null) return false;
+        if (SKIP_IGNORED_DIRS.has(name) || lstat(path.join(dir, ".git")) !== null) return false;
         const rel = path.relative(root, dir) + "/";
         try { return !ignored.has(rel) || ignoredFolder(root, rel, {}); } catch { return false; }
       });

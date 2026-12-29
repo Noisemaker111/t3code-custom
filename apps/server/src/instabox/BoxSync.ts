@@ -260,6 +260,10 @@ export class BoxCheckoutSync {
   readonly machine: string;
   /** Checkouts the agent made in the box that this server now has too. */
   readonly made = new Set<string>();
+  /** Milliseconds each sync phase took in the most recent sync, for telemetry. */
+  readonly timings: Record<string, number> = {};
+  /** Files transferred via rsync since the last reset. */
+  readonly rsyncFiles = { toBox: 0, toServer: 0 };
   /** What `keepAside` last saved of each project. */
   private readonly aside = new Map<string, string>();
 
@@ -311,12 +315,14 @@ export class BoxCheckoutSync {
       readonly index: boolean;
     },
   ): Promise<void> {
+    const from = performance.now();
     const toBox = direction === "toBox";
     await pipeline(
       toBox ? this.serverCommand("pack") : this.boxCommand("pack"),
       JSON.stringify(request),
       toBox ? this.boxCommand("unpack", request.root) : this.serverCommand("unpack", request.root),
     );
+    this.timings[toBox ? "packToBoxMs" : "packToServerMs"] = Math.round(performance.now() - from);
   }
 
   reap(unit: string): Promise<{ readonly left: number }> {
@@ -343,15 +349,19 @@ export class BoxCheckoutSync {
     root: string,
     files: ReadonlyArray<string>,
     extra: ReadonlyArray<string> = [],
+    options?: { readonly ignoreTimes?: boolean },
   ): Promise<void> {
     if (files.length === 0) return;
+    const from = performance.now();
     const there = `${this.link.host}:${root}/`;
     const here = `${root}/`;
     const args = [
       "-a",
       "--no-owner",
       "--no-group",
-      ALWAYS_COPY,
+      ...(options?.ignoreTimes === false ? [] : [ALWAYS_COPY]),
+      // Allow a symlink or file in --files-from to replace a non-empty directory instead of exit 23.
+      "--force",
       // A file that went away since the scan, such as a setup marker, is the next sync's deletion.
       "--ignore-missing-args",
       // A box takes about 1 MB a second, far less than either end can pack.
@@ -369,6 +379,9 @@ export class BoxCheckoutSync {
       // 24: a file was deleted while rsync was at it, which the next sync sees.
       if (cause.code !== 24) throw cause;
     });
+    const key = direction === "toBox" ? "rsyncToBoxMs" : "rsyncToServerMs";
+    this.timings[key] = (this.timings[key] ?? 0) + Math.round(performance.now() - from);
+    this.rsyncFiles[direction] += files.length;
   }
 
   /** The checkout a folder belongs to, or null when it is not under git. */
@@ -653,8 +666,14 @@ export class BoxCheckoutSync {
           `${root} was removed inside the box. Nothing was changed on the server, and the box was kept.`,
         );
       }
+      const seedFrom = performance.now();
       const there = Object.keys(box.refs).length > 0 ? box.refs : await this.seed(root);
+      if (Object.keys(box.refs).length === 0) {
+        this.timings["seedMs"] = Math.round(performance.now() - seedFrom);
+      }
+      const layFrom = performance.now();
       box = await this.lay("toBox", root, boxState, server, there);
+      this.timings["layMs"] = Math.round(performance.now() - layFrom);
       const clean = new Set(server.clean);
       server = {
         ...server,
@@ -684,7 +703,6 @@ export class BoxCheckoutSync {
       have: has(box),
       index: plan.indexTo === "box",
     };
-    if (packToBox.want.length > 0 || packToBox.index) await this.pack("toBox", packToBox);
     const packToServer = {
       root,
       want: [
@@ -695,9 +713,12 @@ export class BoxCheckoutSync {
       have: has(server),
       index: plan.indexTo === "server",
     };
-    if (packToServer.want.length > 0 || packToServer.index) {
-      await this.pack("toServer", packToServer);
-    }
+    await Promise.all([
+      packToBox.want.length > 0 || packToBox.index ? this.pack("toBox", packToBox) : null,
+      packToServer.want.length > 0 || packToServer.index
+        ? this.pack("toServer", packToServer)
+        : null,
+    ]);
 
     const refsToServer = [...plan.refsToServer];
     if (plan.contested.length > 0) {
@@ -734,8 +755,10 @@ export class BoxCheckoutSync {
       );
     }
 
-    await this.rsync("toServer", root, plan.filesToServer);
-    await this.rsync("toBox", root, plan.filesToBox);
+    await Promise.all([
+      this.rsync("toServer", root, plan.filesToServer),
+      this.rsync("toBox", root, plan.filesToBox),
+    ]);
     let indexOnServer: { file: string; hash: string } | null = null;
     let indexInBox: { file: string; hash: string } | null = null;
     if (plan.indexTo === "server") {

@@ -1968,3 +1968,64 @@ NodeTest.it("boxes that hold nothing make room first, and none hides behind anot
     NodeFS.rmSync(stateDir, { recursive: true });
   }).pipe(Effect.scoped, Effect.runPromise),
 );
+
+NodeTest.it("force-reaps retired boxes after repeated save failures so no slot stays locked", () =>
+  Effect.gen(function* () {
+    const stateDir = tempDir();
+    const image = "t3os-base-1";
+    const threads = {
+      archived: {
+        threadId: "archived",
+        executionHost: "instabox",
+        machineId: "m-arch",
+        machineName: "t3-arch",
+        image,
+        saved: false,
+        folders: ["/w"],
+        createdAt: "2026-12-27T01:00:00Z",
+        lastUsedAt: "2026-12-27T01:00:00Z",
+      },
+      gone: {
+        threadId: "gone",
+        executionHost: "instabox",
+        machineId: "m-del",
+        machineName: "t3-del",
+        image,
+        saved: false,
+        folders: ["/w"],
+        createdAt: "2026-12-27T02:00:00Z",
+        lastUsedAt: "2026-12-27T02:00:00Z",
+      },
+    };
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, "instabox-threads.json"),
+      JSON.stringify({ version: 1, threads }),
+    );
+    const { calls, machines, state, client, connect } = fakeBoxes();
+    machines.set("m-arch", { id: "m-arch", name: "t3-arch", state: "suspended" });
+    machines.set("m-del", { id: "m-del", name: "t3-del", state: "suspended" });
+    state.failSaves = true;
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    // First failure keeps the box for one retry; second consecutive failure force-reaps it.
+    yield* manager.retire("gone", "deleted");
+    NodeAssert.equal(calls.includes("deleted m-del"), false, "kept on first failure");
+    yield* manager.retire("gone", "deleted");
+    NodeAssert.ok(calls.includes("deleted m-del"), "deleted thread box is force-reaped on repeat");
+    NodeAssert.equal(yield* manager.getThreadRecord("gone"), undefined);
+
+    yield* manager.retire("archived", "archived");
+    NodeAssert.equal(calls.includes("deleted m-arch"), false, "kept on first failure");
+    yield* manager.retire("archived", "archived");
+    NodeAssert.ok(calls.includes("deleted m-arch"), "archived box force-reaped on repeat failure");
+    NodeAssert.equal((yield* manager.getThreadRecord("archived"))?.machineId, undefined);
+    NodeFS.rmSync(stateDir, { recursive: true });
+  }).pipe(Effect.scoped, Effect.runPromise),
+);

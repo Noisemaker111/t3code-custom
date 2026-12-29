@@ -449,3 +449,31 @@ NodeTest.it(
     NodeFS.rmSync(dir, { recursive: true, force: true });
   },
 );
+
+NodeTest.it(
+  "ignores .blood cache directories and external symlinks without failing rsync with exit 23",
+  { skip: !canMount },
+  async () => {
+    const { dir, work, sync, command, sh } = fakeBox();
+    const root = NodePath.join(work, "blood-repo");
+    NodeFS.mkdirSync(root, { recursive: true });
+    sh(root)(
+      `git init -q -b main && ${identity} && printf '.blood/\\n' > .gitignore && echo one > a && git add . && git commit -qm one`,
+    );
+    // Server has a non-empty directory at .blood/store-main.
+    NodeFS.mkdirSync(NodePath.join(root, ".blood/store-main"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(root, ".blood/store-main/blob"), "server-cache");
+    await sync.sync(root);
+    // Box creates a symlink at .blood/store-main pointing to an external cache and edits a tracked file.
+    await runProcess(
+      ...command(
+        `cd '${root}' && mkdir -p .blood && ln -s /tmp/blood-cache .blood/store-main && echo two > a`,
+      ),
+    );
+    await sync.sync(root);
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(root, "a"), "utf8"), "two\n");
+    // Server's .blood/store-main directory was untouched and rsync did not fail with exit 23.
+    NodeAssert.ok(NodeFS.lstatSync(NodePath.join(root, ".blood/store-main")).isDirectory());
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);

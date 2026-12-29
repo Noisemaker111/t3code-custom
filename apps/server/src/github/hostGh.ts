@@ -11,19 +11,86 @@ import * as NodeTls from "node:tls";
 const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** `real` is the program itself, `settings` the variables it needs. */
-export const ghProgram = (real: string, settings: Readonly<Record<string, string>>) =>
-  [
+export const ghProgram = (real: string, settings: Readonly<Record<string, string>>) => {
+  const proxy = settings.HTTPS_PROXY ?? "";
+  const exportLine = `export ${Object.entries(settings)
+    .map(([name, value]) => `${name}=${quote(value)}`)
+    .join(" ")}`;
+  return [
     "#!/bin/sh",
-    'case "$1 $2" in',
-    '"run watch") set -- "$@" --interval 3;;',
-    '"pr checks") case " $* " in *" --watch "*) set -- "$@" --interval 5;; esac;;',
-    "esac",
-    `export ${Object.entries(settings)
-      .map(([name, value]) => `${name}=${quote(value)}`)
-      .join(" ")}`,
+    exportLine,
+    "_t3_repo() {",
+    "  _r=$(git remote get-url origin 2>/dev/null || true)",
+    '  printf %s "$_r" | sed -nE "s#^(https?://[^/]+/|git@[^:]+:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(\\.git)?/?\\$#\\2#p"',
+    "}",
+    'if [ -n "${T3CODE_THREAD_ID:-}" ] && [ "${T3CODE_GH_SYNC:-0}" != "1" ] && [ -n "${HTTPS_PROXY:-}" ] && command -v curl >/dev/null 2>&1; then',
+    '  case "$1 $2" in',
+    '  "run watch")',
+    '    _repo=""; _run=""; _ex=0; _prev=""',
+    '    for _a in "$@"; do',
+    '      if [ "$_prev" = "-R" ] || [ "$_prev" = "--repo" ]; then _repo="$_a"; _prev=""; continue; fi',
+    '      case "$_a" in',
+    '        -R|--repo) _prev="$_a";;',
+    '        --repo=*) _repo="${_a#--repo=}";;',
+    "        --exit-status) _ex=1;;",
+    "        https://github.com/*/actions/runs/*)",
+    '          _u="${_a#https://github.com/}"',
+    '          _repo="${_u%%/actions/runs/*}"',
+    '          _run="${_u##*/actions/runs/}"; _run="${_run%%/*}"; _run="${_run%%\\?*}";;',
+    '        [0-9]*) case "$_a" in *[!0-9]*) ;; *) [ -n "$_run" ] || _run="$_a";; esac;;',
+    "      esac",
+    "    done",
+    '    [ -n "$_repo" ] || _repo=$(_t3_repo)',
+    '    if [ -n "$_repo" ] && [ -n "$_run" ]; then',
+    `      _res=$(curl -sS --noproxy '*' -m 10 -w '\\n%{http_code}' -X POST -H 'content-type: application/json' -d "{\\"kind\\":\\"run\\",\\"threadId\\":\\"$T3CODE_THREAD_ID\\",\\"repository\\":\\"$_repo\\",\\"runId\\":\\"$_run\\"}" ${quote(`${proxy}/watch`)} 2>/dev/null || true)`,
+    '      _code=$(printf %s "$_res" | tail -n 1)',
+    "      _body=$(printf %s \"$_res\" | sed '$d')",
+    '      case "$_code" in',
+    '        202|200) printf "%s\\n" "$_body"; exit 0;;',
+    '        201) printf "%s\\n" "$_body"; [ "$_ex" = "1" ] && exit 1 || exit 0;;',
+    "      esac",
+    "    fi",
+    "    ;;",
+    '  "workflow run")',
+    `    ${quote(real)} "$@"`,
+    "    _rc=$?",
+    '    if [ "$_rc" -eq 0 ]; then',
+    '      _repo=""; _wf=""; _ref=""; _prev=""; _i=0',
+    '      for _a in "$@"; do',
+    "        _i=$((_i + 1)); [ $_i -le 2 ] && continue",
+    '        if [ "$_prev" = "-R" ] || [ "$_prev" = "--repo" ]; then _repo="$_a"; _prev=""; continue; fi',
+    '        if [ "$_prev" = "-r" ] || [ "$_prev" = "--ref" ]; then _ref="$_a"; _prev=""; continue; fi',
+    '        if [ "$_prev" = "-f" ] || [ "$_prev" = "-F" ] || [ "$_prev" = "--field" ] || [ "$_prev" = "--raw-field" ]; then _prev=""; continue; fi',
+    '        case "$_a" in',
+    '          -R|--repo|-r|--ref|-f|-F|--field|--raw-field) _prev="$_a";;',
+    '          --repo=*) _repo="${_a#--repo=}";;',
+    '          --ref=*) _ref="${_a#--ref=}";;',
+    "          -*) ;;",
+    '          *) [ -n "$_wf" ] || _wf="$_a";;',
+    "        esac",
+    "      done",
+    '      [ -n "$_repo" ] || _repo=$(_t3_repo)',
+    '      if [ -n "$_repo" ] && [ -n "$_wf" ]; then',
+    '        _ref_json=""',
+    '        [ -n "$_ref" ] && _ref_json=",\\"ref\\":\\"$_ref\\""',
+    `        if curl -fsS --noproxy '*' -m 5 -X POST -H 'content-type: application/json' -d "{\\"kind\\":\\"workflow\\",\\"threadId\\":\\"$T3CODE_THREAD_ID\\",\\"repository\\":\\"$_repo\\",\\"workflow\\":\\"$_wf\\"$_ref_json}" ${quote(`${proxy}/watch`)} >/dev/null 2>&1; then`,
+    '          printf "T3 is watching workflow %s in %s asynchronously and will wake this thread when it finishes; do not sleep or run gh run watch.\\n" "$_wf" "$_repo" >&2',
+    "        fi",
+    "      fi",
+    "    fi",
+    '    exit "$_rc"',
+    "    ;;",
+    "  esac",
+    "else",
+    '  case "$1 $2" in',
+    '  "run watch") set -- "$@" --interval 3;;',
+    '  "pr checks") case " $* " in *" --watch "*) set -- "$@" --interval 5;; esac;;',
+    "  esac",
+    "fi",
     `exec ${quote(real)} "$@"`,
     "",
   ].join("\n");
+};
 /** The same for PowerShell and cmd, which do not run the one above. */
 const ghCommand = (real: string, settings: Readonly<Record<string, string>>) =>
   [

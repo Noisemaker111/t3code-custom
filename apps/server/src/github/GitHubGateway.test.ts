@@ -175,7 +175,13 @@ async function makeMachine(
   return (words: string, powershell = false) =>
     new Promise<{ code: number | null; text: string; ms: number }>((resolve) => {
       const began = Date.now();
-      const env = { ...process.env, GH_TOKEN: "the-chat's-own", GH_CONFIG_DIR: home, HOME: home };
+      const env = {
+        ...process.env,
+        T3CODE_THREAD_ID: "",
+        GH_TOKEN: "the-chat's-own",
+        GH_CONFIG_DIR: home,
+        HOME: home,
+      };
       const shell = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "sh";
       const program = NodePath.join(folder, "gh").replaceAll("\\", "/");
       const command = `${words} -R me/thing`;
@@ -311,5 +317,81 @@ NodeTest.test(
     NodeAssert.equal(watch.status, 1);
     NodeAssert.match(watch.stderr, /T3's watcher cannot answer: why/);
     if (!windows) NodeAssert.match(run("pr create").stdout, /asked GitHub/);
+  },
+);
+
+NodeTest.test(
+  "gh run watch returns immediately via async watch when T3CODE_THREAD_ID is set",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const github = await makeGitHub();
+    t.after(() => github.close());
+    const watcher = new GitHubWatcher(async () => "the-app's", github.fetch);
+    const home = temporary(t);
+    const gateway = await startBoxGateway({
+      stateDir: NodePath.join(home, "gateway"),
+      home,
+      hubPort: 1,
+      watched: watcher.read,
+      send: github.send,
+    });
+    t.after(() => gateway.close());
+    const received: Array<unknown> = [];
+    gateway.onWatch(async (req) => {
+      received.push(req);
+      if (req.kind === "run" && req.runId === "5") {
+        return { status: 202, body: "T3 is watching run 5 asynchronously.\n" };
+      }
+      if (req.kind === "run" && req.runId === "6") {
+        return { status: 201, body: "run 6 ended: failure\n" };
+      }
+      return { status: 202, body: "T3 is watching workflow.\n" };
+    });
+    const folder = NodePath.join(home, "programs");
+    const fakeGh = NodePath.join(home, "fake-bin");
+    NodeFS.mkdirSync(fakeGh, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(fakeGh, "gh"), '#!/bin/sh\necho real-gh "$@"\n', {
+      mode: 0o700,
+    });
+    writeHostGh({ folder, path: fakeGh, through: gateway, windows: false });
+    const env = { ...process.env, T3CODE_THREAD_ID: "thread-42", HOME: home };
+    const run = (words: string) =>
+      new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+        const child = NodeChildProcess.spawn(
+          "sh",
+          ["-c", `'${NodePath.join(folder, "gh")}' ${words}`],
+          { env },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (part) => (stdout += String(part)));
+        child.stderr.on("data", (part) => (stderr += String(part)));
+        child.on("close", (status) => resolve({ status, stdout, stderr }));
+      });
+
+    const watching = await run("run watch 5 -R me/thing");
+    NodeAssert.equal(watching.status, 0, watching.stderr);
+    NodeAssert.match(watching.stdout, /watching run 5 asynchronously/);
+
+    const failed = await run("run watch 6 --exit-status -R me/thing");
+    NodeAssert.equal(failed.status, 1);
+    NodeAssert.match(failed.stdout, /run 6 ended: failure/);
+
+    const wf = await run("workflow run atm10.yml -r main -R me/thing");
+    NodeAssert.equal(wf.status, 0, wf.stderr);
+    NodeAssert.match(wf.stdout, /real-gh workflow run atm10\.yml/);
+    NodeAssert.match(wf.stderr, /T3 is watching workflow atm10\.yml/);
+
+    NodeAssert.deepEqual(received, [
+      { kind: "run", threadId: "thread-42", repository: "me/thing", runId: "5" },
+      { kind: "run", threadId: "thread-42", repository: "me/thing", runId: "6" },
+      {
+        kind: "workflow",
+        threadId: "thread-42",
+        repository: "me/thing",
+        workflow: "atm10.yml",
+        ref: "main",
+      },
+    ]);
   },
 );

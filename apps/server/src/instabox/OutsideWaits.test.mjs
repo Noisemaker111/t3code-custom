@@ -175,3 +175,97 @@ NodeTest.test(
     NodeFS.rmSync(dir, { recursive: true });
   },
 );
+
+NodeTest.test(
+  "watchRun and watchWorkflow wake threads asynchronously and keep remaining watches alive",
+  async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-wf-waits-"));
+    const now = Date.now();
+    const runs = {
+      101: { id: 101, status: "in_progress", conclusion: null },
+      102: { id: 102, status: "completed", conclusion: "success" },
+      201: {
+        id: 201,
+        status: "in_progress",
+        conclusion: null,
+        head_branch: "main",
+        created_at: new Date(now + 1000).toISOString(),
+      },
+    };
+    const workflowRuns = { "atm10.yml": [] };
+    const read = async (path) => {
+      const runMatch = /^\/repos\/me\/mine\/actions\/runs\/(\d+)$/.exec(path);
+      if (runMatch) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(JSON.stringify(runs[runMatch[1]])),
+        };
+      }
+      const wfMatch =
+        /^\/repos\/me\/mine\/actions\/workflows\/([^/]+)\/runs\?event=workflow_dispatch/.exec(path);
+      if (wfMatch) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(JSON.stringify({ workflow_runs: workflowRuns[wfMatch[1]] ?? [] })),
+        };
+      }
+      return { status: 404, headers: {}, body: Buffer.from("{}") };
+    };
+    const waits = makeOutsideWaits({
+      file: NodePath.join(dir, "waits.json"),
+      read,
+      repositories: async () => own,
+    });
+
+    // Already completed run returns immediately without persisting.
+    const done = await Effect.runPromise(
+      waits.watchRun({ threadId: "t1", repository: "me/mine", runId: "102" }),
+    );
+    NodeAssert.equal(done.state, "completed");
+    NodeAssert.equal(done.conclusion, "success");
+
+    // In-progress run and dispatched workflow are both watched concurrently.
+    const w1 = await Effect.runPromise(
+      waits.watchRun({ threadId: "t1", repository: "me/mine", runId: "101" }),
+    );
+    NodeAssert.equal(w1.state, "watching");
+    const w2 = await Effect.runPromise(
+      waits.watchWorkflow({
+        threadId: "t1",
+        repository: "me/mine",
+        workflow: "atm10.yml",
+        ref: "main",
+        dispatchedAt: now,
+      }),
+    );
+    NodeAssert.equal(w2.state, "watching");
+    NodeAssert.deepEqual(await Effect.runPromise(waits.ended), []);
+
+    // GitHub creates run 201 for atm10.yml; run 101 finishes first.
+    workflowRuns["atm10.yml"] = [runs[201]];
+    runs[101].status = "completed";
+    runs[101].conclusion = "success";
+    const firstWake = await Effect.runPromise(waits.ended);
+    NodeAssert.equal(firstWake.length, 1);
+    NodeAssert.match(firstWake[0].text, /actions\/runs\/101 ended: success/);
+    NodeAssert.match(firstWake[0].text, /Still watching:.*actions\/runs\/201/);
+    NodeAssert.doesNotMatch(firstWake[0].text, /command that waited was stopped/);
+
+    // Acknowledging the first wake keeps run 201 watched!
+    await Effect.runPromise(waits.acknowledge("t1", firstWake[0].id));
+    NodeAssert.deepEqual(await Effect.runPromise(waits.ended), []);
+
+    // Now run 201 finishes and wakes the thread too.
+    runs[201].status = "completed";
+    runs[201].conclusion = "failure";
+    const secondWake = await Effect.runPromise(waits.ended);
+    NodeAssert.equal(secondWake.length, 1);
+    NodeAssert.match(secondWake[0].text, /actions\/runs\/201 \(atm10\.yml\) ended: failure/);
+    await Effect.runPromise(waits.acknowledge("t1", secondWake[0].id));
+    NodeAssert.deepEqual(await Effect.runPromise(waits.ended), []);
+
+    NodeFS.rmSync(dir, { recursive: true });
+  },
+);

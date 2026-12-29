@@ -27,6 +27,13 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as GitHubGateway from "../github/GitHubGateway.ts";
+import {
+  boxOperationDuration,
+  boxOperationsTotal,
+  boxRsyncFilesTotal,
+  increment,
+  withMetrics,
+} from "../observability/Metrics.ts";
 import { type BoxRun, makeBoxBudget, type StartReason } from "./BoxBudget.ts";
 import {
   BoxConnection,
@@ -178,7 +185,7 @@ const WRITES_IN_MS = 24 * 3_600_000;
 const SHELL_IDLE_MS = 2 * 60_000;
 const WARM_SCRIPT = `export PATH="/srv/t3/.local/bin:$PATH"
 for program in claude codex opencode node git rsync; do "$program" --version; done
-node -e 1; find /srv/t3 -maxdepth 6 -not -path "*/node_modules/*" >/dev/null 2>&1 || true`;
+node -e 1; find /srv/t3 -maxdepth 6 -not -path "*/node_modules/*" -not -path "*/.blood/*" >/dev/null 2>&1 || true`;
 
 const hashOf = (threadId: string) =>
   NodeCrypto.createHash("sha256").update(threadId).digest("hex").slice(0, 12);
@@ -265,6 +272,8 @@ export interface InstaBoxThreadManagerShape {
   readonly wanted: Effect.Effect<void>;
   /** Saves and deletes an archived or deleted thread's box. */
   readonly retire: (threadId: string, reason: "archived" | "deleted") => Effect.Effect<void>;
+  /** Resolves a running box's machineId to its owning threadId. */
+  readonly threadForMachine?: (machineId: string) => string | undefined;
 }
 
 const disabledManager: InstaBoxThreadManagerShape = {
@@ -322,7 +331,11 @@ export type ThreadBox = Pick<
   | "forward"
   | "launch"
   | "close"
-> & { readonly sync: Pick<BoxCheckoutSync, "reap" | "jobs" | "left" | "made" | "sync"> };
+> & {
+  readonly sync: Pick<BoxCheckoutSync, "reap" | "jobs" | "left" | "made" | "sync"> & {
+    readonly rsyncFiles?: { toBox: number; toServer: number };
+  };
+};
 
 export interface MakeInstaBoxThreadManagerOptions {
   readonly stateDir: string;
@@ -468,8 +481,34 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const inLine = records.get(threadId)?.inLine;
     if (inLine !== undefined) update(threadId, { inLine: { ...inLine, left: nowMs() } });
   };
-  /** Threads whose idle box could not go when its room was needed, so it is still there. */
-  const stuck = new Map<string, { readonly at: number; readonly why: string }>();
+  /** Threads whose idle or retired box could not go when its room was needed, so it is still there. */
+  const stuck = new Map<
+    string,
+    { readonly at: number; readonly why: string; readonly count: number }
+  >();
+  const recordStuck = (threadId: string, why: string) => {
+    const count = (stuck.get(threadId)?.count ?? 0) + 1;
+    stuck.set(threadId, { at: nowMs(), why, count });
+    return count;
+  };
+  /** Drains per-box rsync file counts into OTLP metrics. */
+  const flushRsyncCounts = (box: ThreadBox) => {
+    const counts = box.sync.rsyncFiles;
+    if (counts === undefined) return Effect.void;
+    const toBox = counts.toBox;
+    const toServer = counts.toServer;
+    counts.toBox = 0;
+    counts.toServer = 0;
+    return Effect.all(
+      [
+        toBox > 0 ? increment(boxRsyncFilesTotal, { direction: "toBox" }, toBox) : Effect.void,
+        toServer > 0
+          ? increment(boxRsyncFilesTotal, { direction: "toServer" }, toServer)
+          : Effect.void,
+      ],
+      { discard: true },
+    );
+  };
   /** The idle boxes that could not make room, as last logged. */
   let toldKept = "";
   /** What the start of each thread's agent is at, and since when. */
@@ -665,18 +704,19 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       )
       .toSorted(
         (a, b) =>
+          Number(b.retired !== undefined) - Number(a.retired !== undefined) ||
           Number(viewers.has(a.threadId)) - Number(viewers.has(b.threadId)) ||
           Number(unused(b)) - Number(unused(a)) ||
           a.lastUsedAt.localeCompare(b.lastUsedAt),
       );
     const kept: Record<string, string> = {};
-    for (const { threadId, machineId } of oldestFirst) {
+    for (const { threadId, machineId, retired } of oldestFirst) {
       const box = boxes.get(threadId);
       if (box !== undefined && isWorking(threadId, box)) continue;
       const failed = stuck.get(threadId);
       let why = comesBack(threadId)
         ? "its turn has not ended"
-        : failed !== undefined && nowMs() - failed.at < STUCK_AGAIN_MS
+        : retired === undefined && failed !== undefined && nowMs() - failed.at < STUCK_AGAIN_MS
           ? failed.why
           : null;
       if (why === null) {
@@ -698,7 +738,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           );
           if (Option.getOrElse(forgotten, () => false)) continue;
         }
-        if (why !== null) stuck.set(threadId, { at: nowMs(), why });
+        if (why !== null) recordStuck(threadId, why);
       }
       if (why !== null) {
         kept[threadId] = why;
@@ -708,6 +748,10 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       const going = yield* lockOf(threadId)
         .withPermitsIfAvailable(1)(
           Effect.gen(function* () {
+            if (records.get(threadId)?.retired !== undefined) {
+              yield* retireNow(threadId);
+              return records.get(threadId)?.machineId === undefined;
+            }
             const current = boxes.get(threadId);
             if (comesBack(threadId)) return false;
             if (current !== undefined) {
@@ -734,7 +778,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             }),
           ),
           Effect.catch((error) => {
-            stuck.set(threadId, { at: nowMs(), why: error.message });
+            recordStuck(threadId, error.message);
             return Effect.logWarning("A box is kept although its room is needed", {
               threadId,
               machineId,
@@ -748,7 +792,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       const gone = yield* Fiber.join(going).pipe(Effect.timeoutOption(MAKES_ROOM_MS));
       if (Option.isNone(gone)) {
         const why = `saving it takes longer than ${MAKES_ROOM_MS / 1000} seconds and goes on`;
-        stuck.set(threadId, { at: nowMs(), why });
+        recordStuck(threadId, why);
         kept[threadId] = why;
       } else if (gone.value) return true;
       else kept[threadId] ??= stuck.get(threadId)?.why ?? "it was needed again";
@@ -809,28 +853,40 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
    */
   const roomLock = Semaphore.makeUnsafe(1);
   /** Makes a box and waits until it runs. `onAccepted` runs as soon as the account counts it. */
-  const create = Effect.fn("InstaBoxThreadManager.create")(function* (
-    onAccepted: (box: PoolBox) => void,
-  ) {
-    const image = yield* client.resolveBaseImage();
-    const machineName = `t3-${NodeCrypto.randomUUID().slice(0, 13)}`;
-    const accepted = yield* Deferred.make<string>();
-    const context = yield* Effect.context<never>();
-    const reported = client.createMachine({
-      name: machineName,
-      baseImage: image,
-      metadata: { managedBy: "t3code" },
-      onAccepted: (machineId) => {
-        onAccepted({ machineId, machineName, image: image.snapshotName, ready: false });
-        Effect.runSyncWith(context)(Deferred.succeed(accepted, machineId));
-      },
-    });
-    const machineId = yield* Effect.raceFirst(
-      onlyFailure(reported),
-      Effect.tap(Deferred.await(accepted), firstRun),
-    );
-    yield* budget.started(machineId);
-  });
+  const create = Effect.fn("InstaBoxThreadManager.create")(
+    function* (onAccepted: (box: PoolBox) => void) {
+      const from = performance.now();
+      const image = yield* client.resolveBaseImage();
+      const machineName = `t3-${NodeCrypto.randomUUID().slice(0, 13)}`;
+      const accepted = yield* Deferred.make<string>();
+      const context = yield* Effect.context<never>();
+      const reported = client.createMachine({
+        name: machineName,
+        baseImage: image,
+        metadata: { managedBy: "t3code" },
+        onAccepted: (machineId) => {
+          onAccepted({ machineId, machineName, image: image.snapshotName, ready: false });
+          Effect.runSyncWith(context)(Deferred.succeed(accepted, machineId));
+        },
+      });
+      const machineId = yield* Effect.raceFirst(
+        onlyFailure(reported),
+        Effect.tap(Deferred.await(accepted), firstRun),
+      );
+      yield* budget.started(machineId);
+      yield* Effect.logInfo("A box was created", {
+        machineId,
+        machineName,
+        image: image.snapshotName,
+        durationMs: Math.round(performance.now() - from),
+      });
+    },
+    withMetrics({
+      counter: boxOperationsTotal,
+      timer: boxOperationDuration,
+      attributes: { operation: "create" },
+    }),
+  );
   /** Holds the room until `make` calls `counted` or ends; `make` itself goes on after that. */
   const withRoom = Effect.fn("InstaBoxThreadManager.withRoom")(function* <E>(
     make: (counted: () => void) => Effect.Effect<void, E>,
@@ -1371,36 +1427,56 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     return kept;
   });
 
-  const saveAll = Effect.fn("InstaBoxThreadManager.saveAll")(function* (
-    threadId: string,
-    box: ThreadBox,
-  ) {
-    yield* report(threadId, yield* copying("saving its work", () => box.saveAll()));
-    const { machineId, made } = records.get(threadId) ?? {};
-    const more = [...box.sync.made].filter((root) => !made?.roots.includes(root));
-    // Until an older box's checkouts are in this one, the record must go on saying so.
-    if (more.length > 0 && machineId !== undefined) {
-      const roots = [...(made?.roots ?? []), ...more];
-      update(threadId, { made: { machineId: made?.machineId ?? machineId, roots } });
-    }
-    if (box.units.size === 0) update(threadId, { saved: true });
-  });
+  const saveAll = Effect.fn("InstaBoxThreadManager.saveAll")(
+    function* (threadId: string, box: ThreadBox) {
+      const from = performance.now();
+      yield* report(threadId, yield* copying("saving its work", () => box.saveAll()));
+      yield* flushRsyncCounts(box);
+      const { machineId, made } = records.get(threadId) ?? {};
+      const more = [...box.sync.made].filter((root) => !made?.roots.includes(root));
+      // Until an older box's checkouts are in this one, the record must go on saying so.
+      if (more.length > 0 && machineId !== undefined) {
+        const roots = [...(made?.roots ?? []), ...more];
+        update(threadId, { made: { machineId: made?.machineId ?? machineId, roots } });
+      }
+      if (box.units.size === 0) update(threadId, { saved: true });
+      const durationMs = Math.round(performance.now() - from);
+      if (durationMs >= 1_000) {
+        yield* Effect.logInfo("Box save completed", {
+          threadId,
+          machineId,
+          durationMs,
+          ...box.timings,
+        });
+      }
+    },
+    withMetrics({
+      counter: boxOperationsTotal,
+      timer: boxOperationDuration,
+      attributes: { operation: "save" },
+    }),
+  );
 
   /** Makes a folder the same on both sides, with the checkouts the agent made in an earlier box. */
-  const bring = Effect.fn("InstaBoxThreadManager.bring")(function* (
-    threadId: string,
-    box: ThreadBox,
-    folder: string,
-  ) {
-    yield* report(threadId, yield* copying("bringing its folder over", () => box.save(folder)));
-    const { machineId, made } = records.get(threadId) ?? {};
-    if (machineId === undefined || made === undefined || made.machineId === machineId) return;
-    const roots = made.roots.filter((root) => NodeFS.existsSync(NodePath.join(root, ".git")));
-    for (const root of roots) {
-      yield* copying("bringing a checkout its agent made over", () => box.sync.sync(root));
-    }
-    update(threadId, { made: { machineId, roots } });
-  });
+  const bring = Effect.fn("InstaBoxThreadManager.bring")(
+    function* (threadId: string, box: ThreadBox, folder: string) {
+      yield* report(threadId, yield* copying("bringing its folder over", () => box.save(folder)));
+      yield* flushRsyncCounts(box);
+      const { machineId, made } = records.get(threadId) ?? {};
+      if (machineId === undefined || made === undefined || made.machineId === machineId) return;
+      const roots = made.roots.filter((root) => NodeFS.existsSync(NodePath.join(root, ".git")));
+      for (const root of roots) {
+        yield* copying("bringing a checkout its agent made over", () => box.sync.sync(root));
+      }
+      yield* flushRsyncCounts(box);
+      update(threadId, { made: { machineId, roots } });
+    },
+    withMetrics({
+      counter: boxOperationsTotal,
+      timer: boxOperationDuration,
+      attributes: { operation: "bring" },
+    }),
+  );
 
   /**
    * Brings a folder over, and looks now and then whether the box still answers. A silent one is let go,
@@ -1811,15 +1887,62 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     stuck.delete(threadId);
   });
 
-  const retireNow = Effect.fn("InstaBoxThreadManager.retireNow")(function* (threadId: string) {
-    const reason = records.get(threadId)?.retired;
-    if (reason === undefined) return;
-    yield* discard(threadId);
-    if (reason === "archived") return;
-    records.delete(threadId);
-    persist();
-    NodeFS.rmSync(threadDirOf(threadId), { recursive: true, force: true });
+  /** Deletes a retired box even though saving it failed, so a broken symlink or disk never locks a slot. */
+  const forceDiscard = Effect.fn("InstaBoxThreadManager.forceDiscard")(function* (
+    threadId: string,
+    why: string,
+  ) {
+    const record = records.get(threadId);
+    if (record?.machineId === undefined) return;
+    const { machineId, retired } = record;
+    yield* Effect.logError("Force-reaping a retired box after save failure", {
+      threadId,
+      machineId,
+      reason: retired ?? "unknown",
+      detail: why,
+    });
+    boxes.get(threadId)?.close();
+    boxes.delete(threadId);
+    wantedAt.delete(threadId);
+    yield* client.deleteMachine(machineId).pipe(Effect.ignore);
+    yield* budget.stopped(machineId);
+    stuck.delete(threadId);
+    if (retired === "deleted") {
+      records.delete(threadId);
+      persist();
+      NodeFS.rmSync(threadDirOf(threadId), { recursive: true, force: true });
+      return;
+    }
+    update(threadId, { machineId: undefined, machineName: undefined, image: undefined });
   });
+
+  const retireNow = Effect.fn("InstaBoxThreadManager.retireNow")(
+    function* (threadId: string) {
+      const reason = records.get(threadId)?.retired;
+      if (reason === undefined) return;
+      const failed = yield* discard(threadId).pipe(
+        Effect.as(null),
+        Effect.catch((error) => Effect.succeed(error)),
+      );
+      if (failed !== null) {
+        const attempts = recordStuck(threadId, failed.message);
+        if (attempts >= 2) {
+          yield* forceDiscard(threadId, failed.message);
+          return;
+        }
+        return yield* failed;
+      }
+      if (reason === "archived") return;
+      records.delete(threadId);
+      persist();
+      NodeFS.rmSync(threadDirOf(threadId), { recursive: true, force: true });
+    },
+    withMetrics({
+      counter: boxOperationsTotal,
+      timer: boxOperationDuration,
+      attributes: { operation: "retire" },
+    }),
+  );
   /** Wakes a thread's own box and brings it up to date before its next message. */
   const rouse = (threadId: string) =>
     Effect.suspend(() => {
@@ -2110,6 +2233,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     },
     wanted: noRoom.await,
     retire,
+    threadForMachine: (machineId) => {
+      for (const record of records.values()) {
+        if (record.machineId === machineId) return record.threadId;
+      }
+      return undefined;
+    },
   } satisfies InstaBoxThreadManagerShape;
 });
 
@@ -2220,6 +2349,7 @@ export const layer = Layer.effect(
     gateway.onProject((machineId, root) =>
       Effect.runPromiseWith(context)(manager.openProject(machineId, root)),
     );
+    gateway.onThreadForMachine((machineId) => manager.threadForMachine?.(machineId));
     return manager;
   }),
 );
