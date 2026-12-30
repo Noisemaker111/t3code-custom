@@ -486,8 +486,9 @@ export function makeOutsideWaits(options: {
           (target) =>
             asking(() => endOf(read, target, now, () => void (mutated = true))).pipe(
               Effect.catch((error) => {
-                const status =
-                  error.cause instanceof GitHubReadError ? error.cause.status : undefined;
+                const status = Schema.is(GitHubReadError)(error.cause)
+                  ? error.cause.status
+                  : undefined;
                 if (status !== undefined && PERMANENT_GITHUB_STATUSES.has(status)) {
                   return Effect.logWarning(
                     "Ending outside wait after permanent GitHub error",
