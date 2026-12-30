@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
@@ -25,7 +26,12 @@ import {
 } from "./InstaBoxClient.ts";
 import { withOwnBoxes } from "./OwnBoxes.ts";
 import type { KeptJobs } from "./BoxSync.ts";
-import { BoxError, makeInstaBoxThreadManager, type ThreadBox } from "./InstaBoxThreadManager.ts";
+import {
+  BoxError,
+  makeInstaBoxThreadManager,
+  type ThreadBox,
+  VM_BOOT_CONCURRENCY,
+} from "./InstaBoxThreadManager.ts";
 
 const tempDir = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ibx-"));
 
@@ -1969,77 +1975,151 @@ NodeTest.it("boxes that hold nothing make room first, and none hides behind anot
   }).pipe(Effect.scoped, Effect.runPromise),
 );
 
-NodeTest.it("evicts retired boxes ahead of idle boxes while preserving unsaved boxes on save failure", () =>
-  Effect.gen(function* () {
-    const stateDir = tempDir();
-    const image = "t3os-base-1";
-    const threads = {
-      idle: {
-        threadId: "idle",
-        executionHost: "instabox",
-        machineId: "m-idle",
-        machineName: "t3-idle",
-        image,
-        saved: true,
-        folders: ["/w"],
-        createdAt: "2026-12-27T01:00:00Z",
-        lastUsedAt: "2026-12-27T01:00:00Z",
-      },
-      archived: {
-        threadId: "archived",
-        executionHost: "instabox",
-        machineId: "m-arch",
-        machineName: "t3-arch",
-        image,
-        saved: true,
-        retired: "archived" as const,
-        folders: ["/w"],
-        createdAt: "2026-12-27T02:00:00Z",
-        lastUsedAt: "2026-12-27T02:00:00Z",
-      },
-      unsaved: {
-        threadId: "unsaved",
-        executionHost: "instabox",
-        machineId: "m-unsaved",
-        machineName: "t3-unsaved",
-        image,
-        saved: false,
-        folders: ["/w"],
-        createdAt: "2026-12-27T03:00:00Z",
-        lastUsedAt: "2026-12-27T03:00:00Z",
-      },
-    };
-    NodeFS.writeFileSync(
-      NodePath.join(stateDir, "instabox-threads.json"),
-      JSON.stringify({ version: 1, threads }),
-    );
-    const { calls, machines, state, client, connect } = fakeBoxes();
-    for (const id of ["m-idle", "m-arch", "m-unsaved"]) {
-      machines.set(id, { id, name: id, state: "suspended" });
-    }
-    state.diskGiB = 140;
-    const manager = yield* makeInstaBoxThreadManager({
-      stateDir,
-      client,
-      connect,
-      defaultEnabled: true,
-      poolSize: 0,
-      lingerSeconds: 180,
-      extraUsd: 0,
-    });
-    // Retired box is evicted before the older live idle box.
-    yield* manager.wrapCommand({ ...launch, command: "claude" });
-    NodeAssert.deepEqual(
-      calls.filter((call) => call.startsWith("deleted")),
-      ["deleted m-arch"],
-      "retired box goes before idle live boxes",
-    );
+NodeTest.it(
+  "evicts retired boxes ahead of idle boxes while preserving unsaved boxes on save failure",
+  () =>
+    Effect.gen(function* () {
+      const stateDir = tempDir();
+      const image = "t3os-base-1";
+      const threads = {
+        idle: {
+          threadId: "idle",
+          executionHost: "instabox",
+          machineId: "m-idle",
+          machineName: "t3-idle",
+          image,
+          saved: true,
+          folders: ["/w"],
+          createdAt: "2026-12-27T01:00:00Z",
+          lastUsedAt: "2026-12-27T01:00:00Z",
+        },
+        archived: {
+          threadId: "archived",
+          executionHost: "instabox",
+          machineId: "m-arch",
+          machineName: "t3-arch",
+          image,
+          saved: true,
+          retired: "archived" as const,
+          folders: ["/w"],
+          createdAt: "2026-12-27T02:00:00Z",
+          lastUsedAt: "2026-12-27T02:00:00Z",
+        },
+        unsaved: {
+          threadId: "unsaved",
+          executionHost: "instabox",
+          machineId: "m-unsaved",
+          machineName: "t3-unsaved",
+          image,
+          saved: false,
+          folders: ["/w"],
+          createdAt: "2026-12-27T03:00:00Z",
+          lastUsedAt: "2026-12-27T03:00:00Z",
+        },
+      };
+      NodeFS.writeFileSync(
+        NodePath.join(stateDir, "instabox-threads.json"),
+        JSON.stringify({ version: 1, threads }),
+      );
+      const { calls, machines, state, client, connect } = fakeBoxes();
+      for (const id of ["m-idle", "m-arch", "m-unsaved"]) {
+        machines.set(id, { id, name: id, state: "suspended" });
+      }
+      state.diskGiB = 140;
+      const manager = yield* makeInstaBoxThreadManager({
+        stateDir,
+        client,
+        connect,
+        defaultEnabled: true,
+        poolSize: 0,
+        lingerSeconds: 180,
+        extraUsd: 0,
+      });
+      // Retired box is evicted before the older live idle box.
+      yield* manager.wrapCommand({ ...launch, command: "claude" });
+      NodeAssert.deepEqual(
+        calls.filter((call) => call.startsWith("deleted")),
+        ["deleted m-arch"],
+        "retired box goes before idle live boxes",
+      );
 
-    // An unsaved box is never force-deleted when saving fails.
-    state.failSaves = true;
-    yield* manager.retire("unsaved", "archived");
-    yield* manager.retire("unsaved", "archived");
-    NodeAssert.ok(machines.has("m-unsaved"), "unsaved archived box is preserved on save failure");
-    NodeFS.rmSync(stateDir, { recursive: true });
-  }).pipe(Effect.scoped, Effect.runPromise),
+      // An unsaved box is never force-deleted when saving fails.
+      state.failSaves = true;
+      yield* manager.retire("unsaved", "archived");
+      yield* manager.retire("unsaved", "archived");
+      NodeAssert.ok(machines.has("m-unsaved"), "unsaved archived box is preserved on save failure");
+      NodeFS.rmSync(stateDir, { recursive: true });
+    }).pipe(Effect.scoped, Effect.runPromise),
+);
+
+NodeTest.it(
+  "boots up to 4 InstaBox VMs concurrently without OwnBoxes serializing remote creation",
+  async () => {
+    NodeAssert.equal(VM_BOOT_CONCURRENCY, 4);
+    const stateDir = tempDir();
+    await Effect.gen(function* () {
+      const fake = fakeBoxes();
+      let inFlight = 0;
+      let peak = 0;
+      const gates: Array<Deferred.Deferred<void>> = [];
+      const fourStarted = yield* Deferred.make<void>();
+      const fifthStarted = yield* Deferred.make<void>();
+      const rawClient: InstaBoxClient = {
+        ...fake.client,
+        createMachine: (input) =>
+          Effect.gen(function* () {
+            inFlight += 1;
+            peak = Math.max(peak, inFlight);
+            const gate = yield* Deferred.make<void>();
+            gates.push(gate);
+            if (gates.length === VM_BOOT_CONCURRENCY) {
+              yield* Deferred.succeed(fourStarted, undefined);
+            }
+            if (gates.length === VM_BOOT_CONCURRENCY + 1) {
+              yield* Deferred.succeed(fifthStarted, undefined);
+            }
+            const machine = yield* fake.client.createMachine(input);
+            fake.machines.set(machine.id, { ...machine, state: "starting" });
+            yield* Deferred.await(gate);
+            fake.machines.set(machine.id, { ...machine, state: "running" });
+            inFlight -= 1;
+            return machine;
+          }),
+      };
+      const wrapped = withOwnBoxes(
+        rawClient,
+        () => null,
+        () => 0,
+      );
+      const manager = yield* makeInstaBoxThreadManager({
+        stateDir,
+        client: wrapped,
+        connect: fake.connect,
+        defaultEnabled: true,
+        poolSize: 0,
+        lingerSeconds: 180,
+        extraUsd: 0,
+      });
+      const fibers = yield* Effect.forEach(["t1", "t2", "t3", "t4", "t5"], (threadId) =>
+        Effect.forkChild(
+          manager.wrapCommand({
+            ...launch,
+            threadId,
+            command: "claude",
+          }),
+        ),
+      );
+      yield* Deferred.await(fourStarted);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      NodeAssert.equal(peak, 4, "up to 4 VMs boot concurrently");
+      NodeAssert.equal(gates.length, 4, "5th VM waits for one of the 4 boot permits");
+      for (const gate of gates) yield* Deferred.succeed(gate, undefined);
+      yield* Deferred.await(fifthStarted);
+      yield* Deferred.succeed(gates[4]!, undefined);
+      yield* Effect.forEach(fibers, Fiber.join, { discard: true });
+      NodeAssert.equal(peak, 4, "concurrency never exceeded 4");
+    }).pipe(Effect.scoped, Effect.runPromise);
+    NodeFS.rmSync(stateDir, { recursive: true, force: true });
+  },
 );

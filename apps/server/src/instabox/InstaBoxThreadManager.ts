@@ -314,6 +314,9 @@ export const InstaBoxThreadManager = Context.Reference<InstaBoxThreadManagerShap
   { defaultValue: () => disabledManager },
 );
 
+/** Max concurrent VM create / connect operations so boxes boot in parallel without thrashing. */
+export const VM_BOOT_CONCURRENCY = 4;
+
 /** The part of a box connection the manager uses. */
 export type ThreadBox = Pick<
   BoxConnection,
@@ -423,6 +426,9 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   const persisted = readState(statePath);
   const records = new Map(Object.entries(persisted.threads));
   const locks = new Map<string, Semaphore.Semaphore>();
+  const bootLock = Semaphore.makeUnsafe(VM_BOOT_CONCURRENCY);
+  const connectBox = (target: Parameters<typeof connect>[0]) =>
+    bootLock.withPermits(1)(connect(target));
   const boxes = new Map<string, ThreadBox>();
   const unitThreads = new Map<string, string>();
   /** Agents that run on this server and only their commands in the box. */
@@ -667,16 +673,16 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       }
       if (machine.state === "running") {
         yield* budget.started(machineId);
-        return yield* connect(target);
+        return yield* connectBox(target);
       }
       if (machine.state === "suspended" || machine.state === "stopped") {
         yield* budget.allowStart(reason, machineId);
         yield* budget.started(machineId);
         let opened: ThreadBox | null = null;
-        const again = Effect.andThen(Effect.interruptible(firstRun(machineId)), connect(target));
+        const again = Effect.andThen(Effect.interruptible(firstRun(machineId)), connectBox(target));
         return yield* Effect.raceFirst(
           onlyFailure(client.resumeMachine(machineId)),
-          connect(target).pipe(
+          connectBox(target).pipe(
             Effect.catch(() => again),
             Effect.tap((box) => Effect.sync(() => void (opened = box))),
             Effect.uninterruptible,
@@ -869,31 +875,35 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   /** Makes a box and waits until it runs. `onAccepted` runs as soon as the account counts it. */
   const create = Effect.fn("InstaBoxThreadManager.create")(
     function* (onAccepted: (box: PoolBox) => void) {
-      const from = performance.now();
-      const image = yield* client.resolveBaseImage();
-      const machineName = `t3-${NodeCrypto.randomUUID().slice(0, 13)}`;
-      const accepted = yield* Deferred.make<string>();
-      const context = yield* Effect.context<never>();
-      const reported = client.createMachine({
-        name: machineName,
-        baseImage: image,
-        metadata: { managedBy: "t3code" },
-        onAccepted: (machineId) => {
-          onAccepted({ machineId, machineName, image: image.snapshotName, ready: false });
-          Effect.runSyncWith(context)(Deferred.succeed(accepted, machineId));
-        },
-      });
-      const machineId = yield* Effect.raceFirst(
-        onlyFailure(reported),
-        Effect.tap(Deferred.await(accepted), firstRun),
+      yield* bootLock.withPermits(1)(
+        Effect.gen(function* () {
+          const from = performance.now();
+          const image = yield* client.resolveBaseImage();
+          const machineName = `t3-${NodeCrypto.randomUUID().slice(0, 13)}`;
+          const accepted = yield* Deferred.make<string>();
+          const context = yield* Effect.context<never>();
+          const reported = client.createMachine({
+            name: machineName,
+            baseImage: image,
+            metadata: { managedBy: "t3code" },
+            onAccepted: (machineId) => {
+              onAccepted({ machineId, machineName, image: image.snapshotName, ready: false });
+              Effect.runSyncWith(context)(Deferred.succeed(accepted, machineId));
+            },
+          });
+          const machineId = yield* Effect.raceFirst(
+            onlyFailure(reported),
+            Effect.tap(Deferred.await(accepted), firstRun),
+          );
+          yield* budget.started(machineId);
+          yield* Effect.logInfo("A box was created", {
+            machineId,
+            machineName,
+            image: image.snapshotName,
+            durationMs: Math.round(performance.now() - from),
+          });
+        }),
       );
-      yield* budget.started(machineId);
-      yield* Effect.logInfo("A box was created", {
-        machineId,
-        machineName,
-        image: image.snapshotName,
-        durationMs: Math.round(performance.now() - from),
-      });
     },
     withMetrics({
       counter: boxOperationsTotal,
@@ -981,7 +991,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       yield* Fiber.join(making);
       if (made === undefined) return;
       const { machineId, image } = made;
-      const box = yield* connect({ machineId, image, saved: false });
+      const box = yield* connectBox({ machineId, image, saved: false });
       yield* Effect.gen(function* () {
         if (yield* give(box)) return;
         const { project } = one;
