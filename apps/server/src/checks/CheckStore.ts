@@ -99,6 +99,7 @@ export class CheckStore {
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
+      PRAGMA auto_vacuum = INCREMENTAL;
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, repo TEXT NOT NULL, name TEXT NOT NULL, title TEXT NOT NULL,
         event TEXT NOT NULL, branch TEXT NOT NULL, commit_sha TEXT NOT NULL, url TEXT NOT NULL,
@@ -344,6 +345,35 @@ export class CheckStore {
       .get();
     return { runs: Number(row?.["runs"] ?? 0), waiting: Number(row?.["waiting"] ?? 0) };
   }
+
+  /** Drops raw log blobs older than `maxAgeDays` (and orphan logs) while keeping runs, parts and scores. */
+  pruneLogs(now = Date.now(), maxAgeDays = LOG_DAYS): { deleted: number } {
+    const cutoff = now - maxAgeDays * DAY;
+    this.db.exec("BEGIN IMMEDIATE");
+    let deleted = 0;
+    try {
+      const removed = this.db
+        .prepare(
+          `DELETE FROM logs WHERE run IN (SELECT id FROM runs WHERE started_at < ?)
+            OR run NOT IN (SELECT id FROM runs)`,
+        )
+        .run(cutoff);
+      deleted = Number(removed.changes);
+      this.db
+        .prepare(
+          `UPDATE runs SET detail = CASE WHEN parts IS NOT NULL THEN 'steps' ELSE 'none' END
+            WHERE started_at < ? AND detail = 'log'`,
+        )
+        .run(cutoff);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    this.db.exec("PRAGMA incremental_vacuum(256)");
+    this.setMark("logs-pruned-at", String(now));
+    return { deleted };
+  }
 }
 
 const stateOf = (status: string, conclusion: string | null): RunState => {
@@ -531,6 +561,8 @@ export async function collect(
       problems.push(`${run.id}: ${(error as Error).message}`);
     }
   });
+  const lastPruned = Number(store.mark("logs-pruned-at") ?? 0);
+  if (began - lastPruned >= DAY) store.pruneLogs(began);
   if (!problems.length) store.setMark("collected-at", String(began));
   store.setMark("last", JSON.stringify({ at: began, problems: problems.slice(0, 5) }));
   return { repos: due.length, read, left: left(), waiting: store.size().waiting, problems };

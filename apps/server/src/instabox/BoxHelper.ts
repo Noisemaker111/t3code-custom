@@ -20,6 +20,10 @@ const SKIP_IGNORED_DIRS = new Set([
   ".next", ".nuxt", ".turbo", "__pycache__", ".pytest_cache",
   ".mypy_cache", ".ruff_cache", ".gradle", ".venv", "venv", "target",
 ]);
+const isCoreDump = (rel) => {
+  const name = path.basename(rel);
+  return name === "core" || /^core\.\d+$/.test(name);
+};
 const CHECKOUT_DEPTH = 4;
 /** Programs that walk whole folders. One that does not name a project is not looking for that project. */
 const SEARCHERS = ["grep", "rg", "ripgrep", "ugrep", "ag", "find", "fd", "fdfind", "du", "tree", "ls", "wc"];
@@ -93,6 +97,7 @@ function ignoredFolder(root, rel, files) {
         continue;
       }
       const full = path.join(root, child);
+      if (isCoreDump(child)) continue;
       const info = lstat(full);
       if (!info) continue;
       if (info.isSymbolicLink()) {
@@ -130,7 +135,7 @@ function describePlain(root) {
         for (const name of fs.readdirSync(file)) queue.push(rel + "/" + name);
         continue;
       }
-      const sign = info && signature(file, info);
+      const sign = !isCoreDump(rel) && info && signature(file, info);
       if (!sign) continue;
       bytes += info.size;
       found.push([rel, sign]);
@@ -197,8 +202,14 @@ function moveRefs(root, refs, message) {
 
 function describe(root, where) {
   const files = {};
-  for (const rel of new Set(zlist(git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])))) {
+  for (const rel of new Set(zlist(git(root, ["ls-files", "-z", "--cached"])))) {
     if (rel.endsWith("/")) continue;
+    const info = lstat(path.join(root, rel));
+    const sign = info && signature(path.join(root, rel), info);
+    if (sign) files[rel] = sign;
+  }
+  for (const rel of new Set(zlist(git(root, ["ls-files", "-z", "--others", "--exclude-standard"])))) {
+    if (rel.endsWith("/") || isCoreDump(rel)) continue;
     const info = lstat(path.join(root, rel));
     const sign = info && signature(path.join(root, rel), info);
     if (sign) files[rel] = sign;
@@ -211,6 +222,7 @@ function describe(root, where) {
       if (!kept) left.push(rel);
       continue;
     }
+    if (isCoreDump(rel)) { left.push(rel); continue; }
     const file = path.join(root, rel);
     const info = lstat(file);
     if (!info) continue;

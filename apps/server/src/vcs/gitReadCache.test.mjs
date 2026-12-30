@@ -96,6 +96,30 @@ NodeTest.test("remembers answers until the repository moves", async () => {
   git(repo, "config", "remote.origin.url", "https://example.com/c.git");
   await soon(() => ask(repo, "config", "--get", "remote.origin.url"), "https://example.com/c.git");
 });
+NodeTest.test("readHeadFile returns exitCode: 0 matching ExecuteGitResult", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-git-head-"));
+  const repo = NodePath.join(root, "repo");
+  const git = (cwd, ...args) => NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+  NodeFS.mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  let spawned = 0;
+  const result = await Effect.runPromise(
+    throughGitReadCache(
+      { platform: "linux", cwd: repo, args: ["symbolic-ref", "--quiet", "HEAD"], variant: [], repeatable: true },
+      Effect.sync(() => {
+        spawned += 1;
+        const ran = git(repo, "symbolic-ref", "--quiet", "HEAD");
+        return { code: ran.status, exitCode: ran.status, stdout: ran.stdout, stderr: ran.stderr };
+      }),
+    ),
+  );
+  NodeAssert.equal(spawned, 0, "answered from HEAD file without spawning git");
+  NodeAssert.equal(result.code, 0);
+  NodeAssert.equal(result.exitCode, 0);
+  NodeAssert.equal(result.stdout, "refs/heads/main\n");
+  NodeAssert.equal(result.stderr, "");
+  NodeFS.rmSync(root, { recursive: true, force: true });
+});
 NodeTest.test("only reads are remembered", () => {
   const kind = (line) => classifyGitCommand(line.split(" ")).kind;
   for (const line of [

@@ -376,6 +376,7 @@ function readHeadFile(args: ReadonlyArray<string>, gitDir: string, commonDir: st
   if (ref === undefined) return null;
   return {
     code: 0,
+    exitCode: 0,
     timedOut: false,
     stdout: `${ref}\n`,
     stderr: "",

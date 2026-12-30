@@ -60,6 +60,7 @@ RestartSec=5
 KillMode=mixed
 # A box being made holds the old server open for minutes; every chat waits meanwhile.
 TimeoutStopSec=25
+LimitCORE=0
 
 [Install]
 WantedBy=default.target
@@ -373,10 +374,17 @@ def activate():
     elif str(dest).encode() not in old:
         backup.write_bytes(old)
     state_db = home / ".t3/userdata/statev2.sqlite"
-    db_backup = dest / "statev2.pre-upgrade.sqlite"
-    if not fresh and state_db.exists() and not db_backup.exists():
-        with sqlite3.connect(state_db) as src, sqlite3.connect(db_backup) as dst:
-            src.backup(dst)
+    db_backup = root / "statev2.pre-upgrade.sqlite"
+    db_backup_tmp = root / "statev2.pre-upgrade.sqlite.tmp"
+    if not fresh and state_db.exists():
+        db_backup_tmp.unlink(missing_ok=True)
+        try:
+            with sqlite3.connect(state_db) as src, sqlite3.connect(db_backup_tmp) as dst:
+                src.backup(dst)
+            os.replace(db_backup_tmp, db_backup)
+        except BaseException:
+            db_backup_tmp.unlink(missing_ok=True)
+            raise
     units.mkdir(parents=True, exist_ok=True)
     (units / "t3.service").write_text(UNIT)
     systemctl("daemon-reload")
@@ -412,10 +420,16 @@ def prune():
     """Keep this release and the one it replaced, which a rollback goes back to."""
     backup = dest / "previous-launcher"
     before = backup.read_text() if backup.exists() else ""
+    (root / "statev2.pre-upgrade.sqlite.tmp").unlink(missing_ok=True)
     for release in root.iterdir():
+        if not release.is_dir():
+            continue
         if (release / "release.json").is_file() and release != dest and f"/{release.name}/" not in before:
             shutil.rmtree(release)
             print("Removed old release", release.name, flush=True)
+        else:
+            # Drop legacy per-release DB backups now that a single rotating backup lives in `root`.
+            (release / "statev2.pre-upgrade.sqlite").unlink(missing_ok=True)
 
 
 def remove_service():
