@@ -122,13 +122,13 @@ NodeTest.test(
     };
 
     NodeAssert.equal(shouldNotifyLaunchWatch(base), true);
-    // Superseded by newer run (e.g. worker auto-continued to run:11)
-    NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, latestRunId: "run:11" }), false);
+    // Follow-up/restart run (run:11) must NOT suppress completion notice for watched run:10
+    NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, latestRunId: "run:11" }), true);
     // Watch was removed/replaced while waiting
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, stillOpen: false }), false);
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, externallyWatched: true }), false);
-    // Target settled or gone
-    NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, targetSettledOrGone: true }), false);
+    // Archived/settled target after the watched run completed must still deliver the outcome
+    NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, targetSettledOrGone: true }), true);
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, status: "gone" }), false);
     NodeAssert.equal(shouldNotifyLaunchWatch({ ...base, callerDeletedOrArchived: true }), false);
     // A worker that just wrote to its launcher is not announced a second time; a failure still is.

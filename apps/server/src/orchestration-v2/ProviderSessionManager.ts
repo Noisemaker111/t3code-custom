@@ -1433,7 +1433,8 @@ export const layerWithOptions = (
         taskIds,
       }: ReleasedProviderThread) {
         if (taskIds.size === 0) return;
-        for (let attempt = 0; attempt < 3; attempt++) {
+        const maxAttempts = 12;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
           const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
           const providerThread = projection.providerThreads.find(
             (candidate) => candidate.id === providerThreadId,
@@ -1461,10 +1462,38 @@ export const layerWithOptions = (
             ],
           });
           if (committed) return;
+          yield* Effect.sleep(Duration.millis(Math.min(250, 10 * 2 ** Math.min(attempt, 5))));
         }
-        yield* Effect.logWarning("orchestration-v2.provider-session-release-roster-conflict", {
+        // Forced cleanup after sustained contention so dead tasks cannot leave a thread Waiting forever.
+        const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
+        const providerThread = projection.providerThreads.find(
+          (candidate) => candidate.id === providerThreadId,
+        );
+        const tasks = providerThread?.pendingBackgroundTasks ?? [];
+        const remaining = tasks.filter((task) => !taskIds.has(task.taskId));
+        if (providerThread === undefined || remaining.length === tasks.length) return;
+        const now = yield* DateTime.now;
+        yield* Effect.logWarning("orchestration-v2.provider-session-release-roster-conflict-forced", {
           providerSessionId,
           providerThreadId,
+          attempts: maxAttempts,
+        });
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
+              type: "provider-thread.updated",
+              threadId,
+              driver: providerThread.driver,
+              providerInstanceId: providerThread.providerInstanceId,
+              occurredAt: now,
+              payload: {
+                ...providerThread,
+                pendingBackgroundTasks: remaining,
+                updatedAt: now,
+              },
+            },
+          ],
         });
       });
 

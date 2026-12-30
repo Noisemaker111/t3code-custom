@@ -107,9 +107,9 @@ export const shouldNotifyLaunchWatch = (input: NotifyDecisionInput): boolean => 
   if (input.status === "gone") return false;
   if (input.callerDeletedOrArchived) return false;
   if (input.externallyWatched) return false;
-  if (input.targetSettledOrGone === true) return false;
   if (input.alreadyReported === true && input.status === "completed") return false;
-  if (input.latestRunId !== undefined && input.latestRunId !== input.watchRunId) return false;
+  // Do not drop when the watched thread started a follow-up/restart run or was archived/settled
+  // after the watched run finished — the caller still needs the watched run's terminal outcome.
   return true;
 };
 

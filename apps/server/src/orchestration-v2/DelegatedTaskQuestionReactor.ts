@@ -105,7 +105,6 @@ const make = Effect.gen(function* () {
         for (const task of parent.subagents) {
           if (
             task.origin !== "app_owned" ||
-            task.completionWake !== "settled_only" ||
             task.completionDelivery?.state === "disposed" ||
             task.childThreadId === null
           ) {
@@ -120,7 +119,7 @@ const make = Effect.gen(function* () {
             },
           );
           for (const request of child.runtimeRequests) {
-            if (request.kind !== "user_input" || request.responseCapability.type !== "live") {
+            if (request.kind !== "user_input") {
               continue;
             }
             yield* wakeParent(task, request).pipe(
@@ -249,10 +248,89 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const replayPendingQuestions = Effect.fn("DelegatedTaskQuestionReactor.replayPendingQuestions")(
+    function* (parentReactions: KeyedLock.KeyedRunner<ThreadId>) {
+      const childThreadIds = yield* projections.listActiveSubagentThreadIds();
+      for (const childThreadId of childThreadIds) {
+        const child = yield* projections
+          .getThreadRecords(childThreadId, ["runtimeRequests", "runs"], {
+            runtimeRequestStatuses: ["pending"],
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (child === undefined) continue;
+        const parentThreadId = child.thread.lineage.parentThreadId;
+        if (parentThreadId === null) continue;
+        const questions = child.runtimeRequests.filter((request) => request.kind === "user_input");
+        if (questions.length === 0) continue;
+        yield* parentReactions.run(
+          parentThreadId,
+          Effect.gen(function* () {
+            const parent = yield* projections.getThreadRecords(parentThreadId, [
+              "subagents",
+              "runs",
+            ]);
+            if (parent.thread.archivedAt !== null || parent.thread.deletedAt !== null) return;
+            const latestRun = child.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
+            for (const request of questions) {
+              const latest = yield* projections.getRuntimeRequest(childThreadId, request.id);
+              if (latest?.status !== "pending") continue;
+              const taskId =
+                latestRun?.delegatedTaskId ??
+                (child.thread.forkedFrom?.type === "node"
+                  ? child.thread.forkedFrom.nodeId
+                  : undefined);
+              const task = parent.subagents.find(
+                (candidate) =>
+                  candidate.origin === "app_owned" &&
+                  candidate.completionDelivery?.state !== "disposed" &&
+                  candidate.id === taskId,
+              );
+              if (task === undefined) continue;
+              if (
+                task.completionWake === "settled_only" &&
+                latest.responseCapability.type === "live" &&
+                parent.runs.some(
+                  (run) =>
+                    run.id === task.runId &&
+                    (run.status === "preparing" ||
+                      run.status === "starting" ||
+                      run.status === "running"),
+                )
+              ) {
+                continue;
+              }
+              yield* wakeParent(task, latest).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("replaying a delegated task question failed", {
+                    taskId: task.id,
+                    requestId: latest.id,
+                    cause,
+                  }),
+                ),
+              );
+            }
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("replaying delegated task questions for parent failed", {
+                parentThreadId,
+                childThreadId,
+                cause,
+              }),
+            ),
+          ),
+        );
+      }
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("replaying pending delegated task questions failed", { cause }),
+    ),
+  );
+
   const start: DelegatedTaskQuestionReactor["Service"]["start"] = Effect.fn(
     "DelegatedTaskQuestionReactor.start",
   )(function* () {
     const parentReactions = yield* KeyedLock.makeRunner<ThreadId>();
+    yield* forkParked(replayPendingQuestions(parentReactions));
     yield* forkParked(
       Stream.runForEach(
         engine.streamDomainEventsOf(["run.updated", "subagent.updated", "runtime-request.updated"]),

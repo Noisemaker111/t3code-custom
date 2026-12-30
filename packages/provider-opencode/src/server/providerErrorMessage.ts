@@ -19,5 +19,7 @@ export function readableProviderErrorMessage(
 
 /** A spent account quota: retrying cannot succeed until it resets, unlike a short rate limit. */
 export function isProviderQuotaExhausted(message: string): boolean {
-  return /usage_limit_reached|usage limit has been reached/i.test(message);
+  return /usage_limit_reached|usage limit has been reached|free usage limit reached|provider\.free-limit/i.test(
+    message,
+  );
 }

@@ -93,6 +93,10 @@ export interface OutsideWaitsShape {
   readonly forget: (threadId: string) => Effect.Effect<void>;
   /** Removes only targets that completed for this wake, keeping any still-running watches. */
   readonly acknowledge: (threadId: string, id: string) => Effect.Effect<void>;
+  /** Drops watches for threads that no longer exist or have been archived. */
+  readonly prune: (
+    shouldDrop: (threadId: string) => Effect.Effect<boolean>,
+  ) => Effect.Effect<number>;
   /** The chats of which a wait has ended, with what to tell each. */
   readonly ended: Effect.Effect<
     ReadonlyArray<{ readonly threadId: string; readonly id: string; readonly text: string }>
@@ -106,6 +110,7 @@ export const OutsideWaits = Context.Reference<OutsideWaitsShape>("@t3tools/serve
     watchWorkflow: () => Effect.succeed({ state: "watching" as const }),
     forget: () => Effect.void,
     acknowledge: () => Effect.void,
+    prune: () => Effect.succeed(0),
     ended: Effect.succeed([]),
   }),
 });
@@ -117,6 +122,30 @@ class CannotLook extends Schema.TaggedError<CannotLook>()("CannotLook", {
     return this.cause instanceof Error ? this.cause.message : String(this.cause);
   }
 }
+class GitHubReadError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+const PERMANENT_GITHUB_STATUSES = new Set([404, 410, 422]);
+const REPOSITORY_SLUG_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const RUN_ID_PATTERN = /^\d+$/;
+const isValidRepositorySlug = (repository: string): boolean =>
+  REPOSITORY_SLUG_PATTERN.test(repository) &&
+  !repository.split("/").some((part) => part === "." || part === "..");
+const isValidWorkflowSlug = (workflow: string): boolean => {
+  const trimmed = workflow.trim();
+  return (
+    trimmed.length > 0 &&
+    !trimmed.includes("/") &&
+    !trimmed.includes("\\") &&
+    !trimmed.includes("..") &&
+    !trimmed.includes("\0") &&
+    /^[A-Za-z0-9_.-]+$/.test(trimmed)
+  );
+};
 const asking = <A>(run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (cause) => new CannotLook({ cause }) });
 
@@ -160,10 +189,19 @@ async function endOf(
   onMutated?: () => void,
 ): Promise<string | null> {
   if (target.kind === "time") return now >= target.at ? `${nameOf(target)} has come` : null;
+  if (!isValidRepositorySlug(target.repository)) {
+    return `invalid repository slug "${target.repository}" for ${nameOf(target)}`;
+  }
+  if (target.kind === "workflow" && !isValidWorkflowSlug(target.workflow)) {
+    return `invalid workflow slug "${target.workflow}" for ${nameOf(target)}`;
+  }
   const ask = async (path: string) => {
     const answer = await read(`/repos/${target.repository}/${path}`);
     if (answer.status !== 200) {
-      throw new Error(`GitHub answered ${answer.status} for ${nameOf(target)}`);
+      throw new GitHubReadError(
+        answer.status,
+        `GitHub answered ${answer.status} for ${nameOf(target)}`,
+      );
     }
     return JSON.parse(String(answer.body)) as unknown;
   };
@@ -349,10 +387,21 @@ export function makeOutsideWaits(options: {
     ),
     watchRun: Effect.fn("OutsideWaits.watchRun")(function* ({ threadId, repository, runId }) {
       const repo = repository.toLowerCase();
+      if (!isValidRepositorySlug(repo)) {
+        return yield* Effect.fail(
+          new CannotLook({ cause: new Error(`Invalid repository slug: ${repository}`) }),
+        );
+      }
+      if (!RUN_ID_PATTERN.test(runId)) {
+        return yield* Effect.fail(
+          new CannotLook({ cause: new Error(`Invalid run id: ${runId}`) }),
+        );
+      }
       const answer = yield* asking(async () => {
         const res = await read(`/repos/${repo}/actions/runs/${runId}`);
         if (res.status !== 200) {
-          throw new Error(
+          throw new GitHubReadError(
+            res.status,
             `GitHub answered ${res.status} for https://github.com/${repo}/actions/runs/${runId}`,
           );
         }
@@ -375,10 +424,19 @@ export function makeOutsideWaits(options: {
       ref,
       dispatchedAt,
     }) {
+      const repo = repository.toLowerCase();
+      if (!isValidRepositorySlug(repo) || !isValidWorkflowSlug(workflow)) {
+        yield* Effect.logWarning("Ignoring outside workflow watch with invalid slug", {
+          threadId,
+          repository,
+          workflow,
+        });
+        return { state: "watching" as const };
+      }
       const now = yield* Clock.currentTimeMillis;
       mergeTarget(threadId, {
         kind: "workflow",
-        repository: repository.toLowerCase(),
+        repository: repo,
         workflow,
         ref,
         dispatchedAt: dispatchedAt ?? now,
@@ -408,6 +466,18 @@ export function makeOutsideWaits(options: {
         else held.set(threadId, { id: NodeCrypto.randomUUID(), targets: remaining });
         persist();
       }),
+    prune: (shouldDrop) =>
+      Effect.gen(function* () {
+        let removed = 0;
+        for (const threadId of [...held.keys()]) {
+          const drop = yield* shouldDrop(threadId).pipe(Effect.orElseSucceed(() => false));
+          if (!drop) continue;
+          completedByWake.delete(threadId);
+          if (held.delete(threadId)) removed += 1;
+        }
+        if (removed > 0) persist();
+        return removed;
+      }),
     ended: Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const told: Array<{ threadId: string; id: string; text: string }> = [];
@@ -417,12 +487,36 @@ export function makeOutsideWaits(options: {
           targets,
           (target) =>
             asking(() => endOf(read, target, now, () => void (mutated = true))).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("Could not look at what a chat waits for", {
+              Effect.catch((error) => {
+                const status =
+                  error.cause instanceof GitHubReadError ? error.cause.status : undefined;
+                if (status !== undefined && PERMANENT_GITHUB_STATUSES.has(status)) {
+                  return Effect.logWarning(
+                    "Ending outside wait after permanent GitHub error",
+                    { threadId, status, detail: error.message },
+                  ).pipe(
+                    Effect.as(
+                      `${nameOf(target)} could not be checked (GitHub answered ${status})`,
+                    ),
+                  );
+                }
+                if (
+                  target.kind === "workflow" &&
+                  target.runId === undefined &&
+                  now - target.dispatchedAt > WORKFLOW_APPEAR_TIMEOUT_MS
+                ) {
+                  return Effect.logWarning(
+                    "Expiring workflow watch after appear timeout during read errors",
+                    { threadId, detail: error.message },
+                  ).pipe(
+                    Effect.as(`no run appeared for ${nameOf(target)} within 5 minutes`),
+                  );
+                }
+                return Effect.logWarning("Could not look at what a chat waits for", {
                   threadId,
                   detail: error.message,
-                }).pipe(Effect.as(null)),
-              ),
+                }).pipe(Effect.as(null));
+              }),
             ),
           { concurrency: 4 },
         );
@@ -520,10 +614,18 @@ export const layer = Layer.effect(
   }),
 );
 
-/** Wakes each chat of which a wait is over. */
+/** Wakes each chat of which a wait is over, and prunes waits for deleted/archived threads. */
 export const wakeEnded = Effect.gen(function* () {
   const waits = yield* OutsideWaits;
   const engine = yield* Orchestrator.OrchestratorV2;
+  yield* waits.prune((threadId) =>
+    engine.getThreadShell(ThreadId.make(threadId)).pipe(
+      Effect.map(
+        (thread) => thread === null || thread.archivedAt !== null || thread.deletedAt !== null,
+      ),
+      Effect.orElseSucceed(() => false),
+    ),
+  );
   for (const one of yield* waits.ended) {
     const threadId = ThreadId.make(one.threadId);
     yield* Effect.gen(function* () {
