@@ -572,7 +572,9 @@ exec sh -c "$*"
     });
     await sync.rsync("toBox", src, ["a.txt"]);
     const recorded = NodeFS.readFileSync(argsFile, "utf8");
-    NodeAssert.equal(recorded.includes("--checksum"), true, recorded);
+    const serverFlags = /--server -([a-zA-Z]+)e\./.exec(recorded)?.[1] ?? "";
+    NodeAssert.equal(serverFlags.includes("c"), true, recorded);
+    NodeAssert.equal(serverFlags.includes("I"), false, recorded);
     NodeAssert.equal(recorded.includes("--ignore-times"), false, recorded);
     NodeAssert.equal(recorded.includes("-I"), false, recorded);
     NodeFS.rmSync(dir, { recursive: true, force: true });
