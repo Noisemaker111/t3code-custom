@@ -349,6 +349,7 @@ priv fn is_helper_title(mut rc: RegexCache, title: str) -> bool {
 priv struct SeatRow {
     pub seat: Seat,
     pub jon: Option<str>,
+    pub pinned: bool,
 }
 
 pub fn read_seats(conn: DbConn, hq_root: str, now_ms_val: i64, cwd: str) -> Vec<Seat> needs { HqShim } {
@@ -373,10 +374,10 @@ pub fn read_seats(conn: DbConn, hq_root: str, now_ms_val: i64, cwd: str) -> Vec<
     for oid in ops_ids { all_ids.push(oid.clone()) }
     let qmarks: Vec<str> = []
     for _i in 0..all_ids.len() { qmarks.push("?") }
-    let t_sql: str = "select thread_id, project_id, title, archived_at, created_at, json_extract(payload_json, '$.createdBy'), json_extract(payload_json, '$.settledAt'), json_extract(payload_json, '$.settledOverride') from orchestration_v2_projection_threads where deleted_at is null and project_id in (${std.text.join(qmarks, ",")}) and json_extract(payload_json, '$.worktreePath') is null and json_extract(payload_json, '$.lineage.parentThreadId') is null"
+    let t_sql: str = "select thread_id, project_id, title, archived_at, created_at, json_extract(payload_json, '$.createdBy'), json_extract(payload_json, '$.settledAt'), json_extract(payload_json, '$.settledOverride'), json_extract(payload_json, '$.pinnedAt') from orchestration_v2_projection_threads where deleted_at is null and project_id in (${std.text.join(qmarks, ",")}) and json_extract(payload_json, '$.worktreePath') is null and json_extract(payload_json, '$.lineage.parentThreadId') is null"
     let t_stmt: i64 = HqShim.prepare(conn.handle, t_sql)
     if t_stmt == 0 { return [] }
-    let raw_rows: Vec<(str, str, str, Option<str>, str, Option<str>, Option<str>, Option<str>)> = []
+    let raw_rows: Vec<(str, str, str, Option<str>, str, Option<str>, Option<str>, Option<str>, Option<str>)> = []
     {
         defer HqShim.finalize(t_stmt)
         for i in 0..all_ids.len() {
@@ -391,7 +392,8 @@ pub fn read_seats(conn: DbConn, hq_root: str, now_ms_val: i64, cwd: str) -> Vec<
             let created_by: Option<str> = stmt_col_text(t_stmt, 5)
             let settled: Option<str> = stmt_col_text(t_stmt, 6)
             let over: Option<str> = stmt_col_text(t_stmt, 7)
-            raw_rows.push((id, proj, title, archived, created, created_by, settled, over))
+            let pinned: Option<str> = stmt_col_text(t_stmt, 8)
+            raw_rows.push((id, proj, title, archived, created, created_by, settled, over, pinned))
         }
     }
 
@@ -411,7 +413,7 @@ pub fn read_seats(conn: DbConn, hq_root: str, now_ms_val: i64, cwd: str) -> Vec<
     let rows_out: Vec<SeatRow> = []
 
     for r in raw_rows {
-        let (id, proj, title, archived, created, created_by, settled, over) = r
+        let (id, proj, title, archived, created, created_by, settled, over, pinned) = r
         let jon: Option<str> = .None
         if typed_stmt != 0 {
             let _ = HqShim.reset(typed_stmt)
@@ -435,8 +437,10 @@ pub fn read_seats(conn: DbConn, hq_root: str, now_ms_val: i64, cwd: str) -> Vec<
             }
         }
         let is_ops: bool = ops_set.contains(proj)
+        let is_pinned: bool = match pinned { .Some(p) => p.len() > 0, .None => false }
+        let is_helper_thread: bool = is_helper_brief(mut rc, first_text) || is_helper_title(mut rc, title)
         let cb_user: bool = match created_by { .Some(c) => c == "user", .None => false }
-        if !is_ops && jon.is_none() && !has_first && cb_user && !is_helper_brief(mut rc, first_text) && !is_helper_title(mut rc, title) {
+        if !is_ops && !is_pinned && jon.is_none() && !has_first && cb_user && !is_helper_thread {
             continue
         }
         let turns_n: i64 = 0
@@ -460,7 +464,7 @@ pub fn read_seats(conn: DbConn, hq_root: str, now_ms_val: i64, cwd: str) -> Vec<
             .Some(st) => !is_done_status(st),
             .None => false,
         }
-        let role: str = if is_ops { "ops" } else if jon.is_some() && !started_by_chat { "hq" } else { "helper" }
+        let role: str = if is_ops { "ops" } else if (is_pinned && !is_helper_thread) || (jon.is_some() && !started_by_chat) { "hq" } else { "helper" }
         let over_settled: bool = match over { .Some(v) => v == "settled", .None => false }
         let live: bool = archived.is_none() && settled.is_none() && !over_settled
         rows_out.push(SeatRow {
@@ -476,6 +480,7 @@ pub fn read_seats(conn: DbConn, hq_root: str, now_ms_val: i64, cwd: str) -> Vec<
                 busy,
             },
             jon,
+            pinned: is_pinned,
         })
     }
 
@@ -485,6 +490,10 @@ pub fn read_seats(conn: DbConn, hq_root: str, now_ms_val: i64, cwd: str) -> Vec<
         if ra < rb { return Ordering.Less }
         if ra > rb { return Ordering.Greater }
         if a.seat.role == "hq" {
+            let pa: i64 = if a.pinned { 0 } else { 1 }
+            let pb: i64 = if b.pinned { 0 } else { 1 }
+            if pa < pb { return Ordering.Less }
+            if pa > pb { return Ordering.Greater }
             let ka: str = a.jon ?? a.seat.created.clone()
             let kb: str = b.jon ?? b.seat.created.clone()
             if kb < ka { Ordering.Less } else if kb > ka { Ordering.Greater } else { Ordering.Equal }

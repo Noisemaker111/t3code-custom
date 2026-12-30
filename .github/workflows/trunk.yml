@@ -1,0 +1,107 @@
+name: trunk
+# Async trunk verifier with automatic revert on failure for PR-free `land` pushes.
+on:
+  push:
+    branches:
+      - feat/workspace-tabs
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: trunk-verify
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+      - name: What this change needs
+        id: need
+        run: |
+          base="${{ github.event.before }}"
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            base="HEAD~1"
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          node scripts/ci-plan.mjs "$base" | tee -a "$GITHUB_OUTPUT"
+      - name: Install dependencies
+        run: vp install --ignore-scripts ${{ steps.need.outputs.install }}
+      - name: Tests, with lint and types of what changed
+        id: check
+        run: |
+          node scripts/check-changed.ts "${{ steps.need.outputs.base }}" --compact --budget 200 --only 'check,unused patches,graphql,astro check' > "$RUNNER_TEMP/lint.log" 2>&1 & lint=$!
+          node --test ${{ steps.need.outputs.tests }}; tests=$?
+          wait $lint; lint=$?
+          cat "$RUNNER_TEMP/lint.log"
+          exit $((tests | lint))
+        shell: bash --noprofile --norc {0}
+      - name: Did hq change
+        if: ${{ !cancelled() }}
+        id: hq
+        run: |
+          git diff --quiet "${{ steps.need.outputs.base }}" HEAD -- hq .github/workflows/trunk.yml || echo changed=1 >> "$GITHUB_OUTPUT"
+      - name: Date each hq file by its content
+        if: ${{ !cancelled() && steps.hq.outputs.changed }}
+        run: |
+          git ls-files -sz hq | perl -0ne 'chomp; utime hex $1, hex $1, $2 if /^\d+ (\w{7})\w* 0\t(.*)/s'
+      - uses: actions/cache@v4
+        if: ${{ !cancelled() && steps.hq.outputs.changed }}
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+            hq/blood-hq/.blood
+          key: blood-${{ hashFiles('hq/blood-hq/**') }}
+          restore-keys: blood-
+      - name: HQ tests
+        if: ${{ !cancelled() && steps.hq.outputs.changed }}
+        run: |
+          node --test hq/tools/*.test.mjs
+          command -v ld.lld || sudo ln -s "$(ls /usr/bin/ld.lld-* | tail -1)" /usr/local/bin/ld.lld
+          version=$(sed -nE 's/^ *toolchain: *"([^"]+)".*/\1/p' hq/blood-hq/package.blood)
+          if [ ! -x ~/.blood/bin/blood ] || ! ~/.blood/bin/blood --version | grep -qw "$version"; then
+            curl -fsSL --retry 6 --retry-all-errors "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" -o "$RUNNER_TEMP/blood.sh"
+            sh "$RUNNER_TEMP/blood.sh" --version "$version"
+          fi
+          cd hq/blood-hq && ~/.blood/bin/blood pkg fetch && ~/.blood/bin/blood test
+      - name: Revert offending commit on failure
+        if: ${{ failure() && github.event_name == 'push' }}
+        env:
+          BAD_SHA: ${{ github.sha }}
+        run: |
+          subject=$(git log -1 --format=%s "$BAD_SHA")
+          thread=$(git log -1 --format='%(trailers:key=Land-Thread,valueonly)' "$BAD_SHA" | tr -d '[:space:]')
+          echo "Failed trunk commit: $BAD_SHA ($subject)"
+          [ -n "$thread" ] && echo "Land-Thread: $thread"
+          if echo "$subject" | grep -q '^Revert "'; then
+            echo "Commit is already a revert; skipping auto-revert to avoid loop."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin feat/workspace-tabs
+          git checkout -B feat/workspace-tabs origin/feat/workspace-tabs
+          if ! git revert --no-edit "$BAD_SHA"; then
+            git revert --abort || true
+            echo "Auto-revert conflicted for $BAD_SHA; leaving trunk unchanged for manual repair."
+            exit 1
+          fi
+          revert_sha=$(git rev-parse HEAD)
+          git push origin HEAD:refs/heads/feat/workspace-tabs
+          {
+            echo "### Trunk auto-reverted"
+            echo "- Bad commit: \`$BAD_SHA\` ($subject)"
+            echo "- Revert commit: \`$revert_sha\`"
+            [ -n "$thread" ] && echo "- Land-Thread: \`$thread\`"
+          } >> "$GITHUB_STEP_SUMMARY"

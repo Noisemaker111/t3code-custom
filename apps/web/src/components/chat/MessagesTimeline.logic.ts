@@ -9,12 +9,6 @@ import {
   type TurnFoldTally,
 } from "@t3tools/client-runtime/turn-fold-replies";
 import {
-  isTypedByPerson,
-  selectQuietExchanges,
-  type QuietExchange,
-  type QuietExchangeEntry,
-} from "@t3tools/client-runtime/quiet-exchanges";
-import {
   worktreeSetupAgentStarted,
   worktreeSetupSettledTurn,
 } from "@t3tools/client-runtime/worktree-setup";
@@ -684,20 +678,6 @@ type MessagesTimelineRowContent =
       /** What the fold holds. Only a drawn button counts it, so long chats stay cheap. */
       contents: ReadonlyArray<TimelineEntry>;
       expanded: boolean;
-    }
-  | {
-      /** A run nobody typed, as one dimmed line of its reply. */
-      kind: "quiet-exchange";
-      id: string;
-      createdAt: string;
-      /** The key `expandedRunIds` opens it by. */
-      runId: RunId;
-      line: string;
-      earlierReplies: number;
-      expanded: boolean;
-      /** Another one sits directly above or below, so they read as one list. */
-      groupedWithPrevious?: boolean;
-      groupedWithNext?: boolean;
     }
   | {
       kind: "attempt-fold";
@@ -1908,96 +1888,6 @@ function timelineRowEntries(
   return withoutSubagentDelegationRows(settleSupersededReasoning(shown));
 }
 
-function quietExchangeEntry(
-  entry: TimelineEntry,
-  pendingApprovalRequestIds: ReadonlySet<RuntimeRequestId> | undefined,
-): QuietExchangeEntry | null {
-  const of = (kind: QuietExchangeEntry["kind"], runId: RunId | null, text?: string) => ({
-    id: entry.id,
-    runId,
-    kind,
-    text,
-  });
-  if (entry.kind === "message") {
-    const { message } = entry;
-    const runId = message.runId ?? null;
-    if (message.role === "user") {
-      if (isTypedByPerson(message)) return of("typed", runId);
-      // A steer joins a run someone else started.
-      return of(timelineEntryIsSteer(entry) ? "work" : "incoming", runId);
-    }
-    return of(message.streaming ? "hold" : "reply", runId, message.text);
-  }
-  const item =
-    entry.kind === "event"
-      ? entry.projectedItem.item
-      : entry.kind === "work"
-        ? entry.entry.projectedItem?.item
-        : undefined;
-  const runId =
-    entry.kind === "proposed-plan"
-      ? entry.proposedPlan.runId
-      : entry.kind === "event"
-        ? entry.projectedItem.item.runId
-        : (timelineEntryRunId(entry) ?? item?.runId ?? null);
-  // Plans, rendered pages, apps and messages sent to the user are there to be read.
-  if (entry.kind !== "work" && entry.kind !== "event") return of("hold", runId);
-  // Compaction dividers and system notices stay where they are.
-  if (
-    timelineEntryIsCompaction(entry) ||
-    (entry.kind === "work" && entry.entry.itemType === "system_notice")
-  ) {
-    return null;
-  }
-  if (entry.kind === "work" && entry.entry.questionAnswer !== undefined) return of("typed", runId);
-  if (entry.kind === "work" && entry.entry.itemType === "notification") {
-    return of("incoming", runId);
-  }
-  const waitsOnUser =
-    turnItemFoldReplyEntry(item).kind === "interactive-pause" &&
-    (item?.status === "pending" ||
-      item?.status === "running" ||
-      item?.status === "waiting" ||
-      (item?.type === "approval_request" &&
-        pendingApprovalRequestIds?.has(item.requestId) === true));
-  const unfinishedAgent =
-    item?.type === "subagent" &&
-    (isLiveSubagentTurnItem(item) || item.status === "failed" || item.status === "waiting");
-  const hold =
-    waitsOnUser ||
-    unfinishedAgent ||
-    item?.type === "run_interrupt_request" ||
-    item?.type === "run_interrupt_result" ||
-    timelineEntryFailedItem(entry) !== null;
-  return of(hold ? "hold" : "work", runId);
-}
-
-/** The runs shown as one line, keyed by each timeline entry they cover. */
-function deriveQuietExchanges(input: {
-  timelineEntries: ReadonlyArray<TimelineEntry>;
-  latestRun: TimelineLatestRun | null;
-  activeRunIds: ReadonlySet<RunId>;
-  runAliases: ReadonlyMap<RunId, RunId>;
-  pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId> | undefined;
-}): ReadonlyMap<string, QuietExchange> {
-  const keepRunIds = new Set<string>([
-    ...input.activeRunIds,
-    ...failedTimelineRunIds(input.timelineEntries, input.latestRun),
-  ]);
-  if (input.latestRun && input.latestRun.status !== "completed") {
-    keepRunIds.add(input.latestRun.runId);
-  }
-  return selectQuietExchanges(
-    input.timelineEntries.flatMap(
-      (entry) => quietExchangeEntry(entry, input.pendingApprovalRequestIds) ?? [],
-    ),
-    { keepRunIds, runAliases: input.runAliases },
-  );
-}
-
-/** Distinct from the run's own fold key, so opening the line leaves its work folded. */
-const quietExchangeKey = (runId: string) => RunId.make(`exchange:${runId}`);
-
 function deriveTimelineTurnFolds(
   input: Pick<
     MessagesTimelineRowsInput,
@@ -2242,14 +2132,6 @@ export function deriveMessagesTimelineRows(
     }
   }
 
-  const quietByEntryId = deriveQuietExchanges({
-    timelineEntries,
-    latestRun: input.latestRun ?? null,
-    activeRunIds: activeVisualResponseRunIds,
-    runAliases: (turnGroups ?? groupTimelineEntriesByTurn(timelineEntries)).wakeTargetByRunId,
-    pendingApprovalRequestIds: input.pendingApprovalRequestIds,
-  });
-
   const isHiddenDeferredTurnAnchor = (entry: WorkLogEntry) =>
     input.toolCallVisibility !== undefined &&
     input.toolCallVisibility !== "showAll" &&
@@ -2471,32 +2353,6 @@ export function deriveMessagesTimelineRows(
 
     if (timelineEntry.id === activeWorkPlacementEntryId) {
       appendActiveWorkRows();
-    }
-
-    const quiet = quietByEntryId.get(timelineEntry.id);
-    if (quiet) {
-      const key = quietExchangeKey(quiet.runId);
-      // Opening one of the run's own folds, as find does, opens its line too.
-      const expanded =
-        input.expandedRunIds !== undefined &&
-        [...input.expandedRunIds].some(
-          (id) => id === key || id === quiet.runId || id.startsWith(`${quiet.runId}:steer:`),
-        );
-      if (quiet.anchorEntryId === timelineEntry.id) {
-        nextRows.push({
-          kind: "quiet-exchange",
-          id: `quiet-exchange:${quiet.runId}`,
-          createdAt: timelineEntry.createdAt,
-          historyEndOrdinal: timelineEntryHistoryOrdinal(
-            expanded ? timelineEntry : timelineEntryById.get(quiet.entryIds.at(-1)!),
-          ),
-          runId: key,
-          line: quiet.line,
-          earlierReplies: quiet.earlierReplies,
-          expanded,
-        });
-      }
-      if (!expanded) continue;
     }
 
     const turnFold = foldsByAnchorEntryId.get(timelineEntry.id);
@@ -3055,13 +2911,6 @@ export function deriveMessagesTimelineRows(
     attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
   );
   return result.map((row, index) => {
-    if (row.kind === "quiet-exchange") {
-      return {
-        ...row,
-        groupedWithPrevious: result[index - 1]?.kind === "quiet-exchange",
-        groupedWithNext: result[index + 1]?.kind === "quiet-exchange",
-      };
-    }
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
       return { ...row, continuesWorkLog: true };
     }
@@ -3182,18 +3031,6 @@ export function timelineTurnFoldRunIdsByEntryId(
   m: M,
 ): ReadonlyMap<string, RunId> {
   const byEntryId = new Map<string, RunId>();
-  const timelineEntries = timelineRowEntries(input);
-  const quiet = deriveQuietExchanges({
-    timelineEntries,
-    latestRun: input.latestRun ?? null,
-    activeRunIds: deriveActiveVisualResponseRunIds({
-      timelineEntries,
-      unsettledRunId: deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null),
-      isWorking: input.isWorking,
-    }),
-    runAliases: groupTimelineEntriesByTurn(timelineEntries).wakeTargetByRunId,
-  });
-  for (const [entryId, exchange] of quiet) byEntryId.set(entryId, quietExchangeKey(exchange.runId));
   for (const fold of deriveTimelineTurnFolds(input, m).values()) {
     for (const entryId of fold.hiddenEntryIds) byEntryId.set(entryId, fold.runId);
   }
@@ -3426,19 +3263,6 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
   if (a.kind !== b.kind || a.id !== b.id || a.continuesWorkLog !== b.continuesWorkLog) return false;
 
   switch (a.kind) {
-    case "quiet-exchange": {
-      const bq = b as typeof a;
-      return (
-        a.line === bq.line &&
-        a.expanded === bq.expanded &&
-        a.earlierReplies === bq.earlierReplies &&
-        a.createdAt === bq.createdAt &&
-        a.runId === bq.runId &&
-        a.historyEndOrdinal === bq.historyEndOrdinal &&
-        a.groupedWithPrevious === bq.groupedWithPrevious &&
-        a.groupedWithNext === bq.groupedWithNext
-      );
-    }
     case "working":
       return (
         a.createdAt === (b as typeof a).createdAt &&

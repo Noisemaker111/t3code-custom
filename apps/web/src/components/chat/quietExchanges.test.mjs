@@ -1,4 +1,4 @@
-// Runs nobody typed show as one line; a person's messages and their answers stay whole.
+// Worker and notice exchanges render inline in the conversation flow instead of collapsing into a "Background update" wrapper.
 // Run: node --test apps/web/src/components/chat/quietExchanges.test.mjs
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
@@ -90,11 +90,11 @@ const shown = (rows, overrides) =>
       ...overrides,
     })
     .flatMap((row) => {
-      if (row.kind === "quiet-exchange") return [`line: ${row.line}`];
+      NodeAssert.notEqual(row.kind, "quiet-exchange");
       return row.kind === "message" ? [row.message.text] : [];
     });
 
-NodeTest.test("worker and notice exchanges become one line each, typed ones stay whole", () => {
+NodeTest.test("worker and notice exchanges render inline alongside typed ones", () => {
   NodeAssert.deepEqual(
     shown([
       typed("run-1", "Where are we?"),
@@ -104,7 +104,14 @@ NodeTest.test("worker and notice exchanges become one line each, typed ones stay
       prompt("run-3", "Digest", "user", "server"),
       reply("run-3", "- Handled **both** items."),
     ]),
-    ["Where are we?", "Two of three are done.", "line: Merged it", "line: Handled both items."],
+    [
+      "Where are we?",
+      "Two of three are done.",
+      "PR merged.",
+      "## Merged it\n\nNothing needs you.",
+      "Digest",
+      "- Handled **both** items.",
+    ],
   );
 });
 
@@ -121,17 +128,18 @@ NodeTest.test("a message typed into a worker's run keeps the whole run on screen
   ]);
 });
 
-NodeTest.test("a question to the person stays open until they type again", () => {
+NodeTest.test("a question from a worker exchange stays inline before and after a reply", () => {
   const rows = [worker("run-1", "Ready."), reply("run-1", "Should I reset main?")];
   NodeAssert.deepEqual(shown(rows), ["Ready.", "Should I reset main?"]);
   NodeAssert.deepEqual(shown([...rows, typed("run-2", "Yes"), reply("run-2", "Done.")]), [
-    "line: Should I reset main?",
+    "Ready.",
+    "Should I reset main?",
     "Yes",
     "Done.",
   ]);
 });
 
-NodeTest.test("a pending request and a failed run are never made one line", () => {
+NodeTest.test("a pending request and a failed run stay inline", () => {
   const rows = [worker("run-1", "Sign in."), reply("run-1", "I need the code.")];
   const pending = [
     "run-1",
@@ -158,13 +166,4 @@ NodeTest.test("the run that answers a typed message cut off by a restart stays w
     reply("run-2", "Sign-in is fixed."),
   ];
   NodeAssert.ok(shown(rows).includes("Sign-in is fixed."));
-});
-
-NodeTest.test("opening a line shows the exchange in full", () => {
-  NodeAssert.deepEqual(
-    shown([worker("run-1", "PR merged."), reply("run-1", "Merged it.")], {
-      expandedRunIds: new Set(["exchange:run-1"]),
-    }),
-    ["line: Merged it.", "PR merged.", "Merged it."],
-  );
 });
