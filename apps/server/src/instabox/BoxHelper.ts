@@ -175,6 +175,15 @@ function refsOf(root) {
   return refs;
 }
 
+/** Commits where this repository's history starts, because it was fetched shallow. */
+function shallowCommitsOf(commonDir) {
+  try {
+    return fs.readFileSync(path.join(commonDir, "shallow"), "utf8").split("\n").map((line) => line.trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 /** Refs a fetch moves too, so a copy of one that lost a race is only an older answer from GitHub. */
 const FETCHED = /^refs\/(remotes|tags)\//;
 
@@ -306,9 +315,9 @@ function scanOf({ root, state, layout, plain, afresh }) {
   if (!plain && where !== null && base === null && layout && !fs.existsSync(path.join(where.gitDir, "index"))) where = null;
   if (where === null) {
     if (layout?.untrusted && exists && fs.readdirSync(root).some((name) => name !== ".git")) fail(root + " was made in the box, but the server has something else there");
-    if (base !== null || !layout) return { missing: true, hadBase: base !== null, refs: {} };
+    if (base !== null || !layout) return { missing: true, hadBase: base !== null, refs: {}, shallowCommits: [] };
     ensure(root, layout);
-    return { missing: true, hadBase: false, refs: refsOf(root) };
+    return { missing: true, hadBase: false, refs: refsOf(root), shallowCommits: plain ? [] : shallowCommitsOf(layout.commonDir) };
   }
   const now = plain ? describePlain(root) : describe(root, where);
   writeJson(path.join(state, "scan.json"), now);
@@ -325,7 +334,7 @@ function scanOf({ root, state, layout, plain, afresh }) {
   return {
     clean: tracked.filter((rel) => !unclean.has(rel)),
     gone: dirty.filter((rel) => lstat(path.join(root, rel)) === null),
-    missing: false, hadBase: base !== null, shallow: !plain && fs.existsSync(path.join(where.commonDir, "shallow")), where, changed, deleted, left: now.left,
+    missing: false, hadBase: base !== null, shallow: !plain && fs.existsSync(path.join(where.commonDir, "shallow")), shallowCommits: plain ? [] : shallowCommitsOf(where.commonDir), where, changed, deleted, left: now.left,
     count: Object.keys(now.files).length, head: plain ? null : headOf(root), elsewhere: plain ? [] : elsewhere(root),
     refs: now.refs, admin: now.admin, index: now.index,
     base: base === null ? null : { refs: base.refs, admin: base.admin, index: base.index },
@@ -500,7 +509,7 @@ const commands = {
   },
 
   pack() {
-    const { root, want, have, index } = request();
+    const { root, want, have, index, shallow } = request();
     const blobs = [];
     if (index) {
       const head = headOf(root);
@@ -518,9 +527,13 @@ const commands = {
     const wanted = known([...want, ...blobs]);
     if (wanted.length === 0) return process.exit(0);
     const child = spawn("git", ["-C", root, "pack-objects", "--revs", "--thin", "--stdout", "--delta-base-offset", "-q"], { stdio: ["pipe", "inherit", "inherit"] });
+    // A shallow receiver lacks everything behind its shallow commits, even when it has the commit itself.
+    // Tell pack-objects before any wanted revision so its walk stops there instead of excluding those ancestors
+    // and deltaing against objects the receiver will not have.
+    const shallowLines = known(shallow ?? []).map((sha) => "--shallow " + sha);
     // In a partial clone git downloads what it is asked about and lacks: the whole history, once for every commit only
     // the other side has. Those say nothing about what to leave out here, so they stay unknown.
-    child.stdin.end([...wanted, "--not", ...known(have, { ...process.env, GIT_NO_LAZY_FETCH: "1" })].join("\n") + "\n");
+    child.stdin.end([...shallowLines, ...wanted, "--not", ...known(have, { ...process.env, GIT_NO_LAZY_FETCH: "1" })].join("\n") + "\n");
     child.on("close", (code) => process.exit(code ?? 1));
     return undefined;
   },

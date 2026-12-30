@@ -114,7 +114,23 @@ exec ${namespace?.enter} sh -c 'mount --bind "${boxWork}" "${work}"; exec "$@"' 
   NodeFS.writeFileSync(NodePath.join(boxState, "bin/plain"), PLAIN_VIEW, { mode: 0o755 });
   const sh = (cwd: string) => (script: string) =>
     NodeChildProcess.execFileSync("sh", ["-c", script], { cwd, encoding: "utf8" }).trim();
-  return { dir, work, sync, command, sh };
+  return { dir, work, boxWork, sync, command, sh };
+}
+
+/** Big, incompressible-looking text so git actually stores deltas between versions. */
+function deltaText(seed: number, lineCount = 2000): string {
+  let state = seed >>> 0;
+  const next = () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0).toString(16).padStart(8, "0");
+  };
+  const lines: Array<string> = [];
+  for (let i = 0; i < lineCount; i += 1) {
+    lines.push(`line ${i} ${next()}${next()}${next()}${next()}\n`);
+  }
+  return lines.join("");
 }
 
 NodeTest.it(
@@ -581,6 +597,109 @@ exec sh -c "$*"
   },
 );
 
+NodeTest.it(
+  "packs history a shallow receiver lacks instead of thin deltas against it",
+  { skip: !has("git", "--version") },
+  () => {
+    const { dir, sh } = fakeBox();
+    const server = NodePath.join(dir, "server");
+    NodeFS.mkdirSync(server);
+    const here = sh(server);
+    const baseline = deltaText(1);
+    const other = deltaText(2);
+    const changed = baseline.slice(0, -100) + "changed\n";
+    NodeFS.writeFileSync(NodePath.join(server, "f.txt"), baseline);
+    here(`git init -q -b main && ${identity} && git add . && git commit -qm A && git branch side`);
+    NodeFS.writeFileSync(NodePath.join(server, "f.txt"), other);
+    here("git commit -qam C");
+    const shallowCommit = here("git rev-parse main");
+    sh(dir)(`git clone -q --depth 1 --branch main 'file://${server}' box`);
+    // The full host repository moves a branch off the shallow clone's history.
+    here("git checkout -q side");
+    NodeFS.writeFileSync(NodePath.join(server, "f.txt"), changed);
+    here("git add . && git commit -qm D && git checkout -q main && git gc -q --prune=now");
+    const sideCommit = here("git rev-parse side");
+    const helper = NodePath.join(dir, "server-state/helper.mjs");
+    const pack = (shallow?: ReadonlyArray<string>) =>
+      NodeChildProcess.spawnSync(process.execPath, [helper, "pack"], {
+        input: JSON.stringify({
+          root: server,
+          want: [sideCommit],
+          have: [shallowCommit],
+          index: false,
+          ...(shallow === undefined ? {} : { shallow }),
+        }),
+      });
+    const check = (label: string, bytes: Buffer) => {
+      const box = NodePath.join(dir, `box-${label}`);
+      NodeFS.cpSync(NodePath.join(dir, "box"), box, { recursive: true });
+      const index = NodeChildProcess.spawnSync(
+        "git",
+        ["-C", box, "index-pack", "--stdin", "--fix-thin"],
+        { input: bytes },
+      );
+      return { box, index };
+    };
+
+    const unfixed = pack();
+    NodeAssert.equal(unfixed.status, 0, unfixed.stderr.toString());
+    const old = check("old", unfixed.stdout);
+    NodeAssert.notEqual(old.index.status, 0);
+    NodeAssert.match(old.index.stderr.toString(), /unresolved delta/);
+
+    const fixed = pack([shallowCommit]);
+    NodeAssert.equal(fixed.status, 0, fixed.stderr.toString());
+    const now = check("new", fixed.stdout);
+    NodeAssert.equal(now.index.status, 0, now.index.stderr.toString());
+    NodeChildProcess.execFileSync("git", [
+      "-C",
+      now.box,
+      "update-ref",
+      "refs/heads/side",
+      sideCommit,
+    ]);
+    NodeAssert.equal(
+      NodeChildProcess.execFileSync("git", ["-C", now.box, "fsck", "--no-dangling"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+      "",
+    );
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it(
+  "syncs a shallow box from a full host repository without unresolved deltas",
+  { skip: !canMount },
+  async () => {
+    const { dir, work, boxWork, sync, command, sh } = fakeBox();
+    const root = NodePath.join(work, "repo");
+    NodeFS.mkdirSync(root);
+    const baseline = deltaText(1);
+    const other = deltaText(2);
+    const changed = baseline.slice(0, -100) + "changed\n";
+    NodeFS.writeFileSync(NodePath.join(root, "f.txt"), baseline);
+    const here = sh(root);
+    here(`git init -q -b main && ${identity} && git add . && git commit -qm A && git branch side`);
+    NodeFS.writeFileSync(NodePath.join(root, "f.txt"), other);
+    here("git commit -qam C");
+    // The box starts with a shallow clone of main, then the full host moves a branch off its history.
+    sh(dir)(`git clone -q --depth 1 --branch main 'file://${root}' '${boxWork}/repo'`);
+    here("git checkout -q side");
+    NodeFS.writeFileSync(NodePath.join(root, "f.txt"), changed);
+    here("git add . && git commit -qm D && git checkout -q main && git gc -q --prune=now");
+    const sideCommit = here("git rev-parse side");
+
+    await sync.sync(root);
+    const inBox = async (script: string) =>
+      (await runProcess(...command(`git -C '${root}' ${script}`))).toString("utf8").trim();
+    NodeAssert.equal(await inBox("rev-parse side"), sideCommit);
+    NodeAssert.equal(await inBox("fsck --no-dangling"), "");
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);
+
 NodeTest.it("planSync never deletes a branch ref checked out by a worktree on either side", () => {
   const baseScan = (overrides: Record<string, unknown>) =>
     ({
@@ -615,7 +734,11 @@ NodeTest.it("planSync never deletes a branch ref checked out by a worktree on ei
       base: { refs: { "refs/heads/master": sha }, admin: {}, index: "idx" },
     }),
   );
-  NodeAssert.deepEqual(toBoxPlan.refsToBox, [], "must not delete branch checked out in box worktree");
+  NodeAssert.deepEqual(
+    toBoxPlan.refsToBox,
+    [],
+    "must not delete branch checked out in box worktree",
+  );
 
   // Server has refs/heads/master checked out as HEAD; box deleted it.
   const toServerPlan = planSync(

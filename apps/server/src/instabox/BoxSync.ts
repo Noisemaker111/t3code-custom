@@ -50,6 +50,7 @@ interface Scan {
   readonly missing: false;
   readonly hadBase: boolean;
   readonly shallow?: boolean;
+  readonly shallowCommits?: ReadonlyArray<string>;
   readonly where: Places;
   readonly changed: Record<string, string>;
   readonly deleted: ReadonlyArray<string>;
@@ -77,6 +78,7 @@ type ScanResult =
       readonly hadBase: boolean;
       /** What the history already there has, when the folder has only just been laid out. */
       readonly refs: Record<string, string>;
+      readonly shallowCommits?: ReadonlyArray<string>;
     };
 
 export interface RefUpdate {
@@ -362,6 +364,7 @@ export class BoxCheckoutSync {
       readonly want: ReadonlyArray<string>;
       readonly have: ReadonlyArray<string>;
       readonly index: boolean;
+      readonly shallow: ReadonlyArray<string>;
     },
   ): Promise<void> {
     const from = performance.now();
@@ -573,7 +576,15 @@ export class BoxCheckoutSync {
     ]);
     if (box.missing)
       throw new Error(`${root} was removed inside the box while it was being saved.`);
-    const server = await this.lay("toServer", root, serverState, box, made.refs);
+    const server = await this.lay(
+      "toServer",
+      root,
+      serverState,
+      box,
+      made.refs,
+      undefined,
+      made.shallowCommits,
+    );
     // On another commit, no file here can be taken for the box's.
     const clean = new Set(server.head === box.head ? box.clean : []);
     const { refs, admin, index } = server;
@@ -601,6 +612,7 @@ export class BoxCheckoutSync {
       readonly refs: ReadonlyArray<RefUpdate>;
       readonly want: ReadonlyArray<string>;
     },
+    receiverShallow: ReadonlyArray<string> = shallow ? [shallow.commit] : [],
   ): Promise<Scan> {
     const toBox = direction === "toBox";
     const refs =
@@ -627,6 +639,7 @@ export class BoxCheckoutSync {
         ],
         have: shallow ? [shallow.commit] : [...new Set(Object.values(there))],
         index: false,
+        shallow: receiverShallow,
       }),
       toBox ? this.boxCommand("lay") : this.serverCommand("lay"),
       Buffer.concat([size, request]),
@@ -716,7 +729,7 @@ export class BoxCheckoutSync {
     ]);
     if (this.aside.get(root) === content || Object.values(refs).includes(commit)) return [];
     const have = [...new Set(Object.values(refs))];
-    await this.pack("toServer", { root, want: [commit], have, index: false });
+    await this.pack("toServer", { root, want: [commit], have, index: false, shallow: [] });
     const name = `refs/t3-box/${this.machine}/${NodePath.basename(root)}`;
     await runProcess("git", ["-C", root, "update-ref", name, commit]);
     this.aside.set(root, content);
@@ -805,7 +818,15 @@ export class BoxCheckoutSync {
         }
       }
       const layFrom = performance.now();
-      box = await this.lay("toBox", root, boxState, server, box.refs, shallowLay);
+      box = await this.lay(
+        "toBox",
+        root,
+        boxState,
+        server,
+        box.refs,
+        shallowLay,
+        shallowLay !== undefined ? [shallowLay.commit] : box.shallowCommits,
+      );
       this.timings["layMs"] = Math.round(performance.now() - layFrom);
       const clean = new Set(server.clean);
       server = {
@@ -852,6 +873,7 @@ export class BoxCheckoutSync {
       want: [...commitsOf(plan.refsToBox), ...commits(plan.adminToBox)],
       have: has(box),
       index: plan.indexTo === "box",
+      shallow: box.shallowCommits ?? [],
     };
     const packToServer = {
       root,
@@ -862,6 +884,7 @@ export class BoxCheckoutSync {
       ],
       have: has(server),
       index: plan.indexTo === "server",
+      shallow: server.shallowCommits ?? [],
     };
     await Promise.all([
       packToBox.want.length > 0 || packToBox.index ? this.pack("toBox", packToBox) : null,
