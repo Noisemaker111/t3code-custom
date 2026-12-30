@@ -2945,8 +2945,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     });
 
     // A complete progress mutation inserts the event immediately before its
-    // projection. Reuse that validated payload, including the allocated ordinal.
-    const insertedPayload = sql`(SELECT payload_json FROM orchestration_events WHERE sequence = last_insert_rowid())`;
+    // projection. Look it up by its unique event_id (not last_insert_rowid(),
+    // which multi-statement guarded upserts and other inserts can overwrite).
+    const insertedPayload = (eventId: EventId) =>
+      sql`(SELECT payload_json FROM orchestration_events WHERE event_id = ${eventId})`;
     // Both statements bind the row. Cap the extra copy below the worker's large-binding
     // threshold. Reusing the inserted event costs no extra JSON binding at any size.
     const canRepeatPayload = (payload: string | Statement.Fragment) =>
@@ -3280,7 +3282,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.status},
                 ${nullableStringField(payload, "startedAt")},
                 ${nullableStringField(payload, "completedAt")},
-                ${encoded === undefined ? payloadJson : insertedPayload}
+                ${encoded === undefined ? payloadJson : insertedPayload(event.id)}
               ${encoded === undefined ? sql`` : sql`WHERE changes() > 0`}
               ON CONFLICT(node_id)
               DO UPDATE SET
@@ -3421,11 +3423,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               break;
             }
             case "provider-session.detached": {
-              writes.push(sql`
+              const detachedAt = yield* encodePayloadTimestamp(event.payload.detachedAt);
+              writes.push(
+                sql`
               DELETE FROM orchestration_v2_projection_provider_session_bindings
               WHERE provider_session_id = ${event.payload.providerSessionId}
                 AND thread_id = ${event.threadId}
-            `);
+            `,
+                sql`
+              UPDATE orchestration_v2_projection_provider_sessions
+              SET
+                status = 'stopped',
+                updated_at = ${detachedAt},
+                payload_json = json_set(payload_json, '$.status', 'stopped', '$.updatedAt', ${detachedAt})
+              WHERE provider_session_id = ${event.payload.providerSessionId}
+                AND status NOT IN ('stopped', 'error')
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_provider_session_bindings
+                  WHERE provider_session_id = ${event.payload.providerSessionId}
+                )
+            `,
+              );
               break;
             }
             case "provider-thread.updated": {
@@ -3571,7 +3589,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${providerTurn.status},
                 ${nullableStringField(payload, "startedAt")},
                 ${nullableStringField(payload, "completedAt")},
-                ${encoded === undefined ? payloadJson : insertedPayload}
+                ${encoded === undefined ? payloadJson : insertedPayload(event.id)}
               )
               ON CONFLICT(provider_turn_id)
               DO UPDATE SET
@@ -3630,7 +3648,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               const payloadJson = encoded ?? (yield* encodeMessagePayload(event.payload));
               const createdAt = yield* encodePayloadTimestamp(event.payload.createdAt);
               const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
-              const payload = encoded === undefined ? payloadJson : insertedPayload;
+              const payload = encoded === undefined ? payloadJson : insertedPayload(event.id);
               const insert = sql`
               INSERT INTO orchestration_v2_projection_messages (
                 message_id,
@@ -3712,7 +3730,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.nodeId},
                 ${event.payload.kind},
                 ${event.payload.status},
-                ${encoded === undefined ? payloadJson : insertedPayload}
+                ${encoded === undefined ? payloadJson : insertedPayload(event.id)}
               )
               ON CONFLICT(plan_id)
               DO UPDATE SET
@@ -3728,7 +3746,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "turn-item.updated": {
               const payloadJson = encoded ?? (yield* encodeTurnItemPayload(event.payload));
               const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
-              const payload = encoded === undefined ? payloadJson : insertedPayload;
+              const payload = encoded === undefined ? payloadJson : insertedPayload(event.id);
               const insert = sql`
               INSERT INTO orchestration_v2_projection_turn_items (
                 turn_item_id,
@@ -5525,7 +5543,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 filter?.archiveWorkOnly
                   ? sql`AND run_id IN (
                       SELECT run_id FROM orchestration_v2_projection_runs
-                      WHERE thread_id = ${threadId} AND status IN ('queued', 'preparing')
+                      WHERE thread_id = ${threadId} AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
                     ) AND status IN ('pending', 'running')`
                   : sql``
               }

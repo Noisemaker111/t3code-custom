@@ -5,6 +5,7 @@ import {
   isOrchestrationV2WorkActive,
   CommandId,
   type EventId,
+  type MessageId,
   type ModelSelection,
   type NodeId,
   type OrchestrationV2AppThread,
@@ -12,6 +13,7 @@ import {
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2Message,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
@@ -855,6 +857,9 @@ export const layer: Layer.Layer<
         readonly abandonedProviderTurn?: OrchestrationV2ProviderTurn;
         // Stored root tool calls still open when the provider runtime was lost; nothing else ends them.
         readonly lostToolCalls?: ReadonlyArray<OrchestrationV2TurnItem>;
+        // Streaming assistant messages still open when the run fails; close them so they do not stay streaming.
+        readonly streamingAssistantMessages?: ReadonlyArray<OrchestrationV2Message>;
+        readonly streamingAssistantTurnItems?: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly restoredHandoffs?: ReadonlyArray<OrchestrationV2ContextHandoff>;
         readonly terminal: ProviderTerminalEvent;
         readonly completedAt?: DateTime.Utc;
@@ -1042,6 +1047,40 @@ export const layer: Layer.Layer<
               completedAt,
               allocateEventId,
             })),
+            ...(yield* Effect.forEach(input.streamingAssistantMessages ?? [], (message) =>
+              Effect.map(allocateEventId(), (id) => ({
+                id,
+                type: "message.updated" as const,
+                threadId: message.threadId,
+                runId: message.runId ?? input.run.id,
+                ...(message.nodeId === null ? {} : { nodeId: message.nodeId }),
+                providerInstanceId: input.run.providerInstanceId,
+                occurredAt: completedAt,
+                payload: {
+                  ...message,
+                  streaming: false,
+                  updatedAt: completedAt,
+                },
+              })),
+            )),
+            ...(yield* Effect.forEach(input.streamingAssistantTurnItems ?? [], (item) =>
+              Effect.map(allocateEventId(), (id) => ({
+                id,
+                type: "turn-item.updated" as const,
+                threadId: item.threadId,
+                runId: item.runId ?? input.run.id,
+                ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+                providerInstanceId: input.run.providerInstanceId,
+                occurredAt: completedAt,
+                payload: {
+                  ...item,
+                  ...("streaming" in item ? { streaming: false } : {}),
+                  status: input.terminal.status === "cancelled" ? ("cancelled" as const) : ("failed" as const),
+                  completedAt,
+                  updatedAt: completedAt,
+                },
+              })),
+            )),
             ...(input.abandonedProviderTurn === undefined
               ? []
               : [
@@ -1461,6 +1500,9 @@ export const layer: Layer.Layer<
         const openRunOwnedSubagents = yield* Ref.make(emptyOpenRunOwnedSubagentProjection());
         // Open tool calls on the root thread, to end from their stored rows if the runtime is lost.
         const openRootToolCalls = new Set<TurnItemId>();
+        // Streaming assistant messages/items on the root thread, to close if the run fails mid-stream.
+        const streamingAssistantMessages = new Map<MessageId, OrchestrationV2Message>();
+        const streamingAssistantTurnItems = new Map<TurnItemId, OrchestrationV2TurnItem>();
         // The last stored root snapshot still reports background work, by flag or task roster.
         let rootSnapshotPendingWork = false;
         // Owned child threads whose last snapshot reported pending work, such as a queued native
@@ -1994,6 +2036,28 @@ export const layer: Layer.Layer<
             return mediaSizes === undefined
               ? event
               : { ...event, turnItem: { ...event.turnItem, mediaSizes } };
+          }
+          if (
+            event.type === "message.updated" &&
+            event.message.role === "assistant" &&
+            event.message.threadId === input.run.threadId
+          ) {
+            if (event.message.streaming) {
+              streamingAssistantMessages.set(event.message.id, event.message);
+            } else {
+              streamingAssistantMessages.delete(event.message.id);
+            }
+          }
+          if (
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.threadId === input.run.threadId
+          ) {
+            if (event.turnItem.streaming) {
+              streamingAssistantTurnItems.set(event.turnItem.id, event.turnItem);
+            } else {
+              streamingAssistantTurnItems.delete(event.turnItem.id);
+            }
           }
           return event;
         });
@@ -2568,18 +2632,19 @@ export const layer: Layer.Layer<
                     droppedPrompt && input.loadDroppedInlineHandoffs !== undefined
                       ? yield* input.loadDroppedInlineHandoffs()
                       : undefined;
-                  const lostToolCalls = runtimeLost
-                    ? yield* loadLostRootToolCalls.pipe(
-                        Effect.catchCauseIf(
-                          (loadCause) => !Cause.hasInterruptsOnly(loadCause),
-                          (loadCause) =>
-                            Effect.logWarning(
-                              "orchestration V2 failed to read tool calls lost with the provider runtime",
-                              { runId: input.run.id, cause: loadCause },
-                            ).pipe(Effect.as([])),
-                        ),
-                      )
-                    : [];
+                  const lostToolCalls =
+                    runtimeLost || openRootToolCalls.size > 0
+                      ? yield* loadLostRootToolCalls.pipe(
+                          Effect.catchCauseIf(
+                            (loadCause) => !Cause.hasInterruptsOnly(loadCause),
+                            (loadCause) =>
+                              Effect.logWarning(
+                                "orchestration V2 failed to read tool calls lost with the provider runtime",
+                                { runId: input.run.id, cause: loadCause },
+                              ).pipe(Effect.as([])),
+                          ),
+                        )
+                      : [];
                   const runTerminal = yield* endLostRun({
                     ...makeFailedTerminalEvent(
                       makeProviderFailure({
@@ -2593,12 +2658,22 @@ export const layer: Layer.Layer<
                     ),
                     ...(droppedPrompt ? { promptDropped: true as const } : {}),
                   });
+                  // Never leave a provider_turn at status='running' when finalizing a failed/cancelled run.
+                  const candidateTurn = abandonedProviderTurn ?? rootProviderTurn;
                   const endedTurn =
-                    agentLost &&
-                    abandonedProviderTurn !== null &&
-                    abandonedProviderTurn.status !== "completed"
-                      ? { ...abandonedProviderTurn, status: "cancelled" as const }
-                      : abandonedProviderTurn;
+                    candidateTurn !== null && !isTerminalProviderTurnStatus(candidateTurn.status)
+                      ? {
+                          ...candidateTurn,
+                          status: agentLost
+                            ? ("cancelled" as const)
+                            : ("failed" as const),
+                          completedAt,
+                        }
+                      : agentLost &&
+                          candidateTurn !== null &&
+                          candidateTurn.status !== "completed"
+                        ? { ...candidateTurn, status: "cancelled" as const }
+                        : candidateTurn;
                   let nextRetryWarningAt = completedAt;
                   const writeFailedRun = (snapshot: typeof endedTurn) =>
                     writeFinalRunEvents({
@@ -2617,6 +2692,12 @@ export const layer: Layer.Layer<
                         ? {}
                         : { restoredHandoffs: recoveredHandoffs }),
                       lostToolCalls,
+                      ...(streamingAssistantMessages.size === 0
+                        ? {}
+                        : { streamingAssistantMessages: [...streamingAssistantMessages.values()] }),
+                      ...(streamingAssistantTurnItems.size === 0
+                        ? {}
+                        : { streamingAssistantTurnItems: [...streamingAssistantTurnItems.values()] }),
                       completedAt,
                       terminal: runTerminal,
                       failureItemPersisted: false,
