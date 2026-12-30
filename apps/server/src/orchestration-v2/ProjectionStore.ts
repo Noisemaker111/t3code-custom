@@ -2947,7 +2947,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     // A complete progress mutation inserts the event immediately before its
     // projection. Look it up by its unique event_id (not last_insert_rowid(),
     // which multi-statement guarded upserts and other inserts can overwrite).
-    const insertedPayload = (eventId: EventId) =>
+    const insertedPayload = (eventId: OrchestrationV2DomainEvent["id"]) =>
       sql`(SELECT payload_json FROM orchestration_events WHERE event_id = ${eventId})`;
     // Both statements bind the row. Cap the extra copy below the worker's large-binding
     // threshold. Reusing the inserted event costs no extra JSON binding at any size.

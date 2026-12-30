@@ -1,11 +1,9 @@
-// oxlint-disable t3code/no-manual-effect-runtime-in-tests -- vitest is banned in this repo; node --test runs Effect programs via runPromise.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeOS from "node:os";
 import * as NodeTest from "node:test";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
-  CodexProviderCapabilities,
   CommandId,
   EventId,
   NodeId,
@@ -23,6 +21,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as FakeAgent from "../../testkit/FakeAgent.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";

@@ -11,9 +11,9 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2CheckpointScope,
   type OrchestrationV2ContextHandoff,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
-  type OrchestrationV2Message,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
@@ -858,7 +858,7 @@ export const layer: Layer.Layer<
         // Stored root tool calls still open when the provider runtime was lost; nothing else ends them.
         readonly lostToolCalls?: ReadonlyArray<OrchestrationV2TurnItem>;
         // Streaming assistant messages still open when the run fails; close them so they do not stay streaming.
-        readonly streamingAssistantMessages?: ReadonlyArray<OrchestrationV2Message>;
+        readonly streamingAssistantMessages?: ReadonlyArray<OrchestrationV2ConversationMessage>;
         readonly streamingAssistantTurnItems?: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly restoredHandoffs?: ReadonlyArray<OrchestrationV2ContextHandoff>;
         readonly terminal: ProviderTerminalEvent;
@@ -1501,7 +1501,7 @@ export const layer: Layer.Layer<
         // Open tool calls on the root thread, to end from their stored rows if the runtime is lost.
         const openRootToolCalls = new Set<TurnItemId>();
         // Streaming assistant messages/items on the root thread, to close if the run fails mid-stream.
-        const streamingAssistantMessages = new Map<MessageId, OrchestrationV2Message>();
+        const streamingAssistantMessages = new Map<MessageId, OrchestrationV2ConversationMessage>();
         const streamingAssistantTurnItems = new Map<TurnItemId, OrchestrationV2TurnItem>();
         // The last stored root snapshot still reports background work, by flag or task roster.
         let rootSnapshotPendingWork = false;
