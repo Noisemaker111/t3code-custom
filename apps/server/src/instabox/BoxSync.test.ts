@@ -535,10 +535,10 @@ NodeTest.it(
 );
 
 NodeTest.it(
-  "rsync trusts mtime+size without --ignore-times",
+  "rsync uses --checksum instead of --ignore-times so same-size/same-second edits are never skipped",
   { skip: !has("rsync", "--version") },
   async () => {
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-rsync-mtime-"));
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-rsync-checksum-"));
     const src = NodePath.join(dir, "src");
     const dst = NodePath.join(dir, "dst");
     const argsFile = NodePath.join(dir, "rsync-args.txt");
@@ -572,6 +572,7 @@ exec sh -c "$*"
     });
     await sync.rsync("toBox", src, ["a.txt"]);
     const recorded = NodeFS.readFileSync(argsFile, "utf8");
+    NodeAssert.equal(recorded.includes("--checksum"), true, recorded);
     NodeAssert.equal(recorded.includes("--ignore-times"), false, recorded);
     NodeAssert.equal(recorded.includes("-I"), false, recorded);
     NodeFS.rmSync(dir, { recursive: true, force: true });

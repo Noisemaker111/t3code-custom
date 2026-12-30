@@ -411,6 +411,9 @@ export class BoxCheckoutSync {
       "--force",
       // A file that went away since the scan, such as a setup marker, is the next sync's deletion.
       "--ignore-missing-args",
+      // Compare content checksums rather than bare size+mtime so same-size/same-second edits are
+      // never silently skipped while unchanged files are still not re-copied over the wire.
+      "--checksum",
       // A box takes about 1 MB a second, far less than either end can pack.
       "--compress",
       `--timeout=${SILENT_SECONDS}`,
