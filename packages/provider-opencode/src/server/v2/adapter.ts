@@ -47,6 +47,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
@@ -293,6 +294,8 @@ interface ActiveTurn {
   // Reconnects replay finished tools, so each nested html_render / send_to_user takes its record only once.
   readonly takenPages: Set<string>;
   readonly takenSentMessages: Map<string, string | null>;
+  lastActivityAt: number | undefined;
+  inactivityWatch: Fiber.Fiber<void> | undefined;
   heldEnd: TurnTerminal | undefined;
   awaitingStart: boolean;
   /** Scope child tool IDs because model-generated IDs can repeat parent IDs. */
@@ -701,9 +704,12 @@ const isUsageLimit = (error: {
 }) =>
   (error.type === "provider.quota" && error.status !== 402) ||
   error.type === "provider.rate-limit" ||
+  error.type === "provider.free-limit" ||
+  /\bfree usage limit reached\b/i.test(error.message) ||
   claudeUsageLimit(error.message) !== undefined;
 
 const INTERRUPT_TIMEOUT = 10_000;
+const OPENCODE_TURN_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1_000;
 const INSTRUCTIONS_KEY = "t3-code";
 const RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY = "2 seconds";
@@ -1903,6 +1909,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       settledInbox: new Set(),
       takenPages: new Set(),
       takenSentMessages: new Map(),
+      lastActivityAt: undefined,
+      inactivityWatch: undefined,
       heldEnd: undefined,
       awaitingStart: options.awaitingStart,
       scope: options.scope,
@@ -2648,6 +2656,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       const promptDropped = terminal.status === "interrupted" && turn.unsent;
       state.active = undefined;
+      if (turn.inactivityWatch !== undefined) {
+        const watch = turn.inactivityWatch;
+        turn.inactivityWatch = undefined;
+        yield* Fiber.interrupt(watch).pipe(Effect.ignore);
+      }
       for (const inboxID of turn.steers.keys()) state.strandedSteers.add(inboxID);
       for (const entry of pending.values()) {
         const background = callsAbove(entry.sessionId).some((call) => call.background);
@@ -4273,6 +4286,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         Stream.runForEach((event) =>
           lock.withPermit(
             Effect.gen(function* () {
+              const sessionId = sessionOfEvent(event);
+              const state = sessionId === undefined ? undefined : threads.get(sessionId);
+              if (state?.active !== undefined) {
+                state.active.lastActivityAt = yield* Clock.currentTimeMillis;
+              }
               yield* handleEvent(event);
               if (
                 event.type === "session.execution.started" ||
@@ -4283,8 +4301,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 event.type === "session.inbox.delivered" ||
                 event.type === "session.inbox.cancelled"
               ) {
-                const sessionId = sessionOfEvent(event);
-                const state = sessionId === undefined ? undefined : threads.get(sessionId);
                 if (state !== undefined) yield* syncRosterAncestors(state);
               }
             }),
@@ -4990,6 +5006,51 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       state.active = turn;
       state.sessionScopedBackground = false;
+      turn.lastActivityAt = yield* Clock.currentTimeMillis;
+      turn.inactivityWatch = yield* Effect.gen(function* () {
+        while (true) {
+          const nowMs = yield* Clock.currentTimeMillis;
+          const lastActivity = turn.lastActivityAt ?? nowMs;
+          const remaining = OPENCODE_TURN_INACTIVITY_TIMEOUT_MS - (nowMs - lastActivity);
+          if (remaining > 0) {
+            yield* Effect.sleep(Duration.millis(remaining));
+          }
+          const timedOut = yield* lock.withPermit(
+            Effect.gen(function* () {
+              if (state.active !== turn) return false;
+              const waitingOnRequest = [...pending.values()].some(
+                (entry) => entry.sessionId === state.sessionId || entry.turn === turn,
+              );
+              if (waitingOnRequest || turn.heldEnd !== undefined) {
+                turn.lastActivityAt = yield* Clock.currentTimeMillis;
+                return false;
+              }
+              const checkNowMs = yield* Clock.currentTimeMillis;
+              if (checkNowMs - (turn.lastActivityAt ?? checkNowMs) < OPENCODE_TURN_INACTIVITY_TIMEOUT_MS) {
+                return false;
+              }
+              yield* Effect.logWarning("OpenCode turn inactivity timeout; failing stalled turn", {
+                sessionId: state.sessionId,
+                providerTurnId: turn.providerTurn.id,
+              });
+              // Detach before calling finishTurn so finishTurn does not interrupt this fiber.
+              turn.inactivityWatch = undefined;
+              yield* finishTurn(state, {
+                status: "failed",
+                failure: makeProviderFailure({
+                  class: "transport_error",
+                  code: "opencode_turn_inactivity_timeout",
+                  message:
+                    "OpenCode sent no events for 15 minutes (possible dropped completion or wedged event stream).",
+                  retryable: false,
+                }),
+              });
+              return true;
+            }),
+          );
+          if (timedOut || state.active !== turn) return;
+        }
+      }).pipe(Effect.forkIn(sessionScope));
       yield* emitProviderTurn(turn, providerTurn);
       state.providerThread = {
         ...state.providerThread,

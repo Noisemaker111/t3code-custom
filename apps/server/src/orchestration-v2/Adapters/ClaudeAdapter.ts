@@ -5991,22 +5991,54 @@ function providerFailureFromResult(
   });
 }
 
-function providerFailureFromApiRetry(message: SDKAPIRetryMessage): OrchestrationV2ProviderFailure {
-  const errorName = message.error.replaceAll("_", " ");
+function providerFailureFromApiRetry(
+  message: SDKAPIRetryMessage,
+  resetAt: string | null = null,
+): OrchestrationV2ProviderFailure {
+  const rawError = message.error.trim();
+  const isUnknownError = rawError.length === 0 || rawError.toLowerCase() === "unknown";
+  const status = message.error_status === null ? null : Math.trunc(message.error_status);
+  const errorClass =
+    status === 429 ? "usage_limit" : status === null ? "transport_error" : "provider_error";
+  const errorMessage = isUnknownError
+    ? status === 429
+      ? "Claude API rate limit reached (429)."
+      : status === null
+        ? "Claude API retry failed with an unknown error."
+        : `Claude API request failed (HTTP ${status}).`
+    : `Claude API ${rawError.replaceAll("_", " ")}.`;
   return makeProviderFailure({
-    message: `Claude API ${errorName}.`,
+    message: errorMessage,
     code:
-      message.error_status === null
-        ? message.error
-        : `api_error_${Math.trunc(message.error_status)}`,
-    class:
-      message.error_status === 429
-        ? "usage_limit"
-        : message.error_status === null
-          ? "transport_error"
-          : "provider_error",
-    retryable: true,
+      status === null
+        ? isUnknownError
+          ? "api_retry_unknown"
+          : rawError
+        : `api_error_${status}`,
+    class: errorClass,
+    retryable: status === 429 || (status !== null && status >= 500) ? true : !isUnknownError,
+    resetAt: status === 429 ? resetAt : null,
   });
+}
+
+function resolveUsageLimitResetAt(
+  context: Pick<ActiveClaudeTurnContext, "rateLimitResetTimes" | "latestAssistantRateLimit">,
+  resultResetAt: string | null,
+): string | null {
+  // An untyped rejection without a reset is the gateway's own 429; its text names the reset.
+  const resetTimes = Array.from(context.rateLimitResetTimes)
+    .filter(([type, time]) => !(type === "unknown" && time === null && resultResetAt != null))
+    .map(([, time]) => time);
+  const assistantLimit = context.latestAssistantRateLimit;
+  if (assistantLimit?.type != null && !context.rateLimitResetTimes.has(assistantLimit.type)) {
+    resetTimes.push(assistantLimit.resetAt);
+  }
+  if (resultResetAt != null) {
+    resetTimes.push(resultResetAt);
+  }
+  return resetTimes.length > 0 && resetTimes.every((time) => time !== null)
+    ? resetTimes.reduce((latest, time) => (time! > latest ? time! : latest), "")
+    : null;
 }
 
 function buildAssistantArtifacts(input: {
@@ -8133,9 +8165,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const retry = yield* currentRetry;
             if (retry?.lastAttemptAt !== attemptAt) return;
             // Once the stop is sent, a later attempt in the same window must not skip forced settlement.
+            const resetAt =
+              retry.failure.class === "usage_limit"
+                ? (resolveUsageLimitResetAt(context, retry.failure.resetAt ?? null) ??
+                  retry.failure.resetAt ??
+                  null)
+                : (retry.failure.resetAt ?? null);
             yield* failStalledTurn(
               context,
-              { ...retry.failure, retryable: false },
+              { ...retry.failure, retryable: false, resetAt },
               Effect.map(currentRetry, (current) => current?.startedAt === retry.startedAt),
             );
           },
@@ -13709,7 +13747,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               maxAttempts: Math.max(1, Math.trunc(message.max_retries)),
               retryDelayMs: Math.max(0, Math.trunc(message.retry_delay_ms)),
             };
-            const failure = providerFailureFromApiRetry(message);
+            const knownResetAt = resolveUsageLimitResetAt(context, previous?.failure.resetAt ?? null);
+            const failure = providerFailureFromApiRetry(message, knownResetAt);
             const itemOrdinal =
               previous?.itemOrdinal ??
               (yield* resolveItemOrdinal(context, `terminal-failure:${context.providerTurnId}`));
@@ -14591,27 +14630,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     usageLimited,
                   );
             const resultResetAt =
-              resultFailure?.class === "usage_limit" ? resultFailure.resetAt : null;
-            // An untyped rejection without a reset is the gateway's own 429; its text names the reset.
-            const resetTimes = Array.from(context.rateLimitResetTimes)
-              .filter(
-                ([type, time]) => !(type === "unknown" && time === null && resultResetAt != null),
-              )
-              .map(([, time]) => time);
-            const assistantLimit = context.latestAssistantRateLimit;
-            if (
-              assistantLimit?.type != null &&
-              !context.rateLimitResetTimes.has(assistantLimit.type)
-            ) {
-              resetTimes.push(assistantLimit.resetAt);
-            }
-            if (resultResetAt != null) {
-              resetTimes.push(resultResetAt);
-            }
-            const resetAt =
-              resetTimes.length > 0 && resetTimes.every((time) => time !== null)
-                ? resetTimes.reduce((latest, time) => (time! > latest ? time! : latest), "")
-                : null;
+              resultFailure?.class === "usage_limit" ? (resultFailure.resetAt ?? null) : null;
+            const resetAt = resolveUsageLimitResetAt(context, resultResetAt);
             const terminalFailure =
               resultFailure?.class === "usage_limit"
                 ? { ...resultFailure, resetAt }

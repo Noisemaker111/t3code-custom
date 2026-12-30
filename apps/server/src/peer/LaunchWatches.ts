@@ -486,7 +486,18 @@ const make = Effect.gen(function* () {
           }),
         ),
         // A shutdown interrupts and leaves the watch saved for the next start.
-        Effect.catch((error) => Effect.logError("launch-watches.follow-failed", { watch, error })),
+        Effect.catch((error) => {
+          const gone =
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            (error.code === "thread_not_found" || error.code === "run_not_found");
+          return Effect.logError("launch-watches.follow-failed", { watch, error }).pipe(
+            Effect.andThen(
+              gone && open.delete(key) ? save : Effect.void,
+            ),
+          );
+        }),
         Effect.ensuring(Effect.sync(() => following.delete(key))),
         Effect.forkIn(followers),
         Effect.asVoid,

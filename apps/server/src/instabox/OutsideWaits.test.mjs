@@ -275,6 +275,71 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "OutsideWaits ends permanent 404 watches, enforces workflow appear timeout on errors, validates slugs, and prunes archived threads",
+  async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-waits-errors-"));
+    let status = 200;
+    const read = async () => ({ status, headers: {}, body: Buffer.from("{}") });
+    const waits = makeOutsideWaits({
+      file: NodePath.join(dir, "waits.json"),
+      read,
+      repositories: async () => own,
+    });
+
+    // Invalid slugs are rejected or ignored without polling forever.
+    await NodeAssert.rejects(() =>
+      Effect.runPromise(
+        waits.watchRun({ threadId: "bad", repository: "me/../other", runId: "12" }),
+      ),
+    );
+    await NodeAssert.rejects(() =>
+      Effect.runPromise(waits.watchRun({ threadId: "bad", repository: "me/mine", runId: "abc" })),
+    );
+    await Effect.runPromise(
+      waits.watchWorkflow({
+        threadId: "bad",
+        repository: "me/mine",
+        workflow: "../secret.yml",
+        dispatchedAt: 1_700_000_000_000,
+      }),
+    );
+
+    // Permanent 404 ends a run watch instead of returning null forever.
+    status = 200;
+    const watch404 = await Effect.runPromise(
+      waits.watchRun({ threadId: "t404", repository: "me/mine", runId: "999" }),
+    );
+    NodeAssert.equal(watch404.state, "watching");
+    status = 404;
+    const [ended404] = await Effect.runPromise(waits.ended);
+    NodeAssert.equal(ended404.threadId, "t404");
+    NodeAssert.match(ended404.text, /GitHub answered 404/);
+    await Effect.runPromise(waits.acknowledge("t404", ended404.id));
+
+    // Workflow watch past WORKFLOW_APPEAR_TIMEOUT_MS expires even during transient 500 errors.
+    status = 500;
+    await Effect.runPromise(
+      waits.watchWorkflow({
+        threadId: "t500",
+        repository: "me/mine",
+        workflow: "deploy.yml",
+        dispatchedAt: 1_700_000_000_000,
+      }),
+    );
+    const [expired] = await Effect.runPromise(waits.ended);
+    NodeAssert.equal(expired.threadId, "t500");
+    NodeAssert.match(expired.text, /no run appeared for workflow deploy\.yml/);
+
+    // Prune drops watches for archived/deleted threads.
+    const removed = await Effect.runPromise(waits.prune((id) => Effect.succeed(id === "t500")));
+    NodeAssert.equal(removed, 1);
+    NodeAssert.deepEqual(await Effect.runPromise(waits.ended), []);
+
+    NodeFS.rmSync(dir, { recursive: true });
+  },
+);
+
+NodeTest.test(
   "a thread someone is actively viewing keeps its harness warm even while another chat waits for a box",
   async () => {
     await Effect.gen(function* () {

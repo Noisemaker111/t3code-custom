@@ -114,10 +114,12 @@ import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -1573,7 +1575,11 @@ function failureResetAt(
   );
 }
 
+const CODEX_TURN_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1_000;
+
 interface ActiveCodexTurnContext extends CodexSteerState {
+  lastActivityAtMs?: number | undefined;
+  inactivityWatch?: Fiber.Fiber<void> | undefined;
   promptPending?: boolean;
   hookStopReason?: string;
   appliedServiceTier?: string;
@@ -3229,6 +3235,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             nativeTurnId: input.nativeTurnId,
           });
           const context: ActiveCodexTurnContext = {
+            lastActivityAtMs: DateTime.toEpochMillis(input.startedAt),
             ...(input.waitForNativeStart ? { nativeStartReady: yield* Deferred.make<void>() } : {}),
             ...(input.hasPrompt ? { promptPending: true } : {}),
             input: input.turnInput,
@@ -3282,6 +3289,45 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             updated.set(input.nativeTurnId, context);
             return updated;
           });
+          context.inactivityWatch = yield* Effect.gen(function* () {
+            while (true) {
+              const nowMs = yield* Clock.currentTimeMillis;
+              const lastActivity =
+                context.lastActivityAtMs ?? DateTime.toEpochMillis(context.startedAt);
+              const remaining = CODEX_TURN_INACTIVITY_TIMEOUT_MS - (nowMs - lastActivity);
+              if (remaining > 0) {
+                yield* Effect.sleep(Duration.millis(remaining));
+              }
+              const active = (yield* Ref.get(activeTurns)).get(context.nativeTurnId);
+              if (active !== context) return;
+              const waitingOnRequest = (yield* Ref.get(pendingRuntimeRequests)).size > 0;
+              if (waitingOnRequest) {
+                context.lastActivityAtMs = yield* Clock.currentTimeMillis;
+                continue;
+              }
+              const checkNowMs = yield* Clock.currentTimeMillis;
+              const latestActivity =
+                context.lastActivityAtMs ?? DateTime.toEpochMillis(context.startedAt);
+              if (checkNowMs - latestActivity < CODEX_TURN_INACTIVITY_TIMEOUT_MS) {
+                continue;
+              }
+              // Detach before finalizeCodexTurn so it does not interrupt this fiber.
+              context.inactivityWatch = undefined;
+              yield* Effect.logWarning("Codex turn inactivity timeout; failing stalled turn", {
+                nativeTurnId: context.nativeTurnId,
+                providerTurnId: context.providerTurnId,
+              });
+              yield* finalizeCodexTurn({
+                context,
+                nativeTurnId: context.nativeTurnId,
+                status: "failed",
+                completedAt: yield* DateTime.now,
+                failureMessage:
+                  "Codex sent no events for 15 minutes (possible dropped turn completion).",
+              });
+              return;
+            }
+          }).pipe(Effect.forkIn(scope));
           if (nativeThreadId != null) {
             yield* Ref.update(pendingRootTurns, (current) => {
               if (current.get(nativeThreadId)?.turnInput !== input.turnInput) return current;
@@ -5842,6 +5888,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           Effect.gen(function* () {
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context !== undefined) {
+              context.lastActivityAtMs = yield* Clock.currentTimeMillis;
               yield* completeProviderRetry(context, yield* DateTime.now);
             }
             yield* agentMessageDeltas.append({
@@ -5859,6 +5906,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               (yield* Ref.get(activeTurns)).get(payload.turnId) ??
               (yield* Ref.get(settledTurns)).get(payload.turnId);
             if (context === undefined) return;
+            context.lastActivityAtMs = yield* Clock.currentTimeMillis;
             yield* emitProviderEvent({
               type: "command_output.delta",
               driver: CODEX_PROVIDER,
@@ -5885,6 +5933,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (context === undefined) {
               return;
             }
+            context.lastActivityAtMs = yield* Clock.currentTimeMillis;
             yield* completeProviderRetry(context, yield* DateTime.now);
             yield* planDeltas.append({
               turnId: payload.turnId,
@@ -6464,6 +6513,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (context === undefined) {
               return;
             }
+            context.lastActivityAtMs = yield* Clock.currentTimeMillis;
 
             if (payload.item.type === "contextCompaction") {
               yield* emitCompactionItem(
@@ -6649,6 +6699,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return;
             }
             const { context, settled } = resolved;
+            context.lastActivityAtMs = yield* Clock.currentTimeMillis;
 
             if (payload.item.type === "reasoning") {
               yield* completeReasoning(payload.turnId, payload.item);
@@ -7999,6 +8050,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const current = (yield* Ref.get(activeTurns)).get(input.nativeTurnId);
               if (current !== input.context) {
                 return;
+              }
+              if (input.context.inactivityWatch !== undefined) {
+                const watch = input.context.inactivityWatch;
+                input.context.inactivityWatch = undefined;
+                yield* Fiber.interrupt(watch).pipe(Effect.ignore);
               }
               const nativeThreadId = input.context.providerThread.nativeThreadRef?.nativeId;
               let interruptAfterFinalize: Effect.Effect<void> | undefined;
