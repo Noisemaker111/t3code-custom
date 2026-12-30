@@ -666,6 +666,7 @@ export const layer: Layer.Layer<
               "type" | "title" | "input" | "output" | "exitCode"
             >;
         readonly providerThreadUpdate?: OrchestrationV2ProviderThread;
+        readonly expectedStatus?: OrchestrationV2Run["status"];
         /** Checked right before the write; false leaves the run as it is. */
         readonly beforeWrite?: Effect.Effect<boolean>;
         readonly additionalEvents?: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -736,7 +737,7 @@ export const layer: Layer.Layer<
           threadId: run.threadId,
           runId,
           activeAttemptId: attempt.id,
-          expectedStatus: "starting",
+          expectedStatus: input.expectedStatus ?? "starting",
           events: [...events, ...(input.additionalEvents ?? [])],
         });
         // A steering restart that cannot start still ends a run whose earlier turns counted.
@@ -3549,7 +3550,7 @@ export const layer: Layer.Layer<
           const run = projection.runs.find((candidate) => candidate.id === runId);
           if (
             run === undefined ||
-            run.status !== "starting" ||
+            (run.status !== "starting" && run.status !== "running") ||
             run.activeAttemptId !== attemptId ||
             run.rootNodeId !== rootNodeId
           )
@@ -3566,6 +3567,7 @@ export const layer: Layer.Layer<
             rootNode,
             attempt,
             turnItems: projection.turnItems,
+            expectedStatus: run.status,
             signal: "provider-turn-start-failure",
             status: "failed",
             now: yield* DateTime.now,
