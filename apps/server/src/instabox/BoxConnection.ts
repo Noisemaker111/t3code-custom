@@ -50,8 +50,13 @@ export async function keepOldWork(
 }
 /** Says why a connection ended, which the quiet level leaves out. */
 const SSH_TELLING = [...SSH_OPTIONS, "-o", "LogLevel=INFO"];
-/** A box that answers nothing for this long, once an agent in it ended, is out of reach. */
-const PROBE_MS = 10_000;
+/** How long ssh waits to establish the standalone probe handshake. */
+export const PROBE_CONNECT_TIMEOUT_SECONDS = 20;
+/**
+ * A box that answers nothing for this long, once an agent in it ended, is out of reach.
+ * Kept strictly greater than `PROBE_CONNECT_TIMEOUT_SECONDS` so ssh finishes its handshake first.
+ */
+export const PROBE_MS = (PROBE_CONNECT_TIMEOUT_SECONDS + 10) * 1000;
 /** How often this box killed something for want of memory. A container counts its own. */
 const OUT_OF_MEMORY = `awk '$1=="oom_kill"{n=$2} END{print n+0}' "$(ls /sys/fs/cgroup/memory.events /proc/vmstat 2>/dev/null | sort -r | head -1)"`;
 const CONNECT_ATTEMPTS = 1200;
@@ -92,14 +97,20 @@ const LAUNCHERS = [".blood/bin", ".blood/prof", ".local/bin", ".4thwall-githooks
 /** Critical launchers, profiling libs, and instruction/hook configs verified by content on first connect even if older than the image. */
 const ALWAYS_VERIFY_ON_FIRST_CONNECT = [
   ".blood/bin/blood",
+  ".blood/default/blood",
   ".blood/prof/libprof.so",
   ".blood/prof/libcnt.so",
   ".local/bin/agent-guard",
+  ".local/bin/compute",
+  ".local/bin/compute-pool",
+  ".local/bin/land",
   ".local/bin/openark",
+  ".codex/config.toml",
   ".codex/hooks.json",
   ".codex/AGENTS.md",
   ".claude/settings.json",
   ".claude/CLAUDE.md",
+  ".config/opencode/opencode.jsonc",
 ];
 
 const SENT_ALWAYS = ["T3CODE_THREAD_ID", "TOOL_OUTPUT_MASK_OFF"];
@@ -250,6 +261,7 @@ export class BoxConnection {
   private low: BoxLowSpace | null = null;
   private toldFull = 0;
   private lastSettingsCheckAt = 0;
+  private lastAbsent = "";
 
   private constructor(input: BoxConnectionInput) {
     this.input = input;
@@ -506,7 +518,7 @@ export class BoxConnection {
    * null when the box can no longer be reached. ssh exits the same way for a lost connection and for
    * an agent killed in the box, and may not have noticed yet that its connection is gone.
    */
-  async probe(): Promise<number | null> {
+  async probe(options?: { readonly closeOnFailure?: boolean }): Promise<number | null> {
     if (!this.alive) return null;
     const { host, port, token } = this.input.address;
     // A connection of its own through the gateway: one sent over the shared connection waits
@@ -516,7 +528,7 @@ export class BoxConnection {
       [
         ...SSH_QUIET,
         "-o",
-        "ConnectTimeout=20",
+        `ConnectTimeout=${PROBE_CONNECT_TIMEOUT_SECONDS}`,
         "-p",
         String(port),
         `${token}@${host}`,
@@ -527,8 +539,8 @@ export class BoxConnection {
     );
     const kills = answer.code === 0 ? Number(answer.out.trim()) : NaN;
     if (!Number.isFinite(kills)) {
-      // The next command then connects anew instead of waiting on this one.
-      this.close();
+      // Never tear down an active copy's shared connection on a slow handshake when asked not to.
+      if (options?.closeOnFailure !== false) this.close();
       return null;
     }
     return kills;
@@ -595,12 +607,16 @@ export class BoxConnection {
   /** Gives a full box room again: what was set aside for this, and what rebuilds itself. */
   private async makeRoom(): Promise<void> {
     const { home } = this.input;
-    const cleaner = quote(`${home}/.local/bin/compute`);
+    const compute = quote(`${home}/.local/bin/compute`);
+    const computePool = quote(`${home}/.local/bin/compute-pool/tools/compute.mjs`);
+    const clean = [
+      `if [ -x ${compute} ]; then timeout 60 ${compute} clean --apply >/dev/null 2>&1 || true`,
+      `elif [ -x ${computePool} ]; then timeout 60 ${computePool} clean --apply >/dev/null 2>&1 || true; fi`,
+    ].join("; ");
     await this.link.run(
-      [
-        `rm -rf ${quote(`${this.control}/reserve`)} ${quote(`${home}/.npm/_cacache`)}`,
-        `[ ! -x ${cleaner} ] || timeout 60 ${cleaner} clean --apply >/dev/null 2>&1 || true`,
-      ].join("; "),
+      [`rm -rf ${quote(`${this.control}/reserve`)} ${quote(`${home}/.npm/_cacache`)}`, clean].join(
+        "; ",
+      ),
     );
   }
 
@@ -636,6 +652,10 @@ export class BoxConnection {
       scope === "all" ? (before ?? imageTime) : Math.max(settingsBefore ?? 0, before ?? imageTime);
     const present = (files: ReadonlyArray<string>) =>
       files.filter((rel) => NodeFS.existsSync(NodePath.join(home, rel)));
+    const absent = [...new Set([...SETTINGS, ...ALWAYS_VERIFY_ON_FIRST_CONNECT])].filter(
+      (rel) => !SERVER_ONLY.includes(rel) && !NodeFS.existsSync(NodePath.join(home, rel)),
+    );
+    const absentKey = absent.join("\0");
     const initialFull = scope === "all" && before === null;
     const [settings, programs] = await Promise.all([
       initialFull ? present(SETTINGS) : changedSince(home, present(SETTINGS), since),
@@ -649,9 +669,16 @@ export class BoxConnection {
       ...(initialFull ? ["--delete"] : []),
       ...SERVER_ONLY.map((rel) => `--exclude=/${rel}`),
     ]);
+    // Propagate host deletions of managed config/launcher paths that `present` skipped.
+    if (absent.length > 0 && (initialFull || absentKey !== this.lastAbsent)) {
+      await this.link.run(
+        `rm -rf -- ${absent.map((rel) => quote(NodePath.join(home, rel))).join(" ")}`,
+      );
+    }
+    this.lastAbsent = absentKey;
     // Run sequentially after the initial --delete pass to avoid concurrent writes to overlapping paths.
     if (verified.length > 0) {
-      await this.sync.rsync("toBox", home, verified, ["--checksum"]);
+      await this.sync.rsync("toBox", home, verified, ["-r", "--checksum"]);
     }
     // Advance settings stamp so changed launchers/settings sync once; full stamp tracks PROGRAM_FILES too.
     if (scope === "all") NodeFS.writeFileSync(stamp, String(from));

@@ -183,6 +183,11 @@ const LET_GO_MS = 10_000;
 /** Boxes that stop answering while a thread starts, before it is told. */
 const STARTS_TRIED = 3;
 const FIRST_RUN_LOOK_MS = 200;
+const TERMINAL_VM_STATES = new Set(["failed", "error", "deleted", "dead", "terminated"]);
+/** True when a VM state can never transition to `running`, so polling should stop immediately. */
+export const isTerminalVmState = (state: string): boolean => TERMINAL_VM_STATES.has(state);
+const DISK_RUN = "disk past the plan";
+const NON_MACHINE_BOX_DIRS = new Set(["threads", "shells"]);
 /** A person writes in a thread when they last did so within this. */
 const WRITES_IN_MS = 24 * 3_600_000;
 /** An agent that stays on this server and ran no command for this long does not need its box awake. */
@@ -278,6 +283,8 @@ export interface InstaBoxThreadManagerShape {
   readonly retire: (threadId: string, reason: "archived" | "deleted") => Effect.Effect<void>;
   /** Resolves a running box's machineId to its owning threadId. */
   readonly threadForMachine?: (machineId: string) => string | undefined;
+  /** Closes orphaned `to: null` runs and prunes undisposed `boxes/<machineId>` state dirs. */
+  readonly reconcile?: () => Effect.Effect<void>;
 }
 
 const disabledManager: InstaBoxThreadManagerShape = {
@@ -630,7 +637,14 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   /** Ends once a box that is being made or woken runs. The account may not even find a new one at first. */
   const firstRun = Effect.fn("InstaBoxThreadManager.firstRun")(function* (machineId: string) {
     for (let waited = 0; waited < START_WAITS * 1000; waited += FIRST_RUN_LOOK_MS) {
-      if ((yield* client.getMachine(machineId))?.state === "running") return;
+      const state = (yield* client.getMachine(machineId))?.state;
+      if (state === "running") return;
+      if (state !== undefined && isTerminalVmState(state)) {
+        return yield* new BoxError({
+          step: "starting",
+          detail: `its box entered terminal state '${state}'`,
+        });
+      }
       yield* Effect.sleep(FIRST_RUN_LOOK_MS);
     }
     return yield* new BoxError({ step: "starting", detail: "it did not start in three minutes" });
@@ -670,6 +684,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       const machine = (waited === 0 ? known : null) ?? (yield* lookUp(machineId));
       if (machine === null) {
         return yield* new BoxError({ step: "starting", detail: "InstaBox no longer has it" });
+      }
+      if (isTerminalVmState(machine.state)) {
+        return yield* new BoxError({
+          step: "starting",
+          detail: `its box entered terminal state '${machine.state}'`,
+        });
       }
       if (machine.state === "running") {
         yield* budget.started(machineId);
@@ -1515,7 +1535,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const watch = Effect.gen(function* () {
       for (;;) {
         yield* Effect.sleep(LOOK_MS);
-        const reachable = (yield* Effect.promise(() => box.probe())) !== null;
+        const reachable = (yield* Effect.promise(() => box.probe({ closeOnFailure: false }))) !== null;
         yield* Effect.logWarning("A folder is still being copied into its box", {
           threadId,
           machineId: records.get(threadId)?.machineId,
@@ -2094,6 +2114,101 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     Effect.forkIn(layerScope),
   );
 
+  const ownedMachineIds = (): Set<string> => {
+    const owned = new Set<string>();
+    for (const record of records.values()) {
+      if (record.machineId !== undefined) owned.add(record.machineId);
+    }
+    for (const entry of pool) owned.add(entry.machineId);
+    for (const id of inHand) owned.add(id);
+    if (awake !== null) owned.add(awake.entry.machineId);
+    return owned;
+  };
+
+  /** Closes orphaned `to: null` runs not owned by any thread/pool and prunes dead `boxes/<machineId>` dirs. */
+  const reconcile = Effect.fn("InstaBoxThreadManager.reconcile")(function* () {
+    const owned = ownedMachineIds();
+    const orphanedRuns = [
+      ...new Set(
+        runs
+          .filter(
+            (run) => run.to === null && run.machineId !== DISK_RUN && !owned.has(run.machineId),
+          )
+          .map((run) => run.machineId),
+      ),
+    ];
+    let changed = false;
+    yield* Effect.forEach(
+      orphanedRuns,
+      (machineId) =>
+        Effect.gen(function* () {
+          if (ownedMachineIds().has(machineId)) return;
+          const machine = yield* client
+            .getMachine(machineId)
+            .pipe(Effect.orElseSucceed(() => undefined));
+          if (machine === undefined) return;
+          if (machine !== null && machine.state === "running") {
+            yield* Effect.logWarning("Suspending orphaned running box not owned by any thread", {
+              machineId,
+            });
+            const suspended = yield* client.suspendMachine(machineId).pipe(
+              Effect.as(true),
+              Effect.catch((error) =>
+                Effect.logError("Could not suspend orphaned running box; keeping run open", {
+                  machineId,
+                  detail: error.message,
+                }).pipe(Effect.as(false)),
+              ),
+            );
+            if (!suspended) return;
+          }
+          const to = nowMs();
+          for (let i = 0; i < runs.length; i += 1) {
+            const run = runs[i]!;
+            if (run.to === null && run.machineId === machineId) {
+              runs[i] = { ...run, to };
+              changed = true;
+            }
+          }
+        }),
+      { discard: true, concurrency: 2 },
+    );
+    if (changed) persist();
+
+    const boxesDir = NodePath.join(stateDir, "boxes");
+    if (!NodeFS.existsSync(boxesDir)) return;
+    const entries = NodeFS.readdirSync(boxesDir, { withFileTypes: true });
+    const latestOwned = ownedMachineIds();
+    const openRunIds = new Set(runs.filter((run) => run.to === null).map((run) => run.machineId));
+    const candidates = entries
+      .filter(
+        (entry) =>
+          entry.isDirectory() &&
+          !NON_MACHINE_BOX_DIRS.has(entry.name) &&
+          !latestOwned.has(entry.name) &&
+          !openRunIds.has(entry.name),
+      )
+      .map((entry) => entry.name);
+    yield* Effect.forEach(
+      candidates,
+      (machineId) =>
+        Effect.gen(function* () {
+          if (ownedMachineIds().has(machineId)) return;
+          const machine = yield* client
+            .getMachine(machineId)
+            .pipe(Effect.orElseSucceed(() => undefined));
+          if (machine === undefined) return;
+          if (machine !== null && !isTerminalVmState(machine.state)) return;
+          NodeFS.rmSync(NodePath.join(boxesDir, machineId), { recursive: true, force: true });
+          yield* Effect.logInfo("Pruned undisposed box state directory", {
+            machineId,
+            state: machine?.state ?? "gone",
+          });
+        }),
+      { discard: true, concurrency: 2 },
+    );
+  });
+
   // A server that stopped mid-run left boxes running; threads that continue reuse theirs first.
   const settle = Effect.suspend(() =>
     Effect.forEach(
@@ -2116,7 +2231,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           ),
         ),
       { discard: true, concurrency: 2 },
-    ),
+    ).pipe(Effect.andThen(reconcile())),
   );
   yield* Effect.sleep("2 minutes").pipe(
     Effect.andThen(settle),
@@ -2260,6 +2375,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       }
       return undefined;
     },
+    reconcile: () => reconcile(),
   } satisfies InstaBoxThreadManagerShape;
 });
 

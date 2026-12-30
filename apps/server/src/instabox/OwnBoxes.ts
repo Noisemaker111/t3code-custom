@@ -96,7 +96,14 @@ export function withOwnBoxes(
   const machine = (id: string, state: string): InstaBoxMachine => ({
     id,
     name: id,
-    state: state === "paused" ? "suspended" : state === "exited" ? "stopped" : state,
+    state:
+      state === "paused"
+        ? "suspended"
+        : state === "exited"
+          ? "stopped"
+          : state === "removing"
+            ? "deleted"
+            : state,
   });
   const find = (id: string) =>
     Effect.suspend(() => {
