@@ -461,6 +461,19 @@ test "sqlite shim reads seats, board, layers, and notices from fixture DB" {
         let after: Vec<Seat> = read_seats(ro, hq_root, now_val, base_dir)
         assert after.len() == 2 && after[0].id == "hq-1" && after[1].id == "audit-1" && after[1].role == "helper"
         assert (hq_seat(after) ?? after[1].clone()).id == "hq-1"
+        // A pinned root thread in the HQ project is HQ even when started by another chat and without a user-typed message.
+        sql(db_path, "insert into orchestration_v2_projection_threads values ('hq-pinned','p-hq','Big Dog',null,'2026-12-23T10:00:00.000Z','2026-12-23T10:09:00.000Z',null,'{\"createdBy\":\"agent\",\"pinnedAt\":\"2026-12-23T10:01:00.000Z\"}',0);")
+        sql(db_path, "insert into orchestration_v2_projection_messages(thread_id, role, created_at, payload_json) values ('hq-pinned','user','2026-12-23T10:00:01.000Z','{\"senderThreadId\":\"hq-1\",\"text\":\"handoff\"}');")
+        sql(db_path, "insert into orchestration_v2_projection_threads values ('helper-pinned','p-hq','HQ Helper',null,'2026-12-23T10:02:00.000Z','2026-12-23T10:09:00.000Z',null,'{\"createdBy\":\"agent\",\"pinnedAt\":\"2026-12-23T10:02:00.000Z\"}',0);")
+        let after_pin: Vec<Seat> = read_seats(ro, hq_root, now_val, base_dir)
+        assert after_pin.len() == 4
+        assert after_pin[0].id == "hq-pinned" && after_pin[0].role == "hq"
+        assert (hq_seat(after_pin) ?? after_pin[1].clone()).id == "hq-pinned"
+        let saw_helper_pinned: bool = false
+        for s in after_pin {
+            if s.id == "helper-pinned" { assert s.role == "helper"; saw_helper_pinned = true }
+        }
+        assert saw_helper_pinned
     }
 }
 
