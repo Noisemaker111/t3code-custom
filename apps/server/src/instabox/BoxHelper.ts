@@ -16,7 +16,7 @@ const IGNORED_FOLDER_BYTES = 20 * 1024 * 1024;
 const IGNORED_FOLDER_FILES = 2000;
 /** Build/cache directories that are never synced when ignored or in plain folders. */
 const SKIP_IGNORED_DIRS = new Set([
-  "node_modules", ".git", ".blood", ".cache", ".vite-plus",
+  "node_modules", ".git", ".blood", ".cache", ".vite-plus", ".runs",
   ".next", ".nuxt", ".turbo", "__pycache__", ".pytest_cache",
   ".mypy_cache", ".ruff_cache", ".gradle", ".venv", "venv", "target",
 ]);
@@ -313,7 +313,7 @@ function scanOf({ root, state, layout, plain, afresh }) {
   return {
     clean: tracked.filter((rel) => !unclean.has(rel)),
     gone: dirty.filter((rel) => lstat(path.join(root, rel)) === null),
-    missing: false, hadBase: base !== null, where, changed, deleted, left: now.left,
+    missing: false, hadBase: base !== null, shallow: !plain && fs.existsSync(path.join(where.commonDir, "shallow")), where, changed, deleted, left: now.left,
     count: Object.keys(now.files).length, head: plain ? null : headOf(root), elsewhere: plain ? [] : elsewhere(root),
     refs: now.refs, admin: now.admin, index: now.index,
     base: base === null ? null : { refs: base.refs, admin: base.admin, index: base.index },

@@ -643,22 +643,15 @@ export class BoxConnection {
     ]);
     const files = [...settings, ...programs].filter((rel) => !SERVER_ONLY.includes(rel));
     const verified = initialFull ? present(ALWAYS_VERIFY_ON_FIRST_CONNECT) : [];
-    await this.sync.rsync(
-      "toBox",
-      home,
-      files,
-      [
-        "-r",
-        // The image may still have a setting that is gone here. Nothing of the box's own is there yet.
-        ...(initialFull ? ["--delete"] : []),
-        ...SERVER_ONLY.map((rel) => `--exclude=/${rel}`),
-      ],
-      // On initial full sync, the image already has SETTINGS; let rsync skip unchanged files by size+mtime.
-      { ignoreTimes: !initialFull },
-    );
+    await this.sync.rsync("toBox", home, files, [
+      "-r",
+      // The image may still have a setting that is gone here. Nothing of the box's own is there yet.
+      ...(initialFull ? ["--delete"] : []),
+      ...SERVER_ONLY.map((rel) => `--exclude=/${rel}`),
+    ]);
     // Run sequentially after the initial --delete pass to avoid concurrent writes to overlapping paths.
     if (verified.length > 0) {
-      await this.sync.rsync("toBox", home, verified, ["--checksum"], { ignoreTimes: false });
+      await this.sync.rsync("toBox", home, verified, ["--checksum"]);
     }
     // Advance settings stamp so changed launchers/settings sync once; full stamp tracks PROGRAM_FILES too.
     if (scope === "all") NodeFS.writeFileSync(stamp, String(from));
@@ -689,7 +682,7 @@ export class BoxConnection {
     await Promise.all([
       this.seen.get(cwd) === state
         ? null
-        : this.sync.rsync("toBox", home, files, ["-r", "--update"], { ignoreTimes: false }),
+        : this.sync.rsync("toBox", home, files, ["-r", "--update"]),
       boxUntouched
         ? null
         : this.sync.rsync(
@@ -697,7 +690,6 @@ export class BoxConnection {
             home,
             [claude, ".codex/sessions"],
             ["-r", "--update", "--ignore-missing-args"],
-            { ignoreTimes: false },
           ),
       this.syncOpenCode(boxUntouched),
     ]);

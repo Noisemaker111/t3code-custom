@@ -49,6 +49,7 @@ interface Places {
 interface Scan {
   readonly missing: false;
   readonly hadBase: boolean;
+  readonly shallow?: boolean;
   readonly where: Places;
   readonly changed: Record<string, string>;
   readonly deleted: ReadonlyArray<string>;
@@ -240,16 +241,19 @@ type CheckoutKind = "plain" | "madeInBox" | "opened";
 export type UnusedBox = "waiting" | "taken";
 
 /** Longer than this and the project comes from this server instead of GitHub. */
-const SEED_SECONDS = 300;
+const SEED_SECONDS = 60;
 /** A copy of files in which nothing at all moves for this long has lost its other side. */
 const SILENT_SECONDS = 120;
 const PARALLEL_CHECKOUTS = 6;
 
-/**
- * Everything handed to rsync is already known to differ. Left to itself it skips a file of the same
- * length written in the same second, and the other side silently keeps the old one.
- */
-const ALWAYS_COPY = "--ignore-times";
+/** Extracts `owner/repo` from a GitHub HTTPS or SSH remote URL, or null for non-GitHub remotes. */
+export function githubOriginPath(origin: string): string | null {
+  const match =
+    /^(?:https:\/\/(?:[^/@]*@)?|ssh:\/\/git@|git@)github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
+      origin.trim(),
+    );
+  return match?.[1] ?? null;
+}
 
 const checkoutTurns = new Map<string, Promise<void>>();
 const cachedRoots = new Map<string, string>();
@@ -366,7 +370,6 @@ export class BoxCheckoutSync {
     root: string,
     files: ReadonlyArray<string>,
     extra: ReadonlyArray<string> = [],
-    options?: { readonly ignoreTimes?: boolean },
   ): Promise<void> {
     if (files.length === 0) return;
     const from = performance.now();
@@ -376,7 +379,6 @@ export class BoxCheckoutSync {
       "-a",
       "--no-owner",
       "--no-group",
-      ...(options?.ignoreTimes === false ? [] : [ALWAYS_COPY]),
       // Allow a symlink or file in --files-from to replace a non-empty directory instead of exit 23.
       "--force",
       // A file that went away since the scan, such as a setup marker, is the next sync's deletion.
@@ -472,29 +474,53 @@ export class BoxCheckoutSync {
   }
 
   /**
-   * Starts a public project from GitHub, which a box reaches a hundred times faster than this server, so
-   * that only what GitHub lacks has to come from here. A private one says no at once and comes from here,
-   * as does one that GitHub is slow with.
+   * Starts a public project with a `--depth 1` shallow fetch directly from GitHub (which a box reaches
+   * orders of magnitude faster than OVH upload), so only local unpushed commits and dirty/untracked
+   * files have to come from this server. Private repos fail fast and fall back cleanly to OVH sync.
    */
-  private async seed(root: string): Promise<Record<string, string>> {
+  private async seed(
+    root: string,
+    server: Scan,
+  ): Promise<{ readonly commit: string; readonly branch: string | null } | null> {
+    if (server.head === null) return null;
     const origin = await runProcess("git", ["-C", root, "remote", "get-url", "origin"]).then(
       (out) => out.toString("utf8").trim(),
       () => "",
     );
-    const path = /^https:\/\/(?:[^/@]*@)?github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
-      origin,
-    )?.[1];
-    if (path === undefined) return {};
-    const from = quote(`https://github.com/${path}.git`);
+    const repoPath = githubOriginPath(origin);
+    if (repoPath === null) return null;
+    const headText =
+      server.admin.HEAD === undefined
+        ? ""
+        : Buffer.from(server.admin.HEAD, "base64").toString("utf8").trim();
+    const branch = /^ref: refs\/heads\/(.+)$/.exec(headText)?.[1] ?? null;
+    const upstreamSha =
+      branch !== null ? (server.refs[`refs/remotes/origin/${branch}`] ?? null) : null;
+    const from = quote(`https://github.com/${repoPath}.git`);
     const git = `GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null git -c credential.helper= -c gc.auto=0 -c maintenance.auto=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20`;
-    return this.link
-      .run(
-        `${this.plainView} timeout -k 5 ${SEED_SECONDS} env ${git} -C ${quote(root)} fetch -q --no-tags ${from} '+refs/heads/*:refs/remotes/origin/*'`,
-      )
-      .then(
-        () => this.box<Record<string, string>>("refs", { root }),
-        () => ({}),
-      );
+    const fetchOne = (ref: string) =>
+      `${this.plainView} timeout -k 5 ${SEED_SECONDS} env ${git} -C ${quote(root)} fetch -q --depth 1 --no-tags ${from} ${quote(ref)}`;
+    const fallbackRef =
+      upstreamSha !== null && upstreamSha !== server.head
+        ? upstreamSha
+        : branch !== null
+          ? `refs/heads/${branch}`
+          : "HEAD";
+    const script = [
+      `if ${fetchOne(server.head)} 2>/dev/null; then`,
+      `  ${this.plainView} git -C ${quote(root)} rev-parse FETCH_HEAD`,
+      `elif ${fetchOne(fallbackRef)} 2>/dev/null; then`,
+      `  ${this.plainView} git -C ${quote(root)} rev-parse FETCH_HEAD`,
+      `else`,
+      `  exit 1`,
+      `fi`,
+    ].join("\n");
+    const fetched = await this.link.run(script).then(
+      (out) => out.toString("utf8").trim(),
+      () => "",
+    );
+    if (!/^[0-9a-f]{40,64}$/.test(fetched)) return null;
+    return { commit: fetched, branch };
   }
 
   /** Makes a checkout the agent created in the box exist here, as far as git history goes. */
@@ -539,17 +565,24 @@ export class BoxCheckoutSync {
     state: string,
     from: Scan,
     there: Record<string, string>,
+    shallow?: {
+      readonly commit: string;
+      readonly refs: ReadonlyArray<RefUpdate>;
+      readonly want: ReadonlyArray<string>;
+    },
   ): Promise<Scan> {
     const toBox = direction === "toBox";
-    const refs = [
-      ...Object.entries(from.refs).flatMap(([name, value]) =>
-        there[name] === value ? [] : [{ name, value }],
-      ),
-      // The server's other branches are its own; a box's copy of them is only old.
-      ...Object.keys(there).flatMap((name) =>
-        name in from.refs || !toBox ? [] : [{ name, value: null }],
-      ),
-    ].filter(({ name }) => toBox || !(name in there));
+    const refs =
+      shallow?.refs ??
+      [
+        ...Object.entries(from.refs).flatMap(([name, value]) =>
+          there[name] === value ? [] : [{ name, value }],
+        ),
+        // The server's other branches are its own; a box's copy of them is only old.
+        ...Object.keys(there).flatMap((name) =>
+          name in from.refs || !toBox ? [] : [{ name, value: null }],
+        ),
+      ].filter(({ name }) => toBox || !(name in there));
     const request = Buffer.from(JSON.stringify({ root, state, refs, admin: from.admin }));
     const size = Buffer.alloc(4);
     size.writeUInt32BE(request.length);
@@ -557,8 +590,11 @@ export class BoxCheckoutSync {
       toBox ? this.serverCommand("pack") : this.boxCommand("pack"),
       JSON.stringify({
         root,
-        want: [...Object.values(from.refs), ...(from.head === null ? [] : [from.head])],
-        have: [...new Set(Object.values(there))],
+        want: shallow?.want ?? [
+          ...Object.values(from.refs),
+          ...(from.head === null ? [] : [from.head]),
+        ],
+        have: shallow ? [shallow.commit] : [...new Set(Object.values(there))],
         index: false,
       }),
       toBox ? this.boxCommand("lay") : this.serverCommand("lay"),
@@ -692,12 +728,53 @@ export class BoxCheckoutSync {
         );
       }
       const seedFrom = performance.now();
-      const there = Object.keys(box.refs).length > 0 ? box.refs : await this.seed(root);
+      let shallowLay:
+        | {
+            readonly commit: string;
+            readonly refs: ReadonlyArray<RefUpdate>;
+            readonly want: ReadonlyArray<string>;
+          }
+        | undefined;
       if (Object.keys(box.refs).length === 0) {
+        const seeded = await this.seed(root, server);
         this.timings["seedMs"] = Math.round(performance.now() - seedFrom);
+        if (seeded !== null && server.head !== null) {
+          const usable =
+            seeded.commit === server.head ||
+            (
+              await this.server<ReadonlyArray<boolean>>("ancestors", {
+                root,
+                pairs: [[seeded.commit, server.head]],
+              })
+            )[0] === true;
+          if (usable) {
+            const shallowRefs: Array<RefUpdate> = [];
+            if (seeded.branch !== null) {
+              shallowRefs.push({ name: `refs/heads/${seeded.branch}`, value: server.head });
+            }
+            for (const [name, value] of Object.entries(server.refs)) {
+              if (
+                name.startsWith("refs/remotes/origin/") &&
+                (value === seeded.commit || value === server.head)
+              ) {
+                shallowRefs.push({ name, value });
+              }
+            }
+            shallowLay = {
+              commit: seeded.commit,
+              refs: shallowRefs,
+              want: seeded.commit === server.head ? [] : [server.head],
+            };
+          } else {
+            // Shallow tip is not an ancestor of HEAD (e.g. server is behind origin); clear shallow marker and fall back to OVH pack.
+            await this.link
+              .run(`${this.plainView} rm -f ${quote(`${server.where.commonDir}/shallow`)}`)
+              .catch(() => {});
+          }
+        }
       }
       const layFrom = performance.now();
-      box = await this.lay("toBox", root, boxState, server, there);
+      box = await this.lay("toBox", root, boxState, server, box.refs, shallowLay);
       this.timings["layMs"] = Math.round(performance.now() - layFrom);
       const clean = new Set(server.clean);
       server = {
@@ -705,6 +782,23 @@ export class BoxCheckoutSync {
         deleted: server.gone,
         changed: Object.fromEntries(
           Object.entries(server.changed).filter(([rel]) => !clean.has(rel)),
+        ),
+        ...(shallowLay !== undefined
+          ? {
+              refs: Object.fromEntries(
+                Object.entries(server.refs).filter(([name]) => name in box.refs),
+              ),
+            }
+          : {}),
+      };
+    } else if (box.shallow && unused) {
+      server = {
+        ...server,
+        refs: Object.fromEntries(
+          Object.entries(server.refs).filter(
+            ([name, value]) =>
+              name in box.refs || (server.base !== null && value !== server.base.refs[name]),
+          ),
         ),
       };
     }
@@ -789,7 +883,6 @@ export class BoxCheckoutSync {
     if (plan.indexTo === "server") {
       const file = NodePath.join(serverState, "index");
       await runProcess("rsync", [
-        ALWAYS_COPY,
         `--rsync-path=${this.plainView} rsync`,
         "-e",
         this.link.remoteShell,
@@ -800,7 +893,6 @@ export class BoxCheckoutSync {
     } else if (plan.indexTo === "box" && NodeFS.existsSync(`${server.where.gitDir}/index`)) {
       const file = `${boxState}/index`;
       await runProcess("rsync", [
-        ALWAYS_COPY,
         `--rsync-path=${this.plainView} rsync`,
         "-e",
         this.link.remoteShell,

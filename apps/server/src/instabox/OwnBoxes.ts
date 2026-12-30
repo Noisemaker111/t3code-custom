@@ -114,8 +114,9 @@ export function withOwnBoxes(
       (found) => found !== null,
       () => failed(id, "this box is gone"),
     );
-  // One at a time, or two would pick the same port.
-  const creating = Semaphore.makeUnsafe(1);
+  // One at a time for our own docker server, or two would pick the same port.
+  // Remote InstaBox machines are created outside this lock so they boot in parallel.
+  const ownCreating = Semaphore.makeUnsafe(1);
   const ours = (id: string) => id.startsWith(PREFIX);
 
   return {
@@ -134,35 +135,40 @@ export function withOwnBoxes(
       );
     }),
     createMachine: Effect.fn("OwnBoxes.createMachine")(function* (input) {
-      const at = open();
-      const all = at === null ? null : yield* list(at).pipe(Effect.orElseSucceed(() => null));
-      if (at === null || all === null || all.length >= at.slots) {
-        return yield* base.createMachine(input);
-      }
-      const taken = new Set(all.map(({ port }) => port));
-      let port = FIRST_PORT;
-      while (taken.has(port)) port += 1;
-      const core = ((port - FIRST_PORT) * CORES) % at.cores;
-      const id = `${PREFIX}${NodeCrypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-      yield* run(
-        at,
-        "create",
-        [
-          `docker run -d --init --name ${id} --hostname ${input.name}`,
-          `--label ${LABEL} --label port=${port} -p ${port}:22`,
-          // Named cores, not a share: programs count the cores they see to decide how much to start.
-          `--cpuset-cpus ${core}-${core + CORES - 1}`,
-          "--memory 8g --memory-swap 8g --pids-limit 8192",
-          "--tmpfs /tmp:exec,mode=1777,size=2g",
-          // As in InstaBox's: io_uring for Blood, and mounting a private folder read-only.
-          "--security-opt seccomp=unconfined --security-opt apparmor=unconfined",
-          "--cap-add SYS_ADMIN --device /dev/fuse",
-          at.image,
-        ].join(" "),
+      const own = yield* ownCreating.withPermit(
+        Effect.gen(function* () {
+          const at = open();
+          const all = at === null ? null : yield* list(at).pipe(Effect.orElseSucceed(() => null));
+          if (at === null || all === null || all.length >= at.slots) {
+            return null;
+          }
+          const taken = new Set(all.map(({ port }) => port));
+          let port = FIRST_PORT;
+          while (taken.has(port)) port += 1;
+          const core = ((port - FIRST_PORT) * CORES) % at.cores;
+          const id = `${PREFIX}${NodeCrypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+          yield* run(
+            at,
+            "create",
+            [
+              `docker run -d --init --name ${id} --hostname ${input.name}`,
+              `--label ${LABEL} --label port=${port} -p ${port}:22`,
+              // Named cores, not a share: programs count the cores they see to decide how much to start.
+              `--cpuset-cpus ${core}-${core + CORES - 1}`,
+              "--memory 8g --memory-swap 8g --pids-limit 8192",
+              "--tmpfs /tmp:exec,mode=1777,size=2g",
+              // As in InstaBox's: io_uring for Blood, and mounting a private folder read-only.
+              "--security-opt seccomp=unconfined --security-opt apparmor=unconfined",
+              "--cap-add SYS_ADMIN --device /dev/fuse",
+              at.image,
+            ].join(" "),
+          );
+          input.onAccepted?.(id);
+          return machine(id, "running");
+        }),
       );
-      input.onAccepted?.(id);
-      return machine(id, "running");
-    }, creating.withPermit),
+      return own ?? (yield* base.createMachine(input));
+    }),
     getMachine: (id) =>
       ours(id)
         ? Effect.map(find(id), (found) => (found === null ? null : machine(id, found.state)))

@@ -9,7 +9,7 @@ import * as NodeTest from "node:test";
 import { BOX_LAUNCH_SCRIPT, BOX_PROFILE, boxPath } from "./BoxConnection.ts";
 import { PLAIN_VIEW, projectsIn } from "./BoxProjects.ts";
 import { runProcess } from "./boxCommands.ts";
-import { BoxCheckoutSync } from "./BoxSync.ts";
+import { BoxCheckoutSync, githubOriginPath } from "./BoxSync.ts";
 
 const has = (command: string, ...args: ReadonlyArray<string>) =>
   NodeChildProcess.spawnSync(command, args, { stdio: "ignore" }).status === 0;
@@ -358,15 +358,13 @@ NodeTest.it(
     await inBox("chmod 755 p");
     await sync.sync(projects[0]!);
     NodeAssert.ok(sync.has(projects[0]!) && !sync.has(projects[1]!));
-    const second = Math.floor(NodeFS.statSync(NodePath.join(projects[0]!, "a")).mtimeMs / 1000);
     await inBox(
-      // As long as the old file and from the same second: only its contents tell them apart.
-      `cd p && echo two > a && git commit -qam two && touch -d @${second} a && echo n > n && echo more >> ../loose`,
+      `cd p && echo two-box > a && git commit -qam two && echo n > n && echo more >> ../loose`,
     );
     NodeAssert.deepEqual(await save(), []);
     NodeAssert.equal(
       here("cat loose p/a p/n; git -C p log -1 --format=%s"),
-      "note\nmore\ntwo\nn\ntwo",
+      "note\nmore\ntwo-box\nn\ntwo",
     );
     here("echo later > p/n");
     await save(true);
@@ -474,6 +472,108 @@ NodeTest.it(
     NodeAssert.equal(NodeFS.readFileSync(NodePath.join(root, "a"), "utf8"), "two\n");
     // Server's .blood/store-main directory was untouched and rsync did not fail with exit 23.
     NodeAssert.ok(NodeFS.lstatSync(NodePath.join(root, ".blood/store-main")).isDirectory());
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it("extracts GitHub owner/repo from HTTPS and SSH remotes only", () => {
+  NodeAssert.equal(
+    githubOriginPath("https://github.com/Noisemaker111/t3code-custom.git"),
+    "Noisemaker111/t3code-custom",
+  );
+  NodeAssert.equal(
+    githubOriginPath("https://x-access-token:tok@github.com/Noisemaker111/OpenARK"),
+    "Noisemaker111/OpenARK",
+  );
+  NodeAssert.equal(
+    githubOriginPath("git@github.com:Noisemaker111/mc-hyper.git"),
+    "Noisemaker111/mc-hyper",
+  );
+  NodeAssert.equal(
+    githubOriginPath("ssh://git@github.com/Noisemaker111/mc-client-hyper.git"),
+    "Noisemaker111/mc-client-hyper",
+  );
+  NodeAssert.equal(githubOriginPath("https://gitlab.com/org/repo.git"), null);
+  NodeAssert.equal(githubOriginPath("/srv/t3/local-repo"), null);
+});
+
+NodeTest.it(
+  "skips .runs directories in gitignored and plain scans",
+  { skip: !has("git", "--version") },
+  () => {
+    const { dir, work, sh } = fakeBox();
+    const repo = NodePath.join(work, "runs-repo");
+    const plain = NodePath.join(work, "runs-plain");
+    const state = NodePath.join(dir, "scan-state");
+    NodeFS.mkdirSync(NodePath.join(repo, ".runs/run-1"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(plain, ".runs/run-2"), { recursive: true });
+    sh(repo)(
+      `git init -q -b main && ${identity} && printf '.runs/\\n' > .gitignore && echo ok > a && git add . && git commit -qm init`,
+    );
+    NodeFS.writeFileSync(NodePath.join(repo, ".runs/run-1/log.txt"), "huge");
+    NodeFS.writeFileSync(NodePath.join(plain, ".runs/run-2/log.txt"), "huge");
+    NodeFS.writeFileSync(NodePath.join(plain, "note.txt"), "keep");
+    const helper = NodePath.join(dir, "server-state/helper.mjs");
+    const scanRepo = JSON.parse(
+      NodeChildProcess.execFileSync(process.execPath, [helper, "scan"], {
+        input: JSON.stringify({ root: repo, state: NodePath.join(state, "repo"), plain: false }),
+        encoding: "utf8",
+      }),
+    ) as { changed: Record<string, string>; left: ReadonlyArray<string> };
+    NodeAssert.equal(".runs/run-1/log.txt" in scanRepo.changed, false);
+    NodeAssert.ok(scanRepo.left.includes(".runs/"));
+    const scanPlain = JSON.parse(
+      NodeChildProcess.execFileSync(process.execPath, [helper, "scan"], {
+        input: JSON.stringify({ root: plain, state: NodePath.join(state, "plain"), plain: true }),
+        encoding: "utf8",
+      }),
+    ) as { changed: Record<string, string> };
+    NodeAssert.equal(".runs/run-2/log.txt" in scanPlain.changed, false);
+    NodeAssert.equal("note.txt" in scanPlain.changed, true);
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it(
+  "rsync trusts mtime+size without --ignore-times",
+  { skip: !has("rsync", "--version") },
+  async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-rsync-mtime-"));
+    const src = NodePath.join(dir, "src");
+    const dst = NodePath.join(dir, "dst");
+    const argsFile = NodePath.join(dir, "rsync-args.txt");
+    const shell = NodePath.join(dir, "ssh");
+    NodeFS.mkdirSync(src, { recursive: true });
+    NodeFS.mkdirSync(dst, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(src, "a.txt"), "hello\n");
+    NodeFS.writeFileSync(
+      shell,
+      `#!/bin/sh
+shift
+printf '%s\\n' "$*" > ${JSON.stringify(argsFile)}
+exec sh -c "$*"
+`,
+      { mode: 0o755 },
+    );
+    const stateDir = NodePath.join(dir, "state");
+    const boxState = NodePath.join(dir, "box-state");
+    NodeFS.mkdirSync(NodePath.join(boxState, "bin"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(boxState, "bin/plain"), PLAIN_VIEW, { mode: 0o755 });
+    const sync = new BoxCheckoutSync({
+      link: {
+        command: (script) => [shell, ["box", script]],
+        run: (script, stdin) => runProcess(shell, ["box", script], stdin),
+        remoteShell: shell,
+        host: "box",
+        stateDir: boxState,
+      },
+      stateDir,
+      machine: "m1",
+    });
+    await sync.rsync("toBox", src, ["a.txt"]);
+    const recorded = NodeFS.readFileSync(argsFile, "utf8");
+    NodeAssert.equal(recorded.includes("--ignore-times"), false, recorded);
+    NodeAssert.equal(recorded.includes("-I"), false, recorded);
     NodeFS.rmSync(dir, { recursive: true, force: true });
   },
 );
