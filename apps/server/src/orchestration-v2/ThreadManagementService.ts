@@ -10,6 +10,10 @@ import type {
   ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
 import {
+  htmlRenderResponseText,
+  readHtmlRenderReplyResponse,
+} from "@t3tools/shared/htmlRender";
+import {
   type ChatAttachment,
   CommandId,
   isDelegatedAppThread,
@@ -29,6 +33,7 @@ import {
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2CreationSource,
+  type OrchestrationV2HtmlResponse,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShellSnapshot,
@@ -177,6 +182,7 @@ export interface ThreadManagementSendInput {
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly text: string;
+  readonly htmlResponse?: OrchestrationV2HtmlResponse;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly mode: ThreadManagementSendMode;
@@ -1062,6 +1068,19 @@ const make = Effect.gen(function* () {
         );
     }
 
+    let htmlResponse = input.htmlResponse;
+    let messageText = input.text;
+    if (htmlResponse !== undefined) {
+      const parsedReply = readHtmlRenderReplyResponse(htmlResponse.response);
+      if (parsedReply === undefined) {
+        return yield* new ThreadManagementRunOutputRejectedError({
+          threadId: input.threadId,
+          problem: "Invalid HTML reply payload.",
+        });
+      }
+      htmlResponse = { key: htmlResponse.key, response: parsedReply };
+      messageText = htmlRenderResponseText(parsedReply.title, parsedReply);
+    }
     const dispatched = yield* dispatch({
       type: "message.dispatch",
       commandId: input.commandId,
@@ -1070,7 +1089,8 @@ const make = Effect.gen(function* () {
       ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
-      text: input.text,
+      ...(htmlResponse === undefined ? {} : { htmlResponse }),
+      text: messageText,
       attachments: input.attachments,
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.freshContext ? { freshContext: true } : {}),

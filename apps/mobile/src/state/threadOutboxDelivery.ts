@@ -1051,6 +1051,9 @@ export function createThreadOutboxDelivery(): {
             ),
           ),
           attachments: prepared.attachments,
+          ...(queuedMessage.htmlResponse === undefined
+            ? {}
+            : { htmlResponse: queuedMessage.htmlResponse }),
         },
         modelSelection: sendSettings.modelSelection,
         titleSeed: deriveThreadTitleSeed(

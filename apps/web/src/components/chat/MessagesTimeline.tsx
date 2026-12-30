@@ -129,6 +129,7 @@ import { WorktreeSetupCard } from "./WorktreeSetupCard";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
+import type { HtmlRenderReplyResponse } from "@t3tools/shared/htmlRender";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
@@ -355,6 +356,14 @@ interface MessagesTimelineProps {
   onRevertToTurnCount: (targetTurnCount: number, messageId: MessageId) => void;
   onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   onSendAppMessage?: (text: string) => Promise<void>;
+  htmlRenderAnsweredKeys?: ReadonlySet<string> | undefined;
+  onReplyToHtmlRender?:
+    | ((input: {
+        readonly attachmentId: string;
+        readonly renderTitle: string;
+        readonly response: HtmlRenderReplyResponse;
+      }) => Promise<void>)
+    | undefined;
   onRunShellCommand?: (command: string) => void;
   isRevertingCheckpoint: boolean;
   onImageExpand: (preview: ExpandedImagePreview) => void;
@@ -471,6 +480,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onRevertToTurnCount,
   onUseArtifactTemplate = NOOP_USE_ARTIFACT_TEMPLATE,
   onSendAppMessage,
+  htmlRenderAnsweredKeys,
+  onReplyToHtmlRender,
   onRunShellCommand,
   isRevertingCheckpoint,
   onImageExpand,
@@ -1642,6 +1653,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onFileOpen,
     onUseArtifactTemplate,
     onSendAppMessage,
+    htmlRenderAnsweredKeys,
+    onReplyToHtmlRender,
     onAppFullscreenChange,
     onFileDownload,
     openPullRequest,

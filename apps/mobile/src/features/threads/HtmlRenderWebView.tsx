@@ -3,12 +3,17 @@ import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
   HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
+  HTML_RENDER_NATIVE_REPLY_SCRIPT,
   htmlRenderFileName,
   htmlRenderFrameHeight,
+  htmlRenderReplyStateMessage,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   readHtmlRenderImageRequest,
+  readHtmlRenderReplySubmitRequest,
   type HtmlRenderReference,
+  type HtmlRenderReplyResponse,
+  type HtmlRenderReplyStateMap,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
 import { T, useGT } from "gt-react-native";
@@ -48,6 +53,12 @@ export function useHtmlRenderTheme() {
 function postTheme(view: WebView<object> | null, theme: HtmlRenderTheme) {
   view?.injectJavaScript(
     `window.postMessage(${JSON.stringify(htmlRenderThemeMessage(theme))}, "*"); true;`,
+  );
+}
+
+function postReplyStates(view: WebView<object> | null, states: HtmlRenderReplyStateMap) {
+  view?.injectJavaScript(
+    `window.postMessage(${JSON.stringify(htmlRenderReplyStateMessage(states))}, "*"); true;`,
   );
 }
 
@@ -98,6 +109,8 @@ export function HtmlRenderWebView(props: {
   readonly uri: string;
   readonly title: string;
   readonly nested: boolean;
+  readonly onReply?: ((response: HtmlRenderReplyResponse) => void | Promise<void>) | undefined;
+  readonly replyStates?: HtmlRenderReplyStateMap | undefined;
   readonly onLoadError?: () => void;
 }) {
   const theme = useHtmlRenderTheme();
@@ -117,6 +130,12 @@ export function HtmlRenderWebView(props: {
     shownTheme.current = theme;
     postTheme(webView.current, theme);
   }, [theme]);
+  const { replyStates } = props;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs host-authoritative reply lock state into the WebView
+  useEffect(() => {
+    if (shownTheme.current === null || replyStates === undefined) return;
+    postReplyStates(webView.current, replyStates);
+  }, [replyStates]);
   const restart = () => {
     crashes.current += 1;
     if (crashes.current > 1) {
@@ -170,15 +189,16 @@ export function HtmlRenderWebView(props: {
           setLoaded(true);
           shownTheme.current = theme;
           if (theme !== initialTheme) postTheme(webView.current, theme);
+          if (replyStates !== undefined) postReplyStates(webView.current, replyStates);
         }}
         onError={props.onLoadError}
         onHttpError={props.onLoadError}
         onContentProcessDidTerminate={restart}
         onRenderProcessGone={restart}
         injectedJavaScript={
-          props.nested
+          (props.nested
             ? OVERFLOW_SCRIPT + HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT
-            : HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT
+            : HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT) + HTML_RENDER_NATIVE_REPLY_SCRIPT
         }
         onMessage={(event: WebViewMessageEvent) => {
           const message = parseMessage(event.nativeEvent.data);
@@ -186,6 +206,13 @@ export function HtmlRenderWebView(props: {
           if (image !== null) {
             setPreview(image);
             return;
+          }
+          if (props.onReply !== undefined) {
+            const replyRequest = readHtmlRenderReplySubmitRequest(message);
+            if (replyRequest !== undefined) {
+              void Promise.resolve(props.onReply(replyRequest.response));
+              return;
+            }
           }
           const next = props.nested ? readOverflowMessage(message) : null;
           if (next !== null) setOverflow(next);
@@ -207,6 +234,8 @@ export function ThreadHtmlRender(props: {
   readonly render: HtmlRenderReference;
   readonly frameWidth: number;
   readonly iconColor: ColorValue;
+  readonly onReply?: ((response: HtmlRenderReplyResponse) => void | Promise<void>) | undefined;
+  readonly replyStates?: HtmlRenderReplyStateMap | undefined;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -278,6 +307,8 @@ export function ThreadHtmlRender(props: {
             uri={uri}
             title={title}
             nested
+            onReply={props.onReply}
+            replyStates={props.replyStates}
             onLoadError={handleLoadError}
           />
         ) : failed || asset._tag === "Failure" ? (

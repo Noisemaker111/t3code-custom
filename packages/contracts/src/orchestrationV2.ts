@@ -1769,6 +1769,22 @@ export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction
 export const OrchestrationV2MessageMediaSizes = Schema.Record(Schema.String, AssetImageDimensions);
 export type OrchestrationV2MessageMediaSizes = typeof OrchestrationV2MessageMediaSizes.Type;
 
+export const OrchestrationV2HtmlReplyResponse = Schema.Struct({
+  promptId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  title: Schema.optional(Schema.String.check(Schema.isMaxLength(160))),
+  value: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+  fields: Schema.optional(
+    Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+  ),
+});
+export type OrchestrationV2HtmlReplyResponse = typeof OrchestrationV2HtmlReplyResponse.Type;
+
+export const OrchestrationV2HtmlResponse = Schema.Struct({
+  key: TrimmedNonEmptyString.check(Schema.isMaxLength(512)),
+  response: OrchestrationV2HtmlReplyResponse,
+});
+export type OrchestrationV2HtmlResponse = typeof OrchestrationV2HtmlResponse.Type;
+
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   /** Provider session that owns this continuation wake, so a fresh-session tick cannot hijack it. */
@@ -1780,6 +1796,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+  htmlResponse: Schema.optional(OrchestrationV2HtmlResponse),
   /**
    * The message is the script a provider-native workflow run executes, not prose. Clients show
    * the workflow's opening instead and keep the script behind a disclosure.
@@ -2261,6 +2278,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       senderThreadId: Schema.optional(ThreadId),
       linkedSender: Schema.optional(OrchestrationV2LinkedSender),
       idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+      htmlResponse: Schema.optional(OrchestrationV2HtmlResponse),
       workflowScript: OrchestrationV2ConversationMessage.fields.workflowScript,
       freshContext: OrchestrationV2Run.fields.freshContext,
       inputIntent: OrchestrationV2UserMessageInputIntent,
@@ -3894,6 +3912,7 @@ export const OrchestrationV2Command = Schema.Union([
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+    htmlResponse: Schema.optional(OrchestrationV2HtmlResponse),
     /** Start a new provider session without the thread's earlier context. Never steers. */
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */

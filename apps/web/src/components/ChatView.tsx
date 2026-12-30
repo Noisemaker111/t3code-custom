@@ -7,6 +7,11 @@ import {
 } from "./chat/runtimeModeConfig";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import {
+  htmlRenderReplyKey,
+  htmlRenderResponseText,
+  type HtmlRenderReplyResponse,
+} from "@t3tools/shared/htmlRender";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
@@ -2324,6 +2329,48 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
   const sendAppMessageStable = useStableCallback(sendAppMessage);
+  const htmlRenderAnsweredKeys = (() => {
+    const keys = new Set<string>();
+    for (const message of serverProjection?.messages ?? []) {
+      if (message.role === "user" && message.htmlResponse?.key) {
+        keys.add(message.htmlResponse.key);
+      }
+    }
+    return keys;
+  })();
+  const replyToHtmlRender = async (input: {
+    readonly attachmentId: string;
+    readonly renderTitle: string;
+    readonly response: HtmlRenderReplyResponse;
+  }) => {
+    if (!isServerThread || activeThreadId === null) {
+      throw new Error(gt`HTML replies need a started thread.`);
+    }
+    const key = htmlRenderReplyKey(input.attachmentId, input.response.promptId);
+    if (htmlRenderAnsweredKeys.has(key)) return;
+    const text = htmlRenderResponseText(input.renderTitle, input.response);
+    const result = await startThreadTurn({
+      environmentId,
+      input: {
+        threadId: activeThreadId,
+        message: {
+          messageId: newMessageId(),
+          role: "user",
+          text,
+          attachments: [],
+          htmlResponse: { key, response: input.response },
+        },
+        runtimeMode,
+        interactionMode: DEFAULT_INTERACTION_MODE,
+        dispatchMode: "queue",
+      },
+    });
+    if (result._tag === "Failure") {
+      const error = squashAtomCommandFailure(result);
+      throw error instanceof Error ? error : new Error(gt`Could not send your reply.`);
+    }
+  };
+  const replyToHtmlRenderStable = useStableCallback(replyToHtmlRender);
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
   const steerNextQueuedMessage = (repeat = false) =>
     routeKind !== "draft" && queuedRunsControlRef.current?.steerNext(repeat) === true;
@@ -4344,6 +4391,8 @@ export default function ChatView(props: ChatViewProps) {
                   onRevertToTurnCount={onRevertTimelineTurnStable}
                   onUseArtifactTemplate={insertArtifactTemplateStable}
                   onSendAppMessage={sendAppMessageStable}
+                  htmlRenderAnsweredKeys={htmlRenderAnsweredKeys}
+                  onReplyToHtmlRender={replyToHtmlRenderStable}
                   isRevertingCheckpoint={isRevertingCheckpoint}
                   onImageExpand={onExpandTimelineImageStable}
                   onFileOpen={openFileAttachmentStable}

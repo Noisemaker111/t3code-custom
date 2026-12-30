@@ -3,6 +3,8 @@ import {
   HTML_RENDER_COLUMN_WIDTH,
   htmlRenderFrameHeight,
   type HtmlRenderReference,
+  type HtmlRenderReplyResponse,
+  type HtmlRenderReplyStateMap,
 } from "@t3tools/shared/htmlRender";
 import { useGT } from "gt-react";
 import { MinusIcon, PlusIcon, XIcon } from "lucide-react";
@@ -18,6 +20,8 @@ export function HtmlRenderDialog(props: {
   readonly src: string;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;
+  readonly onReply?: ((response: HtmlRenderReplyResponse) => void | Promise<void>) | undefined;
+  readonly replyStates?: HtmlRenderReplyStateMap | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -69,6 +73,8 @@ export function HtmlRenderDialog(props: {
                   threadRef={props.threadRef}
                   className="block size-full outline-none"
                   onContentHeight={setContentHeight}
+                  onReply={props.onReply}
+                  replyStates={props.replyStates}
                   onUnhandledEscape={props.onClose}
                 />
               </div>

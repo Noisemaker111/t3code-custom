@@ -283,6 +283,191 @@ const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";
 const SHORTCUTS_METHOD = "t3/notifications/shortcuts";
 const KEY_DOWN_METHOD = "t3/notifications/keydown";
 const OPEN_IMAGE_METHOD = "t3/notifications/open-image";
+const REPLY_SUBMIT_METHOD = "t3/reply/submit";
+const REPLY_STATE_METHOD = "t3/reply/state";
+
+export const HTML_RENDER_MAX_PROMPT_ID_LENGTH = 128;
+export const HTML_RENDER_MAX_REPLY_KEY_LENGTH = 512;
+export const HTML_RENDER_MAX_REPLY_TITLE_LENGTH = 160;
+export const HTML_RENDER_MAX_REPLY_FIELDS = 32;
+export const HTML_RENDER_MAX_REPLY_NAME_LENGTH = 80;
+export const HTML_RENDER_MAX_REPLY_VALUE_LENGTH = 500;
+export const HTML_RENDER_MAX_REPLY_LIST_LENGTH = 20;
+export const HTML_RENDER_MAX_REPLY_PAYLOAD_BYTES = 8_192;
+
+const PROMPT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const UNSAFE_FIELD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export type HtmlRenderReplyFieldValue = string | ReadonlyArray<string>;
+
+export interface HtmlRenderReplyResponse {
+  readonly promptId: string;
+  readonly title?: string | undefined;
+  readonly value?: string | undefined;
+  readonly fields?: Readonly<Record<string, HtmlRenderReplyFieldValue>> | undefined;
+}
+
+export interface HtmlRenderReplyStateEntry {
+  readonly status: "sending" | "sent";
+  readonly error?: string;
+}
+
+export type HtmlRenderReplyStateMap = Readonly<Record<string, HtmlRenderReplyStateEntry>>;
+
+export function htmlRenderReplyKey(attachmentId: string, promptId: string): string {
+  return `${attachmentId}:${promptId}`.slice(0, HTML_RENDER_MAX_REPLY_KEY_LENGTH);
+}
+
+export function isValidHtmlRenderPromptId(promptId: string): boolean {
+  return PROMPT_ID_PATTERN.test(promptId);
+}
+
+function clampReplyText(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.replace(/\r\n?/g, "\n").trim();
+  if (trimmed.length === 0) return "";
+  return trimmed.slice(0, maxLength);
+}
+
+export function readHtmlRenderReplyResponse(value: unknown): HtmlRenderReplyResponse | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const rawPromptId = typeof record.promptId === "string" ? record.promptId.trim() : "";
+  if (!isValidHtmlRenderPromptId(rawPromptId)) return undefined;
+
+  let title: string | undefined;
+  if (record.title !== undefined) {
+    const cleaned = clampReplyText(record.title, HTML_RENDER_MAX_REPLY_TITLE_LENGTH);
+    if (cleaned === undefined) return undefined;
+    if (cleaned.length > 0) title = cleaned;
+  }
+
+  let replyValue: string | undefined;
+  if (record.value !== undefined) {
+    const cleaned = clampReplyText(record.value, HTML_RENDER_MAX_REPLY_VALUE_LENGTH);
+    if (cleaned === undefined) return undefined;
+    if (cleaned.length > 0) replyValue = cleaned;
+  }
+
+  let fields: Record<string, HtmlRenderReplyFieldValue> | undefined;
+  if (record.fields !== undefined) {
+    if (
+      typeof record.fields !== "object" ||
+      record.fields === null ||
+      Array.isArray(record.fields)
+    ) {
+      return undefined;
+    }
+    const entries = Object.entries(record.fields);
+    if (entries.length > HTML_RENDER_MAX_REPLY_FIELDS) return undefined;
+    const cleanedFields: Record<string, HtmlRenderReplyFieldValue> = {};
+    for (const [rawKey, rawVal] of entries) {
+      const key = rawKey.trim();
+      if (
+        key.length === 0 ||
+        key.length > HTML_RENDER_MAX_REPLY_NAME_LENGTH ||
+        UNSAFE_FIELD_KEYS.has(key)
+      ) {
+        return undefined;
+      }
+      if (typeof rawVal === "string") {
+        if (rawVal.length > HTML_RENDER_MAX_REPLY_VALUE_LENGTH) return undefined;
+        cleanedFields[key] = rawVal.replace(/\r\n?/g, "\n").trim();
+      } else if (Array.isArray(rawVal)) {
+        if (rawVal.length > HTML_RENDER_MAX_REPLY_LIST_LENGTH) return undefined;
+        const list: string[] = [];
+        for (const item of rawVal) {
+          if (typeof item !== "string" || item.length > HTML_RENDER_MAX_REPLY_VALUE_LENGTH) {
+            return undefined;
+          }
+          const trimmed = item.replace(/\r\n?/g, "\n").trim();
+          if (trimmed.length > 0) list.push(trimmed);
+        }
+        cleanedFields[key] = list;
+      } else {
+        return undefined;
+      }
+    }
+    if (Object.keys(cleanedFields).length > 0) fields = cleanedFields;
+  }
+
+  if (replyValue === undefined && fields === undefined) return undefined;
+
+  const response: HtmlRenderReplyResponse = {
+    promptId: rawPromptId,
+    ...(title === undefined ? {} : { title }),
+    ...(replyValue === undefined ? {} : { value: replyValue }),
+    ...(fields === undefined ? {} : { fields }),
+  };
+
+  if (new TextEncoder().encode(JSON.stringify(response)).byteLength > HTML_RENDER_MAX_REPLY_PAYLOAD_BYTES) {
+    return undefined;
+  }
+  return response;
+}
+
+export function readHtmlRenderReplySubmitRequest(
+  data: unknown,
+): { readonly id?: string | number; readonly response: HtmlRenderReplyResponse } | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, id, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== REPLY_SUBMIT_METHOD) return undefined;
+  const response = readHtmlRenderReplyResponse(params);
+  if (response === undefined) return undefined;
+  if (typeof id === "string" || typeof id === "number") return { id, response };
+  return { response };
+}
+
+export function htmlRenderReplyStateMessage(states: HtmlRenderReplyStateMap) {
+  return { jsonrpc: "2.0", method: REPLY_STATE_METHOD, params: { states } } as const;
+}
+
+export function htmlRenderResponseText(
+  title: string | undefined,
+  response: HtmlRenderReplyResponse,
+): string {
+  const heading = (response.title ?? title ?? "").trim();
+  const fieldEntries = response.fields
+    ? Object.entries(response.fields).flatMap(([name, rawVal]) => {
+        const formatted =
+          typeof rawVal === "string" ? rawVal.trim() : rawVal.filter(Boolean).join(", ");
+        return formatted.length > 0 ? [[name, formatted] as const] : [];
+      })
+    : [];
+
+  if (fieldEntries.length === 0) {
+    const chosen = (response.value ?? "").trim();
+    if (heading.length > 0 && chosen.length > 0) return `${heading}: ${chosen}`;
+    return chosen || heading || response.promptId;
+  }
+
+  const lines: string[] = [];
+  if (heading.length > 0) lines.push(`${heading}:`);
+  if (response.value !== undefined && response.value.trim().length > 0) {
+    lines.push(response.value.trim());
+  }
+  for (const [name, formatted] of fieldEntries) {
+    lines.push(`- ${name}: ${formatted}`);
+  }
+  return lines.join("\n");
+}
+
+export function findDuplicateHtmlResponseKey(
+  messages: ReadonlyArray<{
+    readonly id?: string;
+    readonly role: string;
+    readonly htmlResponse?: { readonly key: string } | undefined;
+  }>,
+  key: string,
+  excludeMessageId?: string,
+): boolean {
+  return messages.some(
+    (message) =>
+      message.role === "user" &&
+      message.htmlResponse?.key === key &&
+      (excludeMessageId === undefined || message.id !== excludeMessageId),
+  );
+}
 
 export const HTML_RENDER_FULLSCREEN_PARAM = "t3-fullscreen";
 
@@ -473,7 +658,9 @@ const BASE_CSS =
   "html::-webkit-scrollbar{display:none}body{margin:0}code,kbd,pre,samp{font-family:var(--font-mono)}" +
   // Focus outlines paint inside the element, so the frame edge never clips them.
   ":where(:focus-visible){outline:2px solid var(--ring)}:focus-visible{outline-width:2px!important;outline-offset:-2px!important}" +
-  ":where(img:not(a[href] img,button img)){cursor:zoom-in}";
+  ":where(img:not(a[href] img,button img)){cursor:zoom-in}" +
+  "[data-t3-reply-state=\"sending\"]{opacity:0.75;pointer-events:none}" +
+  "[data-t3-reply-state=\"sent\"]{opacity:0.7;pointer-events:none}";
 
 function rootRule(theme: HtmlRenderTheme): string {
   const declarations = Object.entries(theme.variables)
@@ -492,15 +679,23 @@ const CONTAINED_SCROLL_INTO_VIEW = `Element.prototype.scrollIntoView=function(v)
 const openImageListener = (post: (message: string) => string) =>
   `window.addEventListener("click",function(e){var t=e.composedPath()[0],u,a,b,h=function(n){for(;n&&n.nodeType===1;n=n.parentElement||(n.getRootNode&&n.getRootNode().host))if(parseFloat(getComputedStyle(n).opacity)===0)return true;return false;};if(!e.isTrusted||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!t||t.nodeType!==1||t.closest("a[href],button"))return;if(h(t)){if(t.closest("input,select,textarea,label")||(!e.detail&&!e.clientX&&!e.clientY))return;var r=t.getRootNode&&t.getRootNode().elementsFromPoint?t.getRootNode():document,f=function(d){return d.elementsFromPoint?d.elementsFromPoint(e.clientX,e.clientY).find(function(n){return !h(n);}):null;};t=f(r)||(r!==document?f(document):null);}if(!t||t.tagName!=="IMG"||t.closest("a[href],button"))return;u=t.currentSrc||t.src;if(!u)return;a=t.alt||t.title||"";b=function(v){if(v!==e)return;window.removeEventListener("click",b);if(e.defaultPrevented)return;var g=[],i=-1;Array.prototype.forEach.call(document.images,function(m){var s=m.currentSrc||m.src;if(!s||m.closest("a[href],button"))return;if(m===t)i=g.length;g.push({src:s,name:m.alt||m.title||""});});${post(`{jsonrpc:"2.0",method:${JSON.stringify(OPEN_IMAGE_METHOD)},params:{src:u,name:a,images:g,index:i}}`)};};window.addEventListener("click",b);setTimeout(function(){window.removeEventListener("click",b);});},true);`;
 
+const replyListener = (post: (message: string) => string) =>
+  `(function(){var S={},L=new WeakMap(),F=new RegExp(${JSON.stringify(PROMPT_ID_PATTERN.source)}),MF=${HTML_RENDER_MAX_REPLY_FIELDS},MN=${HTML_RENDER_MAX_REPLY_NAME_LENGTH},MV=${HTML_RENDER_MAX_REPLY_VALUE_LENGTH},ML=${HTML_RENDER_MAX_REPLY_LIST_LENGTH},MT=${HTML_RENDER_MAX_REPLY_TITLE_LENGTH},MB=${HTML_RENDER_MAX_REPLY_PAYLOAD_BYTES},bad={__proto__:1,constructor:1,prototype:1};function st(el,lbl){if(!L.has(el))L.set(el,el.textContent);if(lbl!==null)el.textContent=lbl;}function rs(el){if(L.has(el))el.textContent=L.get(el);}function lock(pid,state){var els=document.querySelectorAll("[data-t3-reply]");Array.prototype.forEach.call(els,function(el){if(el.getAttribute("data-t3-reply")!==pid)return;var isBtn=el.tagName==="BUTTON";if(!state){el.removeAttribute("data-t3-reply-state");el.removeAttribute("aria-disabled");if(isBtn){el.disabled=false;rs(el);}Array.prototype.forEach.call(el.querySelectorAll("input,select,textarea,button"),function(c){c.disabled=false;if(c.tagName==="BUTTON")rs(c);});return;}var k=state.status==="sent"?"sent":"sending",txt=k==="sent"?"Sent \\u2713":"Sending\\u2026";el.setAttribute("data-t3-reply-state",k);el.setAttribute("aria-disabled","true");if(isBtn){el.disabled=true;st(el,txt);}Array.prototype.forEach.call(el.querySelectorAll("input,select,textarea,button"),function(c){c.disabled=true;if(c.tagName==="BUTTON"&&(c.type==="submit"||c.hasAttribute("data-t3-reply-value")))st(c,txt);});});}function applyAll(next){if(!next||typeof next!=="object")return;var prev=S;S=next;Object.keys(prev).forEach(function(k){if(!next[k])lock(k,null);});Object.keys(next).forEach(function(k){lock(k,next[k]);});}function send(p){var j=JSON.stringify(p);if(j.length>MB)return false;S[p.promptId]={status:"sending"};lock(p.promptId,S[p.promptId]);${post(`{jsonrpc:"2.0",method:${JSON.stringify(REPLY_SUBMIT_METHOD)},params:p}`)};return true;}window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(window.parent!==window&&e.source!==window.parent)return;if(d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(REPLY_STATE_METHOD)}&&p&&p.states)applyAll(p.states);});document.addEventListener("submit",function(e){var f=e.target;if(!e.isTrusted||!f||f.tagName!=="FORM"||!f.hasAttribute("data-t3-reply"))return;var pid=(f.getAttribute("data-t3-reply")||"").trim();if(!F.test(pid))return;e.preventDefault();if(S[pid])return;var t=(f.getAttribute("data-t3-title")||"").trim().slice(0,MT),fd=new FormData(f),o={},cnt=0,ok=true;fd.forEach(function(v,k){if(!ok||typeof v!=="string")return;k=k.trim();if(!k||k.length>MN||bad[k])return;v=v.trim();if(v.length>MV){ok=false;return;}if(!Object.prototype.hasOwnProperty.call(o,k)){if(++cnt>MF){ok=false;return;}o[k]=v;}else if(Array.isArray(o[k])){if(o[k].length>=ML){ok=false;return;}o[k].push(v);}else{o[k]=[o[k],v];}});if(!ok)return;var sb=e.submitter,val=sb&&sb.getAttribute?sb.getAttribute("data-t3-reply-value"):null;val=val?val.trim().slice(0,MV):undefined;if(!val&&!cnt)return;var p={promptId:pid};if(t)p.title=t;if(val)p.value=val;if(cnt)p.fields=o;send(p);},true);document.addEventListener("click",function(e){if(!e.isTrusted||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var t=e.composedPath()[0],b=t&&t.closest?t.closest("[data-t3-reply-value]"):null;if(!b)return;if(b.tagName==="BUTTON"&&b.form&&b.form.hasAttribute("data-t3-reply")&&(!b.getAttribute("type")||b.getAttribute("type").toLowerCase()==="submit"))return;var owner=b.hasAttribute("data-t3-reply")?b:b.closest("[data-t3-reply]");if(!owner)return;var pid=(owner.getAttribute("data-t3-reply")||"").trim();if(!F.test(pid))return;e.preventDefault();if(S[pid])return;var val=(b.getAttribute("data-t3-reply-value")||"").trim().slice(0,MV);if(!val)return;var title=(b.getAttribute("data-t3-title")||owner.getAttribute("data-t3-title")||"").trim().slice(0,MT);var p={promptId:pid,value:val};if(title)p.title=title;send(p);},true);})();`;
+
 // Apply overridable theme CSS before paint and strip the fragment before routing; framed navigation uses the client.
 // Forward shortcuts after page handlers; text fields retain their keys.
-const BOOTSTRAP_SCRIPT = `(function(){var s=document.getElementById("t3-theme"),n=0,P=/[#&]${CONTAIN_SCROLL_FRAGMENT_KEY}(?:&|$)/.test(location.hash);if(!s)return;var b=${JSON.stringify(BASE_CSS)};function a(t){if(!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}"+b;}try{var m=/[#&]${THEME_FRAGMENT_KEY}=([^&]*)/.exec(location.hash);if(m){a(JSON.parse(decodeURIComponent(m[1])));history.replaceState(history.state,"",location.pathname+location.search);}}catch(e){}window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(HOST_CONTEXT_CHANGED_METHOD)}&&p&&p.styles)a({appearance:p.theme,variables:p.styles.variables});});document.addEventListener("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u;if(!l)return;try{u=new URL(l.getAttribute("href"),document.baseURI);}catch(x){return;}if(!/^https?:$/.test(u.protocol)||u.href.split("#")[0]===location.href.split("#")[0])return;if(window.parent!==window){e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",id:"t3-link-"+(++n),method:${JSON.stringify(OPEN_LINK_METHOD)},params:{url:u.href,metaKey:e.metaKey,ctrlKey:e.ctrlKey}},"*");}else{l.setAttribute("target","_blank");l.setAttribute("rel","noopener");}},true);document.addEventListener("click",function(e){var t=e.composedPath()[0],l=t&&t.closest?t.closest("label,a[href],button,input,select,textarea"):null,c=l&&l.tagName==="LABEL"?l.control:null;if(e.isTrusted&&c&&document.activeElement!==c)c.focus({preventScroll:true});},true);if(window.parent!==window){if(P){${CONTAINED_SCROLL_INTO_VIEW}}var h,o,z=function(){var r=document.documentElement,v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(SIZE_CHANGED_METHOD)},params:{height:v}},"*");};if(window.ResizeObserver){o=new ResizeObserver(z);o.observe(document.documentElement);}document.addEventListener("DOMContentLoaded",function(){if(o&&document.body)o.observe(document.body);z();});window.addEventListener("load",z);${openImageListener((message) => `window.parent.postMessage(${message},"*")`)}var K=[],B=[],C=${JSON.stringify(EVENT_CODE_SHORTCUT_KEYS)};window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(e.source===window.parent&&d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(SHORTCUTS_METHOD)}&&p&&Array.isArray(p.shortcuts)&&Array.isArray(p.blocked)){K=p.shortcuts;B=p.blocked;}});window.addEventListener("keydown",function(e){var t=e.composedPath()[0],c=e.code||"",l=e.key.toLowerCase(),x=/^[a-z]$/.test(l)?[l]:[l,!e.shiftKey||e.altKey?"":e.key==="{"?"[":e.key==="}"?"]":"",(e.key.length===1||e.key==="Dead")&&/^Key[A-Z]$/.test(c)?c.slice(3).toLowerCase():"",l==="+"&&!e.shiftKey&&!e.altKey&&!/^Digit/.test(c)?"":C.hasOwnProperty(c)?C[c]:""],f,m=function(s){return s&&s.metaKey===e.metaKey&&s.ctrlKey===e.ctrlKey&&s.shiftKey===e.shiftKey&&s.altKey===e.altKey&&x.indexOf(s.key)>-1;};if(!e.isTrusted||e.isComposing||e.getModifierState("AltGraph")&&!/^[a-z0-9]$/i.test(e.key)||t&&(t.isContentEditable||/^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName))||!K.some(m)||B.some(m))return;f=function(v){window.removeEventListener("keydown",f);if(v!==e||e.defaultPrevented)return;e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(KEY_DOWN_METHOD)},params:{key:e.key,code:e.code,metaKey:e.metaKey,ctrlKey:e.ctrlKey,shiftKey:e.shiftKey,altKey:e.altKey,repeat:e.repeat}},"*");};window.addEventListener("keydown",f);setTimeout(function(){window.removeEventListener("keydown",f);});},true);}})();`;
+const BOOTSTRAP_SCRIPT = `(function(){var s=document.getElementById("t3-theme"),n=0,P=/[#&]${CONTAIN_SCROLL_FRAGMENT_KEY}(?:&|$)/.test(location.hash);if(!s)return;var b=${JSON.stringify(BASE_CSS)};function a(t){if(!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}"+b;}try{var m=/[#&]${THEME_FRAGMENT_KEY}=([^&]*)/.exec(location.hash);if(m){a(JSON.parse(decodeURIComponent(m[1])));history.replaceState(history.state,"",location.pathname+location.search);}}catch(e){}window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(HOST_CONTEXT_CHANGED_METHOD)}&&p&&p.styles)a({appearance:p.theme,variables:p.styles.variables});});document.addEventListener("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u;if(!l)return;try{u=new URL(l.getAttribute("href"),document.baseURI);}catch(x){return;}if(!/^https?:$/.test(u.protocol)||u.href.split("#")[0]===location.href.split("#")[0])return;if(window.parent!==window){e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",id:"t3-link-"+(++n),method:${JSON.stringify(OPEN_LINK_METHOD)},params:{url:u.href,metaKey:e.metaKey,ctrlKey:e.ctrlKey}},"*");}else{l.setAttribute("target","_blank");l.setAttribute("rel","noopener");}},true);document.addEventListener("click",function(e){var t=e.composedPath()[0],l=t&&t.closest?t.closest("label,a[href],button,input,select,textarea"):null,c=l&&l.tagName==="LABEL"?l.control:null;if(e.isTrusted&&c&&document.activeElement!==c)c.focus({preventScroll:true});},true);if(window.parent!==window){if(P){${CONTAINED_SCROLL_INTO_VIEW}}var h,o,z=function(){var r=document.documentElement,v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(SIZE_CHANGED_METHOD)},params:{height:v}},"*");};if(window.ResizeObserver){o=new ResizeObserver(z);o.observe(document.documentElement);}document.addEventListener("DOMContentLoaded",function(){if(o&&document.body)o.observe(document.body);z();});window.addEventListener("load",z);${openImageListener((message) => `window.parent.postMessage(${message},"*")`)}${replyListener((message) => `window.parent.postMessage(${message},"*")`)}var K=[],B=[],C=${JSON.stringify(EVENT_CODE_SHORTCUT_KEYS)};window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(e.source===window.parent&&d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(SHORTCUTS_METHOD)}&&p&&Array.isArray(p.shortcuts)&&Array.isArray(p.blocked)){K=p.shortcuts;B=p.blocked;}});window.addEventListener("keydown",function(e){var t=e.composedPath()[0],c=e.code||"",l=e.key.toLowerCase(),x=/^[a-z]$/.test(l)?[l]:[l,!e.shiftKey||e.altKey?"":e.key==="{"?"[":e.key==="}"?"]":"",(e.key.length===1||e.key==="Dead")&&/^Key[A-Z]$/.test(c)?c.slice(3).toLowerCase():"",l==="+"&&!e.shiftKey&&!e.altKey&&!/^Digit/.test(c)?"":C.hasOwnProperty(c)?C[c]:""],f,m=function(s){return s&&s.metaKey===e.metaKey&&s.ctrlKey===e.ctrlKey&&s.shiftKey===e.shiftKey&&s.altKey===e.altKey&&x.indexOf(s.key)>-1;};if(!e.isTrusted||e.isComposing||e.getModifierState("AltGraph")&&!/^[a-z0-9]$/i.test(e.key)||t&&(t.isContentEditable||/^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName))||!K.some(m)||B.some(m))return;f=function(v){window.removeEventListener("keydown",f);if(v!==e||e.defaultPrevented)return;e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(KEY_DOWN_METHOD)},params:{key:e.key,code:e.code,metaKey:e.metaKey,ctrlKey:e.ctrlKey,shiftKey:e.shiftKey,altKey:e.altKey,repeat:e.repeat}},"*");};window.addEventListener("keydown",f);setTimeout(function(){window.removeEventListener("keydown",f);});},true);}})();`;
 
 /**
  * A native WebView loads the render as its top page, where the bootstrap's frame bridge stays off.
  * Inject this there and read its messages with `readHtmlRenderImageRequest`.
  */
 export const HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT = `(function(){${openImageListener((message) => `window.ReactNativeWebView.postMessage(JSON.stringify(${message}))`)}})();true;`;
+
+/**
+ * Native WebView script for declarative HTML replies (`data-t3-reply` / `data-t3-reply-value`).
+ */
+export const HTML_RENDER_NATIVE_REPLY_SCRIPT = `${replyListener((message) => `window.ReactNativeWebView.postMessage(JSON.stringify(${message}))`)}true;`;
 
 // The tag patterns below stop at the next `<` outside a quoted value, so matching stays linear in
 // the length of the document.

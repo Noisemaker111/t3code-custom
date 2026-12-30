@@ -11,6 +11,9 @@ import {
   filePreviewRestoreScrollMessage,
   isFilePreviewScrollRestored,
   readFilePreviewScroll,
+  type HtmlRenderReplyResponse,
+  type HtmlRenderReplyStateMap,
+  htmlRenderReplyStateMessage,
   type HtmlRenderShortcut,
   htmlRenderShortcutsMessage,
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
@@ -21,6 +24,7 @@ import {
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
+  readHtmlRenderReplySubmitRequest,
 } from "@t3tools/shared/htmlRender";
 import {
   isMacPlatform,
@@ -344,6 +348,10 @@ export function HtmlRenderDocument(props: {
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onContentHeight?: (height: number) => void;
   readonly onUnhandledEscape?: () => void;
+  /** Handles declarative HTML form / 1-click button replies. Absent keeps guest/read-only views inert. */
+  readonly onReply?: ((response: HtmlRenderReplyResponse) => void | Promise<void>) | undefined;
+  /** Host-authoritative reply state per promptId, pushed into the frame to lock submitted prompts. */
+  readonly replyStates?: HtmlRenderReplyStateMap | undefined;
   /** Keeps the page's scrollIntoView calls from scrolling the host, for frames inline in the chat. */
   readonly containScroll?: boolean | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
@@ -363,6 +371,13 @@ export function HtmlRenderDocument(props: {
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the current theme to the sandboxed iframe's window
   useEffect(postTheme, [theme]);
+  const { replyStates } = props;
+  const postReplyStates = () => {
+    if (replyStates === undefined) return;
+    frameRef.current?.contentWindow?.postMessage(htmlRenderReplyStateMessage(replyStates), "*");
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs host-authoritative reply lock state into the sandboxed iframe
+  useEffect(postReplyStates, [replyStates]);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const environmentKeybindings = useAtomValue(
     serverEnvironment.configValueAtom(props.threadRef?.environmentId ?? null),
@@ -484,6 +499,16 @@ export function HtmlRenderDocument(props: {
     const imageRequest = readHtmlRenderImageRequest(event.data);
     if (imageRequest !== undefined) {
       setExpandedImage({ images: [...imageRequest.images], index: imageRequest.index });
+      return;
+    }
+    if (props.onReply !== undefined) {
+      const replyRequest = readHtmlRenderReplySubmitRequest(event.data);
+      if (replyRequest !== undefined) {
+        if (replyRequest.id !== undefined) {
+          frame.contentWindow?.postMessage(htmlRenderResult(replyRequest.id), "*");
+        }
+        void Promise.resolve(props.onReply(replyRequest.response));
+      }
     }
   });
   // Attach at commit because a fast page may post its initial height before passive effects run.
@@ -523,6 +548,7 @@ export function HtmlRenderDocument(props: {
           // Covers a theme change that landed while the page was loading.
           postTheme();
           postShortcuts();
+          postReplyStates();
         }}
         // Match the blank document's scheme to avoid dark-mode white flashes, then follow the app after load.
         className={cn("border-0 scheme-light", props.className)}
