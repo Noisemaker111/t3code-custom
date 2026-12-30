@@ -101,6 +101,13 @@ export interface SyncPlan {
   readonly indexTo: "box" | "server" | null;
 }
 
+const headBranchOf = (scan: Scan): string | null => {
+  const raw = scan.admin.HEAD;
+  if (raw === undefined) return null;
+  const text = Buffer.from(raw, "base64").toString("utf8").trim();
+  return /^ref: (refs\/heads\/.+)$/.exec(text)?.[1] ?? null;
+};
+
 /** What each side has to receive. Pure, so the rules can be checked without a box. */
 export function planSync(server: Scan, box: Scan, unused = false): SyncPlan {
   // A box that never synced or was never used has nothing of its own: any difference is only old.
@@ -136,6 +143,16 @@ export function planSync(server: Scan, box: Scan, unused = false): SyncPlan {
   const refsToBox: Array<RefUpdate> = [];
   const refsToServer: Array<RefUpdate> = [];
   const contested: Array<string> = [];
+  const serverHeadBranch = headBranchOf(server);
+  const boxHeadBranch = headBranchOf(box);
+  const serverProtected = new Set([
+    ...server.elsewhere,
+    ...(serverHeadBranch !== null ? [serverHeadBranch] : []),
+  ]);
+  const boxProtected = new Set([
+    ...box.elsewhere,
+    ...(boxHeadBranch !== null ? [boxHeadBranch] : []),
+  ]);
   for (const name of new Set([...Object.keys(server.refs), ...Object.keys(box.refs)])) {
     const s = server.refs[name];
     const b = box.refs[name];
@@ -143,7 +160,11 @@ export function planSync(server: Scan, box: Scan, unused = false): SyncPlan {
     const boxMoved = !fresh && b !== box.base?.refs[name];
     const serverMoved = server.base === null || s !== server.base.refs[name];
     if (!boxMoved) {
-      if (serverMoved || fresh) refsToBox.push({ name, value: s ?? null, old: b ?? null });
+      if (serverMoved || fresh) {
+        // Never delete a local branch ref that is still checked out by a worktree in the box.
+        if (s === undefined && boxProtected.has(name)) continue;
+        refsToBox.push({ name, value: s ?? null, old: b ?? null });
+      }
     } else if (
       (serverMoved && !fresh && name.startsWith("refs/heads/")) ||
       server.elsewhere.includes(name)
@@ -151,8 +172,11 @@ export function planSync(server: Scan, box: Scan, unused = false): SyncPlan {
       if (b !== undefined) contested.push(name);
     } else if (serverMoved) {
       // Remote-tracking branches and tags: the server's own fetch is at least as good.
+      if (s === undefined && boxProtected.has(name)) continue;
       refsToBox.push({ name, value: s ?? null, old: b ?? null });
     } else {
+      // Never delete a local branch ref that is still checked out by a worktree on the server.
+      if (b === undefined && serverProtected.has(name)) continue;
       refsToServer.push({ name, value: b ?? null, old: s ?? null });
     }
   }

@@ -7,7 +7,11 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import * as NodeTimersPromises from "node:timers/promises";
 
-import { BoxConnection } from "./BoxConnection.ts";
+import {
+  BoxConnection,
+  PROBE_CONNECT_TIMEOUT_SECONDS,
+  PROBE_MS,
+} from "./BoxConnection.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
 import { antigravityOutputFiles } from "./BoxShell.ts";
@@ -363,5 +367,199 @@ NodeTest.it(
     await box.syncCheckout(root, false);
     const { untouched } = box as unknown as { untouched: boolean };
     NodeAssert.equal(untouched, false, "syncCheckout alone must not mark a touched box untouched");
+  },
+);
+
+NodeTest.it("PROBE_MS exceeds ssh ConnectTimeout so handshakes are not killed prematurely", () => {
+  NodeAssert.ok(
+    PROBE_MS > PROBE_CONNECT_TIMEOUT_SECONDS * 1000,
+    `PROBE_MS (${PROBE_MS}) must exceed ConnectTimeout (${PROBE_CONNECT_TIMEOUT_SECONDS * 1000})`,
+  );
+});
+
+NodeTest.it(
+  "probe({ closeOnFailure: false }) leaves a live shared connection open when ssh probe fails",
+  { skip: !has("rsync") },
+  async (test) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-probe-"));
+    const home = NodePath.join(dir, "home");
+    const bin = NodePath.join(dir, "bin");
+    NodeFS.mkdirSync(home, { recursive: true });
+    NodeFS.mkdirSync(bin, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "ssh"),
+      `#!/bin/bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -M) master=1; shift ;;
+    -S) socket="$2"; shift 2 ;;
+    -o|-i|-p|-R|-L) shift 2 ;;
+    -*) shift ;;
+    *) shift; break ;;
+  esac
+done
+[ -z "$master" ] || { : > "$socket"; exec sleep 1000; }
+case "$*" in *oom_kill*) exit 255 ;; esac
+exec sh -c "$*"
+`,
+      { mode: 0o755 },
+    );
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    const keyFile = NodePath.join(dir, "key");
+    NodeFS.writeFileSync(keyFile, "");
+    NodeFS.writeFileSync(`${keyFile}.pub`, "");
+    const gateway = {
+      port: 1,
+      certificate: "",
+      secretFor: () => "pass",
+      placeholder: () => "none",
+      target: (port: number) => port,
+      allow: () => {},
+    } as unknown as BoxGateway;
+    const box = await BoxConnection.open(
+      {
+        address: { machineId: "m1", host: "none", port: 1, token: "none" },
+        home,
+        imageTime: 0,
+        stateDir: NodePath.join(dir, "state"),
+        attachmentsDir: NodePath.join(dir, "attachments"),
+        keyFile,
+        loopbackPorts: [],
+        gateway,
+        keyFiles: [],
+        saved: true,
+      },
+      async () => {},
+    );
+    test.after(() => {
+      box.close();
+      process.env.PATH = path;
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    });
+    NodeAssert.equal(box.alive, true);
+    NodeAssert.equal(await box.probe({ closeOnFailure: false }), null);
+    NodeAssert.equal(box.alive, true, "slow/failed probe must not kill active shared connection");
+    NodeAssert.equal(await box.probe(), null);
+    NodeAssert.equal(box.alive, false, "default probe closes dead connection");
+  },
+);
+
+NodeTest.it(
+  "syncs compute-pool/land/blood/configs and propagates host deletions of managed files",
+  { skip: !has("rsync") },
+  async (test) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-managed-"));
+    const home = NodePath.join(dir, "home");
+    const boxHome = NodePath.join(dir, "box-home");
+    const bin = NodePath.join(dir, "bin");
+    for (const folder of [
+      NodePath.join(home, ".blood/default"),
+      NodePath.join(home, ".local/bin/compute-pool/tools"),
+      NodePath.join(home, ".codex"),
+      NodePath.join(home, ".config/opencode"),
+      NodePath.join(boxHome, ".blood/default"),
+      NodePath.join(boxHome, ".local/bin"),
+      NodePath.join(boxHome, ".codex"),
+      NodePath.join(boxHome, ".config/opencode"),
+      NodePath.join(boxHome, ".claude"),
+      bin,
+    ]) {
+      NodeFS.mkdirSync(folder, { recursive: true });
+    }
+    const oldEpoch = 1_797_724_800;
+    const files: ReadonlyArray<readonly [string, string, number]> = [
+      [".blood/default/blood", "#!/bin/sh\necho BLOOD-NEW\n", 0o755],
+      [".local/bin/land", "#!/bin/sh\necho LAND-NEW\n", 0o755],
+      [".local/bin/compute-pool/tools/compute.mjs", "#!/usr/bin/env node\n", 0o755],
+      [".codex/config.toml", 'model = "new"\n', 0o644],
+      [".config/opencode/opencode.jsonc", '{"new":true}\n', 0o644],
+    ];
+    for (const [rel, body, mode] of files) {
+      const src = NodePath.join(home, rel);
+      const dst = NodePath.join(boxHome, rel);
+      NodeFS.mkdirSync(NodePath.dirname(dst), { recursive: true });
+      NodeFS.writeFileSync(src, body, { mode });
+      NodeFS.writeFileSync(dst, body.replace(/new|NEW/g, "old"), { mode: 0o644 });
+      NodeFS.utimesSync(src, oldEpoch, oldEpoch);
+      NodeFS.utimesSync(dst, oldEpoch, oldEpoch);
+    }
+    NodeFS.symlinkSync("compute-pool/tools/compute.mjs", NodePath.join(home, ".local/bin/compute"));
+    // Stale managed file that was deleted on the host must be deleted in the box.
+    NodeFS.writeFileSync(NodePath.join(boxHome, ".claude/CLAUDE.md"), "stale");
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "ssh"),
+      `#!/bin/bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -M) master=1; shift ;;
+    -S) socket="$2"; shift 2 ;;
+    -o|-i|-p|-R|-L) shift 2 ;;
+    -*) shift ;;
+    *) shift; break ;;
+  esac
+done
+[ -z "$master" ] || { : > "$socket"; exec sleep 1000; }
+cmd=$(printf '%s' "$*" | sed "s|${home}|${boxHome}|g")
+exec sh -c "$cmd"
+`,
+      { mode: 0o755 },
+    );
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    const keyFile = NodePath.join(dir, "key");
+    NodeFS.writeFileSync(keyFile, "");
+    NodeFS.writeFileSync(`${keyFile}.pub`, "");
+    const gateway = {
+      port: 1,
+      certificate: "",
+      secretFor: () => "pass",
+      placeholder: () => "none",
+      target: (port: number) => port,
+      allow: () => {},
+    } as unknown as BoxGateway;
+    const control = NodePath.join(boxHome, ".t3box");
+    NodeFS.mkdirSync(NodePath.join(control, "bin"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(control, "bin/plain"), '#!/bin/sh\nexec "$@"\n', {
+      mode: 0o755,
+    });
+    const box = await BoxConnection.open(
+      {
+        address: { machineId: "m1", host: "none", port: 1, token: "none" },
+        home,
+        imageTime: 1_798_416_000_000,
+        stateDir: NodePath.join(dir, "state"),
+        attachmentsDir: NodePath.join(dir, "attachments"),
+        keyFile,
+        loopbackPorts: [],
+        gateway,
+        keyFiles: [],
+        saved: true,
+      },
+      async () => {},
+    );
+    test.after(() => {
+      box.close();
+      process.env.PATH = path;
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    });
+    await box.homeReady;
+    for (const [rel, body] of files) {
+      NodeAssert.equal(
+        NodeFS.readFileSync(NodePath.join(boxHome, rel), "utf8"),
+        body,
+        `${rel} must be synced and verified`,
+      );
+    }
+    NodeAssert.equal(
+      NodeFS.existsSync(NodePath.join(boxHome, ".local/bin/compute")),
+      true,
+      "compute symlink must resolve inside box",
+    );
+    NodeAssert.equal(
+      NodeFS.existsSync(NodePath.join(boxHome, ".claude/CLAUDE.md")),
+      false,
+      "host deletion of managed config file must propagate to box",
+    );
   },
 );

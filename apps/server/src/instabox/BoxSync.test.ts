@@ -9,7 +9,7 @@ import * as NodeTest from "node:test";
 import { BOX_LAUNCH_SCRIPT, BOX_PROFILE, boxPath } from "./BoxConnection.ts";
 import { PLAIN_VIEW, projectsIn } from "./BoxProjects.ts";
 import { runProcess } from "./boxCommands.ts";
-import { BoxCheckoutSync, githubOriginPath } from "./BoxSync.ts";
+import { BoxCheckoutSync, githubOriginPath, planSync } from "./BoxSync.ts";
 
 const has = (command: string, ...args: ReadonlyArray<string>) =>
   NodeChildProcess.spawnSync(command, args, { stdio: "ignore" }).status === 0;
@@ -577,3 +577,58 @@ exec sh -c "$*"
     NodeFS.rmSync(dir, { recursive: true, force: true });
   },
 );
+
+NodeTest.it("planSync never deletes a branch ref checked out by a worktree on either side", () => {
+  const baseScan = (overrides: Record<string, unknown>) =>
+    ({
+      missing: false,
+      hadBase: true,
+      where: { top: "/repo", gitDir: "/repo/.git", commonDir: "/repo/.git" },
+      changed: {},
+      deleted: [],
+      left: [],
+      count: 0,
+      clean: [],
+      gone: [],
+      head: "1111111111111111111111111111111111111111",
+      elsewhere: [],
+      refs: {},
+      admin: {},
+      index: "idx",
+      base: { refs: {}, admin: {}, index: "idx" },
+      ...overrides,
+    }) as Parameters<typeof planSync>[0];
+
+  const sha = "1111111111111111111111111111111111111111";
+  // Box has refs/heads/master checked out in another worktree; server no longer has it.
+  const toBoxPlan = planSync(
+    baseScan({
+      refs: {},
+      base: { refs: { "refs/heads/master": sha }, admin: {}, index: "idx" },
+    }),
+    baseScan({
+      refs: { "refs/heads/master": sha },
+      elsewhere: ["refs/heads/master"],
+      base: { refs: { "refs/heads/master": sha }, admin: {}, index: "idx" },
+    }),
+  );
+  NodeAssert.deepEqual(toBoxPlan.refsToBox, [], "must not delete branch checked out in box worktree");
+
+  // Server has refs/heads/master checked out as HEAD; box deleted it.
+  const toServerPlan = planSync(
+    baseScan({
+      refs: { "refs/heads/master": sha },
+      admin: { HEAD: Buffer.from("ref: refs/heads/master\n").toString("base64") },
+      base: { refs: { "refs/heads/master": sha }, admin: {}, index: "idx" },
+    }),
+    baseScan({
+      refs: {},
+      base: { refs: { "refs/heads/master": sha }, admin: {}, index: "idx" },
+    }),
+  );
+  NodeAssert.deepEqual(
+    toServerPlan.refsToServer,
+    [],
+    "must not delete branch checked out as server HEAD",
+  );
+});

@@ -28,6 +28,7 @@ import { withOwnBoxes } from "./OwnBoxes.ts";
 import type { KeptJobs } from "./BoxSync.ts";
 import {
   BoxError,
+  isTerminalVmState,
   makeInstaBoxThreadManager,
   type ThreadBox,
   VM_BOOT_CONCURRENCY,
@@ -2122,4 +2123,142 @@ NodeTest.it(
     }).pipe(Effect.scoped, Effect.runPromise);
     NodeFS.rmSync(stateDir, { recursive: true, force: true });
   },
+);
+
+NodeTest.it("fails fast on terminal VM states without holding bootLock for 3 minutes", () =>
+  Effect.gen(function* () {
+    for (const state of ["failed", "error", "deleted", "dead", "terminated"]) {
+      NodeAssert.equal(isTerminalVmState(state), true, state);
+    }
+    NodeAssert.equal(isTerminalVmState("running"), false);
+    NodeAssert.equal(isTerminalVmState("starting"), false);
+
+    // OwnBoxes maps Docker dead -> dead and removing -> deleted.
+    const base = fakeBoxes().client;
+    const own = withOwnBoxes(
+      base,
+      () => ({
+        ssh: "h",
+        address: "127.0.0.1",
+        image: "img",
+        slots: 2,
+        cores: 8,
+        until: "2099-01-01T00:00:00Z",
+      }),
+      () => 0,
+      () => async () => ({
+        code: 0,
+        stdout: "own_dead dead 2201\nown_rm removing 2202\n",
+        stderr: "",
+      }),
+    );
+    NodeAssert.equal((yield* own.getMachine("own_dead"))?.state, "dead");
+    NodeAssert.equal((yield* own.getMachine("own_rm"))?.state, "deleted");
+
+    const stateDir = tempDir();
+    const { machines, client, connect } = fakeBoxes();
+    machines.set("m-dead", { id: "m-dead", name: "m-dead", state: "failed" });
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, "instabox-threads.json"),
+      JSON.stringify({
+        version: 1,
+        threads: {
+          t1: {
+            threadId: "t1",
+            executionHost: "instabox",
+            machineId: "m-dead",
+            machineName: "m-dead",
+            image: "t3os-base-1",
+            saved: true,
+            folders: ["/w"],
+            createdAt: "2026-12-27T00:00:00Z",
+            lastUsedAt: "2026-12-27T00:00:00Z",
+          },
+        },
+      }),
+    );
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    const result = yield* manager.wrapCommand({ ...launch, threadId: "t1", command: "claude" }).pipe(
+      Effect.timeout("5 seconds"),
+      Effect.result,
+    );
+    NodeAssert.equal(result._tag, "Failure");
+    NodeAssert.match(String(result.failure.message), /terminal state 'failed'/);
+    NodeFS.rmSync(stateDir, { recursive: true, force: true });
+  }).pipe(Effect.scoped, Effect.runPromise),
+);
+
+NodeTest.it("reconcile closes orphaned open runs and prunes dead boxes/ dirs", () =>
+  Effect.gen(function* () {
+    const stateDir = tempDir();
+    const boxesDir = NodePath.join(stateDir, "boxes");
+    for (const dir of ["threads", "shells", "m-owned", "m-deleted", "m-live"]) {
+      NodeFS.mkdirSync(NodePath.join(boxesDir, dir), { recursive: true });
+    }
+    const { machines, calls, client, connect } = fakeBoxes();
+    machines.set("m-owned", { id: "m-owned", name: "m-owned", state: "suspended" });
+    machines.set("m-live", { id: "m-live", name: "m-live", state: "running" });
+    machines.set("m-orphan-run", { id: "m-orphan-run", name: "m-orphan-run", state: "running" });
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, "instabox-threads.json"),
+      JSON.stringify({
+        version: 1,
+        threads: {
+          owner: {
+            threadId: "owner",
+            executionHost: "instabox",
+            machineId: "m-owned",
+            machineName: "m-owned",
+            image: "t3os-base-1",
+            saved: true,
+            folders: ["/w"],
+            createdAt: "2026-12-27T00:00:00Z",
+            lastUsedAt: "2026-12-27T00:00:00Z",
+          },
+        },
+        runs: [
+          { machineId: "m-owned", from: 1000, to: null },
+          { machineId: "m-orphan-gone", from: 1000, to: null },
+          { machineId: "m-orphan-run", from: 1000, to: null },
+          { machineId: "disk past the plan", from: 1000, to: null, usdPerHour: 0.01 },
+        ],
+      }),
+    );
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    yield* manager.reconcile!();
+    const saved = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(stateDir, "instabox-threads.json"), "utf8"),
+    ) as { runs: ReadonlyArray<{ machineId: string; to: number | null }> };
+    const runOf = (id: string) => saved.runs.find((run) => run.machineId === id);
+    NodeAssert.equal(runOf("m-owned")?.to, null, "owned run stays open");
+    NodeAssert.equal(runOf("disk past the plan")?.to, null, "disk run stays open");
+    NodeAssert.notEqual(runOf("m-orphan-gone")?.to, null, "gone orphan run is closed");
+    NodeAssert.notEqual(runOf("m-orphan-run")?.to, null, "running orphan run is closed");
+    NodeAssert.ok(
+      calls.includes("suspended m-orphan-run"),
+      "running orphan box is suspended before closing its run",
+    );
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(boxesDir, "m-deleted")), false);
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(boxesDir, "m-owned")), true);
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(boxesDir, "m-live")), true);
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(boxesDir, "threads")), true);
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(boxesDir, "shells")), true);
+    NodeFS.rmSync(stateDir, { recursive: true, force: true });
+  }).pipe(Effect.scoped, Effect.runPromise),
 );
