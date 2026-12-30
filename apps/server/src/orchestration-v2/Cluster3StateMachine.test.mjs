@@ -75,7 +75,6 @@ NodeTest.test(
           title,
           input: "echo hi",
           output: "",
-          exitCode: null,
           startedAt: now,
           completedAt: null,
           updatedAt,
