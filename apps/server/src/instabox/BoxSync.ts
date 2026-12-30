@@ -245,6 +245,10 @@ const SEED_SECONDS = 60;
 /** A copy of files in which nothing at all moves for this long has lost its other side. */
 const SILENT_SECONDS = 120;
 const PARALLEL_CHECKOUTS = 6;
+const isCoreDump = (rel: string): boolean => {
+  const name = NodePath.basename(rel);
+  return name === "core" || /^core\.\d+$/.test(name);
+};
 
 /** Extracts `owner/repo` from a GitHub HTTPS or SSH remote URL, or null for non-GitHub remotes. */
 export function githubOriginPath(origin: string): string | null {
@@ -861,16 +865,17 @@ export class BoxCheckoutSync {
       });
     }
 
-    if (plan.keepAside.length > 0) {
+    const keepAside = plan.keepAside.filter((rel) => !isCoreDump(rel));
+    if (keepAside.length > 0) {
       const aside = NodePath.join(this.stateDir, "kept", String(Date.now()));
-      for (const rel of plan.keepAside) {
+      for (const rel of keepAside) {
         const file = NodePath.join(root, rel);
         if (!NodeFS.existsSync(file)) continue;
         NodeFS.mkdirSync(NodePath.dirname(NodePath.join(aside, rel)), { recursive: true });
         NodeFS.copyFileSync(file, NodePath.join(aside, rel));
       }
       notes.push(
-        `${plan.keepAside.length} file(s) changed both on the server and in the box. The box's version is in the checkout; the server's is in ${aside}.`,
+        `${keepAside.length} file(s) changed both on the server and in the box. The box's version is in the checkout; the server's is in ${aside}.`,
       );
     }
 

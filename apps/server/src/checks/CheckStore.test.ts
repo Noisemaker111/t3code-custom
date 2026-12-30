@@ -117,3 +117,54 @@ NodeTest.it("keeps a run, its log and what is copied", (t) => {
   const [score] = store.scores();
   NodeAssert.deepEqual([score?.name, score?.matched, score?.total], ["ARK server", 664, 811]);
 });
+
+NodeTest.it("prunes logs older than LOG_DAYS while keeping run metadata and scores", (t) => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "checks-prune-"));
+  const store = new CheckStore(NodePath.join(dir, "checks.sqlite"));
+  t.after(() => {
+    store.close();
+    NodeFS.rmSync(dir, { recursive: true });
+  });
+  const now = T0 + 120 * 86_400_000;
+  const oldRun = {
+    id: "game/1",
+    repo: "game",
+    check: "checks",
+    title: "Old",
+    event: "push",
+    branch: "main",
+    commit: "1111111111",
+    url: "https://example.com/1",
+    state: "pass" as const,
+    startedAt: T0,
+    ms: 93_000,
+    detail: "log" as const,
+  };
+  const recentRun = {
+    ...oldRun,
+    id: "game/2",
+    title: "Recent",
+    commit: "2222222222",
+    url: "https://example.com/2",
+    startedAt: now - 5 * 86_400_000,
+  };
+  store.putRuns([oldRun, recentRun]);
+  store.putDetail(oldRun.id, "log", parts, [LOG], { startedAt: oldRun.startedAt, ms: 93_000 });
+  store.putDetail(recentRun.id, "log", parts, [LOG], {
+    startedAt: recentRun.startedAt,
+    ms: 93_000,
+  });
+
+  const pruned = store.pruneLogs(now);
+  NodeAssert.equal(pruned.deleted, 1);
+
+  const oldAfter = store.find("game/1")!;
+  NodeAssert.equal(oldAfter.detail, "steps");
+  NodeAssert.equal(store.log(oldAfter), null);
+  NodeAssert.ok(oldAfter.parts.length > 0);
+
+  const recentAfter = store.find("game/2")!;
+  NodeAssert.equal(recentAfter.detail, "log");
+  NodeAssert.ok(store.log(recentAfter) !== null);
+  NodeAssert.equal(store.scores().length, 1);
+});

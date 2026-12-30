@@ -920,6 +920,7 @@ export class BoxConnection {
     };
     const prelude = [
       `cd ${quote(launch.cwd)}`,
+      "ulimit -c 0 2>/dev/null || true",
       `export ${Object.entries(set)
         .map(([name, value]) => `${name}=${quote(value)}`)
         .join(" ")}`,
