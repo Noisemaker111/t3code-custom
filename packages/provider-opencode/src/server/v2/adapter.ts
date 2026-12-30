@@ -47,6 +47,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
@@ -293,7 +294,7 @@ interface ActiveTurn {
   // Reconnects replay finished tools, so each nested html_render / send_to_user takes its record only once.
   readonly takenPages: Set<string>;
   readonly takenSentMessages: Map<string, string | null>;
-  lastActivityAt: number;
+  lastActivityAt: number | undefined;
   inactivityWatch: Fiber.Fiber<void> | undefined;
   heldEnd: TurnTerminal | undefined;
   awaitingStart: boolean;
@@ -1908,7 +1909,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       settledInbox: new Set(),
       takenPages: new Set(),
       takenSentMessages: new Map(),
-      lastActivityAt: Date.now(),
+      lastActivityAt: undefined,
       inactivityWatch: undefined,
       heldEnd: undefined,
       awaitingStart: options.awaitingStart,
@@ -4288,7 +4289,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               const sessionId = sessionOfEvent(event);
               const state = sessionId === undefined ? undefined : threads.get(sessionId);
               if (state?.active !== undefined) {
-                state.active.lastActivityAt = Date.now();
+                state.active.lastActivityAt = yield* Clock.currentTimeMillis;
               }
               yield* handleEvent(event);
               if (
@@ -5005,9 +5006,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       state.active = turn;
       state.sessionScopedBackground = false;
+      turn.lastActivityAt = yield* Clock.currentTimeMillis;
       turn.inactivityWatch = yield* Effect.gen(function* () {
         while (true) {
-          const remaining = OPENCODE_TURN_INACTIVITY_TIMEOUT_MS - (Date.now() - turn.lastActivityAt);
+          const nowMs = yield* Clock.currentTimeMillis;
+          const lastActivity = turn.lastActivityAt ?? nowMs;
+          const remaining = OPENCODE_TURN_INACTIVITY_TIMEOUT_MS - (nowMs - lastActivity);
           if (remaining > 0) {
             yield* Effect.sleep(Duration.millis(remaining));
           }
@@ -5018,10 +5022,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 (entry) => entry.sessionId === state.sessionId || entry.turn === turn,
               );
               if (waitingOnRequest || turn.heldEnd !== undefined) {
-                turn.lastActivityAt = Date.now();
+                turn.lastActivityAt = yield* Clock.currentTimeMillis;
                 return false;
               }
-              if (Date.now() - turn.lastActivityAt < OPENCODE_TURN_INACTIVITY_TIMEOUT_MS) {
+              const checkNowMs = yield* Clock.currentTimeMillis;
+              if (checkNowMs - (turn.lastActivityAt ?? checkNowMs) < OPENCODE_TURN_INACTIVITY_TIMEOUT_MS) {
                 return false;
               }
               yield* Effect.logWarning("OpenCode turn inactivity timeout; failing stalled turn", {

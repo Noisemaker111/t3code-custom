@@ -8167,8 +8167,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             // Once the stop is sent, a later attempt in the same window must not skip forced settlement.
             const resetAt =
               retry.failure.class === "usage_limit"
-                ? (resolveUsageLimitResetAt(context, retry.failure.resetAt) ?? retry.failure.resetAt)
-                : retry.failure.resetAt;
+                ? (resolveUsageLimitResetAt(context, retry.failure.resetAt ?? null) ??
+                  retry.failure.resetAt ??
+                  null)
+                : (retry.failure.resetAt ?? null);
             yield* failStalledTurn(
               context,
               { ...retry.failure, retryable: false, resetAt },
@@ -14628,7 +14630,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     usageLimited,
                   );
             const resultResetAt =
-              resultFailure?.class === "usage_limit" ? resultFailure.resetAt : null;
+              resultFailure?.class === "usage_limit" ? (resultFailure.resetAt ?? null) : null;
             const resetAt = resolveUsageLimitResetAt(context, resultResetAt);
             const terminalFailure =
               resultFailure?.class === "usage_limit"

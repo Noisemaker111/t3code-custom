@@ -122,11 +122,12 @@ class CannotLook extends Schema.TaggedError<CannotLook>()("CannotLook", {
     return this.cause instanceof Error ? this.cause.message : String(this.cause);
   }
 }
-class GitHubReadError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
+class GitHubReadError extends Schema.TaggedError<GitHubReadError>()("GitHubReadError", {
+  status: Schema.Number,
+  detail: Schema.String,
+}) {
+  override get message(): string {
+    return this.detail;
   }
 }
 const PERMANENT_GITHUB_STATUSES = new Set([404, 410, 422]);
@@ -198,10 +199,10 @@ async function endOf(
   const ask = async (path: string) => {
     const answer = await read(`/repos/${target.repository}/${path}`);
     if (answer.status !== 200) {
-      throw new GitHubReadError(
-        answer.status,
-        `GitHub answered ${answer.status} for ${nameOf(target)}`,
-      );
+      throw new GitHubReadError({
+        status: answer.status,
+        detail: `GitHub answered ${answer.status} for ${nameOf(target)}`,
+      });
     }
     return JSON.parse(String(answer.body)) as unknown;
   };
@@ -388,22 +389,20 @@ export function makeOutsideWaits(options: {
     watchRun: Effect.fn("OutsideWaits.watchRun")(function* ({ threadId, repository, runId }) {
       const repo = repository.toLowerCase();
       if (!isValidRepositorySlug(repo)) {
-        return yield* Effect.fail(
-          new CannotLook({ cause: new Error(`Invalid repository slug: ${repository}`) }),
-        );
+        return yield* new CannotLook({
+          cause: new Error(`Invalid repository slug: ${repository}`),
+        });
       }
       if (!RUN_ID_PATTERN.test(runId)) {
-        return yield* Effect.fail(
-          new CannotLook({ cause: new Error(`Invalid run id: ${runId}`) }),
-        );
+        return yield* new CannotLook({ cause: new Error(`Invalid run id: ${runId}`) });
       }
       const answer = yield* asking(async () => {
         const res = await read(`/repos/${repo}/actions/runs/${runId}`);
         if (res.status !== 200) {
-          throw new GitHubReadError(
-            res.status,
-            `GitHub answered ${res.status} for https://github.com/${repo}/actions/runs/${runId}`,
-          );
+          throw new GitHubReadError({
+            status: res.status,
+            detail: `GitHub answered ${res.status} for https://github.com/${repo}/actions/runs/${runId}`,
+          });
         }
         return JSON.parse(String(res.body)) as { status: string; conclusion: string | null };
       });
@@ -466,18 +465,17 @@ export function makeOutsideWaits(options: {
         else held.set(threadId, { id: NodeCrypto.randomUUID(), targets: remaining });
         persist();
       }),
-    prune: (shouldDrop) =>
-      Effect.gen(function* () {
-        let removed = 0;
-        for (const threadId of [...held.keys()]) {
-          const drop = yield* shouldDrop(threadId).pipe(Effect.orElseSucceed(() => false));
-          if (!drop) continue;
-          completedByWake.delete(threadId);
-          if (held.delete(threadId)) removed += 1;
-        }
-        if (removed > 0) persist();
-        return removed;
-      }),
+    prune: Effect.fn("OutsideWaits.prune")(function* (shouldDrop) {
+      let removed = 0;
+      for (const threadId of Array.from(held.keys())) {
+        const drop = yield* shouldDrop(threadId).pipe(Effect.orElseSucceed(() => false));
+        if (!drop) continue;
+        completedByWake.delete(threadId);
+        if (held.delete(threadId)) removed += 1;
+      }
+      if (removed > 0) persist();
+      return removed;
+    }),
     ended: Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const told: Array<{ threadId: string; id: string; text: string }> = [];

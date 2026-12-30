@@ -114,6 +114,7 @@ import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -1577,8 +1578,8 @@ function failureResetAt(
 const CODEX_TURN_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1_000;
 
 interface ActiveCodexTurnContext extends CodexSteerState {
-  lastActivityAtMs: number;
-  inactivityWatch?: Fiber.Fiber<void>;
+  lastActivityAtMs?: number | undefined;
+  inactivityWatch?: Fiber.Fiber<void> | undefined;
   promptPending?: boolean;
   hookStopReason?: string;
   appliedServiceTier?: string;
@@ -3290,21 +3291,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           });
           context.inactivityWatch = yield* Effect.gen(function* () {
             while (true) {
-              const remaining =
-                CODEX_TURN_INACTIVITY_TIMEOUT_MS - (Date.now() - context.lastActivityAtMs);
+              const nowMs = yield* Clock.currentTimeMillis;
+              const lastActivity =
+                context.lastActivityAtMs ?? DateTime.toEpochMillis(context.startedAt);
+              const remaining = CODEX_TURN_INACTIVITY_TIMEOUT_MS - (nowMs - lastActivity);
               if (remaining > 0) {
                 yield* Effect.sleep(Duration.millis(remaining));
               }
               const active = (yield* Ref.get(activeTurns)).get(context.nativeTurnId);
               if (active !== context) return;
-              const waitingOnRequest = Array.from(
-                (yield* Ref.get(pendingRuntimeRequests)).values(),
-              ).some((request) => request.providerTurnId === context.providerTurnId);
+              const waitingOnRequest = (yield* Ref.get(pendingRuntimeRequests)).size > 0;
               if (waitingOnRequest) {
-                context.lastActivityAtMs = Date.now();
+                context.lastActivityAtMs = yield* Clock.currentTimeMillis;
                 continue;
               }
-              if (Date.now() - context.lastActivityAtMs < CODEX_TURN_INACTIVITY_TIMEOUT_MS) {
+              const checkNowMs = yield* Clock.currentTimeMillis;
+              const latestActivity =
+                context.lastActivityAtMs ?? DateTime.toEpochMillis(context.startedAt);
+              if (checkNowMs - latestActivity < CODEX_TURN_INACTIVITY_TIMEOUT_MS) {
                 continue;
               }
               // Detach before finalizeCodexTurn so it does not interrupt this fiber.
@@ -5884,7 +5888,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           Effect.gen(function* () {
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context !== undefined) {
-              context.lastActivityAtMs = Date.now();
+              context.lastActivityAtMs = yield* Clock.currentTimeMillis;
               yield* completeProviderRetry(context, yield* DateTime.now);
             }
             yield* agentMessageDeltas.append({
@@ -5902,7 +5906,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               (yield* Ref.get(activeTurns)).get(payload.turnId) ??
               (yield* Ref.get(settledTurns)).get(payload.turnId);
             if (context === undefined) return;
-            context.lastActivityAtMs = Date.now();
+            context.lastActivityAtMs = yield* Clock.currentTimeMillis;
             yield* emitProviderEvent({
               type: "command_output.delta",
               driver: CODEX_PROVIDER,
@@ -5929,7 +5933,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (context === undefined) {
               return;
             }
-            context.lastActivityAtMs = Date.now();
+            context.lastActivityAtMs = yield* Clock.currentTimeMillis;
             yield* completeProviderRetry(context, yield* DateTime.now);
             yield* planDeltas.append({
               turnId: payload.turnId,
@@ -6509,7 +6513,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (context === undefined) {
               return;
             }
-            context.lastActivityAtMs = Date.now();
+            context.lastActivityAtMs = yield* Clock.currentTimeMillis;
 
             if (payload.item.type === "contextCompaction") {
               yield* emitCompactionItem(
@@ -6695,7 +6699,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return;
             }
             const { context, settled } = resolved;
-            context.lastActivityAtMs = Date.now();
+            context.lastActivityAtMs = yield* Clock.currentTimeMillis;
 
             if (payload.item.type === "reasoning") {
               yield* completeReasoning(payload.turnId, payload.item);

@@ -300,7 +300,7 @@ NodeTest.test(
         threadId: "bad",
         repository: "me/mine",
         workflow: "../secret.yml",
-        dispatchedAt: Date.now() - 10 * 60_000,
+        dispatchedAt: 1_700_000_000_000,
       }),
     );
 
@@ -323,7 +323,7 @@ NodeTest.test(
         threadId: "t500",
         repository: "me/mine",
         workflow: "deploy.yml",
-        dispatchedAt: Date.now() - 10 * 60_000,
+        dispatchedAt: 1_700_000_000_000,
       }),
     );
     const [expired] = await Effect.runPromise(waits.ended);
