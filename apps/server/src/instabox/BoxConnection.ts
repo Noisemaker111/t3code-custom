@@ -11,7 +11,13 @@ import * as NodeReadline from "node:readline";
 import * as NodeZlib from "node:zlib";
 
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
-import { BLOOD_PROGRAMS, PROGRAM_RSYNC_FLAGS, SERVER_ONLY, SETTINGS } from "./boxHome.ts";
+import {
+  BLOOD_PROGRAMS,
+  officialBloodToolchains,
+  PROGRAM_RSYNC_FLAGS,
+  SERVER_ONLY,
+  SETTINGS,
+} from "./boxHome.ts";
 import { ghProgram } from "../github/hostGh.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { type BoxRepositories, repositoriesOf } from "./BoxGitHub.ts";
@@ -638,6 +644,54 @@ export class BoxConnection {
    * launchers or settings are synced once instead of re-uploaded on every save. A stamp from an older
    * program list is treated as missing, so boxes from before `PROGRAM_FILES` grew sync the new paths.
    */
+  /**
+   * Seeds missing official pinned Blood toolchains straight from GitHub in the box before rsync
+   * verifies the full tree by checksum. Non-Linux/x86_64 boxes, private or invalid metadata, offline
+   * failures, and existing installs all fall back to the normal rsync path unchanged.
+   */
+  private async seedBloodToolchains(files: ReadonlyArray<string>): Promise<void> {
+    const { home } = this.input;
+    const toolchains = officialBloodToolchains(home, files);
+    if (toolchains.length === 0) return;
+    const root = NodePath.join(home, ".blood/toolchains");
+    const script = [
+      `[ "$(uname -s 2>/dev/null)" = "Linux" ] && [ "$(uname -m 2>/dev/null)" = "x86_64" ] || exit 0`,
+      `root=${quote(root)}`,
+      `mkdir -p "$root" 2>/dev/null || exit 0`,
+      `stage=""`,
+      `cleanup() { if [ -n "$stage" ]; then rm -rf "$stage"; fi; }`,
+      `trap cleanup EXIT HUP INT TERM`,
+      `seed_one() {`,
+      `  dest=$1; url=$2; expected=$3`,
+      `  [ -e "$dest" ] && return 0`,
+      `  stage=$(mktemp -d "$root/.seed.XXXXXX" 2>/dev/null) || { stage=""; return 0; }`,
+      `  if timeout -k 2 30 curl -q -fsSL --proto '=https' --connect-timeout 5 --max-time 25 --retry 0 -o "$stage/archive.tar.gz" "$url" 2>/dev/null; then`,
+      `    actual=$(sha256sum "$stage/archive.tar.gz" 2>/dev/null | awk '{print $1}')`,
+      `    if [ "$actual" = "$expected" ]; then`,
+      `      mkdir -p "$stage/out" 2>/dev/null || true`,
+      `      if [ -d "$stage/out" ] && tar --no-same-owner -xzf "$stage/archive.tar.gz" -C "$stage/out" 2>/dev/null; then`,
+      `        src="$stage/out"`,
+      `        if [ ! -f "$src/blood" ]; then`,
+      `          set -- "$src"/*`,
+      `          if [ "$#" -eq 1 ] && [ -d "$1" ] && [ -f "$1/blood" ]; then src="$1"; fi`,
+      `        fi`,
+      `        if [ -f "$src/blood" ] && [ ! -e "$dest" ]; then mv -T "$src" "$dest" 2>/dev/null || true; fi`,
+      `      fi`,
+      `    fi`,
+      `  fi`,
+      `  rm -rf "$stage"; stage=""`,
+      `}`,
+      ...toolchains.map(({ name, version, sha256 }) => {
+        const url = `https://github.com/anomalyco/blood/releases/download/${name}/blood-${version}-linux-x86_64.tar.gz`;
+        return `seed_one ${quote(NodePath.join(root, name))} ${quote(url)} ${quote(sha256)}`;
+      }),
+      `cleanup; stage=""`,
+      `trap - EXIT HUP INT TERM`,
+      `exit 0`,
+    ].join("\n");
+    await this.link.run(script).catch(() => {});
+  }
+
   private async bringHome(scope: "all" | "settings" = "all"): Promise<void> {
     const from = Date.now();
     if (scope === "settings" && from - this.lastSettingsCheckAt < SETTINGS_CHECK_MS) return;
@@ -665,6 +719,7 @@ export class BoxConnection {
       changedSince(home, present(scope === "all" ? PROGRAM_FILES : LAUNCHERS), since),
     ]);
     const files = [...settings, ...programs].filter((rel) => !SERVER_ONLY.includes(rel));
+    await this.seedBloodToolchains(files);
     const verified = initialFull || stalePrograms ? present(ALWAYS_VERIFY_ON_FIRST_CONNECT) : [];
     await this.sync.rsync("toBox", home, files, [
       "-r",

@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, t3code/no-real-time-wait-in-tests -- drives a real connection's programs, which watch real files, through node:test.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -746,6 +747,313 @@ NodeTest.it(
       NodeFS.statSync(NodePath.join(dest, ".local/bin/compute-pool/tools/shim-b")).ino,
     );
     NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);
+
+interface BloodSeedInput {
+  readonly boxToolchain?: "missing" | "matching" | "custom";
+  readonly metadataSha?: string | null;
+  readonly metadataRepo?: string | null;
+  readonly curlFail?: boolean;
+  readonly archiveLayout?: "flat" | "wrapped";
+  readonly archiveCanary?: boolean;
+  readonly serverExtra?: boolean;
+}
+
+const BLOOD_SERVER_BODY = "#!/bin/sh\necho 0.0.28\n" + "x".repeat(64 * 1024);
+
+async function bloodSeedFixture(input: BloodSeedInput = {}) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-blood-seed-"));
+  const home = NodePath.join(dir, "home");
+  const boxHome = NodePath.join(dir, "box-home");
+  const bin = NodePath.join(dir, "bin");
+  const toolchain = NodePath.join(home, ".blood/toolchains/v0.0.28");
+  const boxToolchain = NodePath.join(boxHome, ".blood/toolchains/v0.0.28");
+  for (const folder of [
+    NodePath.join(home, ".blood/bin"),
+    NodePath.join(toolchain, "std-store"),
+    NodePath.join(boxHome, ".blood/bin"),
+    NodePath.join(boxHome, ".blood/toolchains/v0.0.21"),
+    NodePath.join(boxHome, ".t3box/bin"),
+    bin,
+  ]) {
+    NodeFS.mkdirSync(folder, { recursive: true });
+  }
+  NodeFS.writeFileSync(NodePath.join(home, ".blood/bin/blood"), "#!/bin/sh\necho launcher\n", {
+    mode: 0o755,
+  });
+  NodeFS.writeFileSync(NodePath.join(toolchain, "blood"), BLOOD_SERVER_BODY, { mode: 0o755 });
+  NodeFS.writeFileSync(NodePath.join(toolchain, "std-store/sysroot.k2"), "std 0.0.28\n");
+  if (input.serverExtra) {
+    NodeFS.writeFileSync(NodePath.join(toolchain, "server-extra.txt"), "from server\n");
+  }
+  const archiveSource = NodePath.join(dir, "archive-source");
+  NodeFS.mkdirSync(NodePath.join(archiveSource, "std-store"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(archiveSource, "blood"), BLOOD_SERVER_BODY, { mode: 0o755 });
+  NodeFS.writeFileSync(NodePath.join(archiveSource, "std-store/sysroot.k2"), "std 0.0.28\n");
+  if (input.archiveCanary) NodeFS.writeFileSync(NodePath.join(archiveSource, "canary.txt"), "bad");
+  const tarArgs = ["-czf"];
+  const tarball = NodePath.join(dir, "archive.tar.gz");
+  tarArgs.push(tarball);
+  if (input.archiveLayout === "wrapped") {
+    const wrapped = NodePath.join(dir, "wrapped");
+    NodeFS.mkdirSync(wrapped, { recursive: true });
+    NodeFS.renameSync(archiveSource, NodePath.join(wrapped, "blood-0.0.28-linux-x86_64"));
+    tarArgs.push("-C", wrapped, "blood-0.0.28-linux-x86_64");
+  } else {
+    tarArgs.push("-C", archiveSource, ".");
+  }
+  NodeChildProcess.execFileSync("tar", tarArgs);
+  const sha =
+    input.metadataSha === undefined
+      ? NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(tarball)).digest("hex")
+      : input.metadataSha;
+  if (sha !== null) NodeFS.writeFileSync(NodePath.join(toolchain, ".archive-sha256"), `${sha}\n`);
+  const repo = input.metadataRepo === undefined ? "anomalyco/blood" : input.metadataRepo;
+  if (repo !== null) NodeFS.writeFileSync(NodePath.join(toolchain, ".source-repo"), `${repo}\n`);
+  NodeFS.symlinkSync("toolchains/v0.0.28", NodePath.join(home, ".blood/default"));
+  const boxDefault = NodePath.join(boxHome, ".blood/default");
+  if (input.boxToolchain === "matching") {
+    NodeFS.mkdirSync(boxToolchain, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(boxToolchain, "blood"), BLOOD_SERVER_BODY, { mode: 0o755 });
+    NodeFS.mkdirSync(NodePath.join(boxToolchain, "std-store"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(boxToolchain, "std-store/sysroot.k2"), "std 0.0.28\n");
+    NodeFS.symlinkSync("toolchains/v0.0.28", boxDefault);
+  } else {
+    NodeFS.symlinkSync("toolchains/v0.0.21", boxDefault);
+    if (input.boxToolchain === "custom") {
+      NodeFS.mkdirSync(boxToolchain, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(boxToolchain, "blood"), "#!/bin/sh\necho old\n");
+      NodeFS.writeFileSync(NodePath.join(boxToolchain, "custom.txt"), "custom\n");
+    }
+  }
+  NodeFS.writeFileSync(NodePath.join(boxHome, ".t3box/bin/plain"), '#!/bin/sh\nexec "$@"\n', {
+    mode: 0o755,
+  });
+  const curlLog = NodePath.join(dir, "curl.log");
+  NodeFS.writeFileSync(
+    NodePath.join(bin, "curl"),
+    `#!/bin/sh
+printf '%s\\n' "$*" >> '${curlLog}'
+${input.curlFail ? "exit 22" : ""}
+out=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$arg"; fi
+  prev="$arg"
+done
+[ -n "$out" ] || exit 2
+cp '${tarball}' "$out"
+`,
+    { mode: 0o755 },
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(bin, "ssh"),
+    `#!/bin/bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -M) master=1; shift ;;
+    -S) socket="$2"; shift 2 ;;
+    -o|-i|-p|-R|-L) shift 2 ;;
+    -*) shift ;;
+    *) shift; break ;;
+  esac
+done
+[ -z "$master" ] || { : > "$socket"; exec sleep 1000; }
+cmd=$(printf '%s' "$*" | sed "s|${home}|${boxHome}|g")
+exec sh -c "$cmd"
+`,
+    { mode: 0o755 },
+  );
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  const keyFile = NodePath.join(dir, "key");
+  NodeFS.writeFileSync(keyFile, "");
+  NodeFS.writeFileSync(`${keyFile}.pub`, "");
+  const gateway = {
+    port: 1,
+    certificate: "",
+    secretFor: () => "pass",
+    placeholder: () => "none",
+    target: (port: number) => port,
+    allow: () => {},
+  } as unknown as BoxGateway;
+  const box = await BoxConnection.open(
+    {
+      address: { machineId: "m1", host: "none", port: 1, token: "none" },
+      home,
+      imageTime: 1_700_000_000_000,
+      stateDir: NodePath.join(dir, "state"),
+      attachmentsDir: NodePath.join(dir, "attachments"),
+      keyFile,
+      loopbackPorts: [],
+      gateway,
+      keyFiles: [],
+      saved: true,
+    },
+    async () => {},
+  );
+  const cleanup = () => {
+    box.close();
+    process.env.PATH = path;
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  };
+  return { dir, home, boxHome, toolchain, boxToolchain, curlLog, box, cleanup };
+}
+
+function stagingLeftovers(toolchains: string): ReadonlyArray<string> {
+  return NodeFS.readdirSync(toolchains).filter((name) => name.startsWith(".seed."));
+}
+
+NodeTest.it(
+  "downloads a missing official Blood toolchain directly before checksum rsync and keeps the symlink",
+  { skip: !has("rsync") },
+  async (test) => {
+    const f = await bloodSeedFixture({ archiveLayout: "wrapped", serverExtra: true });
+    test.after(f.cleanup);
+    await f.box.homeReady;
+    const boxToolchain = f.boxToolchain;
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(boxToolchain, "blood"), "utf8"),
+      BLOOD_SERVER_BODY,
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(boxToolchain, "std-store/sysroot.k2"), "utf8"),
+      "std 0.0.28\n",
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(boxToolchain, "server-extra.txt"), "utf8"),
+      "from server\n",
+      "authoritative checksum rsync still runs after seeding",
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(boxToolchain, ".archive-sha256"), "utf8").trim(),
+      NodeCrypto.createHash("sha256")
+        .update(NodeFS.readFileSync(NodePath.join(f.dir, "archive.tar.gz")))
+        .digest("hex"),
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(
+        NodePath.join(f.boxHome, ".blood/toolchains/v0.0.28/.source-repo"),
+        "utf8",
+      ).trim(),
+      "anomalyco/blood",
+    );
+    NodeAssert.equal(
+      NodeFS.readlinkSync(NodePath.join(f.boxHome, ".blood/default")),
+      "toolchains/v0.0.28",
+    );
+    NodeAssert.equal(
+      NodeFS.existsSync(NodePath.join(f.boxHome, ".blood/toolchains/v0.0.21")),
+      true,
+    );
+    NodeAssert.deepEqual(stagingLeftovers(NodePath.join(f.boxHome, ".blood/toolchains")), []);
+    const calls = NodeFS.readFileSync(f.curlLog, "utf8").trim().split("\n");
+    NodeAssert.equal(calls.length, 1);
+    NodeAssert.match(
+      calls[0]!,
+      /https:\/\/github\.com\/anomalyco\/blood\/releases\/download\/v0\.0\.28\/blood-0\.0\.28-linux-x86_64\.tar\.gz/,
+    );
+    NodeAssert.doesNotMatch(calls[0]!, /--user|--netrc|Authorization|\/\/.*@/);
+  },
+);
+
+NodeTest.it(
+  "rejects a Blood archive with a bad hash before extracting and falls back to rsync",
+  { skip: !has("rsync") },
+  async (test) => {
+    const f = await bloodSeedFixture({
+      metadataSha: "0".repeat(64),
+      archiveCanary: true,
+      curlFail: false,
+    });
+    test.after(f.cleanup);
+    await f.box.homeReady;
+    NodeAssert.equal(
+      NodeFS.readFileSync(f.curlLog, "utf8").includes("blood-0.0.28-linux-x86_64.tar.gz"),
+      true,
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(f.boxToolchain, "blood"), "utf8"),
+      BLOOD_SERVER_BODY,
+      "normal rsync still brings the toolchain",
+    );
+    NodeAssert.equal(
+      NodeFS.existsSync(NodePath.join(f.boxToolchain, "canary.txt")),
+      false,
+      "archive must not be extracted when its hash differs",
+    );
+    NodeAssert.deepEqual(stagingLeftovers(NodePath.join(f.boxHome, ".blood/toolchains")), []);
+  },
+);
+
+NodeTest.it(
+  "skips the Blood download when the toolchain is already present",
+  { skip: !has("rsync") },
+  async (test) => {
+    const f = await bloodSeedFixture({ boxToolchain: "matching" });
+    test.after(f.cleanup);
+    await f.box.homeReady;
+    NodeAssert.equal(NodeFS.existsSync(f.curlLog), false, "no download needed");
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(f.boxToolchain, "blood"), "utf8"),
+      BLOOD_SERVER_BODY,
+    );
+  },
+);
+
+NodeTest.it(
+  "preserves an existing custom Blood install instead of downloading over it",
+  { skip: !has("rsync") },
+  async (test) => {
+    const f = await bloodSeedFixture({ boxToolchain: "custom" });
+    test.after(f.cleanup);
+    await f.box.homeReady;
+    NodeAssert.equal(NodeFS.existsSync(f.curlLog), false, "existing install is not replaced");
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(f.boxToolchain, "custom.txt"), "utf8"),
+      "custom\n",
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(f.boxToolchain, "blood"), "utf8"),
+      BLOOD_SERVER_BODY,
+    );
+    NodeAssert.equal(
+      NodeFS.readlinkSync(NodePath.join(f.boxHome, ".blood/default")),
+      "toolchains/v0.0.28",
+    );
+  },
+);
+
+NodeTest.it(
+  "falls back to rsync when the Blood download is offline",
+  { skip: !has("rsync") },
+  async (test) => {
+    const f = await bloodSeedFixture({ curlFail: true, archiveCanary: true });
+    test.after(f.cleanup);
+    await f.box.homeReady;
+    NodeAssert.equal(NodeFS.existsSync(f.curlLog), true);
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(f.boxToolchain, "blood"), "utf8"),
+      BLOOD_SERVER_BODY,
+    );
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(f.boxToolchain, "canary.txt")), false);
+    NodeAssert.deepEqual(stagingLeftovers(NodePath.join(f.boxHome, ".blood/toolchains")), []);
+  },
+);
+
+NodeTest.it(
+  "ignores Blood toolchains without trusted official metadata",
+  { skip: !has("rsync") },
+  async (test) => {
+    const f = await bloodSeedFixture({ metadataRepo: "someone/fork", metadataSha: null });
+    test.after(f.cleanup);
+    await f.box.homeReady;
+    NodeAssert.equal(NodeFS.existsSync(f.curlLog), false, "invalid metadata never downloads");
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(f.boxToolchain, "blood"), "utf8"),
+      BLOOD_SERVER_BODY,
+    );
   },
 );
 
