@@ -22,3 +22,9 @@ export const SETTINGS = [
 ];
 /** Inside those, but only for this server: the password of its own OpenCode service. */
 export const SERVER_ONLY = [".config/opencode/service.json"];
+
+/**
+ * Blood's launcher, default toolchain and profiler libraries, plus every installed toolchain.
+ * The launcher can fall back to a matching toolchain beside the default binary, so these travel together.
+ */
+export const BLOOD_PROGRAMS = [".blood/bin", ".blood/default", ".blood/prof", ".blood/toolchains"];

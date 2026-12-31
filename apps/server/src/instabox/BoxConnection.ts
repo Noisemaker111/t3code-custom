@@ -11,7 +11,7 @@ import * as NodeReadline from "node:readline";
 import * as NodeZlib from "node:zlib";
 
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
-import { SERVER_ONLY, SETTINGS } from "./boxHome.ts";
+import { BLOOD_PROGRAMS, SERVER_ONLY, SETTINGS } from "./boxHome.ts";
 import { ghProgram } from "../github/hostGh.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { type BoxRepositories, repositoriesOf } from "./BoxGitHub.ts";
@@ -85,9 +85,7 @@ const NOT_PREPARED = "t3box-not-prepared";
 const PROGRAM_FILES = [
   ".local/bin",
   ".local/lib/node_modules",
-  ".blood/bin",
-  ".blood/default",
-  ".blood/prof",
+  ...BLOOD_PROGRAMS,
   ".4thwall-githooks",
 ];
 
@@ -97,6 +95,7 @@ const LAUNCHERS = [".blood/bin", ".blood/prof", ".local/bin", ".4thwall-githooks
 /** Critical launchers, profiling libs, and instruction/hook configs verified by content on first connect even if older than the image. */
 const ALWAYS_VERIFY_ON_FIRST_CONNECT = [
   ".blood/bin/blood",
+  ".blood/default",
   ".blood/default/blood",
   ".blood/prof/libprof.so",
   ".blood/prof/libcnt.so",
@@ -636,7 +635,8 @@ export class BoxConnection {
   /**
    * All settings the first time, then what changed here since; programs only since the image. Each save
    * looks at the settings and the launchers, not at the gigabytes, and advances its own stamp so changed
-   * launchers or settings are synced once instead of re-uploaded on every save.
+   * launchers or settings are synced once instead of re-uploaded on every save. A stamp from an older
+   * program list is treated as missing, so boxes from before `PROGRAM_FILES` grew sync the new paths.
    */
   private async bringHome(scope: "all" | "settings" = "all"): Promise<void> {
     const from = Date.now();
@@ -644,10 +644,11 @@ export class BoxConnection {
     const { home, stateDir, imageTime } = this.input;
     const stamp = NodePath.join(stateDir, "home");
     const settingsStamp = NodePath.join(stateDir, "home-settings");
-    const before = NodeFS.existsSync(stamp) ? Number(NodeFS.readFileSync(stamp, "utf8")) : null;
-    const settingsBefore = NodeFS.existsSync(settingsStamp)
-      ? Number(NodeFS.readFileSync(settingsStamp, "utf8"))
-      : null;
+    const homeStamp = readStamp(stamp);
+    const settingsStampState = readStamp(settingsStamp);
+    const before = homeStamp?.version === HOME_SYNC_VERSION ? homeStamp.at : null;
+    const settingsBefore =
+      settingsStampState?.version === HOME_SYNC_VERSION ? settingsStampState.at : null;
     const since =
       scope === "all" ? (before ?? imageTime) : Math.max(settingsBefore ?? 0, before ?? imageTime);
     const present = (files: ReadonlyArray<string>) =>
@@ -656,15 +657,20 @@ export class BoxConnection {
       (rel) => !SERVER_ONLY.includes(rel) && !NodeFS.existsSync(NodePath.join(home, rel)),
     );
     const absentKey = absent.join("\0");
-    const initialFull = scope === "all" && before === null;
+    const freshBox = homeStamp === null;
+    const stalePrograms = scope === "all" && homeStamp !== null && before === null;
+    const initialFull = scope === "all" && freshBox;
     const [settings, programs] = await Promise.all([
       initialFull ? present(SETTINGS) : changedSince(home, present(SETTINGS), since),
       changedSince(home, present(scope === "all" ? PROGRAM_FILES : LAUNCHERS), since),
     ]);
     const files = [...settings, ...programs].filter((rel) => !SERVER_ONLY.includes(rel));
-    const verified = initialFull ? present(ALWAYS_VERIFY_ON_FIRST_CONNECT) : [];
+    const verified = initialFull || stalePrograms ? present(ALWAYS_VERIFY_ON_FIRST_CONNECT) : [];
     await this.sync.rsync("toBox", home, files, [
       "-r",
+      // A receiver symlink such as ~/.blood/default must stay a symlink; without this, sending a
+      // file beneath it makes rsync replace it with a directory holding only that file.
+      "--keep-dirlinks",
       // The image may still have a setting that is gone here. Nothing of the box's own is there yet.
       ...(initialFull ? ["--delete"] : []),
       ...SERVER_ONLY.map((rel) => `--exclude=/${rel}`),
@@ -678,11 +684,11 @@ export class BoxConnection {
     this.lastAbsent = absentKey;
     // Run sequentially after the initial --delete pass to avoid concurrent writes to overlapping paths.
     if (verified.length > 0) {
-      await this.sync.rsync("toBox", home, verified, ["-r", "--checksum"]);
+      await this.sync.rsync("toBox", home, verified, ["-r", "--checksum", "--keep-dirlinks"]);
     }
     // Advance settings stamp so changed launchers/settings sync once; full stamp tracks PROGRAM_FILES too.
-    if (scope === "all") NodeFS.writeFileSync(stamp, String(from));
-    NodeFS.writeFileSync(settingsStamp, String(from));
+    if (scope === "all") writeStamp(stamp, from);
+    writeStamp(settingsStamp, from);
     this.lastSettingsCheckAt = from;
   }
 
@@ -1002,6 +1008,31 @@ function fileState(home: string, files: ReadonlyArray<string>): string {
   };
   files.forEach(visit);
   return out.join("\n");
+}
+
+/** Bumped when what a box syncs from the server's home changes; older stamps resync once. */
+const HOME_SYNC_VERSION = 2;
+
+interface HomeStamp {
+  readonly version: number;
+  readonly at: number;
+}
+
+/** Reads either the current `version:epochMs` stamp or a legacy epochMs-only stamp. */
+function readStamp(file: string): HomeStamp | null {
+  if (!NodeFS.existsSync(file)) return null;
+  const text = NodeFS.readFileSync(file, "utf8").trim();
+  const [version, at] = text.split(":");
+  if (version !== undefined && at !== undefined) {
+    const parsed = Number(at);
+    if (Number.isFinite(parsed)) return { version: Number(version), at: parsed };
+  }
+  const legacy = Number(version);
+  return Number.isFinite(legacy) ? { version: 0, at: legacy } : null;
+}
+
+function writeStamp(file: string, at: number): void {
+  NodeFS.writeFileSync(file, `${HOME_SYNC_VERSION}:${at}`);
 }
 
 /**

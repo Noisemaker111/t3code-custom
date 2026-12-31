@@ -78,4 +78,4 @@ New boxes start from the newest image, which holds the server's programs, settin
 node scripts/box-snapshot.mjs
 ```
 
-Boxes made ahead from an older image are replaced. Smaller changes to programs and settings reach every box without a new image: settings and the `blood` launcher at the next save, other programs when the box connects. A login shell finds the same programs as any other, because the box's `~/.profile` puts back the PATH that the image's own profile replaces.
+Boxes made ahead from an older image are replaced. Smaller changes to programs and settings reach every box without a new image: settings and the `blood` launcher at the next save, other programs (including a newly installed Blood toolchain) when the box connects. The refresh also builds and runs a small program against Blood's standard library in the image, so a compiler without its std-store is never saved. A login shell finds the same programs as any other, because the box's `~/.profile` puts back the PATH that the image's own profile replaces.

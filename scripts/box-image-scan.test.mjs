@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { SERVER_ONLY, SETTINGS } from "../apps/server/src/instabox/boxHome.ts";
+import { BLOOD_PROGRAMS, SERVER_ONLY, SETTINGS } from "../apps/server/src/instabox/boxHome.ts";
 import { findLogins, loginHashes } from "./box-image-scan.mjs";
 
 const put = (root, files) => {
@@ -56,4 +56,13 @@ NodeTest.it("lists no login among the settings an image carries", () => {
     [],
   );
   NodeAssert.ok(SERVER_ONLY.includes(".config/opencode/service.json"));
+});
+
+NodeTest.it("packages every part of the Blood installation together", () => {
+  NodeAssert.deepEqual(BLOOD_PROGRAMS, [
+    ".blood/bin",
+    ".blood/default",
+    ".blood/prof",
+    ".blood/toolchains",
+  ]);
 });

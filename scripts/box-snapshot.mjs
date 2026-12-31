@@ -8,7 +8,8 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { SERVER_ONLY, SETTINGS } from "../apps/server/src/instabox/boxHome.ts";
+import { BLOOD_PROGRAMS, SERVER_ONLY, SETTINGS } from "../apps/server/src/instabox/boxHome.ts";
+import { BLOOD_STDLIB_SMOKE } from "./box-blood.mjs";
 import { loginHashes } from "./box-image-scan.mjs";
 
 const HOME = NodeOS.homedir();
@@ -66,10 +67,7 @@ function programs() {
   const out = [
     ".local/bin",
     ".local/opt",
-    ".blood/bin",
-    ".blood/default",
-    ".blood/prof",
-    ".blood/toolchains",
+    ...BLOOD_PROGRAMS,
     ".4thwall-githooks",
     ".agents/skills",
   ];
@@ -179,8 +177,13 @@ try {
     });
   remote(PREPARE);
 
+  const blood = new Set(BLOOD_PROGRAMS);
   const jobs = [
-    ...programs().map((rel) => ({ rel, args: ["--delete"] })),
+    // Toolchain archives keep fixed 1970 mtimes, so compare bytes instead of trusting size+mtime.
+    ...programs().map((rel) => ({
+      rel,
+      args: ["--delete", ...(blood.has(rel) ? ["--checksum"] : [])],
+    })),
     ...SETTINGS.filter((rel) => NodeFS.existsSync(NodePath.join(HOME, rel))).map((rel) => ({
       rel,
       args: ["--delete", ...SERVER_ONLY.map((file) => `--exclude=/${file}`)],
@@ -218,7 +221,13 @@ try {
   );
 
   log("checking the image runs the server's programs");
-  const check = `export HOME=${HOME} PATH=${HOME}/.local/bin:$PATH; claude --version; codex --version; opencode --version; blood --version`;
+  const check = `set -e
+export HOME=${HOME} PATH=${HOME}/.local/bin:$PATH
+claude --version
+codex --version
+opencode --version
+blood --version
+${BLOOD_STDLIB_SMOKE}`;
   const versions = (text) =>
     text
       .trim()

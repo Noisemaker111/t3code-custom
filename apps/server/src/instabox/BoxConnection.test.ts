@@ -7,11 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import * as NodeTimersPromises from "node:timers/promises";
 
-import {
-  BoxConnection,
-  PROBE_CONNECT_TIMEOUT_SECONDS,
-  PROBE_MS,
-} from "./BoxConnection.ts";
+import { BoxConnection, PROBE_CONNECT_TIMEOUT_SECONDS, PROBE_MS } from "./BoxConnection.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
 import { antigravityOutputFiles } from "./BoxShell.ts";
@@ -561,5 +557,123 @@ exec sh -c "$cmd"
       false,
       "host deletion of managed config file must propagate to box",
     );
+  },
+);
+
+NodeTest.it(
+  "syncs a matching Blood toolchain with a default symlink and invalidates legacy home stamps",
+  { skip: !has("rsync") },
+  async (test) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-blood-"));
+    const home = NodePath.join(dir, "home");
+    const boxHome = NodePath.join(dir, "box-home");
+    const bin = NodePath.join(dir, "bin");
+    for (const folder of [
+      NodePath.join(home, ".blood/bin"),
+      NodePath.join(home, ".blood/toolchains/v0.0.28/std-store"),
+      NodePath.join(boxHome, ".blood/bin"),
+      NodePath.join(boxHome, ".blood/toolchains/v0.0.21"),
+      bin,
+    ]) {
+      NodeFS.mkdirSync(folder, { recursive: true });
+    }
+    NodeFS.writeFileSync(NodePath.join(home, ".blood/bin/blood"), "#!/bin/sh\n", {
+      mode: 0o755,
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(home, ".blood/toolchains/v0.0.28/blood"),
+      "#!/bin/sh\necho 0.0.28\n",
+      { mode: 0o755 },
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(home, ".blood/toolchains/v0.0.28/std-store/sysroot.k2"),
+      "std 0.0.28\n",
+    );
+    NodeFS.symlinkSync("toolchains/v0.0.28", NodePath.join(home, ".blood/default"));
+    // The old image has an older default and only its matching toolchain.
+    NodeFS.writeFileSync(NodePath.join(boxHome, ".blood/toolchains/v0.0.21/blood"), "old\n", {
+      mode: 0o755,
+    });
+    NodeFS.symlinkSync("toolchains/v0.0.21", NodePath.join(boxHome, ".blood/default"));
+    const stateDir = NodePath.join(dir, "state");
+    NodeFS.mkdirSync(stateDir, { recursive: true });
+    // Legacy stamps were written after programs synced, so they can be newer than the new toolchain.
+    const legacyStamp = "1800000000000";
+    NodeFS.writeFileSync(NodePath.join(stateDir, "home"), legacyStamp);
+    NodeFS.writeFileSync(NodePath.join(stateDir, "home-settings"), legacyStamp);
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "ssh"),
+      `#!/bin/bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -M) master=1; shift ;;
+    -S) socket="$2"; shift 2 ;;
+    -o|-i|-p|-R|-L) shift 2 ;;
+    -*) shift ;;
+    *) shift; break ;;
+  esac
+done
+[ -z "$master" ] || { : > "$socket"; exec sleep 1000; }
+cmd=$(printf '%s' "$*" | sed "s|${home}|${boxHome}|g")
+exec sh -c "$cmd"
+`,
+      { mode: 0o755 },
+    );
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    const keyFile = NodePath.join(dir, "key");
+    NodeFS.writeFileSync(keyFile, "");
+    NodeFS.writeFileSync(`${keyFile}.pub`, "");
+    const gateway = {
+      port: 1,
+      certificate: "",
+      secretFor: () => "pass",
+      placeholder: () => "none",
+      target: (port: number) => port,
+      allow: () => {},
+    } as unknown as BoxGateway;
+    const control = NodePath.join(boxHome, ".t3box");
+    NodeFS.mkdirSync(NodePath.join(control, "bin"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(control, "bin/plain"), '#!/bin/sh\nexec "$@"\n', {
+      mode: 0o755,
+    });
+    const box = await BoxConnection.open(
+      {
+        address: { machineId: "m1", host: "none", port: 1, token: "none" },
+        home,
+        imageTime: 1_700_000_000_000,
+        stateDir,
+        attachmentsDir: NodePath.join(dir, "attachments"),
+        keyFile,
+        loopbackPorts: [],
+        gateway,
+        keyFiles: [],
+        saved: true,
+      },
+      async () => {},
+    );
+    test.after(() => {
+      box.close();
+      process.env.PATH = path;
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    });
+    await box.homeReady;
+    const defaultLink = NodePath.join(boxHome, ".blood/default");
+    NodeAssert.equal(NodeFS.lstatSync(defaultLink).isSymbolicLink(), true);
+    NodeAssert.equal(NodeFS.readlinkSync(defaultLink), "toolchains/v0.0.28");
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(defaultLink, "blood"), "utf8"),
+      "#!/bin/sh\necho 0.0.28\n",
+      "the default symlink must resolve to the synced toolchain",
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(
+        NodePath.join(boxHome, ".blood/toolchains/v0.0.28/std-store/sysroot.k2"),
+        "utf8",
+      ),
+      "std 0.0.28\n",
+      "the matching toolchain and std-store must reach the box",
+    );
+    NodeAssert.match(NodeFS.readFileSync(NodePath.join(stateDir, "home"), "utf8"), /^\d+:\d+$/);
   },
 );
