@@ -193,6 +193,29 @@ const FETCHED = /^refs\/(remotes|tags)\//;
  */
 function moveRefs(root, refs, message) {
   if (refs.length === 0) return {};
+  // Deleting a ref another symbolic ref points at would leave that ref dangling; remove it too.
+  const deleting = new Set(refs.filter((ref) => ref.value === null).map((ref) => ref.name));
+  if (deleting.size > 0) {
+    const listed = run(root, ["for-each-ref", "--format=%(symref) %(refname)", "refs/"]);
+    if (listed.status === 0) {
+      const links = [];
+      for (const text of listed.stdout.toString("utf8").split("\n")) {
+        const at = text.indexOf(" ");
+        if (at > 0) links.push([text.slice(0, at), text.slice(at + 1)]);
+      }
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const [target, name] of links) {
+          if (deleting.has(target) && !deleting.has(name)) {
+            deleting.add(name);
+            refs = [...refs, { name, value: null }];
+            grew = true;
+          }
+        }
+      }
+    }
+  }
   const line = ({ name, value, old }) => value === null ? "delete " + name + (old ? " " + old : "") : "update " + name + " " + value + (old === undefined ? "" : " " + (old ?? "0".repeat(value.length)));
   const move = (some) => run(root, ["-c", "core.filesRefLockTimeout=5000", "-c", "core.packedRefsTimeout=5000", "update-ref", "--stdin", "--no-deref", "-m", message], { input: some.map(line).join("\n") + "\n" });
   if (move(refs).status === 0) return {};
@@ -412,6 +435,42 @@ const commands = {
   },
 
   refs: () => refsOf(request().root),
+
+  /**
+   * Whether this checkout already has a commit and its tree, or fetches them from a public remote
+   * into its existing object base. Image refs are negotiation tips so the fetch sends only the
+   * delta since the prepared image. Leaves refs, index and worktree alone.
+   */
+  fetchObject() {
+    const { root, url, sha, tips, timeoutMs } = request();
+    const where = places(root);
+    if (where === null) return { present: false, fetched: false, shallow: [], partial: false };
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_LAZY_FETCH: "1" };
+    const partial = spawnSync("git", ["-C", root, "config", "--get-regexp", "^(extensions\\.partialClone|remote\\..*\\.promisor)$"], { env }).stdout.toString().trim() !== "";
+    const shallowNow = () => shallowCommitsOf(where.commonDir);
+    if (partial) return { present: false, fetched: false, shallow: shallowNow(), partial: true };
+    const has = (rev) => spawnSync("git", ["-C", root, "cat-file", "-e", rev], { env }).status === 0;
+    const present = has(sha + "^{commit}") && has(sha + "^{tree}");
+    if (present || !url || !sha) return { present, fetched: false, shallow: shallowNow(), partial: false };
+    const args = ["-C", root, "-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "-q", "--no-tags"];
+    for (const tip of Array.isArray(tips) ? tips : []) {
+      if (typeof tip === "string" && /^[0-9a-f]{40,64}$/.test(tip)) args.push("--negotiation-tip=" + tip);
+    }
+    args.push(url, sha);
+    const fetched = spawnSync("git", args, {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null" },
+      timeout: typeof timeoutMs === "number" ? timeoutMs : 60000,
+      maxBuffer: 1 << 24,
+    });
+    const ok = fetched.status === 0 && has(sha + "^{commit}") && has(sha + "^{tree}");
+    return {
+      present: ok,
+      fetched: fetched.status === 0,
+      shallow: shallowNow(),
+      partial: false,
+      error: ok ? "" : String(fetched.stderr ?? fetched.error ?? "").trim().slice(0, 300),
+    };
+  },
 
   /** Everything in a checkout as one commit, without touching its index or branches. */
   capture() {

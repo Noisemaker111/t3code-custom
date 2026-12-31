@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- drives real git checkouts in temp dirs through node:test.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -21,7 +22,7 @@ const namespace = has("unshare", "-rm", "true")
   : has("sudo", "-n", "unshare", "-m", "true")
     ? {
         enter: "sudo -n unshare -m",
-        leave: `setpriv --reuid ${uid} --regid ${gid} --clear-groups env HOME="${NodeOS.homedir()}" PATH="${process.env.PATH}"`,
+        leave: `setpriv --reuid ${uid} --regid ${gid} --clear-groups env HOME="${NodeOS.homedir()}" PATH="$PATH"`,
       }
     : null;
 const canMount = namespace !== null && has("rsync", "--version");
@@ -87,6 +88,7 @@ function fakeBox() {
   NodeFS.writeFileSync(
     shell,
     `#!/bin/sh
+export T3_TEST_SIDE=box
 shift
 case "$*" in *"rsync --server"*) if [ -x "${dir}/meanwhile" ]; then "${dir}/meanwhile"; fi ;; esac
 exec ${namespace?.enter} sh -c 'mount --bind "${boxWork}" "${work}"; exec "$@"' b ${namespace?.leave} sh -c "$*"
@@ -131,6 +133,170 @@ function deltaText(seed: number, lineCount = 2000): string {
     lines.push(`line ${i} ${next()}${next()}${next()}${next()}\n`);
   }
   return lines.join("");
+}
+
+interface GitCalls {
+  readonly log: string;
+  readonly wrap: string;
+}
+
+/** Wraps git so tests can see server pack output bytes and object counts without changing sync code. */
+function gitCalls(dir: string): GitCalls {
+  const log = NodePath.join(dir, "git-calls.log");
+  const wrap = NodePath.join(dir, "git-wrap");
+  NodeFS.mkdirSync(wrap, { recursive: true });
+  const real = NodeChildProcess.execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  NodeFS.writeFileSync(
+    NodePath.join(wrap, "git"),
+    `#!/bin/sh
+side=server
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-C" ] && [ -f "$arg/.git/t3-box-marker" ]; then side=box; fi
+  prev="$arg"
+done
+case "$*" in
+  *"pack-objects"*)
+    tmp=$(mktemp)
+    "${real}" "$@" > "$tmp"
+    code=$?
+    bytes=$(wc -c < "$tmp" | tr -d ' ')
+    objects=0
+    if [ "$bytes" -ge 12 ]; then objects=$(od -An -tu4 -j8 -N4 --endian=big "$tmp" | tr -d ' '); fi
+    printf '%s pack-objects %s %s\n' "$side" "$bytes" "$objects" >> "${log}"
+    cat "$tmp"
+    rm -f "$tmp"
+    exit "$code"
+    ;;
+  *" fetch "*)
+    printf '%s fetch %s\n' "$side" "$*" >> "${log}"
+    exec "${real}" "$@"
+    ;;
+  *) exec "${real}" "$@" ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  return { log, wrap };
+}
+
+async function withGitTestEnv<A>(calls: GitCalls, run: () => Promise<A>): Promise<A> {
+  const before = process.env.PATH;
+  process.env.PATH = `${calls.wrap}:${process.env.PATH ?? ""}`;
+  try {
+    return await run();
+  } finally {
+    if (before === undefined) delete process.env.PATH;
+    else process.env.PATH = before;
+  }
+}
+
+function readGitCalls(calls: GitCalls): Array<{ side: string; kind: string; rest: string }> {
+  if (!NodeFS.existsSync(calls.log)) return [];
+  return NodeFS.readFileSync(calls.log, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [side, kind, ...rest] = line.split(" ");
+      return { side: side!, kind: kind!, rest: rest.join(" ") };
+    });
+}
+
+function serverPacks(calls: GitCalls): Array<{ bytes: number; objects: number }> {
+  return readGitCalls(calls)
+    .filter((entry) => entry.side === "server" && entry.kind === "pack-objects")
+    .map((entry) => {
+      const [bytes, objects] = entry.rest.split(" ").map(Number);
+      return { bytes: bytes!, objects: objects! };
+    });
+}
+
+async function publicImageFixture(input: {
+  readonly shallow?: boolean;
+  readonly current?: boolean;
+  readonly unpublished?: boolean;
+  readonly missingRemote?: boolean;
+}) {
+  const { dir, work, boxWork, sync, command, sh } = fakeBox();
+  const remote = NodePath.join(dir, "remote.git");
+  const origin = NodePath.join(dir, "origin");
+  NodeFS.mkdirSync(origin);
+  const base = sh(origin);
+  sh(dir)(`git init -q --bare -b main '${remote}'`);
+  base(`git init -q -b main && ${identity}`);
+  NodeFS.writeFileSync(NodePath.join(origin, "big.bin"), NodeCrypto.randomBytes(600_000));
+  NodeFS.writeFileSync(NodePath.join(origin, "old.txt"), "old\n");
+  base(`git add . && git commit -qm A && git push -q '${remote}' main:main`);
+  const commitA = base("git rev-parse HEAD");
+  const boxRoot = NodePath.join(boxWork, "Projects/OpenARK");
+  NodeFS.mkdirSync(boxRoot, { recursive: true });
+  if (input.current) {
+    NodeFS.writeFileSync(NodePath.join(origin, "new.txt"), "new\n");
+    NodeFS.writeFileSync(NodePath.join(origin, "old.txt"), "old\nnew\n");
+    base(`git add . && git commit -qm B && git push -q '${remote}' main:main`);
+  }
+  const imageClone = input.shallow
+    ? `git clone -q --depth 1 'file://${remote}' '${boxRoot}'`
+    : `git clone -q '${remote}' '${boxRoot}'`;
+  sh(dir)(imageClone);
+  NodeFS.writeFileSync(NodePath.join(boxRoot, ".git/t3-box-marker"), "box");
+  if (!input.current) {
+    for (const entry of NodeFS.readdirSync(boxRoot)) {
+      if (entry !== ".git")
+        NodeFS.rmSync(NodePath.join(boxRoot, entry), { recursive: true, force: true });
+    }
+    NodeFS.rmSync(NodePath.join(boxRoot, ".git/index"), { force: true });
+  } else {
+    for (const entry of NodeFS.readdirSync(boxRoot)) {
+      if (entry !== ".git")
+        NodeFS.rmSync(NodePath.join(boxRoot, entry), { recursive: true, force: true });
+    }
+    NodeFS.rmSync(NodePath.join(boxRoot, ".git/index"), { force: true });
+  }
+  let commitB = commitA;
+  if (!input.current) {
+    NodeFS.writeFileSync(NodePath.join(origin, "new.txt"), "new\n");
+    NodeFS.writeFileSync(NodePath.join(origin, "old.txt"), "old\nnew\n");
+    base(`git add . && git commit -qm B`);
+    commitB = base("git rev-parse HEAD");
+    if (!input.unpublished) base(`git push -q '${remote}' main:main`);
+  } else {
+    commitB = base("git rev-parse HEAD");
+  }
+  const root = NodePath.join(work, "Projects/OpenARK");
+  NodeFS.mkdirSync(NodePath.dirname(root), { recursive: true });
+  sh(dir)(
+    input.unpublished
+      ? `git clone -q '${remote}' '${root}' && git -C '${root}' reset -q --hard '${commitA}'`
+      : `git clone -q '${remote}' '${root}'`,
+  );
+  const rewrite = input.missingRemote
+    ? `file://${NodePath.join(dir, "missing.git")}`
+    : `file://${remote}`;
+  sh(root)(
+    `git remote set-url origin 'https://github.com/anomalyco/OpenARK.git' && git config --local 'url.${rewrite}.insteadOf' 'https://github.com/anomalyco/OpenARK.git' && ${identity} && git branch other '${commitA}'`,
+  );
+  if (input.unpublished) {
+    NodeFS.writeFileSync(NodePath.join(root, "new.txt"), "new\n");
+    NodeFS.writeFileSync(NodePath.join(root, "old.txt"), "old\nnew\n");
+    sh(root)(`git add . && git commit -qm B && git branch -f other '${commitA}'`);
+    commitB = sh(root)("git rev-parse HEAD");
+  }
+  const calls = gitCalls(dir);
+  return {
+    dir,
+    work,
+    boxRoot,
+    root,
+    remote,
+    sync,
+    command,
+    sh,
+    calls,
+    commitA,
+    commitB,
+  };
 }
 
 NodeTest.it(
@@ -697,6 +863,131 @@ NodeTest.it(
     NodeAssert.equal(await inBox("rev-parse side"), sideCommit);
     NodeAssert.equal(await inBox("fsck --no-dangling"), "");
     NodeFS.rmSync(dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it(
+  "fetches a stale public image directly without a server pack or unrelated refs",
+  { skip: !canMount },
+  async () => {
+    const f = await publicImageFixture({});
+    await withGitTestEnv(f.calls, async () => {
+      await f.sync.sync(f.root);
+      const inBox = async (script: string) =>
+        (await runProcess(...f.command(script))).toString("utf8").trim();
+      NodeAssert.equal(await inBox(`git -C '${f.root}' rev-parse HEAD`), f.commitB);
+      NodeAssert.equal(await inBox(`git -C '${f.root}' branch --show-current`), "main");
+      NodeAssert.equal(await inBox(`cat '${f.root}/new.txt'`), "new");
+      NodeAssert.equal(await inBox(`git -C '${f.root}' fsck --no-dangling`), "");
+      NodeAssert.equal(
+        await inBox(`git -C '${f.root}' for-each-ref '--format=%(refname)' refs/heads`),
+        "refs/heads/main",
+        "the server's unrelated branch stays out of the box",
+      );
+      const calls = readGitCalls(f.calls);
+      NodeAssert.equal(serverPacks(f.calls).length, 0, "no server pack was produced");
+      const fetches = calls.filter((entry) => entry.side === "box" && entry.kind === "fetch");
+      NodeAssert.equal(fetches.length, 1, "one incremental public fetch in the box");
+      NodeAssert.match(fetches[0]!.rest, new RegExp(`--negotiation-tip=${f.commitA}`));
+      NodeAssert.match(fetches[0]!.rest, new RegExp(f.commitB));
+      await f.sync.sync(f.root);
+      NodeAssert.equal(serverPacks(f.calls).length, 0, "second sync stays pack-free");
+      NodeAssert.equal(
+        readGitCalls(f.calls).filter((entry) => entry.kind === "fetch").length,
+        1,
+        "second sync fetches nothing",
+      );
+      NodeAssert.equal(
+        await inBox(`git -C '${f.root}' for-each-ref '--format=%(refname)' refs/heads`),
+        "refs/heads/main",
+      );
+    });
+    NodeFS.rmSync(f.dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it(
+  "reuses a current prepared image without fetching or packing",
+  { skip: !canMount },
+  async () => {
+    const f = await publicImageFixture({ current: true });
+    await withGitTestEnv(f.calls, async () => {
+      await f.sync.sync(f.root);
+      const inBox = async (script: string) =>
+        (await runProcess(...f.command(script))).toString("utf8").trim();
+      NodeAssert.equal(await inBox(`git -C '${f.root}' rev-parse HEAD`), f.commitB);
+      NodeAssert.equal(await inBox(`cat '${f.root}/new.txt'`), "new");
+      NodeAssert.equal(await inBox(`git -C '${f.root}' fsck --no-dangling`), "");
+      NodeAssert.equal(readGitCalls(f.calls).filter((entry) => entry.kind === "fetch").length, 0);
+      NodeAssert.equal(serverPacks(f.calls).length, 0);
+    });
+    NodeFS.rmSync(f.dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it(
+  "falls back to a small incremental server pack for unpublished public commits",
+  { skip: !canMount },
+  async () => {
+    const f = await publicImageFixture({ unpublished: true });
+    await withGitTestEnv(f.calls, async () => {
+      await f.sync.sync(f.root);
+      const inBox = async (script: string) =>
+        (await runProcess(...f.command(script))).toString("utf8").trim();
+      NodeAssert.equal(await inBox(`git -C '${f.root}' rev-parse HEAD`), f.commitB);
+      NodeAssert.equal(await inBox(`cat '${f.root}/new.txt'`), "new");
+      NodeAssert.equal(await inBox(`git -C '${f.root}' fsck --no-dangling`), "");
+      const packs = serverPacks(f.calls);
+      NodeAssert.equal(packs.length, 1);
+      NodeAssert.ok(packs[0]!.bytes < 80_000, `incremental pack was ${packs[0]!.bytes} bytes`);
+      NodeAssert.ok(packs[0]!.objects <= 8, `incremental pack had ${packs[0]!.objects} objects`);
+    });
+    NodeFS.rmSync(f.dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it(
+  "falls back to an incremental server pack when the public remote is unavailable",
+  { skip: !canMount },
+  async () => {
+    const f = await publicImageFixture({ missingRemote: true });
+    await withGitTestEnv(f.calls, async () => {
+      await f.sync.sync(f.root);
+      const inBox = async (script: string) =>
+        (await runProcess(...f.command(script))).toString("utf8").trim();
+      NodeAssert.equal(await inBox(`git -C '${f.root}' rev-parse HEAD`), f.commitB);
+      NodeAssert.equal(await inBox(`cat '${f.root}/new.txt'`), "new");
+      NodeAssert.equal(await inBox(`git -C '${f.root}' fsck --no-dangling`), "");
+      const packs = serverPacks(f.calls);
+      NodeAssert.equal(packs.length, 1);
+      NodeAssert.ok(packs[0]!.bytes < 80_000, `incremental pack was ${packs[0]!.bytes} bytes`);
+      NodeAssert.ok(packs[0]!.objects <= 8, `incremental pack had ${packs[0]!.objects} objects`);
+    });
+    NodeFS.rmSync(f.dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it(
+  "preserves shallow state when updating a shallow prepared image from public",
+  { skip: !canMount },
+  async () => {
+    const f = await publicImageFixture({ shallow: true });
+    await withGitTestEnv(f.calls, async () => {
+      await f.sync.sync(f.root);
+      const inBox = async (script: string) =>
+        (await runProcess(...f.command(script))).toString("utf8").trim();
+      NodeAssert.equal(await inBox(`git -C '${f.root}' rev-parse HEAD`), f.commitB);
+      NodeAssert.equal(await inBox(`cat '${f.root}/new.txt'`), "new");
+      NodeAssert.equal(await inBox(`git -C '${f.root}' rev-parse --is-shallow-repository`), "true");
+      NodeAssert.equal(await inBox(`git -C '${f.root}' fsck --no-dangling`), "");
+      NodeAssert.equal(serverPacks(f.calls).length, 0);
+      const fetches = readGitCalls(f.calls).filter(
+        (entry) => entry.side === "box" && entry.kind === "fetch",
+      );
+      NodeAssert.equal(fetches.length, 1);
+      NodeAssert.match(fetches[0]!.rest, new RegExp(`--negotiation-tip=${f.commitA}`));
+    });
+    NodeFS.rmSync(f.dir, { recursive: true, force: true });
   },
 );
 

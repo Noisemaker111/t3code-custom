@@ -285,6 +285,28 @@ export function githubOriginPath(origin: string): string | null {
   return match?.[1] ?? null;
 }
 
+interface FetchProbe {
+  readonly present: boolean;
+  readonly fetched: boolean;
+  readonly shallow: ReadonlyArray<string>;
+  readonly partial: boolean;
+}
+
+/** The branch HEAD names on a scan, if it is attached. */
+function adminBranchOf(scan: Scan): string | null {
+  const raw = scan.admin.HEAD;
+  if (raw === undefined) return null;
+  const head = Buffer.from(raw, "base64").toString("utf8").trim();
+  return /^ref: refs\/heads\/(.+)$/.exec(head)?.[1] ?? null;
+}
+
+function onlyRefs(
+  refs: Record<string, string>,
+  names: ReadonlySet<string>,
+): Record<string, string> {
+  return Object.fromEntries(Object.entries(refs).filter(([name]) => names.has(name)));
+}
+
 const checkoutTurns = new Map<string, Promise<void>>();
 const cachedRoots = new Map<string, string>();
 
@@ -557,6 +579,102 @@ export class BoxCheckoutSync {
     return { commit: fetched, branch };
   }
 
+  /** The public GitHub URL of a server checkout's origin, or null when it is private/elsewhere. */
+  private async publicOriginUrl(root: string): Promise<string | null> {
+    // Read the configured URL itself, not a transport-rewritten one.
+    const origin = await runProcess("git", [
+      "-C",
+      root,
+      "config",
+      "--get",
+      "remote.origin.url",
+    ]).then(
+      (out) => out.toString("utf8").trim(),
+      () => "",
+    );
+    const path = githubOriginPath(origin);
+    return path === null ? null : `https://github.com/${path}.git`;
+  }
+
+  /** Commits on the server's HEAD history that can be fetched from GitHub, closest base first. */
+  private async publicBaseCommits(
+    root: string,
+    server: Scan,
+    branch: string | null,
+  ): Promise<ReadonlyArray<string>> {
+    if (server.head === null) return [];
+    const candidateRefs = new Set<string>();
+    const add = (value: string | null) => {
+      if (value === null || value.trim() === "") return;
+      const name = value.trim();
+      candidateRefs.add(name);
+      if (!name.startsWith("refs/")) {
+        candidateRefs.add(`refs/remotes/origin/${name}`);
+        candidateRefs.add(`refs/heads/${name}`);
+      }
+    };
+    if (branch !== null) {
+      for (const suffix of ["t3-merge-base-ref", "gh-merge-base-ref", "t3-merge-base"]) {
+        const value = await runProcess("git", [
+          "-C",
+          root,
+          "config",
+          "--get",
+          `branch.${branch}.${suffix}`,
+        ]).then(
+          (out) => out.toString("utf8").trim(),
+          () => "",
+        );
+        add(value);
+      }
+      add(`refs/remotes/origin/${branch}`);
+    }
+    add("refs/remotes/origin/main");
+    add("refs/remotes/origin/master");
+    const remoteHead = await runProcess("git", [
+      "-C",
+      root,
+      "symbolic-ref",
+      "-q",
+      "refs/remotes/origin/HEAD",
+    ]).then(
+      (out) => out.toString("utf8").trim(),
+      () => "",
+    );
+    add(remoteHead);
+    const bases: Array<string> = [];
+    for (const ref of candidateRefs) {
+      const sha =
+        server.refs[ref] ??
+        (await runProcess("git", [
+          "-C",
+          root,
+          "rev-parse",
+          "-q",
+          "--verify",
+          `${ref}^{commit}`,
+        ]).then(
+          (out) => out.toString("utf8").trim(),
+          () => "",
+        ));
+      if (!/^[0-9a-f]{40,64}$/.test(sha) || sha === server.head) continue;
+      const base: string = await runProcess("git", [
+        "-C",
+        root,
+        "merge-base",
+        server.head,
+        sha,
+      ]).then(
+        (out) => out.toString("utf8").trim(),
+        () => "",
+      );
+      if (/^[0-9a-f]{40,64}$/.test(base) && base !== server.head && !bases.includes(base)) {
+        bases.push(base);
+      }
+    }
+    return bases;
+  }
+
   /** Makes a checkout the agent created in the box exist here, as far as git history goes. */
   private async layOnServer(
     root: string,
@@ -576,15 +694,22 @@ export class BoxCheckoutSync {
     ]);
     if (box.missing)
       throw new Error(`${root} was removed inside the box while it was being saved.`);
-    const server = await this.lay(
-      "toServer",
-      root,
-      serverState,
-      box,
-      made.refs,
-      undefined,
-      made.shallowCommits,
-    );
+    const server = await this.lay("toServer", root, serverState, box, made.refs, {
+      refs: [
+        ...Object.entries(box.refs).flatMap(([name, value]) =>
+          made.refs[name] === value ? [] : [{ name, value }],
+        ),
+        ...Object.keys(made.refs)
+          .filter((name) => !(name in box.refs))
+          .map((name) => ({
+            name,
+            value: null,
+          })),
+      ].filter(({ name }) => !(name in made.refs)),
+      want: [...Object.values(box.refs), ...(box.head === null ? [] : [box.head])],
+      have: [...new Set(Object.values(made.refs))],
+      shallow: box.shallowCommits ?? [],
+    });
     // On another commit, no file here can be taken for the box's.
     const clean = new Set(server.head === box.head ? box.clean : []);
     const { refs, admin, index } = server;
@@ -607,16 +732,16 @@ export class BoxCheckoutSync {
     state: string,
     from: Scan,
     there: Record<string, string>,
-    shallow?: {
-      readonly commit: string;
+    prepared?: {
       readonly refs: ReadonlyArray<RefUpdate>;
       readonly want: ReadonlyArray<string>;
+      readonly have: ReadonlyArray<string>;
+      readonly shallow: ReadonlyArray<string>;
     },
-    receiverShallow: ReadonlyArray<string> = shallow ? [shallow.commit] : [],
   ): Promise<Scan> {
     const toBox = direction === "toBox";
     const refs =
-      shallow?.refs ??
+      prepared?.refs ??
       [
         ...Object.entries(from.refs).flatMap(([name, value]) =>
           there[name] === value ? [] : [{ name, value }],
@@ -633,13 +758,13 @@ export class BoxCheckoutSync {
       toBox ? this.serverCommand("pack") : this.boxCommand("pack"),
       JSON.stringify({
         root,
-        want: shallow?.want ?? [
+        want: prepared?.want ?? [
           ...Object.values(from.refs),
           ...(from.head === null ? [] : [from.head]),
         ],
-        have: shallow ? [shallow.commit] : [...new Set(Object.values(there))],
+        have: prepared?.have ?? [...new Set(Object.values(there))],
         index: false,
-        shallow: receiverShallow,
+        shallow: prepared?.shallow ?? [],
       }),
       toBox ? this.boxCommand("lay") : this.serverCommand("lay"),
       Buffer.concat([size, request]),
@@ -764,6 +889,8 @@ export class BoxCheckoutSync {
       if (scanned.hadBase && unchanged(box)) return { notes: [], changed: false };
       [server, box] = await this.layOnServer(root, serverState, boxState);
     } else throw new Error(`${root} is no longer there on the server; the box still has it.`);
+    let restrictPlanRefs: ReadonlySet<string> | undefined;
+    let laidOut = false;
     if (box.missing) {
       if (box.hadBase && madeInBox) return { notes: [], changed: false };
       if (box.hadBase) {
@@ -772,17 +899,27 @@ export class BoxCheckoutSync {
         );
       }
       const seedFrom = performance.now();
-      let shallowLay:
-        | {
-            readonly commit: string;
-            readonly refs: ReadonlyArray<RefUpdate>;
-            readonly want: ReadonlyArray<string>;
-          }
-        | undefined;
-      if (Object.keys(box.refs).length === 0) {
+      const branch = adminBranchOf(server);
+      const required = new Map<string, string>();
+      if (branch !== null) {
+        const value = server.refs[`refs/heads/${branch}`] ?? server.head;
+        if (value !== null) required.set(`refs/heads/${branch}`, value);
+      }
+      restrictPlanRefs = new Set(required.keys());
+      const refsToMove: Array<RefUpdate> = [];
+      for (const [name, value] of required) {
+        if (box.refs[name] !== value) refsToMove.push({ name, value });
+      }
+      let want: ReadonlyArray<string> =
+        server.head === null
+          ? [...new Set(required.values())]
+          : [server.head, ...required.values()];
+      const have = new Set(Object.values(box.refs));
+      let receiverShallow = box.shallowCommits ?? [];
+      if (server.head !== null && Object.keys(box.refs).length === 0) {
         const seeded = await this.seed(root, server);
         this.timings["seedMs"] = Math.round(performance.now() - seedFrom);
-        if (seeded !== null && server.head !== null) {
+        if (seeded !== null) {
           const usable =
             seeded.commit === server.head ||
             (
@@ -792,23 +929,10 @@ export class BoxCheckoutSync {
               })
             )[0] === true;
           if (usable) {
-            const shallowRefs: Array<RefUpdate> = [];
-            if (seeded.branch !== null) {
-              shallowRefs.push({ name: `refs/heads/${seeded.branch}`, value: server.head });
-            }
-            for (const [name, value] of Object.entries(server.refs)) {
-              if (
-                name.startsWith("refs/remotes/origin/") &&
-                (value === seeded.commit || value === server.head)
-              ) {
-                shallowRefs.push({ name, value });
-              }
-            }
-            shallowLay = {
-              commit: seeded.commit,
-              refs: shallowRefs,
-              want: seeded.commit === server.head ? [] : [server.head],
-            };
+            want = seeded.commit === server.head ? [] : [server.head];
+            have.clear();
+            have.add(seeded.commit);
+            receiverShallow = [seeded.commit];
           } else {
             // Shallow tip is not an ancestor of HEAD (e.g. server is behind origin); clear shallow marker and fall back to OVH pack.
             await this.link
@@ -816,17 +940,57 @@ export class BoxCheckoutSync {
               .catch(() => {});
           }
         }
+      } else if (server.head !== null) {
+        // A prepared image already has project objects. Use them as negotiation tips for a direct
+        // incremental public fetch; only fall back to a server pack for what GitHub does not have.
+        const publicUrl = await this.publicOriginUrl(root);
+        const tips = [...new Set(Object.values(box.refs))];
+        const missingProbe: FetchProbe = {
+          present: false,
+          fetched: false,
+          shallow: receiverShallow,
+          partial: false,
+        };
+        const deadline = seedFrom + SEED_SECONDS * 1000;
+        const remaining = () => Math.max(1000, Math.floor(deadline - performance.now()));
+        const probe = await this.box<FetchProbe>("fetchObject", {
+          root,
+          url: publicUrl ?? "",
+          sha: server.head,
+          tips,
+          timeoutMs: remaining(),
+        }).catch(() => missingProbe);
+        this.timings["seedMs"] = Math.round(performance.now() - seedFrom);
+        receiverShallow = probe.shallow;
+        if (probe.present && !probe.partial) {
+          want = [];
+          have.add(server.head);
+        } else if (publicUrl !== null && !probe.partial && performance.now() < deadline) {
+          for (const base of await this.publicBaseCommits(root, server, branch)) {
+            if (performance.now() >= deadline) break;
+            const fetched = await this.box<FetchProbe>("fetchObject", {
+              root,
+              url: publicUrl,
+              sha: base,
+              tips,
+              timeoutMs: remaining(),
+            }).catch(() => missingProbe);
+            receiverShallow = fetched.shallow;
+            if (fetched.present && !fetched.partial) {
+              have.add(base);
+              break;
+            }
+          }
+        }
       }
       const layFrom = performance.now();
-      box = await this.lay(
-        "toBox",
-        root,
-        boxState,
-        server,
-        box.refs,
-        shallowLay,
-        shallowLay !== undefined ? [shallowLay.commit] : box.shallowCommits,
-      );
+      box = await this.lay("toBox", root, boxState, server, box.refs, {
+        refs: refsToMove,
+        want,
+        have: [...have],
+        shallow: receiverShallow,
+      });
+      laidOut = true;
       this.timings["layMs"] = Math.round(performance.now() - layFrom);
       const clean = new Set(server.clean);
       server = {
@@ -835,13 +999,6 @@ export class BoxCheckoutSync {
         changed: Object.fromEntries(
           Object.entries(server.changed).filter(([rel]) => !clean.has(rel)),
         ),
-        ...(shallowLay !== undefined
-          ? {
-              refs: Object.fromEntries(
-                Object.entries(server.refs).filter(([name]) => name in box.refs),
-              ),
-            }
-          : {}),
       };
     } else if (box.shallow && unused) {
       server = {
@@ -855,7 +1012,13 @@ export class BoxCheckoutSync {
       };
     }
 
-    const plan = planSync(server, box, unused);
+    const plan = planSync(
+      restrictPlanRefs === undefined
+        ? server
+        : { ...server, refs: onlyRefs(server.refs, restrictPlanRefs) },
+      restrictPlanRefs === undefined ? box : { ...box, refs: onlyRefs(box.refs, restrictPlanRefs) },
+      unused,
+    );
     const notes: Array<string> = [];
     const commitsOf = (updates: ReadonlyArray<RefUpdate>) =>
       updates.flatMap((update) => (update.value === null ? [] : [update.value]));
@@ -977,7 +1140,7 @@ export class BoxCheckoutSync {
       );
     }
     // Its record of the last sync is already right when nothing moved either way.
-    if (nothing(plan) && unchanged(box)) return { notes, changed: false };
+    if (!laidOut && nothing(plan) && unchanged(box)) return { notes, changed: false };
     await this.box("apply", {
       root,
       plain,
