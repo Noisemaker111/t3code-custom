@@ -884,6 +884,7 @@ NodeTest.it(
         "refs/heads/main",
         "the server's unrelated branch stays out of the box",
       );
+      NodeAssert.equal(await inBox(`git -C '${f.root}' rev-parse origin/main`), f.commitB);
       const calls = readGitCalls(f.calls);
       NodeAssert.equal(serverPacks(f.calls).length, 0, "no server pack was produced");
       const fetches = calls.filter((entry) => entry.side === "box" && entry.kind === "fetch");
@@ -901,6 +902,28 @@ NodeTest.it(
         await inBox(`git -C '${f.root}' for-each-ref '--format=%(refname)' refs/heads`),
         "refs/heads/main",
       );
+    });
+    NodeFS.rmSync(f.dir, { recursive: true, force: true });
+  },
+);
+
+NodeTest.it(
+  "starts a topic at the tracked default without moving unrelated image refs",
+  { skip: !canMount },
+  async () => {
+    const f = await publicImageFixture({});
+    f.sh(f.root)(
+      `git switch -qc topic && git update-ref refs/remotes/origin/trunk HEAD && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk`,
+    );
+    f.sh(f.boxRoot)(`git update-ref refs/remotes/origin/trunk '${f.commitA}'`);
+    await withGitTestEnv(f.calls, async () => {
+      await f.sync.sync(f.root);
+      const git = async (args: string) =>
+        (await runProcess(...f.command(`git -C '${f.root}' ${args}`))).toString("utf8").trim();
+      NodeAssert.equal(await git("branch --show-current"), "topic");
+      NodeAssert.equal(await git("rev-parse origin/trunk"), f.commitB);
+      NodeAssert.equal(await git("rev-parse origin/main"), f.commitA);
+      NodeAssert.equal(serverPacks(f.calls).length, 0);
     });
     NodeFS.rmSync(f.dir, { recursive: true, force: true });
   },
@@ -937,6 +960,7 @@ NodeTest.it(
       NodeAssert.equal(await inBox(`git -C '${f.root}' rev-parse HEAD`), f.commitB);
       NodeAssert.equal(await inBox(`cat '${f.root}/new.txt'`), "new");
       NodeAssert.equal(await inBox(`git -C '${f.root}' fsck --no-dangling`), "");
+      NodeAssert.equal(await inBox(`git -C '${f.root}' rev-parse origin/main`), f.commitA);
       const packs = serverPacks(f.calls);
       NodeAssert.equal(packs.length, 1);
       NodeAssert.ok(packs[0]!.bytes < 80_000, `incremental pack was ${packs[0]!.bytes} bytes`);

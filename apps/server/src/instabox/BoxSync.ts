@@ -601,6 +601,7 @@ export class BoxCheckoutSync {
     root: string,
     server: Scan,
     branch: string | null,
+    originHead: string,
   ): Promise<ReadonlyArray<string>> {
     if (server.head === null) return [];
     const candidateRefs = new Set<string>();
@@ -631,17 +632,7 @@ export class BoxCheckoutSync {
     }
     add("refs/remotes/origin/main");
     add("refs/remotes/origin/master");
-    const remoteHead = await runProcess("git", [
-      "-C",
-      root,
-      "symbolic-ref",
-      "-q",
-      "refs/remotes/origin/HEAD",
-    ]).then(
-      (out) => out.toString("utf8").trim(),
-      () => "",
-    );
-    add(remoteHead);
+    add(originHead);
     const bases: Array<string> = [];
     for (const ref of candidateRefs) {
       const sha =
@@ -905,6 +896,33 @@ export class BoxCheckoutSync {
         const value = server.refs[`refs/heads/${branch}`] ?? server.head;
         if (value !== null) required.set(`refs/heads/${branch}`, value);
       }
+      const originHead =
+        server.head === null
+          ? ""
+          : await runProcess("git", [
+              "-C",
+              root,
+              "symbolic-ref",
+              "-q",
+              "refs/remotes/origin/HEAD",
+            ]).then(
+              (out) => out.toString("utf8").trim(),
+              () => "",
+            );
+      // A fetch by object ID leaves the image's tracking refs untouched. Carry the
+      // server's default base only when it names the commit we are already laying.
+      const base =
+        originHead ||
+        (server.refs["refs/remotes/origin/main"]
+          ? "refs/remotes/origin/main"
+          : "refs/remotes/origin/master");
+      if (
+        server.head !== null &&
+        base.startsWith("refs/remotes/origin/") &&
+        server.refs[base] === server.head
+      ) {
+        required.set(base, server.head);
+      }
       restrictPlanRefs = new Set(required.keys());
       const refsToMove: Array<RefUpdate> = [];
       for (const [name, value] of required) {
@@ -966,7 +984,7 @@ export class BoxCheckoutSync {
           want = [];
           have.add(server.head);
         } else if (publicUrl !== null && !probe.partial && performance.now() < deadline) {
-          for (const base of await this.publicBaseCommits(root, server, branch)) {
+          for (const base of await this.publicBaseCommits(root, server, branch, originHead)) {
             if (performance.now() >= deadline) break;
             const fetched = await this.box<FetchProbe>("fetchObject", {
               root,
