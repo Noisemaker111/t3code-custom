@@ -11,7 +11,7 @@ import * as NodeReadline from "node:readline";
 import * as NodeZlib from "node:zlib";
 
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
-import { BLOOD_PROGRAMS, SERVER_ONLY, SETTINGS } from "./boxHome.ts";
+import { BLOOD_PROGRAMS, PROGRAM_RSYNC_FLAGS, SERVER_ONLY, SETTINGS } from "./boxHome.ts";
 import { ghProgram } from "../github/hostGh.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { type BoxRepositories, repositoriesOf } from "./BoxGitHub.ts";
@@ -668,6 +668,7 @@ export class BoxConnection {
     const verified = initialFull || stalePrograms ? present(ALWAYS_VERIFY_ON_FIRST_CONNECT) : [];
     await this.sync.rsync("toBox", home, files, [
       "-r",
+      ...PROGRAM_RSYNC_FLAGS,
       // A receiver symlink such as ~/.blood/default must stay a symlink; without this, sending a
       // file beneath it makes rsync replace it with a directory holding only that file.
       "--keep-dirlinks",
@@ -684,7 +685,12 @@ export class BoxConnection {
     this.lastAbsent = absentKey;
     // Run sequentially after the initial --delete pass to avoid concurrent writes to overlapping paths.
     if (verified.length > 0) {
-      await this.sync.rsync("toBox", home, verified, ["-r", "--checksum", "--keep-dirlinks"]);
+      await this.sync.rsync("toBox", home, verified, [
+        "-r",
+        "--checksum",
+        "--keep-dirlinks",
+        ...PROGRAM_RSYNC_FLAGS,
+      ]);
     }
     // Advance settings stamp so changed launchers/settings sync once; full stamp tracks PROGRAM_FILES too.
     if (scope === "all") writeStamp(stamp, from);

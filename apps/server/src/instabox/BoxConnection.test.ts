@@ -7,7 +7,13 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import * as NodeTimersPromises from "node:timers/promises";
 
-import { BoxConnection, PROBE_CONNECT_TIMEOUT_SECONDS, PROBE_MS } from "./BoxConnection.ts";
+import {
+  BoxConnection,
+  changedSince,
+  PROBE_CONNECT_TIMEOUT_SECONDS,
+  PROBE_MS,
+} from "./BoxConnection.ts";
+import { PROGRAM_RSYNC_FLAGS } from "./boxHome.ts";
 import type { BoxGateway } from "./BoxGateway.ts";
 import { BOX_HELPER } from "./BoxHelper.ts";
 import { antigravityOutputFiles } from "./BoxShell.ts";
@@ -557,6 +563,189 @@ exec sh -c "$cmd"
       false,
       "host deletion of managed config file must propagate to box",
     );
+  },
+);
+
+NodeTest.it("changedSince prunes nested .blood caches but keeps root .blood programs", async () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-changed-"));
+  const home = NodePath.join(dir, "home");
+  const nested = NodePath.join(home, ".local/bin/compute-pool/.blood/cache");
+  const rootProgram = NodePath.join(home, ".blood/bin/blood");
+  const normal = NodePath.join(home, ".local/bin/land");
+  for (const folder of [
+    NodePath.dirname(nested),
+    NodePath.dirname(rootProgram),
+    NodePath.dirname(normal),
+  ]) {
+    NodeFS.mkdirSync(folder, { recursive: true });
+  }
+  for (const file of [nested, rootProgram, normal]) NodeFS.writeFileSync(file, "x");
+  const programs = await changedSince(home, [".local/bin"], 0);
+  NodeAssert.deepEqual(programs, [".local/bin/land"]);
+  const blood = await changedSince(home, [".blood/bin"], 0);
+  NodeAssert.deepEqual(blood, [".blood/bin/blood"]);
+  NodeFS.rmSync(dir, { recursive: true, force: true });
+});
+
+NodeTest.it(
+  "first connect skips nested .blood caches and keeps hardlinked programs",
+  { skip: !has("rsync") },
+  async (test) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-nested-blood-"));
+    const home = NodePath.join(dir, "home");
+    const boxHome = NodePath.join(dir, "box-home");
+    const bin = NodePath.join(dir, "bin");
+    const tool = NodePath.join(home, ".local/bin/compute-pool/tools/tool.mjs");
+    const nested = NodePath.join(home, ".local/bin/compute-pool/.blood/cache.bin");
+    const rootBlood = NodePath.join(home, ".blood/bin/blood");
+    const profiler = NodePath.join(home, ".blood/prof/libprof.so");
+    const shimDir = NodePath.join(home, ".local/bin/compute-pool/tools");
+    const shims = Array.from({ length: 18 }, (_, index) => NodePath.join(shimDir, `shim-${index}`));
+    for (const folder of [
+      NodePath.dirname(tool),
+      NodePath.dirname(nested),
+      NodePath.dirname(rootBlood),
+      NodePath.dirname(profiler),
+      NodePath.join(boxHome, ".local/bin"),
+      bin,
+    ]) {
+      NodeFS.mkdirSync(folder, { recursive: true });
+    }
+    NodeFS.writeFileSync(tool, "export const tool = true;\n", { mode: 0o755 });
+    NodeFS.writeFileSync(nested, "large compiler cache");
+    NodeFS.writeFileSync(rootBlood, "#!/bin/sh\necho blood\n", { mode: 0o755 });
+    NodeFS.writeFileSync(profiler, "profiler");
+    NodeFS.writeFileSync(shims[0]!, Buffer.alloc(4096, 7));
+    for (const shim of shims.slice(1)) NodeFS.linkSync(shims[0]!, shim);
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "ssh"),
+      `#!/bin/bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -M) master=1; shift ;;
+    -S) socket="$2"; shift 2 ;;
+    -o|-i|-p|-R|-L) shift 2 ;;
+    -*) shift ;;
+    *) shift; break ;;
+  esac
+done
+[ -z "$master" ] || { : > "$socket"; exec sleep 1000; }
+cmd=$(printf '%s' "$*" | sed "s|${home}|${boxHome}|g")
+exec sh -c "$cmd"
+`,
+      { mode: 0o755 },
+    );
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    const keyFile = NodePath.join(dir, "key");
+    NodeFS.writeFileSync(keyFile, "");
+    NodeFS.writeFileSync(`${keyFile}.pub`, "");
+    const gateway = {
+      port: 1,
+      certificate: "",
+      secretFor: () => "pass",
+      placeholder: () => "none",
+      target: (port: number) => port,
+      allow: () => {},
+    } as unknown as BoxGateway;
+    const control = NodePath.join(boxHome, ".t3box");
+    NodeFS.mkdirSync(NodePath.join(control, "bin"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(control, "bin/plain"), '#!/bin/sh\nexec "$@"\n', {
+      mode: 0o755,
+    });
+    const box = await BoxConnection.open(
+      {
+        address: { machineId: "m1", host: "none", port: 1, token: "none" },
+        home,
+        // Future image time: changedSince selects nothing, so the verified first-connect rsync does the work.
+        imageTime: 4_102_444_800_000, // 2100-01-01: only verified first-connect paths sync
+        stateDir: NodePath.join(dir, "state"),
+        attachmentsDir: NodePath.join(dir, "attachments"),
+        keyFile,
+        loopbackPorts: [],
+        gateway,
+        keyFiles: [],
+        saved: true,
+      },
+      async () => {},
+    );
+    test.after(() => {
+      box.close();
+      process.env.PATH = path;
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    });
+    await box.homeReady;
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(boxHome, ".local/bin/compute-pool/tools/tool.mjs"), "utf8"),
+      "export const tool = true;\n",
+    );
+    NodeAssert.equal(
+      NodeFS.existsSync(NodePath.join(boxHome, ".local/bin/compute-pool/.blood")),
+      false,
+      "nested .blood cache must not be sent",
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(boxHome, ".blood/bin/blood"), "utf8"),
+      "#!/bin/sh\necho blood\n",
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(boxHome, ".blood/prof/libprof.so"), "utf8"),
+      "profiler",
+    );
+    const inodes = shims.map(
+      (shim) => NodeFS.statSync(NodePath.join(boxHome, NodePath.relative(home, shim))).ino,
+    );
+    NodeAssert.equal(new Set(inodes).size, 1, "all hardlinked shims keep one inode");
+    NodeAssert.equal(
+      NodeFS.statSync(NodePath.join(boxHome, NodePath.relative(home, shims[0]!))).nlink,
+      shims.length,
+    );
+  },
+);
+
+NodeTest.it(
+  "snapshot-style relative program sync excludes nested .blood and preserves hardlinks",
+  { skip: !has("rsync") },
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-snapshot-blood-"));
+    const home = NodePath.join(dir, "home");
+    const dest = NodePath.join(dir, "dest");
+    const toolDir = NodePath.join(home, ".local/bin/compute-pool/tools");
+    const rootBloodDir = NodePath.join(home, ".blood/bin");
+    NodeFS.mkdirSync(NodePath.join(home, ".local/bin/compute-pool/.blood"), { recursive: true });
+    NodeFS.mkdirSync(toolDir, { recursive: true });
+    NodeFS.mkdirSync(rootBloodDir, { recursive: true });
+    NodeFS.mkdirSync(dest, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(home, ".local/bin/compute-pool/.blood/cache"), "cache");
+    NodeFS.writeFileSync(NodePath.join(toolDir, "tool"), "tool");
+    NodeFS.writeFileSync(NodePath.join(rootBloodDir, "blood"), "blood");
+    const shimA = NodePath.join(toolDir, "shim-a");
+    const shimB = NodePath.join(toolDir, "shim-b");
+    NodeFS.writeFileSync(shimA, "shim");
+    NodeFS.linkSync(shimA, shimB);
+    for (const rel of [".local/bin", ".blood/bin"]) {
+      NodeChildProcess.execFileSync("rsync", [
+        "-a",
+        "--relative",
+        ...PROGRAM_RSYNC_FLAGS,
+        `${home}/./${rel}/`,
+        `${dest}/`,
+      ]);
+    }
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(dest, ".local/bin/compute-pool/tools/tool"), "utf8"),
+      "tool",
+    );
+    NodeAssert.equal(
+      NodeFS.existsSync(NodePath.join(dest, ".local/bin/compute-pool/.blood")),
+      false,
+    );
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(dest, ".blood/bin/blood"), "utf8"), "blood");
+    NodeAssert.equal(
+      NodeFS.statSync(NodePath.join(dest, ".local/bin/compute-pool/tools/shim-a")).ino,
+      NodeFS.statSync(NodePath.join(dest, ".local/bin/compute-pool/tools/shim-b")).ino,
+    );
+    NodeFS.rmSync(dir, { recursive: true, force: true });
   },
 );
 

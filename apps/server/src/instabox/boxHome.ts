@@ -24,6 +24,12 @@ export const SETTINGS = [
 export const SERVER_ONLY = [".config/opencode/service.json"];
 
 /**
+ * Program transfers preserve hardlinked shims and skip nested compiler caches such as
+ * `.local/bin/compute-pool/.blood`. The anchored pattern leaves the root `.blood` toolchains alone.
+ */
+export const PROGRAM_RSYNC_FLAGS = ["--hard-links", "--exclude=/**/.blood/"] as const;
+
+/**
  * Blood's launcher, default toolchain and profiler libraries, plus every installed toolchain.
  * The launcher can fall back to a matching toolchain beside the default binary, so these travel together.
  */

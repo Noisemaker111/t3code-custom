@@ -8,7 +8,12 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { BLOOD_PROGRAMS, SERVER_ONLY, SETTINGS } from "../apps/server/src/instabox/boxHome.ts";
+import {
+  BLOOD_PROGRAMS,
+  PROGRAM_RSYNC_FLAGS,
+  SERVER_ONLY,
+  SETTINGS,
+} from "../apps/server/src/instabox/boxHome.ts";
 import { BLOOD_STDLIB_SMOKE } from "./box-blood.mjs";
 import { loginHashes } from "./box-image-scan.mjs";
 
@@ -182,7 +187,7 @@ try {
     // Toolchain archives keep fixed 1970 mtimes, so compare bytes instead of trusting size+mtime.
     ...programs().map((rel) => ({
       rel,
-      args: ["--delete", ...(blood.has(rel) ? ["--checksum"] : [])],
+      args: ["--delete", ...PROGRAM_RSYNC_FLAGS, ...(blood.has(rel) ? ["--checksum"] : [])],
     })),
     ...SETTINGS.filter((rel) => NodeFS.existsSync(NodePath.join(HOME, rel))).map((rel) => ({
       rel,
