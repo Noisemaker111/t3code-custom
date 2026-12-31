@@ -1528,6 +1528,67 @@ export const OrchestrationV2ProviderThread = Schema.Struct({
 });
 export type OrchestrationV2ProviderThread = typeof OrchestrationV2ProviderThread.Type;
 
+const SubagentNotificationSource = Schema.Struct({
+  kind: Schema.Literal("subagent"),
+  childThreadId: Schema.optional(ThreadId),
+});
+const CommandNotificationSource = Schema.Struct({ kind: Schema.Literal("command") });
+const OrchestrationV2NotificationOutcome = Schema.Literals([
+  "completed",
+  "failed",
+  "cancelled",
+  "updated",
+  "unknown",
+]);
+/** Encode legacy background_command/background_task shapes first so older clients accept command/subagent sources. */
+export const OrchestrationV2NotificationSource = kindUnionWithFallback(
+  [
+    Schema.Struct({
+      kind: Schema.Literal("delegated_task"),
+      taskIds: Schema.Array(NodeId),
+      childThreadId: Schema.optional(ThreadId),
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("background_task"),
+      work: Schema.Literal("subagent"),
+      childThreadId: Schema.optional(ThreadId),
+    }).pipe(
+      Schema.decodeTo(Schema.toType(SubagentNotificationSource), {
+        decode: SchemaGetter.transform(({ childThreadId }) =>
+          childThreadId === undefined
+            ? { kind: "subagent" as const }
+            : { kind: "subagent" as const, childThreadId },
+        ),
+        encode: SchemaGetter.transform(({ childThreadId }) => ({
+          kind: "background_task" as const,
+          work: "subagent" as const,
+          ...(childThreadId === undefined ? {} : { childThreadId }),
+        })),
+      }),
+    ),
+    Schema.Struct({ kind: Schema.Literal("background_command").transform("command") }),
+    SubagentNotificationSource,
+    CommandNotificationSource,
+    Schema.Struct({
+      kind: Schema.Literal("monitor"),
+    }),
+    Schema.Struct({ kind: Schema.Literal("background_task") }),
+    Schema.Struct({ kind: Schema.Literal("system") }),
+  ],
+  (kind) => Schema.Struct({ kind }),
+  () => ({ kind: "background_task" }),
+);
+export type OrchestrationV2NotificationSource = typeof OrchestrationV2NotificationSource.Type;
+
+export const OrchestrationV2Notification = Schema.Struct({
+  source: OrchestrationV2NotificationSource,
+  sourceRunId: Schema.optional(RunId),
+  outcome: OrchestrationV2NotificationOutcome,
+  summary: TrimmedNonEmptyString,
+  detail: Schema.optional(Schema.String),
+});
+export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
+
 export const OrchestrationV2HistoricalMessage = Schema.Struct({
   role: Schema.Literals(["user", "assistant"]),
   text: Schema.String,
@@ -1538,6 +1599,14 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
   providerThreadId: Schema.NullOr(ProviderThreadId),
   status: Schema.String,
   kind: Schema.String,
+  /** Structured origin, so selection does not mistake automated notices for human direction. */
+  createdBy: Schema.optional(OrchestrationV2Actor),
+  creationSource: Schema.optional(OrchestrationV2CreationSource),
+  scheduledTaskId: Schema.optional(ScheduledTaskId),
+  senderThreadId: Schema.optional(ThreadId),
+  linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  notification: Schema.optional(OrchestrationV2Notification),
+  delegatedCompletion: Schema.optional(OrchestrationV2DelegatedCompletionCohort),
 });
 export type OrchestrationV2HistoricalMessage = typeof OrchestrationV2HistoricalMessage.Type;
 
@@ -1695,67 +1764,6 @@ export function liveQuestionRequestIds(projection: {
       : [],
   );
 }
-
-const SubagentNotificationSource = Schema.Struct({
-  kind: Schema.Literal("subagent"),
-  childThreadId: Schema.optional(ThreadId),
-});
-const CommandNotificationSource = Schema.Struct({ kind: Schema.Literal("command") });
-const OrchestrationV2NotificationOutcome = Schema.Literals([
-  "completed",
-  "failed",
-  "cancelled",
-  "updated",
-  "unknown",
-]);
-/** Encode legacy background_command/background_task shapes first so older clients accept command/subagent sources. */
-export const OrchestrationV2NotificationSource = kindUnionWithFallback(
-  [
-    Schema.Struct({
-      kind: Schema.Literal("delegated_task"),
-      taskIds: Schema.Array(NodeId),
-      childThreadId: Schema.optional(ThreadId),
-    }),
-    Schema.Struct({
-      kind: Schema.Literal("background_task"),
-      work: Schema.Literal("subagent"),
-      childThreadId: Schema.optional(ThreadId),
-    }).pipe(
-      Schema.decodeTo(Schema.toType(SubagentNotificationSource), {
-        decode: SchemaGetter.transform(({ childThreadId }) =>
-          childThreadId === undefined
-            ? { kind: "subagent" as const }
-            : { kind: "subagent" as const, childThreadId },
-        ),
-        encode: SchemaGetter.transform(({ childThreadId }) => ({
-          kind: "background_task" as const,
-          work: "subagent" as const,
-          ...(childThreadId === undefined ? {} : { childThreadId }),
-        })),
-      }),
-    ),
-    Schema.Struct({ kind: Schema.Literal("background_command").transform("command") }),
-    SubagentNotificationSource,
-    CommandNotificationSource,
-    Schema.Struct({
-      kind: Schema.Literal("monitor"),
-    }),
-    Schema.Struct({ kind: Schema.Literal("background_task") }),
-    Schema.Struct({ kind: Schema.Literal("system") }),
-  ],
-  (kind) => Schema.Struct({ kind }),
-  () => ({ kind: "background_task" }),
-);
-export type OrchestrationV2NotificationSource = typeof OrchestrationV2NotificationSource.Type;
-
-export const OrchestrationV2Notification = Schema.Struct({
-  source: OrchestrationV2NotificationSource,
-  sourceRunId: Schema.optional(RunId),
-  outcome: OrchestrationV2NotificationOutcome,
-  summary: TrimmedNonEmptyString,
-  detail: Schema.optional(Schema.String),
-});
-export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
 
 /** Why T3 Code compacted a thread on its own, on the `/compact` it sent. */
 export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpires", "onReturn"]);
