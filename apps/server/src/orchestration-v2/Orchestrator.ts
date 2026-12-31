@@ -8222,7 +8222,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const dispatchTextBase =
       validatedHtmlResponse !== undefined
-        ? htmlRenderResponseText(validatedHtmlResponse.response.title, validatedHtmlResponse.response)
+        ? htmlRenderResponseText(
+            validatedHtmlResponse.response.title,
+            validatedHtmlResponse.response,
+          )
         : command.text;
     yield* ensureWithinTurnInputLimit(command, dispatchTextBase);
     const keepRunIds = [
@@ -8256,7 +8259,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     if (
       validatedHtmlResponse !== undefined &&
-      findDuplicateHtmlResponseKey(projection.messages, validatedHtmlResponse.key, command.messageId)
+      findDuplicateHtmlResponseKey(
+        projection.messages,
+        validatedHtmlResponse.key,
+        command.messageId,
+      )
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -9196,6 +9203,64 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: `Thread ${command.threadId} has a pending merge-back transfer; queued merge-back consumption is not implemented yet.`,
         });
+      }
+      // Under the thread dispatch lock, append consecutive worker results to one
+      // pending turn. Never cross a user message, held run, alert or other wake.
+      if (
+        command.creationSource === "server" &&
+        command.messageId.startsWith("message:launch-notice:") &&
+        notification?.source.kind === "system" &&
+        command.attachments.length === 0 &&
+        command.steerFollowUpOfRunId === undefined
+      ) {
+        const tail = queuedRunsInDeliveryOrder(projection).at(-1);
+        const previous = projection.messages.find((m) => m.id === tail?.userMessageId);
+        if (
+          tail !== undefined &&
+          !tail.queueHeld &&
+          tail.steerWhenReadyRunId === undefined &&
+          previous?.creationSource === "server" &&
+          previous.id.startsWith("message:launch-notice:") &&
+          previous.notification?.source.kind === "system" &&
+          previous.notification.outcome !== "failed" &&
+          previous.attachments.length === 0
+        ) {
+          const text = previous.text + "\n\n" + dispatchText;
+          if (
+            expandAssistantCitationsForProvider(text).length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+          ) {
+            const now = yield* DateTime.now;
+            yield* emit(
+              events,
+              command,
+            )({
+              type: "message.updated",
+              threadId: command.threadId,
+              runId: tail.id,
+              ...(tail.rootNodeId === null ? {} : { nodeId: tail.rootNodeId }),
+              providerInstanceId: tail.providerInstanceId,
+              occurredAt: now,
+              payload: {
+                ...previous,
+                text,
+                notification: {
+                  source: { kind: "system" },
+                  outcome:
+                    previous.notification.outcome === notification.outcome
+                      ? notification.outcome
+                      : "updated",
+                  summary: "Thread results",
+                  detail: [
+                    previous.notification.detail ?? previous.notification.summary,
+                    notification.detail ?? notification.summary,
+                  ].join("\n\n"),
+                },
+                updatedAt: now,
+              },
+            });
+            return;
+          }
+        }
       }
       const queueProviderThread =
         activeProviderThread ??

@@ -36,6 +36,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
+  asksQuestion,
   decideWatchSend,
   EMPTY_EXTERNAL_WATCHERS,
   isExternallyWatched,
@@ -438,11 +439,14 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => true),
     );
     const read = `threadId ${watch.threadId}${where}`;
+    // Questions and failures can join a safe active turn. Routine outcomes wait together.
+    const urgent = status === "failed" || asksQuestion(snapshot?.finalMessage);
     yield* threads.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:launch-notice:${key}`),
       threadId: watch.callerId,
-      messageId: MessageId.make(`message:launch-notice:${key}`),
+      messageId: MessageId.make(`message:${urgent ? "launch-alert" : "launch-notice"}:${key}`),
+      ...(urgent ? { deliveryIntent: "auto" as const } : {}),
       text: carriesMessage
         ? launchNoticeText({
             target: watch.link ?? watch.threadId,
@@ -493,9 +497,7 @@ const make = Effect.gen(function* () {
             "code" in error &&
             (error.code === "thread_not_found" || error.code === "run_not_found");
           return Effect.logError("launch-watches.follow-failed", { watch, error }).pipe(
-            Effect.andThen(
-              gone && open.delete(key) ? save : Effect.void,
-            ),
+            Effect.andThen(gone && open.delete(key) ? save : Effect.void),
           );
         }),
         Effect.ensuring(Effect.sync(() => following.delete(key))),

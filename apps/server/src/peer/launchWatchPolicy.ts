@@ -113,7 +113,7 @@ export const shouldNotifyLaunchWatch = (input: NotifyDecisionInput): boolean => 
   return true;
 };
 
-const asksQuestion = (reply: string | undefined): boolean =>
+export const asksQuestion = (reply: string | undefined): boolean =>
   /\?[*_`"')\]]*$/.test(reply?.trim() ?? "");
 
 const NOTICE_MESSAGE_CHARS = 2_000;
