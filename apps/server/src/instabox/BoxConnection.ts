@@ -598,6 +598,10 @@ export class BoxConnection {
         void this.cleanCaches().catch(() => {});
         return;
       }
+      if (/^recovered \d+$/.test(line)) {
+        if (this.low?.unsaved === false) this.low = null;
+        return;
+      }
       const free = /^low (\d+)$/.exec(line)?.[1];
       if (free !== undefined) {
         this.low ??= { freeBytes: Number(free), unsaved: false };
@@ -614,6 +618,22 @@ export class BoxConnection {
     if (low?.unsaved === false && this.units.size === 0) return null;
     this.low = null;
     return low;
+  }
+
+  /** A queued warning may have recovered while the server was busy; failed saves still need notice. */
+  async confirmLowSpace(low: BoxLowSpace): Promise<BoxLowSpace | null> {
+    if (low.unsaved) return low;
+    try {
+      const output = await this.link.run(
+        `df --output=avail -B1 ${quote(this.input.home)} | tail -1`,
+      );
+      const text = output.toString().trim();
+      if (!/^\d+$/.test(text)) return low;
+      const freeBytes = Number(text);
+      return freeBytes >= LOW_BYTES ? null : { freeBytes, unsaved: false };
+    } catch {
+      return low;
+    }
   }
 
   /** The worker mode only prunes idle build artifacts and caches; it never edits checkouts or kills processes. */

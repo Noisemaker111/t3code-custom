@@ -200,6 +200,7 @@ function fakeBoxes() {
         save,
         saveAll: save,
         takeLowSpace: () => null,
+        confirmLowSpace: async (low) => low,
         openProject: async (root) => void calls.push(`opened ${root}`),
         forward: async (port) => void calls.push(`port ${port}`),
         launch: (launch) => {
@@ -2186,10 +2187,9 @@ NodeTest.it("fails fast on terminal VM states without holding bootLock for 3 min
       lingerSeconds: 180,
       extraUsd: 0,
     });
-    const result = yield* manager.wrapCommand({ ...launch, threadId: "t1", command: "claude" }).pipe(
-      Effect.timeout("5 seconds"),
-      Effect.result,
-    );
+    const result = yield* manager
+      .wrapCommand({ ...launch, threadId: "t1", command: "claude" })
+      .pipe(Effect.timeout("5 seconds"), Effect.result);
     NodeAssert.equal(result._tag, "Failure");
     NodeAssert.match(String(result.failure.message), /terminal state 'failed'/);
     NodeFS.rmSync(stateDir, { recursive: true, force: true });

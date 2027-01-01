@@ -14,8 +14,8 @@ export const lowSpaceMessage = ({ freeBytes, unsaved }: BoxLowSpace) =>
   [
     unsaved
       ? "The disk of this thread's box is full, so your work since the last save is only in the box."
-      : `The disk of this thread's box is nearly full: ${(freeBytes / 1024 ** 3).toFixed(1)} GB is free.`,
-    "Check current space with `df -h /data /opt /var/tmp` before resuming writes. If /data already has at least 5 GiB free, check the other filesystems too.",
+      : `The /data filesystem holding this thread's home is nearly full: ${(freeBytes / 1024 ** 3).toFixed(1)} GiB is free.`,
+    'Check the monitored filesystem with `df -h /data "$HOME"`, and check the root filesystem with `df -h / /var/tmp` before resuming writes.',
     "Otherwise run `compute clean` and inspect `du -xh --max-depth=2 ~ | sort -rh | head -20`. Reclaim only your own disposable builds, copies and downloads. Preserve uncommitted work, installed tools, swap and managed caches.",
     "Shared volume reads can use local space outside home. If cleanup cannot restore 5 GiB free on /data, record the box name and remaining space for storage recovery. Do not repeat the same cleanup.",
   ].join("\n");
@@ -29,8 +29,10 @@ export const tellLowSpace = Effect.gen(function* () {
     yield* Effect.gen(function* () {
       const thread = yield* engine.getThreadShell(threadId);
       if (thread === null || thread.archivedAt !== null) return;
+      const current = yield* boxes.confirmLowSpace(low.threadId, low);
+      if (current === null) return;
       const id = `${low.threadId}:${DateTime.toEpochMillis(yield* DateTime.now)}`;
-      const text = lowSpaceMessage(low);
+      const text = lowSpaceMessage(current);
       yield* engine.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(`server:box-space:${id}`),
@@ -40,7 +42,9 @@ export const tellLowSpace = Effect.gen(function* () {
         notification: {
           source: { kind: "system" },
           outcome: "updated",
-          summary: low.unsaved ? "This thread's box is full" : "This thread's box is nearly full",
+          summary: current.unsaved
+            ? "This thread's box is full"
+            : "This thread's box is nearly full",
           detail: text,
         },
         attachments: [],
