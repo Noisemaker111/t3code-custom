@@ -800,9 +800,10 @@ const commands = {
       if (free < lowBytes) {
         if (!low) process.stdout.write("low " + free + "\n");
         low = true;
-      } else if (free > lowBytes + 2 * reserveBytes) {
+      } else {
+        if (low) process.stdout.write("recovered " + free + "\n");
         low = false;
-        if (lstat(reserve) === null) spawnSync("fallocate", ["-l", String(reserveBytes), reserve], { stdio: "ignore" });
+        if (free > lowBytes + 2 * reserveBytes && lstat(reserve) === null) spawnSync("fallocate", ["-l", String(reserveBytes), reserve], { stdio: "ignore" });
       }
     };
     look();

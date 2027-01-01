@@ -269,6 +269,11 @@ export interface InstaBoxThreadManagerShape {
   readonly onAboutThread: (lookUp: AboutThread) => void;
   /** The threads whose box is nearly full, each once, for its agent to be told. */
   readonly lowOnSpace: Effect.Effect<ReadonlyArray<BoxLowSpace & { readonly threadId: string }>>;
+  /** Recheck a delayed warning immediately before it is delivered. */
+  readonly confirmLowSpace: (
+    threadId: string,
+    low: BoxLowSpace,
+  ) => Effect.Effect<BoxLowSpace | null>;
   /**
    * The commands of the thread's box that outlived the agent that ran them, for the one that starts
    * now. Those that have ended are not told again.
@@ -309,6 +314,7 @@ const disabledManager: InstaBoxThreadManagerShape = {
   openProject: () => Effect.void,
   onAboutThread: () => {},
   lowOnSpace: Effect.succeed([]),
+  confirmLowSpace: (_threadId, low) => Effect.succeed(low),
   takeKeptJobs: () => Effect.succeed([]),
   endedJobs: Effect.succeed([]),
   toldJobs: () => Effect.void,
@@ -341,6 +347,7 @@ export type ThreadBox = Pick<
   | "homeReady"
   | "openProject"
   | "takeLowSpace"
+  | "confirmLowSpace"
   | "saveAll"
   | "forward"
   | "launch"
@@ -1535,7 +1542,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     const watch = Effect.gen(function* () {
       for (;;) {
         yield* Effect.sleep(LOOK_MS);
-        const reachable = (yield* Effect.promise(() => box.probe({ closeOnFailure: false }))) !== null;
+        const reachable =
+          (yield* Effect.promise(() => box.probe({ closeOnFailure: false }))) !== null;
         yield* Effect.logWarning("A folder is still being copied into its box", {
           threadId,
           machineId: records.get(threadId)?.machineId,
@@ -2285,6 +2293,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         return low === null ? [] : [{ threadId, ...low }];
       }),
     ),
+    confirmLowSpace: (threadId, low) =>
+      Effect.promise(() => {
+        if (low.unsaved) return Promise.resolve(low);
+        const box = boxes.get(threadId);
+        return box === undefined ? Promise.resolve(null) : box.confirmLowSpace(low);
+      }),
     takeKeptJobs,
     endedJobs: Effect.sync(() =>
       [...boxes].flatMap(([threadId, box]) => {

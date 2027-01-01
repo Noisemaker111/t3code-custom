@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import { BOX_HELPER } from "../apps/server/src/instabox/BoxHelper.ts";
+import { BoxConnection } from "../apps/server/src/instabox/BoxConnection.ts";
 
 NodeTest.it("the image builder removes only empty project seeds", (t) => {
   const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-seeds-"));
@@ -63,4 +64,61 @@ NodeTest.it("the watcher requests cleanup before warning, once per interval", (t
   NodeAssert.equal(result.status, 0, result.stderr);
   NodeAssert.equal(result.stdout.split("\n").filter((line) => line === "clean").length, 1);
   NodeAssert.doesNotMatch(result.stdout, /low \d+/);
+});
+
+NodeTest.it("the watcher reports when a low filesystem recovers", (t) => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-recovered-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  const helper = NodePath.join(dir, "helper.mjs");
+  const original =
+    "const disk = fs.statfsSync(path.dirname(reserve)); free = disk.bavail * disk.bsize;";
+  NodeAssert.ok(BOX_HELPER.includes(original));
+  const source = BOX_HELPER.replace("let low = false;", "let low = false; let readings = 0;")
+    .replace(original, "free = ++readings === 1 ? 1 : 3;")
+    .replace("setInterval(space, 5000);", "space(); process.exit(0);");
+  NodeFS.writeFileSync(helper, source);
+  const input = {
+    folders: [],
+    chats: [],
+    database: null,
+    everyMs: 100,
+    reserve: NodePath.join(dir, "reserve"),
+    lowBytes: 2,
+    cleanBytes: 0,
+    reserveBytes: 4096,
+  };
+  const result = NodeChildProcess.spawnSync(
+    process.execPath,
+    [helper, "watch", JSON.stringify(input)],
+    {
+      encoding: "utf8",
+      timeout: 5000,
+    },
+  );
+  NodeAssert.equal(result.status, 0, result.stderr);
+  NodeAssert.match(result.stdout, /low 1\nrecovered 3\n/);
+});
+
+NodeTest.it("delayed warnings are rechecked, but failed saves are always reported", async () => {
+  const box = Object.create(BoxConnection.prototype);
+  Object.defineProperty(box, "input", { value: { home: "/data/home-t3" } });
+  let answer = "4939212390\n";
+  let calls = 0;
+  Object.defineProperty(box, "link", {
+    value: {
+      run: async () => {
+        calls++;
+        return Buffer.from(answer);
+      },
+    },
+  });
+  const low = { freeBytes: 1, unsaved: false };
+  NodeAssert.equal(await box.confirmLowSpace(low), null);
+  answer = "1073741824\n";
+  NodeAssert.deepEqual(await box.confirmLowSpace(low), { freeBytes: 1073741824, unsaved: false });
+  const failed = { freeBytes: 0, unsaved: true };
+  NodeAssert.deepEqual(await box.confirmLowSpace(failed), failed);
+  NodeAssert.equal(calls, 2);
+  answer = "not a measurement";
+  NodeAssert.deepEqual(await box.confirmLowSpace(low), low);
 });
