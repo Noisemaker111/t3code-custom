@@ -7485,7 +7485,23 @@
   "0a85b907cb9dc873": "Concluído",
   "7648cd8201317d85": "Falhou",
   "cfc3f175863ddf0f": "Parado",
+  "702923571a96bd29": "Waiting for a free box",
+  "e1d2fcb61b387f28": [
+    "Waiting for a free box (",
+    [
+      "place"
+    ],
+    " of ",
+    [
+      "total"
+    ],
+    " in line)"
+  ],
   "5ea68ba6607691fe": "Starting this thread's box",
+  "e0678610b9099f78": "Making a new box for this thread",
+  "6f6a2723638ebfb0": "Waking this thread's box",
+  "a468031105181f1e": "Copying this thread's folder into its box",
+  "f30dded3dcca982f": "Setting up this thread's box",
   "914c456caa0095e0": [
     "Carregando plugins do ",
     [

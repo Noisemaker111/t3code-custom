@@ -165,6 +165,8 @@ export interface AcpSessionRuntimeOptions {
   readonly onInitialized?: (
     result: EffectAcpSchema.InitializeResponse,
   ) => Effect.Effect<void, never>;
+  /** Reports the step before the agent process starts, such as waiting for a thread's box. */
+  readonly onStartupPhase?: ((phase: string | undefined) => Effect.Effect<void>) | undefined;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   /** Only for dedicated first-party flavors whose agent takes HTTP MCP servers without advertising them. */
@@ -1548,6 +1550,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           threadId: yield* AgentScopeThreadId,
           env: commandLookupEnv,
           cwd: options.spawn.cwd ?? options.cwd,
+          ...(options.onStartupPhase === undefined
+            ? {}
+            : { onStartupPhase: options.onStartupPhase }),
         });
   // A shell launch (a Windows .cmd) keeps its command line; its scope can only hold it once it runs.
   const scopedSpawnCommand =

@@ -133,11 +133,41 @@ function latestMatchingRun(
   );
 }
 
-// Phases a provider can report while it prepares a turn; an unknown one keeps the plain label.
-function providerStartingPhase(phase: string | undefined, provider: string) {
+/**
+ * The step a thread waits at before its box is ready, when it is waiting: a free
+ * box in the line (with its place and the line's length), making one, waking it,
+ * copying the folder in, or setting it up. Null for any other phase.
+ */
+export function presentBoxWaitPhase(phase: string | undefined): Msg | string | null {
+  if (phase === undefined) return null;
+  if (phase.startsWith("box-queue:")) {
+    const match = /^box-queue:(\d+)\/(\d+)$/.exec(phase);
+    const place = match === null ? 0 : Number(match[1]);
+    const total = match === null ? 0 : Number(match[2]);
+    if (place < 1 || total < place || total === 1) return msg`Waiting for a free box`;
+    return msg`Waiting for a free box (${{ place }} of ${{ total }} in line)`;
+  }
   switch (phase) {
     case "box":
       return msg`Starting this thread's box`;
+    case "box-make":
+      return msg`Making a new box for this thread`;
+    case "box-wake":
+      return msg`Waking this thread's box`;
+    case "box-sync":
+      return msg`Copying this thread's folder into its box`;
+    case "box-shell":
+      return msg`Setting up this thread's box`;
+    default:
+      return null;
+  }
+}
+
+// Phases a provider can report while it prepares a turn; an unknown one keeps the plain label.
+function providerStartingPhase(phase: string | undefined, provider: string) {
+  const box = presentBoxWaitPhase(phase);
+  if (box !== null) return box;
+  switch (phase) {
     case "plugins":
       return msg`Loading ${{ provider }} plugins`;
     case "mcp":

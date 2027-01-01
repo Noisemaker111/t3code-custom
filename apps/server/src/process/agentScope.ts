@@ -13,10 +13,12 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import { InstaBoxThreadManager, isInstaBoxUnit } from "../instabox/InstaBoxThreadManager.ts";
@@ -555,12 +557,22 @@ export const make = Effect.gen(function* () {
       cwd,
       listenPort,
       continues,
-      onSlowStart,
+      onStartupPhase,
     }) {
       if (threadId !== undefined && instaBox.enabled) {
         const useInstaBox = yield* instaBox.shouldUseInstaBox(threadId, env ?? hostEnvironment);
         if (useInstaBox) {
-          if (onSlowStart !== undefined && !(yield* instaBox.isAwake(threadId))) yield* onSlowStart;
+          // Only a thread whose box is not awake yet reports the steps of getting one.
+          const report = onStartupPhase;
+          const watching =
+            report === undefined || (yield* instaBox.isAwake(threadId))
+              ? undefined
+              : yield* Effect.forkChild(
+                  instaBox.waitPhase(threadId).pipe(
+                    Stream.filter((phase) => phase !== undefined),
+                    Stream.runForEach((phase) => report(phase)),
+                  ),
+                );
           // Never the server instead: the thread shows why its box is not available.
           return yield* instaBox
             .wrapCommand({
@@ -574,6 +586,13 @@ export const make = Effect.gen(function* () {
               continues,
             })
             .pipe(
+              Effect.ensuring(
+                Effect.suspend(() =>
+                  watching === undefined || report === undefined
+                    ? Effect.void
+                    : Fiber.interrupt(watching).pipe(Effect.andThen(report(undefined))),
+                ),
+              ),
               Effect.tapError((error) =>
                 Effect.logError("A thread's box did not start", {
                   threadId,

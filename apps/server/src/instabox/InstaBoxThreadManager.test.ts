@@ -351,15 +351,106 @@ NodeTest.it("tells the app which box each thread runs in as it changes", async (
     );
     NodeAssert.deepEqual(yield* Queue.take(seen), { names: {}, others: "instabox" });
     yield* manager.wrapCommand({ ...launch, command: "claude" });
-    const first = { names: { one: "waiting for a box" }, others: "instabox" };
-    NodeAssert.deepEqual(yield* Queue.take(seen), first);
-    const named = (yield* Queue.take(seen)) as { names: Record<string, string> };
+    NodeAssert.deepEqual(yield* Queue.take(seen), {
+      names: { one: "waiting for a box" },
+      others: "instabox",
+      waits: { one: "box-queue:1/1" },
+    });
+    type Boxes = {
+      names: Record<string, string | null>;
+      others: string | null;
+      waits?: Record<string, string>;
+    };
+    // Its box is made, woken and filled with the folder, then only its name stays.
+    let named: Boxes | undefined;
+    for (let taken = 0; taken < 20 && named === undefined; taken += 1) {
+      const boxes = (yield* Queue.take(seen).pipe(Effect.timeout("3 seconds"))) as Boxes;
+      if (
+        boxes.waits === undefined &&
+        typeof boxes.names.one === "string" &&
+        boxes.names.one.startsWith("instabox-")
+      )
+        named = boxes;
+    }
+    if (named === undefined) return yield* Effect.die("no named box after its wait steps ended");
     NodeAssert.match(named.names.one!, /^instabox-[0-9a-f]{8}$/);
     yield* manager.setExecutionHost("two", "local");
-    NodeAssert.deepEqual(yield* Queue.take(seen), {
+    let next: Boxes | undefined;
+    for (let taken = 0; taken < 20 && next === undefined; taken += 1) {
+      const boxes = (yield* Queue.take(seen).pipe(Effect.timeout("3 seconds"))) as Boxes;
+      if (boxes.names.two === null) next = boxes;
+    }
+    if (next === undefined) return yield* Effect.die("no change after the execution host changed");
+    NodeAssert.deepEqual(next, {
       names: { one: named.names.one, two: null },
       others: "instabox",
     });
+  }).pipe(Effect.scoped, Effect.runPromise);
+  NodeFS.rmSync(stateDir, { recursive: true });
+});
+
+NodeTest.it(
+  "tells each waiting thread its place and each step its box takes to start",
+  async () => {
+    const stateDir = tempDir();
+    const { client, connect } = fakeBoxes();
+    await Effect.gen(function* () {
+      const manager = yield* makeInstaBoxThreadManager({
+        stateDir,
+        client,
+        connect,
+        defaultEnabled: true,
+        poolSize: 0,
+        lingerSeconds: 180,
+        extraUsd: 0,
+      });
+      const phases = yield* manager.waitPhase("one").pipe(
+        Stream.filter((phase): phase is string => phase !== undefined),
+        Stream.take(4),
+        Stream.runCollect,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const { unit } = yield* manager.wrapCommand({ ...launch, command: "claude" });
+      NodeAssert.deepEqual(
+        [...(yield* Fiber.join(phases).pipe(Effect.timeout("3 seconds")))],
+        ["box-queue:1/1", "box-make", "box-wake", "box-sync"],
+      );
+      yield* manager.releaseUnit(unit!);
+      NodeAssert.equal((yield* manager.getThreadRecord("one"))?.machineId, "m1");
+    }).pipe(Effect.scoped, Effect.runPromise);
+    NodeFS.rmSync(stateDir, { recursive: true });
+  },
+);
+
+NodeTest.it("tells each chat its place in line when no box is free", async () => {
+  const stateDir = tempDir();
+  const { state, client, connect } = fakeBoxes();
+  // No room for another box: two chats wait in line, in order.
+  state.diskGiB = 180;
+  await Effect.gen(function* () {
+    const manager = yield* makeInstaBoxThreadManager({
+      stateDir,
+      client,
+      connect,
+      defaultEnabled: true,
+      poolSize: 0,
+      lingerSeconds: 180,
+      extraUsd: 0,
+    });
+    yield* manager.wrapCommand({ ...launch, threadId: "busy", command: "claude" });
+    for (const threadId of ["a", "b"]) {
+      yield* manager
+        .wrapCommand({ ...launch, threadId, command: "claude" })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+    }
+    yield* manager.names.pipe(
+      Stream.filter(
+        (boxes) => boxes.waits?.a === "box-queue:1/2" && boxes.waits?.b === "box-queue:2/2",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.timeout("3 seconds"),
+    );
   }).pipe(Effect.scoped, Effect.runPromise);
   NodeFS.rmSync(stateDir, { recursive: true });
 });

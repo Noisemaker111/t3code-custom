@@ -10,6 +10,7 @@ import * as NodePath from "node:path";
 import type { ThreadBoxes } from "@t3tools/contracts";
 import type { AgentScopeCommand } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -220,6 +221,11 @@ export interface InstaBoxThreadManagerShape {
   ) => Effect.Effect<boolean>;
   /** Where every thread runs, now and after each change. */
   readonly names: Stream.Stream<ThreadBoxes>;
+  /**
+   * The step a thread waits at before its box is ready, as a startup phase
+   * (`box-queue:2/5`, `box-make`, `box-wake`, `box-sync`, `box-shell`), or undefined.
+   */
+  readonly waitPhase: (threadId: string) => Stream.Stream<string | undefined>;
   /** What the thread's agent cannot start without yet, in words, or undefined. */
   readonly waitsFor: (threadId: string) => Effect.Effect<string | undefined>;
   readonly getThreadRecord: (threadId: string) => Effect.Effect<InstaBoxThreadRecord | undefined>;
@@ -299,6 +305,7 @@ const disabledManager: InstaBoxThreadManagerShape = {
   setExecutionHost: () => Effect.void,
   shouldUseInstaBox: () => Effect.succeed(false),
   names: Stream.make({ names: {}, others: null }),
+  waitPhase: () => Stream.make(undefined),
   waitsFor: () => Effect.undefined,
   getThreadRecord: () => Effect.undefined,
   wrapCommand: ({ command, args }) => Effect.succeed({ command, args }),
@@ -573,6 +580,60 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
   /** Open while somebody waits because every box there is room for is in use. */
   const noRoom = Latch.makeUnsafe(false);
 
+  /** What the thread's agent is waiting for before it can start, in words the client can show. */
+  const waitPhaseOf = (threadId: string): string | undefined => {
+    const at = line.findIndex((waiter) => waiter.threadId === threadId);
+    if (at !== -1) {
+      const waiter = line[at]!;
+      return waiter.making ? "box-make" : `box-queue:${at + 1}/${line.length}`;
+    }
+    const step = starting.get(threadId)?.step;
+    if (step === undefined) return undefined;
+    switch (step) {
+      case "its folder to be copied into its box":
+        return "box-sync";
+      case "setting up its shell":
+        return "box-shell";
+      case "its box to wake":
+      case "its box to answer again":
+        return "box-wake";
+      case "its box's last save to end":
+        return "box";
+      default:
+        return "box";
+    }
+  };
+
+  /** The wait step each thread is at now, as last told to clients. */
+  const waitSteps = new Map<string, string>();
+  /** Clients that follow one thread's wait step, each with its own queue in order. */
+  const waitWatchers = new Map<string, Set<Queue.Queue<string | undefined, Cause.Done>>>();
+  const waitTold = new Map<string, string | undefined>();
+  const refreshWaits = () => {
+    const threads = new Set([
+      ...waitSteps.keys(),
+      ...line.map(({ threadId }) => threadId),
+      ...starting.keys(),
+    ]);
+    for (const threadId of threads) {
+      const phase = waitPhaseOf(threadId);
+      if (phase === undefined) waitSteps.delete(threadId);
+      else waitSteps.set(threadId, phase);
+    }
+  };
+  const tellWaits = () => {
+    for (const [threadId, watchers] of waitWatchers) {
+      const phase = waitSteps.get(threadId);
+      if (waitTold.has(threadId) && waitTold.get(threadId) === phase) continue;
+      waitTold.set(threadId, phase);
+      for (const queue of watchers) Queue.offerUnsafe(queue, phase);
+    }
+  };
+  const setStarting = (threadId: string, step: string, since: number, tell = true) => {
+    starting.set(threadId, { step, since });
+    if (tell) tellBoxes();
+  };
+
   const nameWatchers = new Set<() => void>();
   const boxNames = (): ThreadBoxes => {
     const names: Record<string, string | null> = {};
@@ -583,16 +644,28 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
       } else if (!defaultEnabled) names[threadId] = "instabox";
     }
     for (const { threadId } of line) names[threadId] = "waiting for a box";
-    return { names, others: defaultEnabled ? "instabox" : null };
+    const waits = Object.fromEntries(waitSteps);
+    return {
+      names,
+      others: defaultEnabled ? "instabox" : null,
+      ...(Object.keys(waits).length === 0 ? {} : { waits }),
+    };
   };
 
   const tellNames = () => {
     for (const changed of nameWatchers) changed();
   };
+  const tellBoxes = () => {
+    refreshWaits();
+    tellNames();
+    tellWaits();
+  };
   const leaveLine = (waiter: Waiter) => {
     const at = line.indexOf(waiter);
-    if (at !== -1) line.splice(at, 1);
-    return at !== -1;
+    if (at === -1) return false;
+    line.splice(at, 1);
+    tellBoxes();
+    return true;
   };
 
   const persist = () => {
@@ -1221,6 +1294,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     if (waiter === undefined) return true;
     if (over > 0 && !(mayPass && waiter.person)) return false;
     waiter.making = true;
+    tellBoxes();
     yield* withRoom((counted) =>
       create((entry) => {
         if (leaveLine(waiter)) assign(waiter.threadId, entry);
@@ -1232,7 +1306,6 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
           onSuccess: () => Deferred.succeed(waiter.given, null),
           onFailure: (cause) => {
             leaveLine(waiter);
-            tellNames();
             return Deferred.failCause(waiter.given, cause);
           },
         }),
@@ -1247,7 +1320,6 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         const waiter = unserved()[0];
         if (waiter === undefined) return Effect.succeed(true);
         leaveLine(waiter);
-        tellNames();
         return Deferred.fail(waiter.given, error);
       }),
     ),
@@ -1261,6 +1333,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         Object.assign(waiter, yield* rankOf(waiter.threadId));
       }
       line.sort(inOrder);
+      tellBoxes();
       for (const waiter of line.filter((one) => !one.making)) {
         const claimed = yield* claim(waiter.threadId, waiter.project, [], () => leaveLine(waiter));
         if (claimed !== null) yield* Deferred.succeed(waiter.given, claimed.box);
@@ -1364,7 +1437,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         update(threadId, { inLine: { since } });
         line.push(waiter);
         line.sort(inOrder);
-        tellNames();
+        tellBoxes();
         yield* Queue.offer(bell, undefined);
         // The wait can be long, so stopping the thread ends it.
         const given = Effect.interruptible(Deferred.await(waiter.given)).pipe(
@@ -1384,11 +1457,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
                 return null;
               }),
           ),
-          Effect.ensuring(
-            Effect.sync(() => {
-              if (leaveLine(waiter)) tellNames();
-            }),
-          ),
+          Effect.ensuring(Effect.sync(() => leaveLine(waiter))),
         );
         box = yield* given.pipe(Effect.onInterrupt(() => Effect.sync(() => keepPlace(threadId))));
       }
@@ -1400,6 +1469,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         if (machine === null) yield* forgetGone(threadId, next);
       }
     }
+    // A box the thread already had still has to wake and connect.
+    tellBoxes();
     const record = records.get(threadId)!;
     if (box === null) {
       const target = {
@@ -1605,12 +1676,12 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         });
       }
       const since = nowMs();
-      starting.set(threadId, { step: "its box's last save to end", since });
+      setStarting(threadId, "its box's last save to end", since, false);
       return yield* locked(
         threadId,
         Effect.gen(function* () {
           const from = performance.now();
-          starting.set(threadId, { step: "its box to wake", since });
+          setStarting(threadId, "its box to wake", since, false);
           if (`${hostEnv?.HOME ?? "/"}/`.startsWith(`${cwd}/`.replace("//", "/"))) {
             return yield* new BoxError({
               step: "opening its folder",
@@ -1624,7 +1695,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             update(threadId, { retired: undefined });
             for (let tries = 1; ; tries += 1) {
               if (continues !== undefined) box.chats.add(continues);
-              starting.set(threadId, { step: "its folder to be copied into its box", since });
+              setStarting(threadId, "its folder to be copied into its box", since);
               const failed = yield* bringWatched(threadId, box, cwd).pipe(
                 Effect.as(null),
                 Effect.catch((error) => Effect.succeed(error)),
@@ -1638,7 +1709,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
                 detail: failed.message,
                 ssh: box.sshSaid,
               });
-              starting.set(threadId, { step: "its box to answer again", since });
+              setStarting(threadId, "its box to answer again", since);
               box = yield* ready(threadId, "needed", cwd);
             }
             update(threadId, {
@@ -1671,6 +1742,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
               let convId = continues;
               const context = yield* Effect.context<never>();
               const run = Effect.runPromiseWith(context);
+              setStarting(threadId, "setting up its shell", since);
               const opened = yield* attempt("setting up its shell", () =>
                 openBoxShell(
                   NodePath.join(stateDir, "boxes", "shells", hashOf(unit)),
@@ -1718,7 +1790,14 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             Effect.ensuring(Effect.sync(() => wantedAt.set(threadId, nowMs()))),
           );
         }).pipe(Effect.tapError(() => Effect.sync(() => leavePlace(threadId)))),
-      ).pipe(Effect.ensuring(Effect.sync(() => starting.delete(threadId))));
+      ).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (!starting.delete(threadId)) return;
+            tellBoxes();
+          }),
+        ),
+      );
     },
     Effect.mapError(asBoxError),
     Effect.uninterruptible,
@@ -2288,6 +2367,28 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
         (send) => Effect.sync(() => nameWatchers.delete(send)),
       ),
     ).pipe(Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b))),
+    waitPhase: (threadId) =>
+      Stream.callback<string | undefined>((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            let watchers = waitWatchers.get(threadId);
+            if (watchers === undefined) {
+              watchers = new Set();
+              waitWatchers.set(threadId, watchers);
+            }
+            watchers.add(queue);
+            Queue.offerUnsafe(queue, waitPhaseOf(threadId));
+            return watchers;
+          }),
+          (watchers) =>
+            Effect.sync(() => {
+              watchers.delete(queue);
+              if (watchers.size > 0) return;
+              waitWatchers.delete(threadId);
+              waitTold.delete(threadId);
+            }),
+        ),
+      ).pipe(Stream.changesWith((a, b) => a === b)),
     lowOnSpace: Effect.sync(() =>
       [...boxes].flatMap(([threadId, box]) => {
         const low = box.takeLowSpace();

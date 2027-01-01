@@ -3625,11 +3625,8 @@
     ]
   ],
   "7160327ea6c0726c": "在浏览器中打开",
-  "37cf0f199f9afac1": "停止关注",
-  "7d81dfc4935197f7": "关注更改",
   "4b45e056cfaefaf6": "从会话中忽略",
   "3891abbe6d922b98": "取消与会话的关联",
-  "4f605ca23f5b9a99": "无法更改关注状态",
   "b5140c5243da2f01": [
     [
       "term",
@@ -7291,6 +7288,13 @@
   "775c4a4f12684201": "需要你的输入",
   "7648cd8201317d85": "失败",
   "cfc3f175863ddf0f": "已停止",
+  "702923571a96bd29": "Waiting for a free box",
+  "e1d2fcb61b387f28": ["Waiting for a free box (", ["place"], " of ", ["total"], " in line)"],
+  "5ea68ba6607691fe": "Starting this thread's box",
+  "e0678610b9099f78": "Making a new box for this thread",
+  "6f6a2723638ebfb0": "Waking this thread's box",
+  "a468031105181f1e": "Copying this thread's folder into its box",
+  "f30dded3dcca982f": "Setting up this thread's box",
   "914c456caa0095e0": ["正在加载 ", ["provider"], " 插件"],
   "51922e4821d3a5fd": ["正在启动 ", ["provider"], " MCP 服务器"],
   "c357fbf49a743a2a": ["正在加载 ", ["provider"], " 钩子"],
@@ -11472,7 +11476,6 @@
       }
     ]
   ],
-  "9f88f92f3dc304d1": "关注中",
   "97210a58e2dd7845": "长按以执行操作。",
   "d9154846aa52a7cf": [
     [
@@ -12925,7 +12928,6 @@
   "b3e9819921187846": "无法打开相机。",
   "ee904ce2d9eb12e8": "无法加载此图片。",
   "3b4425712658dc07": "请在“设置”中允许 T3 Code 添加照片。",
-  "9cbfb8fc9be6b579": ["正在监视拉取请求 ", ["references"]],
   "8aa9ad39cfb09049": "中继正在限制来自此环境的智能体活动更新。",
   "a00650204a67f954": "只有 T3 Connect 找到的地址才能直接配对。",
   "3706b4712aa54731": "请先连接到此环境，再进行直接配对。",

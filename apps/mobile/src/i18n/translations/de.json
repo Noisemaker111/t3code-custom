@@ -3827,11 +3827,8 @@
     ]
   ],
   "7160327ea6c0726c": "Im Browser öffnen",
-  "37cf0f199f9afac1": "Beobachtung beenden",
-  "7d81dfc4935197f7": "Auf Änderungen beobachten",
   "4b45e056cfaefaf6": "Aus dem Thread entfernen",
   "3891abbe6d922b98": "Verknüpfung mit Thread lösen",
-  "4f605ca23f5b9a99": "Beobachten konnte nicht geändert werden",
   "b5140c5243da2f01": [
     [
       "term",
@@ -8066,6 +8063,13 @@
   "775c4a4f12684201": "Braucht deine Eingabe",
   "7648cd8201317d85": "Fehlgeschlagen",
   "cfc3f175863ddf0f": "Gestoppt",
+  "702923571a96bd29": "Waiting for a free box",
+  "e1d2fcb61b387f28": ["Waiting for a free box (", ["place"], " of ", ["total"], " in line)"],
+  "5ea68ba6607691fe": "Starting this thread's box",
+  "e0678610b9099f78": "Making a new box for this thread",
+  "6f6a2723638ebfb0": "Waking this thread's box",
+  "a468031105181f1e": "Copying this thread's folder into its box",
+  "f30dded3dcca982f": "Setting up this thread's box",
   "914c456caa0095e0": [["provider"], "-Plugins werden geladen"],
   "51922e4821d3a5fd": [["provider"], "-MCP-Server werden gestartet"],
   "c357fbf49a743a2a": [["provider"], "-Hooks werden geladen"],
@@ -12546,7 +12550,6 @@
       }
     ]
   ],
-  "9f88f92f3dc304d1": "wird beobachtet",
   "97210a58e2dd7845": "Gedrückt halten für Aktionen.",
   "d9154846aa52a7cf": [
     [
@@ -14112,7 +14115,6 @@
   "b3e9819921187846": "Die Kamera konnte nicht geöffnet werden.",
   "ee904ce2d9eb12e8": "Dieses Bild konnte nicht geladen werden.",
   "3b4425712658dc07": "Erlaube T3 Code in den Einstellungen, Fotos hinzuzufügen.",
-  "9cbfb8fc9be6b579": ["Pull Requests ", ["references"], " werden beobachtet"],
   "8aa9ad39cfb09049": "Das Relay begrenzt Agentenaktivitäts-Updates von dieser Umgebung.",
   "a00650204a67f954": "Nur eine Adresse, die T3 Connect gefunden hat, kann direkt gekoppelt werden.",
   "3706b4712aa54731": "Verbinde dich mit dieser Umgebung, bevor du direkt koppelst.",

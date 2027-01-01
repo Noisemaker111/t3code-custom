@@ -129,6 +129,7 @@ import {
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
   deriveLatestThreadRun,
+  presentBoxWaitPhase,
   presentProviderStarting,
   pendingProviderStartup,
   deriveThreadStructureRuntime,
@@ -1267,6 +1268,16 @@ export default function ChatView(props: ChatViewProps) {
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
   const canCheckoutPullRequestIntoThread = canWriteSourceControl && isLocalDraftThread;
   const activeThreadId = activeThread?.id ?? null;
+  // The step the thread waits at for its box, before its provider session exists.
+  const boxWaitPhase = useAtomValue(
+    serverEnvironment.threadBoxes({ environmentId, input: {} }),
+    (result) => {
+      const boxes = Option.getOrNull(AsyncResult.value(result));
+      return boxes === null || activeThreadId === null
+        ? null
+        : (boxes.waits?.[activeThreadId] ?? null);
+    },
+  );
   // Turn items can lag projection hydration; keep the environment locked through that gap.
   const activeMessageCount = isServerThread
     ? Math.max(committedServerMessageIds.size, serverProjection?.messages.length ?? 0)
@@ -1864,6 +1875,10 @@ export default function ChatView(props: ChatViewProps) {
             phase: dispatchedProviderStartup.phase,
           })
         : null;
+  // The box a thread waits for is known before its provider session exists, so it wins over
+  // the provider's plain "Starting …" label until the box is ready.
+  const providerStartingLabelMsg =
+    presentBoxWaitPhase(boxWaitPhase ?? undefined) ?? providerStartingRun?.providerStartingLabelMsg;
   const activeRunPreparing = activeActivityRun?.status === "preparing";
   const sendQueuesBehindSetup =
     isServerThread && (activeRunPreparing || activeActivityRun?.status === "starting");
@@ -4339,13 +4354,11 @@ export default function ChatView(props: ChatViewProps) {
                   }
                   activeTurnStartedAt={activeWorkStartedAt}
                   providerStartingLabel={
-                    providerStartingRun?.providerStartingLabelMsg
-                      ? messages(providerStartingRun.providerStartingLabelMsg)
-                      : null
+                    providerStartingLabelMsg ? messages(providerStartingLabelMsg) : null
                   }
                   providerStarting={
-                    providerStartingRun?.providerStartingLabelMsg
-                      ? (providerStartingRun.providerStarting ?? null)
+                    providerStartingLabelMsg
+                      ? (providerStartingRun?.providerStarting ?? null)
                       : null
                   }
                   worktreeSetup={worktreeSetup}
