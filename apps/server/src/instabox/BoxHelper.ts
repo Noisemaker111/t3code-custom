@@ -684,7 +684,7 @@ const commands = {
    * the bytes free once the disk is nearly full. The first line says that it watches. Everything it does not see for sure, such as a build's folder, no save carries.
    */
   watch() {
-    const { folders, chats, database, everyMs, reserve, lowBytes, reserveBytes } = JSON.parse(argument);
+    const { folders, chats, database, everyMs, reserve, lowBytes, cleanBytes, reserveBytes } = JSON.parse(argument);
     const watched = new Map();
     // Seen, and nothing in them travels.
     const passed = new Set();
@@ -789,9 +789,14 @@ const commands = {
     process.stdin.on("end", () => process.exit(0)).on("error", () => process.exit(0)).resume();
     // Room for a save in a full box. Kept only while there is plenty; whoever needs it deletes it.
     let low = false;
+    let lastClean = 0;
     const space = () => {
       let free;
       try { const disk = fs.statfsSync(path.dirname(reserve)); free = disk.bavail * disk.bsize; } catch { return; }
+      if (free < cleanBytes && Date.now() - lastClean >= 10 * 60 * 1000) {
+        lastClean = Date.now();
+        process.stdout.write("clean\n");
+      }
       if (free < lowBytes) {
         if (!low) process.stdout.write("low " + free + "\n");
         low = true;

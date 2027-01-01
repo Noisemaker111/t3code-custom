@@ -15,7 +15,9 @@ export const lowSpaceMessage = ({ freeBytes, unsaved }: BoxLowSpace) =>
     unsaved
       ? "The disk of this thread's box is full, so your work since the last save is only in the box."
       : `The disk of this thread's box is nearly full: ${(freeBytes / 1024 ** 3).toFixed(1)} GB is free.`,
-    "Free at least 3 GB before anything else: see what is large with `du -xh --max-depth=2 ~ | sort -rh | head -20`, then delete your own old builds, copies and downloads. Never delete work that is not committed. Then go on.",
+    "Check current space with `df -h /data /opt /var/tmp` before resuming writes. If /data already has at least 5 GiB free, check the other filesystems too.",
+    "Otherwise run `compute clean` and inspect `du -xh --max-depth=2 ~ | sort -rh | head -20`. Reclaim only your own disposable builds, copies and downloads. Preserve uncommitted work, installed tools, swap and managed caches.",
+    "Shared volume reads can use local space outside home. If cleanup cannot restore 5 GiB free on /data, record the box name and remaining space for storage recovery. Do not repeat the same cleanup.",
   ].join("\n");
 
 /** Tells the agent of a box that is nearly full, while it can still act, and one whose work is stuck. */
