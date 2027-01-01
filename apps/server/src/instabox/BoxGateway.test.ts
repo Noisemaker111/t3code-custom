@@ -2,10 +2,12 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
+import type * as NodeHttps from "node:https";
 import type * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeTls from "node:tls";
 
 import { HUB_KEY_FILE, openCodeKeyFiles, startBoxGateway } from "./BoxGateway.ts";
 
@@ -180,4 +182,194 @@ NodeTest.test("key files are parsed again only once OpenCode's configuration cha
   NodeAssert.equal(openCodeKeyFiles(home), first);
   pointAt("another.example");
   NodeAssert.deepEqual([...(openCodeKeyFiles(home).get("a.txt") ?? [])], ["another.example"]);
+});
+
+const writeProviderHosts = (home: string, hosts: ReadonlyArray<string>) => {
+  const config = NodePath.join(home, ".config/opencode/opencode.jsonc");
+  NodeFS.mkdirSync(NodePath.dirname(config), { recursive: true });
+  NodeFS.writeFileSync(
+    config,
+    JSON.stringify({
+      provider: Object.fromEntries(
+        hosts.map((host, index) => [
+          `p${index}`,
+          {
+            options: {
+              apiKey: "{file:~/site-key.txt}",
+              baseURL: `https://${host}/v1`,
+            },
+          },
+        ]),
+      ),
+    }),
+  );
+};
+
+const connectBox = (port: number, host: string, secret: string) =>
+  new Promise<{ readonly status: number; readonly socket?: NodeNet.Socket }>((resolve) => {
+    let settled = false;
+    const finish = (result: { readonly status: number; readonly socket?: NodeNet.Socket }) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    const request = NodeHttp.request({
+      host: "127.0.0.1",
+      port,
+      method: "CONNECT",
+      path: `${host}:443`,
+      headers: {
+        "proxy-authorization": `Basic ${Buffer.from(`box:${secret}`).toString("base64")}`,
+      },
+    });
+    request.setTimeout(5_000, () => {
+      request.destroy();
+      finish({ status: 0 });
+    });
+    request.on("connect", (response, socket) => {
+      socket.on("error", () => {});
+      finish({ status: response.statusCode ?? 0, socket });
+    });
+    request.on("response", (response) => {
+      response.resume();
+      finish({ status: response.statusCode ?? 0 });
+    });
+    request.on("error", () => finish({ status: 0 }));
+    request.on("close", () => finish({ status: 0 }));
+    request.end();
+  });
+
+const askOverTls = (socket: NodeNet.Socket, host: string, ca: string) =>
+  new Promise<{ readonly status: number; readonly text: string; readonly san: string }>(
+    (resolve, reject) => {
+      const secure = NodeTls.connect({
+        socket,
+        servername: host,
+        ca,
+        ALPNProtocols: ["http/1.1"],
+      });
+      let received = "";
+      secure.once("error", reject);
+      secure.once("secureConnect", () => {
+        const san = String(secure.getPeerCertificate().subjectaltname ?? "");
+        secure.on("data", (part) => (received += String(part)));
+        secure.on("end", () => {
+          const split = received.indexOf("\r\n\r\n");
+          const head = split < 0 ? received : received.slice(0, split);
+          resolve({
+            status: Number(/^HTTP\/1\.1 (\d+)/.exec(head)?.[1] ?? 0),
+            text: split < 0 ? "" : received.slice(split + 4),
+            san,
+          });
+        });
+        secure.write(`GET /probe HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+      });
+    },
+  );
+
+const makeUpstream = async () => {
+  const seen: Array<string | undefined> = [];
+  const server = NodeHttp.createServer((request, response) => {
+    seen.push(request.headers.host);
+    response.writeHead(200, { "content-type": "text/plain" });
+    response.end("upstream ok");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as NodeNet.AddressInfo).port;
+  return {
+    seen,
+    close: () => {
+      server.close();
+      server.closeAllConnections();
+    },
+    send: ((to: NodeHttps.RequestOptions, answered: (answer: NodeHttp.IncomingMessage) => void) =>
+      NodeHttp.request(
+        { ...to, host: "127.0.0.1", port },
+        answered,
+      )) as unknown as typeof NodeHttps.request,
+  };
+};
+
+NodeTest.test("a failed renewal keeps retries open and preserves existing routes", async (t) => {
+  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "box-gateway-"));
+  NodeFS.writeFileSync(NodePath.join(home, "site-key.txt"), "real-site-key");
+  writeProviderHosts(home, ["one.example"]);
+  const upstream = await makeUpstream();
+  const stateDir = NodePath.join(home, "gateway");
+  const gateway = await startBoxGateway({
+    stateDir,
+    home,
+    hubPort: 1,
+    watched: noWatcher,
+    send: upstream.send,
+  });
+  t.after(() => {
+    gateway.close();
+    upstream.close();
+    NodeFS.rmSync(home, { recursive: true, force: true });
+  });
+
+  const secret = gateway.secretFor("worker");
+  const old = await connectBox(gateway.port, "one.example", secret);
+  NodeAssert.equal(old.status, 200);
+  const oldTls = await askOverTls(old.socket!, "one.example", gateway.certificate);
+  NodeAssert.equal(oldTls.status, 200);
+  NodeAssert.match(oldTls.san, /DNS:one\.example/);
+  NodeAssert.doesNotMatch(oldTls.san, /DNS:two\.example/);
+
+  writeProviderHosts(home, ["one.example", "two.example"]);
+  NodeFS.renameSync(NodePath.join(stateDir, "ca.pem"), NodePath.join(stateDir, "ca.pem.away"));
+  NodeFS.renameSync(NodePath.join(stateDir, "ca.key"), NodePath.join(stateDir, "ca.key.away"));
+  const failed = await connectBox(gateway.port, "two.example", secret);
+  NodeAssert.equal(failed.status, 0, "the renewal fails while its signing files are unavailable");
+  NodeFS.renameSync(NodePath.join(stateDir, "ca.pem.away"), NodePath.join(stateDir, "ca.pem"));
+  NodeFS.renameSync(NodePath.join(stateDir, "ca.key.away"), NodePath.join(stateDir, "ca.key"));
+
+  const retried = await connectBox(gateway.port, "two.example", secret);
+  NodeAssert.equal(retried.status, 200, "the next attempt renews the certificate");
+  const newTls = await askOverTls(retried.socket!, "two.example", gateway.certificate);
+  NodeAssert.equal(newTls.status, 200);
+  NodeAssert.match(newTls.san, /DNS:two\.example/);
+  NodeAssert.match(newTls.san, /DNS:one\.example/);
+  NodeAssert.match(newTls.san, /DNS:github\.com/);
+
+  const kept = await connectBox(gateway.port, "one.example", secret);
+  NodeAssert.equal(kept.status, 200);
+  const keptTls = await askOverTls(kept.socket!, "one.example", gateway.certificate);
+  NodeAssert.equal(keptTls.status, 200);
+  NodeAssert.match(keptTls.san, /DNS:one\.example/);
+  NodeAssert.deepEqual(upstream.seen.slice(-2), ["two.example", "one.example"]);
+  NodeAssert.equal((await connectBox(gateway.port, "three.example", secret)).status, 403);
+});
+
+NodeTest.test("a gateway whose state directory was lost starts with fresh trust", async (t) => {
+  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "box-gateway-"));
+  NodeFS.writeFileSync(NodePath.join(home, "site-key.txt"), "real-site-key");
+  writeProviderHosts(home, ["one.example"]);
+  const upstream = await makeUpstream();
+  const stateDir = NodePath.join(home, "gateway");
+  const options = { stateDir, home, hubPort: 1, watched: noWatcher, send: upstream.send };
+  let gateway = await startBoxGateway(options);
+  t.after(() => {
+    gateway.close();
+    upstream.close();
+    NodeFS.rmSync(home, { recursive: true, force: true });
+  });
+  const oldTrust = gateway.certificate;
+  const oldSecret = gateway.secretFor("worker");
+  const oldPlaceholder = gateway.placeholder("worker", { file: "site-key.txt" });
+  gateway.close();
+  NodeFS.rmSync(stateDir, { recursive: true, force: true });
+
+  gateway = await startBoxGateway(options);
+  NodeAssert.notEqual(gateway.certificate, oldTrust);
+  const secret = gateway.secretFor("worker");
+  NodeAssert.notEqual(secret, oldSecret);
+  NodeAssert.notEqual(gateway.placeholder("worker", { file: "site-key.txt" }), oldPlaceholder);
+  NodeAssert.equal((await connectBox(gateway.port, "one.example", oldSecret)).status, 407);
+  const fresh = await connectBox(gateway.port, "one.example", secret);
+  NodeAssert.equal(fresh.status, 200);
+  const tls = await askOverTls(fresh.socket!, "one.example", gateway.certificate);
+  NodeAssert.equal(tls.status, 200);
+  NodeAssert.match(tls.san, /DNS:one\.example/);
 });

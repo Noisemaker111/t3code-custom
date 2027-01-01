@@ -187,7 +187,8 @@ const TERMINAL_VM_STATES = new Set(["failed", "error", "deleted", "dead", "termi
 /** True when a VM state can never transition to `running`, so polling should stop immediately. */
 export const isTerminalVmState = (state: string): boolean => TERMINAL_VM_STATES.has(state);
 const DISK_RUN = "disk past the plan";
-const NON_MACHINE_BOX_DIRS = new Set(["threads", "shells"]);
+/** State kept beside the boxes' machine directories, never pruned as a vanished machine. */
+const NON_MACHINE_BOX_DIRS = new Set(["gateway", "threads", "shells"]);
 /** A person writes in a thread when they last did so within this. */
 const WRITES_IN_MS = 24 * 3_600_000;
 /** An agent that stays on this server and ran no command for this long does not need its box awake. */

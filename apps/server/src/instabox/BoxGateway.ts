@@ -277,10 +277,7 @@ export async function startBoxGateway(input: {
       .filter((host) => host !== HUB)
       .sort();
 
-  let served = "";
-  const certificate = () => {
-    const hosts = siteHosts();
-    served = hosts.join(",");
+  const certificate = (hosts: ReadonlyArray<string>) => {
     openssl(
       "req",
       "-x509",
@@ -585,11 +582,16 @@ export async function startBoxGateway(input: {
       }
       return pass(request, response, (answered) => send(to, answered));
     };
-  const secure = { ...certificate(), ALPNProtocols: ["http/1.1"] };
+  const initialHosts = siteHosts();
+  const initial = certificate(initialHosts);
+  const secure = { ...initial, ALPNProtocols: ["http/1.1"] };
   const sites = NodeHttps.createServer(secure, answerSite(false));
   const hostSites = NodeHttps.createServer(secure, answerSite(true));
   hostSites.on("tlsClientError", () => {});
   sites.on("tlsClientError", () => {});
+  /** What both TLS servers are serving now; changes only after both accept a renewal. */
+  let served = initialHosts.join(",");
+  let current = initial;
 
   const proxy = NodeHttp.createServer(async (request, response) => {
     const refuse = refusal(response);
@@ -684,8 +686,19 @@ export async function startBoxGateway(input: {
     const hosts = siteHosts();
     if (ofHost ? host === "api.github.com" : hosts.includes(host)) {
       if (hosts.join(",") !== served) {
-        const renewed = certificate();
-        for (const server of [sites, hostSites]) server.setSecureContext(renewed);
+        const renewed = certificate(hosts);
+        try {
+          for (const server of [sites, hostSites]) server.setSecureContext(renewed);
+        } catch (cause) {
+          for (const server of [sites, hostSites]) {
+            try {
+              server.setSecureContext(current);
+            } catch {}
+          }
+          throw cause;
+        }
+        current = renewed;
+        served = hosts.join(",");
       }
       socket.write("HTTP/1.1 200 OK\r\n\r\n");
       if (head.length > 0) socket.unshift(head);

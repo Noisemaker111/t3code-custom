@@ -2200,9 +2200,10 @@ NodeTest.it("reconcile closes orphaned open runs and prunes dead boxes/ dirs", (
   Effect.gen(function* () {
     const stateDir = tempDir();
     const boxesDir = NodePath.join(stateDir, "boxes");
-    for (const dir of ["threads", "shells", "m-owned", "m-deleted", "m-live"]) {
+    for (const dir of ["threads", "shells", "gateway", "m-owned", "m-deleted", "m-live"]) {
       NodeFS.mkdirSync(NodePath.join(boxesDir, dir), { recursive: true });
     }
+    NodeFS.writeFileSync(NodePath.join(boxesDir, "gateway", "ca.pem"), "kept");
     const { machines, calls, client, connect } = fakeBoxes();
     machines.set("m-owned", { id: "m-owned", name: "m-owned", state: "suspended" });
     machines.set("m-live", { id: "m-live", name: "m-live", state: "running" });
@@ -2259,6 +2260,11 @@ NodeTest.it("reconcile closes orphaned open runs and prunes dead boxes/ dirs", (
     NodeAssert.equal(NodeFS.existsSync(NodePath.join(boxesDir, "m-live")), true);
     NodeAssert.equal(NodeFS.existsSync(NodePath.join(boxesDir, "threads")), true);
     NodeAssert.equal(NodeFS.existsSync(NodePath.join(boxesDir, "shells")), true);
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(boxesDir, "gateway")), true);
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(boxesDir, "gateway", "ca.pem"), "utf8"),
+      "kept",
+    );
     NodeFS.rmSync(stateDir, { recursive: true, force: true });
   }).pipe(Effect.scoped, Effect.runPromise),
 );
