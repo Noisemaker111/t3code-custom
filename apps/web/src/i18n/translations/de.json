@@ -11992,6 +11992,8 @@
   "730483f0d07d3c11": "Das Eingabefeld ist beschäftigt; versuche es erneut, sobald es bereit ist.",
   "271a3606de81e9f3": "Nachrichten von Apps brauchen einen gestarteten Thread.",
   "94dd8557c6472b2a": "Die Nachricht der App konnte nicht gesendet werden.",
+  "670bb20c692b9437": "HTML replies need a started thread.",
+  "00172f6505866bff": "Could not send your reply.",
   "a3bf0c85c10be78d": "Nebenchats können keine Nebenchats starten.",
   "809d0e3585ae77f9": "Subagenten-Threads können keine Nebenchats starten.",
   "2bf8fbd744403f7e": "Nebenchats sind noch nicht bereit. Versuche es gleich noch einmal.",
@@ -17572,6 +17574,7 @@
   "d14a69aabac45068": "Verkleinern",
   "f4dee37d2c7da429": "Zoom zurücksetzen",
   "ed87d2a3b152b0c5": "Vergrößern",
+  "ba07efb8fa542d44": "Could not send reply",
   "5ccfc760cd68a2d6": "Vollbild öffnen",
   "2fe2e8bfed08e676": "Seite nicht verfügbar",
   "f66c9318201502e0": "Vollbild öffnen",
@@ -18799,7 +18802,6 @@
   ],
   "3ed9c97f8d57c3ee": "Thread-Details",
   "43c5fbd02c6f330a": "Weniger anzeigen",
-  "a1a8bff9951dfaa6": "Show full",
   "28d123ab4d64cf98": [
     {
       "i": 1,
@@ -19038,13 +19040,6 @@
       }
     ]
   ],
-  "29271645ae45d161": [
-    "Beobachtung von #",
-    [
-      "number"
-    ],
-    " beenden"
-  ],
   "4d9d14fdf6313400": [
     [
       "term",
@@ -19082,10 +19077,11 @@
       "v": "v"
     }
   ],
-  "159ddd0d146a0f22": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat. Klicke zum Beenden.",
   "1cbc8b5db51b4c77": "Mergen",
   "9f6da3c4955bdd3a": "Nicht begonnen",
   "8e87a705b94895b2": "Läuft",
+  "0cbca08afcf98ec4": "Collapse details",
+  "bce90320060cc7e3": "Expand details",
   "923f23c203c37117": "Aufgaben",
   "4cfac1a091aae90a": "Alles erledigt",
   "89ff0ce41685e2e8": [
@@ -19687,6 +19683,7 @@
   "7aed2deab99c1f43": "Umlenkung",
   "6e597eeb80483dda": "Ab hier bearbeiten",
   "5b30ae788fdc4fd0": "Wird gesendet…",
+  "b9c2ce3ccbf72c5d": "Sent ✓",
   "835b802a3c6cb7ef": [
     {
       "i": 1,
@@ -25859,7 +25856,6 @@
   "3b86a20ad2f01d95": "Im Stack gefunden",
   "edd5611a96a67013": "Verworfen",
   "3d6039f3e56f6448": "Warte auf Status des Hosts",
-  "e1a0ce2e00552177": "Beobachtet",
   "ec8cd2e1f02440f1": [
     [
       "host"
@@ -25902,8 +25898,6 @@
       "number"
     ]
   ],
-  "37cf0f199f9afac1": "Beobachtung beenden",
-  "7d81dfc4935197f7": "Auf Änderungen beobachten",
   "4b45e056cfaefaf6": "Aus dem Thread entfernen",
   "5f029a6440de2840": "Verknüpfte Elemente nicht verfügbar",
   "f4c3f09d10b451b3": "Die Umgebung des Threads ist nicht verfügbar.",
@@ -25947,7 +25941,6 @@
       }
     ]
   ],
-  "106c1bf3308a8c33": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat",
   "15a560968264b0ed": "Öffnen",
   "a4e0e1e0bad3dcd8": "Keine verknüpften Pull Requests",
   "973b668999e33451": "Pull Requests, die der Agent aus diesem Thread öffnet, landen hier. Verknüpfe selbst einen über URL oder Nummer.",
@@ -35303,32 +35296,16 @@
   "efa4dd9a2a5d2b60": "jon labs custom fork mobile build updates",
   "9be866ffb1faac8e": "Upgrade-Schaltflächen",
   "790a17355f9f72f6": "jon labs custom fork upgrade backend frontend nightly anbieter neu bauen neustart",
-  "db7d347042c0caa7": "Telemetry & Analytics page",
-  "4734a3f8b9fc3454": "jon labs custom fork telemetry analytics speed uptime visitors errors tab",
-  "459474712217111a": "Jon's pages on phone and other computers",
-  "5034352f0bdd6751": "jon labs custom fork phone remote tunnel telemetry data hub proxy",
-  "d6d43a60a0615647": "Compute page",
-  "c6f45e669287977e": "jon labs custom fork compute cpu gpu ram pool tab",
-  "9a67090aa7b92a02": "Checks page",
-  "dad6072056fbd15f": "jon labs custom fork checks tests ci runs duration breakdown tab",
   "127a4dbbc280188f": "Projektübergreifende Delegation",
   "8b8ba75e969d02bc": "jon labs aufgabe delegieren anderes projekt subagenten hq orchestrieren",
   "039c320245104ecc": "Geheimnis-Karten von Workern im sendenden Thread",
   "4d4fb46b9fc5b5e0": "jon labs worker subagent geheimnis karte passwort token hq",
-  "5e6d7ccb4e578424": "Token Control page",
-  "620f7c387fcac273": "jon labs custom fork token control agents quotas telemetry tab",
-  "8c2519faf5c54811": "Design-Seite",
-  "f076e076ceef9db4": "jon labs custom fork design canvas quilt paper mcp projekte tab",
-  "2159f1e6a29b0648": "New-thread dashboard",
-  "cab56f032d516e11": "jon labs custom fork dashboard new thread composer pulse numbers",
   "500df68a3fbc2252": "Thread companion (quick-ask)",
   "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
   "3b6c1df1569373b6": "Subagent robot dock",
   "48aa2199ae8f4d35": "jon labs custom fork robot dock subagents composer animation",
   "dc1a7cdc045b1f5c": "Run supervisor",
   "2a652d5fdbb5bece": "jon labs custom fork run supervisor steer hung polling identical failure",
-  "a244c40aeaa3ae56": "Sidebar tabs",
-  "6d3dadb3f03bb4af": "jon labs custom fork sidebar tabs dashboard telemetry analytics token control design",
   "b389fe56e68c859a": "Festive (custom published) themes",
   "dd42c71edf16b56e": "jon labs custom fork festive themes custom published appearance seasonal",
   "c57f8e9d71fbd9e0": "Open-ask strips",
@@ -37956,13 +37933,6 @@
   "5b89593fcd070edf": "hängt möglicherweise",
   "16f1a3f1b6ae2035": "Diesen Thread gibt es nicht mehr.",
   "4963c6955bddfb92": "Thread wird geladen…",
-  "48a40806623cf47c": [
-    [
-      "_gt_1"
-    ],
-    " is turned off"
-  ],
-  "765db094ded65957": "Settings → Labs → Jon's Labs",
   "11dd359b78813cb2": "Workflows-Breadcrumb",
   "6dee991a67aeabcf": "Umgebung",
   "1cc2901cea59419c": "Anzeige der Workflows",
@@ -38736,13 +38706,6 @@
   "466fedece1f482ae": "Modell",
   "b04d07a7e53f477b": "Das OpenRouter-Modell, das dein Diktat transkribiert.",
   "e7099a2abf7a2773": "tts text to speech sprachausgabe vorlesen sprechen stimme wiedergabe Grok OpenRouter ElevenLabs",
-  "9cbfb8fc9be6b579": [
-    "Pull Requests ",
-    [
-      "references"
-    ],
-    " werden beobachtet"
-  ],
   "8aa9ad39cfb09049": "Das Relay begrenzt Agentenaktivitäts-Updates von dieser Umgebung.",
   "a00650204a67f954": "Nur eine Adresse, die T3 Connect gefunden hat, kann direkt gekoppelt werden.",
   "3706b4712aa54731": "Verbinde dich mit dieser Umgebung, bevor du direkt koppelst.",

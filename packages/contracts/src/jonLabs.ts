@@ -6,15 +6,6 @@ import * as Schema from "effect/Schema";
  */
 export const JonLabFeatureId = Schema.Literals([
   "upgrade-buttons",
-  "sidebar-tabs",
-  "compute-page",
-  "checks-page",
-  "telemetry-page",
-  "hub-remote-pages",
-  "token-control-page",
-  "design-page",
-  "whiteboard-page",
-  "dashboard-strip",
   "festive-themes",
   "thread-companion",
   "open-asks-bar",
@@ -47,86 +38,6 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
       "Three buttons at the bottom of the sidebar: Upgrade T3 (release the newest build to the server, then reload), T3 nightly (open a chat in the T3 Code project that asks an agent to merge the latest upstream T3 into the fork), and Providers (update Codex, Claude and OpenCode). Upgrade T3 shows where T3 runs as an installed release.",
     offDescription:
       "The upgrade row disappears from the sidebar. Builds, releases and provider updates still work from their scripts and Settings.",
-    defaultEnabled: true,
-  },
-  {
-    id: "sidebar-tabs",
-    title: "Sidebar tabs",
-    description:
-      "The tab row under the wordmark: Dashboard, Telemetry & Analytics, Token Control, Compute, Checks, Whiteboard, and Design. Individual tabs can still be switched off on their own below.",
-    offDescription:
-      "The whole tab row disappears from the sidebar. The stock sidebar navigation (New thread, projects, threads) is unaffected.",
-    defaultEnabled: true,
-  },
-  {
-    id: "telemetry-page",
-    title: "Telemetry & Analytics page",
-    description:
-      "The Telemetry & Analytics tab: speed, traffic, errors, uptime, visitors, shipping and spend for every project, collected on T3's server and reached from the sidebar tabs, /telemetry or /analytics.",
-    offDescription:
-      "The Telemetry & Analytics menu entry disappears, and /telemetry and /analytics show a turned-off notice. Telemetry is still collected.",
-    defaultEnabled: true,
-  },
-  {
-    id: "hub-remote-pages",
-    title: "Jon's pages on phone and other computers",
-    description:
-      "A phone or another browser signed in to this T3 server can load the data behind Compute and Design, read-only, through the server.",
-    offDescription:
-      "Only a browser on this computer can load that data; elsewhere the pages stay empty.",
-    defaultEnabled: true,
-  },
-  {
-    id: "compute-page",
-    title: "Compute page",
-    description:
-      "The Compute page showing this machine's CPU/GPU/RAM pool, live jobs, and inline Guard/Routing controls, reached from the sidebar tabs or /compute.",
-    offDescription:
-      "The Compute menu entry disappears, and /compute shows a turned-off notice instead of the page. No pool polling happens from the UI.",
-    defaultEnabled: true,
-  },
-  {
-    id: "checks-page",
-    title: "Checks page",
-    description:
-      "The Checks tab: every check and test run of every project, how long each took and where the time went, with parts to pick and copy for an agent. Agents ask the same with `t3_checks`, or `checks` in a terminal.",
-    offDescription:
-      "The Checks menu entry disappears, and /checks shows a turned-off notice instead of the page. Runs are still collected once the page has been opened.",
-    defaultEnabled: true,
-  },
-  {
-    id: "token-control-page",
-    title: "Token Control page",
-    description:
-      "The Token Control tab for everything tokens and agents, from T3's own records: plan limits, model burn, per-project output, bottlenecks, and trace inspection.",
-    offDescription:
-      "The Token Control tab disappears, and /token-control shows a turned-off notice instead of the page.",
-    defaultEnabled: true,
-  },
-  {
-    id: "design-page",
-    title: "Design page",
-    description:
-      "The Design tab (replaces Whiteboard): embeds Quilt, a local open-source infinite canvas for multi-screen HTML designs, prototypes, design systems, and MCP agent editing across all projects.",
-    offDescription:
-      "The Design tab disappears, and /design shows a turned-off notice instead of the page.",
-    defaultEnabled: true,
-  },
-  {
-    id: "whiteboard-page",
-    title: "Whiteboard page",
-    description:
-      "The Whiteboard tab: boards to draw on from any device, kept as files on T3's server (`customize-whiteboards` in its data folder), where agents can read and draw on them too.",
-    offDescription:
-      "The Whiteboard tab disappears, and /whiteboard shows a turned-off notice. The boards stay on the server.",
-    defaultEnabled: true,
-  },
-  {
-    id: "dashboard-strip",
-    title: "New-thread dashboard",
-    description:
-      "Under the composer of a new thread: running threads, plan limits, token burn, where agent time goes, projects, sites and workers, from T3's own records.",
-    offDescription: "A new thread shows only the composer, and nothing is read for it.",
     defaultEnabled: true,
   },
   {
@@ -246,7 +157,7 @@ export const JON_LAB_FEATURES: ReadonlyArray<JonLabFeature> = [
   },
 ];
 
-export function jonLabFeatureById(id: JonLabFeatureId): JonLabFeature {
+function jonLabFeatureById(id: JonLabFeatureId): JonLabFeature {
   const feature = JON_LAB_FEATURES.find((candidate) => candidate.id === id);
   if (feature === undefined) throw new Error(`Unknown Jon Lab feature: ${id}`);
   return feature;

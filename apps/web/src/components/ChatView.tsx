@@ -1,5 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
+import { ThemeScene } from "./theme-scene/ThemeScene";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -360,7 +361,6 @@ import {
   type ComposerPromptHistory,
 } from "./chat/composerPromptHistory";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
-import { DashboardPulseStrip } from "./workspace-hub/DashboardPulseStrip";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
@@ -4295,8 +4295,9 @@ export default function ChatView(props: ChatViewProps) {
             />
             <div
               {...conversationArea}
-              className="relative flex min-h-0 flex-1 flex-col bg-background"
+              className="relative isolate flex min-h-0 flex-1 flex-col bg-background"
             >
+              <ThemeScene />
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
                   pendingApprovals={pendingApprovals}
@@ -4850,11 +4851,6 @@ export default function ChatView(props: ChatViewProps) {
                   </div>
                 </div>
               </div>
-              {isDraftHeroState ? (
-                <div className="mx-auto mt-6 w-full max-w-[1800px] px-4 sm:px-6">
-                  <DashboardPulseStrip projectId={activeProject?.id ?? null} />
-                </div>
-              ) : null}
             </div>
 
             {canOperatePreview && activeThreadRef && activeEnvironmentServerBrowser ? (

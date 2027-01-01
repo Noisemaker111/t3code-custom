@@ -2,6 +2,20 @@
 
 Verified directly against T3 Code Nightly (`C:\Users\Jk101\AppData\Local\Programs\t3code\resources\server.asar`) and `t3_theme_read`.
 
+## Repo themes
+
+A theme is `themes/<id>.json` (colors), with optional `<id>.css` and a background image (`<id>.jpg`, `.png` or `.webp`). Git is where they are kept.
+
+```bash
+pnpm theme new spring --from new-years-eve --name "Spring"   # copy one and edit it
+pnpm theme use spring                                        # publish all, switch to this one
+pnpm theme export spring                                     # keep edits made in the app
+```
+
+`use` and `export` act on dev-box from Jon's PC and on the local T3 elsewhere; `--host <ssh>` or `--local` overrides. No release or restart is needed. Published themes are also listed in **Settings → Appearance** and the theme picker (`Ctrl+Alt+A`).
+
+A theme can bring a living backdrop with `:root.dark { --theme-scene: midnight-city; }`. The scenes are in `apps/web/src/components/theme-scene/`; unlike colors and CSS, a new or changed scene needs a release.
+
 ## 1. MCP Tools
 
 ### `t3_theme_read`

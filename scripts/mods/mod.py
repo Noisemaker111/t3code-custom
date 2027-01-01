@@ -11,7 +11,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 FORK = Path(os.environ.get("T3_DIR") or Path(__file__).resolve().parents[2]).resolve()
 CAT = "packages/contracts/src/jonLabs.ts"
-GATE = r'(?:useJonLabEnabled\(|isJonLabEnabled\([^;]*?,\s*|<JonLabPageGate\s+featureId=)["\x27]([a-z0-9-]+)["\x27]'
+GATE = r'(?:useJonLabEnabled\(|isJonLabEnabled\([^;]*?,\s*)["\x27]([a-z0-9-]+)["\x27]'
 
 
 def git(*args, empty=False):

@@ -457,7 +457,6 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
   t3_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
   t3_jon_lab_list: tool(["List", "Listing", "List", "Jon's Labs features"], "jon-lab-list"),
-  t3_checks: tool(["Look at", "Looking at", "Looked at", "check runs"], "thread-search"),
   t3_server_profile: tool(
     ["Profile", "Profiling", "Profiled", "the T3 server"],
     "environment-read",

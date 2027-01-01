@@ -1,18 +1,21 @@
 #!/usr/bin/env node
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, t3code/namespace-node-imports, t3code/no-global-process-runtime -- a command line tool for theme files, not an Effect program.
-// Command: `node scripts/t3-theme.ts <list|validate|sync|preview|export|check|--help>` — list, validate, preview, export, sync and check T3 Code theme presets
+// Command: `node scripts/t3-theme.ts <new|use|list|validate|preview|export|--help>` — make, switch, preview and keep T3 Code themes
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 import {
   captureRealT3Previews,
@@ -26,6 +29,9 @@ const REPO_ROOT = resolve(import.meta.dirname, "..");
 const REPO_THEMES_DIR = join(REPO_ROOT, "themes");
 const LIVE_THEMES_DIR = join(homedir(), ".t3", "userdata", "themes");
 const DEFAULT_PREVIEW_DIR = join(REPO_ROOT, ".preview");
+// Jon's PC runs no T3 of its own: its window shows dev-box's.
+const DEFAULT_HOST = process.platform === "win32" ? "t3" : undefined;
+const THEME_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const MAX_CSS_CHARS = 100_000;
 const MAX_BG_BYTES = 16 * 1024 * 1024;
@@ -149,6 +155,9 @@ export function validateThemeFile(filePath: string): string[] {
     return [`invalid JSON in ${filePath}: ${String(err)}`];
   }
 
+  const cssPath = filePath.replace(/\.json$/, ".css");
+  if (existsSync(cssPath)) parsed.css = readFileSync(cssPath, "utf8");
+
   if (typeof parsed.name !== "string" || parsed.name.trim().length === 0) {
     errors.push("missing required string field `name`");
   }
@@ -237,9 +246,8 @@ export function resolveThemeSpec(
   if (spec.startsWith("git:")) {
     const refSpec = spec.slice(4);
     const [ref = "HEAD", explicitRel] = refSpec.split(":", 2);
-    const targetId = explicitRel
-      ? basename(explicitRel, ".json")
-      : (fallbackThemeId ?? "holiday-hearth");
+    const targetId = explicitRel ? basename(explicitRel, ".json") : fallbackThemeId;
+    if (!targetId) throw new Error(`Name the theme file: git:${ref}:themes/<id>.json`);
     return {
       ...loadGitThemeSnapshot(REPO_ROOT, ref, targetId),
       themeId: `${targetId}@${ref.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
@@ -271,52 +279,95 @@ export function resolveThemeSpec(
   );
 }
 
-export function syncThemeCss(
-  themeId: string,
-  opts: { themesDir?: string; liveThemesDir?: string; stage?: boolean } = {},
-): { jsonPath: string; cssChars: number; stagedBg: string | null; errors: string[] } {
-  const themesDir = opts.themesDir ?? REPO_THEMES_DIR;
-  const liveDir = opts.liveThemesDir ?? LIVE_THEMES_DIR;
-  const jsonPath = join(themesDir, `${themeId}.json`);
-  const cssPath = join(themesDir, `${themeId}.css`);
+/** The one file a server publishes: the colors in `<id>.json` with `<id>.css` inside it. */
+export function assembleTheme(dir: string, themeId: string): string {
+  const theme = JSON.parse(readFileSync(join(dir, `${themeId}.json`), "utf8")) as ThemePayload;
+  const cssPath = join(dir, `${themeId}.css`);
+  if (existsSync(cssPath)) theme.css = readFileSync(cssPath, "utf8");
+  return `${JSON.stringify(theme, null, 2)}\n`;
+}
 
-  if (!existsSync(jsonPath)) {
-    throw new Error(`Theme JSON not found: ${jsonPath}`);
-  }
-  const theme = JSON.parse(readFileSync(jsonPath, "utf8")) as ThemePayload;
-  if (existsSync(cssPath)) {
-    theme.css = readFileSync(cssPath, "utf8");
-    writeFileSync(jsonPath, JSON.stringify(theme, null, 2) + "\n", "utf8");
-  }
+function run(command: string, args: string[]): void {
+  const result = spawnSync(command, args, { stdio: "inherit" });
+  if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed`);
+}
 
-  let stagedBg: string | null = null;
-  if (opts.stage) {
-    const srcBg = findBgFile(themesDir, themeId);
-    if (srcBg) {
-      mkdirSync(liveDir, { recursive: true });
-      const dstBg = join(liveDir, basename(srcBg));
-      copyFileSync(srcBg, dstBg);
-      stagedBg = dstBg;
+/** Publishes every repo theme on `host` (this machine when unset), then selects `themeId`. */
+function useTheme(themeId: string, host: string | undefined): void {
+  const ids = listDirThemes(REPO_THEMES_DIR).map((file) => basename(file, ".json"));
+  if (!ids.includes(themeId)) {
+    throw new Error(`No theme "${themeId}" in themes/. Have: ${ids.join(", ")}`);
+  }
+  const staging = mkdtempSync(join(tmpdir(), "t3-themes-"));
+  try {
+    const files: string[] = [];
+    for (const id of ids) {
+      const errors = validateThemeFile(join(REPO_THEMES_DIR, `${id}.json`));
+      if (errors.length > 0) throw new Error(`${id}: ${errors.join("; ")}`);
+      const background = findBgFile(REPO_THEMES_DIR, id);
+      if (background) {
+        copyFileSync(background, join(staging, basename(background)));
+        files.push(basename(background));
+      }
+      writeFileSync(join(staging, `${id}.json`), assembleTheme(REPO_THEMES_DIR, id), "utf8");
+      // Last, so the server never reads a theme before its background is there.
+      files.push(`${id}.json`);
     }
+    if (host) {
+      const dir = ".t3/userdata/themes";
+      run("ssh", [host, `mkdir -p ${dir}/.incoming`]);
+      run("scp", ["-q", ...files.map((file) => join(staging, file)), `${host}:${dir}/.incoming/`]);
+      const moves = files.map((file) => `mv ${dir}/.incoming/${file} ${dir}/${file}`);
+      run("ssh", [host, [...moves, `~/.local/bin/t3 theme set ${themeId}`].join(" && ")]);
+    } else {
+      mkdirSync(LIVE_THEMES_DIR, { recursive: true });
+      for (const file of files) {
+        const incoming = join(LIVE_THEMES_DIR, `.${file}.incoming`);
+        copyFileSync(join(staging, file), incoming);
+        renameSync(incoming, join(LIVE_THEMES_DIR, file));
+      }
+      run("t3", ["theme", "set", themeId]);
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
   }
+}
 
-  const errors = validateThemeFile(jsonPath);
-  return {
-    jsonPath,
-    cssChars: typeof theme.css === "string" ? theme.css.length : 0,
-    stagedBg,
-    errors,
-  };
+function newTheme(themeId: string, from: string, name: string): void {
+  if (!THEME_ID.test(themeId)) throw new Error("A theme id is lowercase words joined by hyphens.");
+  if (
+    findBgFile(REPO_THEMES_DIR, themeId) ||
+    existsSync(join(REPO_THEMES_DIR, `${themeId}.json`))
+  ) {
+    throw new Error(`Theme "${themeId}" already exists.`);
+  }
+  const source = join(REPO_THEMES_DIR, `${from}.json`);
+  if (!existsSync(source)) throw new Error(`No theme "${from}" in themes/ to start from.`);
+  const theme = JSON.parse(readFileSync(source, "utf8")) as ThemePayload;
+  theme.name = name;
+  writeFileSync(
+    join(REPO_THEMES_DIR, `${themeId}.json`),
+    `${JSON.stringify(theme, null, 2)}\n`,
+    "utf8",
+  );
+  const css = join(REPO_THEMES_DIR, `${from}.css`);
+  if (existsSync(css)) copyFileSync(css, join(REPO_THEMES_DIR, `${themeId}.css`));
+  const background = findBgFile(REPO_THEMES_DIR, from);
+  if (background) {
+    copyFileSync(background, join(REPO_THEMES_DIR, `${themeId}${extname(background)}`));
+  }
 }
 
 function cmdHelp(): void {
   console.log(`T3 Code theme preset CLI
 
 Commands:
-  node scripts/t3-theme.ts list                      List repo presets and live T3 themes
-  node scripts/t3-theme.ts validate [path]           Validate one JSON preset or all in themes/
-  node scripts/t3-theme.ts sync <themeId> [--stage]  Embed themes/<id>.css into <id>.json & validate
-                                                   (--stage also copies bg image to live T3 themes dir)
+  node scripts/t3-theme.ts new <id> --from <id> [--name <name>]
+                                                   Copy a theme in themes/ as the start of a new one
+  node scripts/t3-theme.ts use <id> [--host <ssh>|--local]
+                                                   Publish every theme in themes/ and switch to one
+  node scripts/t3-theme.ts list                      List repo themes and this machine's live ones
+  node scripts/t3-theme.ts validate [path]           Validate one theme or all in themes/
   node scripts/t3-theme.ts preview <id|stock> [opts] Render a hidden headless T3 showcase chat PNG
       --dark | --light | --both                    Appearance mode (default: theme's appearance)
       --wide                                       Hide right details panel (full-width chat)
@@ -330,8 +381,13 @@ Commands:
       --width <px>  --height <px>                  Viewport size (default: 1440x920)
       --html                                       Keep generated self-contained HTML beside PNG
       --open                                       Open interactive showcase HTML in default browser
-  node scripts/t3-theme.ts export <themeId>          Pull live theme JSON, CSS, and bg image into themes/
-  node scripts/t3-theme.ts check                     Validate all repo presets and live themes`);
+  node scripts/t3-theme.ts export <themeId> [--host <ssh>|--local]
+                                                   Keep a theme edited in the app: pull it into themes/`);
+}
+
+function parseHost(args: string[]): string | undefined {
+  if (args.includes("--local")) return undefined;
+  return parseFlagValue(args, "--host") ?? DEFAULT_HOST;
 }
 
 function cmdList(): void {
@@ -378,24 +434,25 @@ function cmdValidate(target?: string): number {
   return failed > 0 ? 1 : 0;
 }
 
-function cmdSync(args: string[]): number {
-  const stage = args.includes("--stage");
-  const themeId = args.find((a) => !a.startsWith("--"));
-  if (!themeId) {
-    console.error("Usage: node scripts/t3-theme.ts sync <themeId> [--stage]");
+function cmdNew(args: string[]): number {
+  const [themeId] = args;
+  const from = parseFlagValue(args, "--from");
+  if (!themeId || themeId.startsWith("--") || !from) {
+    console.error("Usage: node scripts/t3-theme.ts new <id> --from <id> [--name <name>]");
     return 1;
   }
-  const cleanId = basename(themeId, extname(themeId));
-  const result = syncThemeCss(cleanId, { stage });
-  if (result.errors.length > 0) {
-    console.error(`FAIL ${result.jsonPath}`);
-    for (const e of result.errors) console.error(`  - ${e}`);
+  newTheme(themeId, from, parseFlagValue(args, "--name") ?? themeId);
+  console.log(`Made themes/${themeId}.*; edit it, then: node scripts/t3-theme.ts use ${themeId}`);
+  return 0;
+}
+
+function cmdUse(args: string[]): number {
+  const [themeId] = args;
+  if (!themeId || themeId.startsWith("--")) {
+    console.error("Usage: node scripts/t3-theme.ts use <id> [--host <ssh>|--local]");
     return 1;
   }
-  console.log(`SYNC OK ${result.jsonPath} (css: ${result.cssChars} chars)`);
-  if (result.stagedBg) {
-    console.log(`STAGED  ${result.stagedBg}`);
-  }
+  useTheme(themeId, parseHost(args));
   return 0;
 }
 
@@ -526,54 +583,39 @@ async function cmdPreview(args: string[]): Promise<number> {
   return 0;
 }
 
-function cmdExport(themeId?: string): number {
-  if (!themeId) {
-    console.error("Usage: node scripts/t3-theme.ts export <themeId>");
+function cmdExport(args: string[]): number {
+  const [themeId] = args;
+  if (!themeId || !THEME_ID.test(themeId)) {
+    console.error("Usage: node scripts/t3-theme.ts export <themeId> [--host <ssh>|--local]");
     return 1;
   }
-  const srcJson = join(LIVE_THEMES_DIR, `${themeId}.json`);
-  if (!existsSync(srcJson)) {
-    console.error(`Not found in live themes: ${srcJson}`);
-    return 1;
-  }
-  mkdirSync(REPO_THEMES_DIR, { recursive: true });
-  const dstJson = join(REPO_THEMES_DIR, `${themeId}.json`);
-  copyFileSync(srcJson, dstJson);
-  console.log(`Exported ${dstJson}`);
-
-  const parsed = JSON.parse(readFileSync(dstJson, "utf8")) as ThemePayload;
-  if (typeof parsed.css === "string" && parsed.css.trim().length > 0) {
-    const dstCss = join(REPO_THEMES_DIR, `${themeId}.css`);
-    writeFileSync(dstCss, parsed.css, "utf8");
-    console.log(`Exported ${dstCss}`);
-  }
-
-  const srcBg = findBgFile(LIVE_THEMES_DIR, themeId);
-  if (srcBg) {
-    const dstBg = join(REPO_THEMES_DIR, basename(srcBg));
-    copyFileSync(srcBg, dstBg);
-    console.log(`Exported ${dstBg}`);
-  }
-  return cmdValidate(dstJson);
-}
-
-function cmdCheck(): number {
-  const validateCode = cmdValidate();
-  if (validateCode !== 0) return validateCode;
-
-  const liveFiles = listDirThemes(LIVE_THEMES_DIR).map((f) => join(LIVE_THEMES_DIR, f));
-  for (const file of liveFiles) {
-    const errors = validateThemeFile(file);
-    if (errors.length > 0) {
-      console.error(`FAIL live theme ${file}`);
-      for (const e of errors) console.error(`  - ${e}`);
-      return 1;
+  const host = parseHost(args);
+  const staging = mkdtempSync(join(tmpdir(), "t3-themes-"));
+  try {
+    if (host) {
+      run("scp", ["-q", `${host}:.t3/userdata/themes/${themeId}.*`, staging]);
     }
+    const sourceDir = host ? staging : LIVE_THEMES_DIR;
+    const source = join(sourceDir, `${themeId}.json`);
+    if (!existsSync(source)) throw new Error(`Not found in live themes: ${themeId}`);
+    const theme = JSON.parse(readFileSync(source, "utf8")) as ThemePayload;
+    mkdirSync(REPO_THEMES_DIR, { recursive: true });
+    const css = join(REPO_THEMES_DIR, `${themeId}.css`);
+    if (typeof theme.css === "string" && theme.css.trim().length > 0) {
+      writeFileSync(css, theme.css, "utf8");
+    } else {
+      rmSync(css, { force: true });
+    }
+    delete theme.css;
+    const destination = join(REPO_THEMES_DIR, `${themeId}.json`);
+    writeFileSync(destination, `${JSON.stringify(theme, null, 2)}\n`, "utf8");
+    const background = findBgFile(sourceDir, themeId);
+    if (background) copyFileSync(background, join(REPO_THEMES_DIR, basename(background)));
+    console.log(`Exported themes/${themeId}.*`);
+    return cmdValidate(destination);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
   }
-  console.log(
-    `check: OK (${listDirThemes(REPO_THEMES_DIR).length} repo presets, ${liveFiles.length} live themes)`,
-  );
-  return 0;
 }
 
 if (import.meta.main) {
@@ -583,10 +625,10 @@ if (import.meta.main) {
     if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") cmdHelp();
     else if (cmd === "list") cmdList();
     else if (cmd === "validate") code = cmdValidate(rest[0]);
-    else if (cmd === "sync") code = cmdSync(rest);
+    else if (cmd === "new") code = cmdNew(rest);
+    else if (cmd === "use") code = cmdUse(rest);
     else if (cmd === "preview") code = await cmdPreview(rest);
-    else if (cmd === "export") code = cmdExport(rest[0]);
-    else if (cmd === "check") code = cmdCheck();
+    else if (cmd === "export") code = cmdExport(rest);
     else {
       console.error(`Unknown command: ${cmd}\n`);
       cmdHelp();

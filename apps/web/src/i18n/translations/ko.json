@@ -10177,6 +10177,8 @@
   "730483f0d07d3c11": "입력창이 사용 중입니다. 준비되면 다시 시도하세요.",
   "271a3606de81e9f3": "앱의 메시지를 받으려면 시작된 스레드가 필요합니다.",
   "94dd8557c6472b2a": "앱의 메시지를 보낼 수 없습니다.",
+  "670bb20c692b9437": "HTML replies need a started thread.",
+  "00172f6505866bff": "Could not send your reply.",
   "a3bf0c85c10be78d": "사이드 채팅에서는 사이드 채팅을 시작할 수 없습니다.",
   "809d0e3585ae77f9": "서브에이전트 스레드에서는 사이드 채팅을 시작할 수 없습니다.",
   "2bf8fbd744403f7e": "사이드 채팅이 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요.",
@@ -15239,6 +15241,7 @@
   "d14a69aabac45068": "축소",
   "f4dee37d2c7da429": "확대/축소 초기화",
   "ed87d2a3b152b0c5": "확대",
+  "ba07efb8fa542d44": "Could not send reply",
   "5ccfc760cd68a2d6": "전체 화면으로 열기",
   "2fe2e8bfed08e676": "페이지를 사용할 수 없음",
   "f66c9318201502e0": "전체 화면으로 열기",
@@ -16406,7 +16409,6 @@
   ],
   "3ed9c97f8d57c3ee": "스레드 세부 정보",
   "43c5fbd02c6f330a": "간략히 보기",
-  "a1a8bff9951dfaa6": "Show full",
   "28d123ab4d64cf98": [
     {
       "i": 1,
@@ -16596,13 +16598,6 @@
     ],
     ")"
   ],
-  "29271645ae45d161": [
-    "#",
-    [
-      "number"
-    ],
-    " 지켜보기 중지"
-  ],
   "4d9d14fdf6313400": [
     [
       "term",
@@ -16641,10 +16636,11 @@
     },
     "와(과) 병합 충돌"
   ],
-  "159ddd0d146a0f22": "지켜보는 중: 검사가 끝나거나, 누군가 댓글을 달거나, 브랜치가 충돌하면 에이전트가 깨어납니다. 클릭하여 중지하세요.",
   "1cbc8b5db51b4c77": "병합",
   "9f6da3c4955bdd3a": "시작 전",
   "8e87a705b94895b2": "진행 중",
+  "0cbca08afcf98ec4": "Collapse details",
+  "bce90320060cc7e3": "Expand details",
   "923f23c203c37117": "작업",
   "4cfac1a091aae90a": "모두 완료",
   "89ff0ce41685e2e8": [
@@ -17225,6 +17221,7 @@
   "7aed2deab99c1f43": "방향 조정",
   "6e597eeb80483dda": "여기서부터 편집",
   "5b30ae788fdc4fd0": "보내는 중…",
+  "b9c2ce3ccbf72c5d": "Sent ✓",
   "835b802a3c6cb7ef": [
     {
       "i": 1,
@@ -22964,7 +22961,6 @@
   "3b86a20ad2f01d95": "스택에서 발견됨",
   "edd5611a96a67013": "무시됨",
   "3d6039f3e56f6448": "호스트 상태 대기 중",
-  "e1a0ce2e00552177": "지켜보는 중",
   "ec8cd2e1f02440f1": [
     [
       "host"
@@ -22999,8 +22995,6 @@
     ],
     " 작업"
   ],
-  "37cf0f199f9afac1": "지켜보기 중지",
-  "7d81dfc4935197f7": "변경 사항 지켜보기",
   "4b45e056cfaefaf6": "스레드에서 제외",
   "5f029a6440de2840": "연결된 항목을 사용할 수 없음",
   "f4c3f09d10b451b3": "스레드의 환경을 사용할 수 없습니다.",
@@ -23032,7 +23026,6 @@
       }
     ]
   ],
-  "106c1bf3308a8c33": "지켜보는 중: 검사가 끝나거나, 누군가 댓글을 달거나, 브랜치가 충돌하면 에이전트가 깨어납니다",
   "15a560968264b0ed": "열기",
   "a4e0e1e0bad3dcd8": "연결된 풀 리퀘스트 없음",
   "973b668999e33451": "에이전트가 이 스레드에서 연 풀 리퀘스트가 여기에 표시됩니다. URL이나 번호로 직접 연결할 수도 있습니다.",
@@ -31907,32 +31900,16 @@
   "efa4dd9a2a5d2b60": "jon labs custom fork mobile build updates",
   "9be866ffb1faac8e": "업그레이드 버튼",
   "790a17355f9f72f6": "jon labs custom fork 업그레이드 백엔드 프런트엔드 nightly 제공자 다시 빌드 다시 시작",
-  "db7d347042c0caa7": "Telemetry & Analytics page",
-  "4734a3f8b9fc3454": "jon labs custom fork telemetry analytics speed uptime visitors errors tab",
-  "459474712217111a": "Jon's pages on phone and other computers",
-  "5034352f0bdd6751": "jon labs custom fork phone remote tunnel telemetry data hub proxy",
-  "d6d43a60a0615647": "Compute page",
-  "c6f45e669287977e": "jon labs custom fork compute cpu gpu ram pool tab",
-  "9a67090aa7b92a02": "Checks page",
-  "dad6072056fbd15f": "jon labs custom fork checks tests ci runs duration breakdown tab",
   "127a4dbbc280188f": "프로젝트 간 위임",
   "8b8ba75e969d02bc": "jon labs 작업 위임 다른 프로젝트 서브에이전트 hq 오케스트레이션",
   "039c320245104ecc": "보낸 스레드에 워커 시크릿 카드 표시",
   "4d4fb46b9fc5b5e0": "jon labs 워커 서브에이전트 시크릿 카드 비밀번호 토큰 hq",
-  "5e6d7ccb4e578424": "Token Control page",
-  "620f7c387fcac273": "jon labs custom fork token control agents quotas telemetry tab",
-  "8c2519faf5c54811": "디자인 페이지",
-  "f076e076ceef9db4": "jon labs custom fork 디자인 캔버스 quilt paper mcp 프로젝트 탭",
-  "2159f1e6a29b0648": "New-thread dashboard",
-  "cab56f032d516e11": "jon labs custom fork dashboard new thread composer pulse numbers",
   "500df68a3fbc2252": "Thread companion (quick-ask)",
   "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
   "3b6c1df1569373b6": "Subagent robot dock",
   "48aa2199ae8f4d35": "jon labs custom fork robot dock subagents composer animation",
   "dc1a7cdc045b1f5c": "Run supervisor",
   "2a652d5fdbb5bece": "jon labs custom fork run supervisor steer hung polling identical failure",
-  "a244c40aeaa3ae56": "Sidebar tabs",
-  "6d3dadb3f03bb4af": "jon labs custom fork sidebar tabs dashboard telemetry analytics token control design",
   "b389fe56e68c859a": "Festive (custom published) themes",
   "dd42c71edf16b56e": "jon labs custom fork festive themes custom published appearance seasonal",
   "c57f8e9d71fbd9e0": "Open-ask strips",
@@ -34307,13 +34284,6 @@
   "5b89593fcd070edf": "멈췄을 수 있음",
   "16f1a3f1b6ae2035": "이 스레드는 더 이상 존재하지 않습니다.",
   "4963c6955bddfb92": "스레드를 불러오는 중…",
-  "48a40806623cf47c": [
-    [
-      "_gt_1"
-    ],
-    " is turned off"
-  ],
-  "765db094ded65957": "Settings → Labs → Jon's Labs",
   "11dd359b78813cb2": "워크플로 탐색 경로",
   "6dee991a67aeabcf": "환경",
   "1cc2901cea59419c": "워크플로 표시 방식",
@@ -35027,13 +34997,6 @@
   "466fedece1f482ae": "모델",
   "b04d07a7e53f477b": "받아쓰기를 전사하는 OpenRouter 모델입니다.",
   "e7099a2abf7a2773": "tts 텍스트 음성 변환 소리 내어 읽기 음성 재생 Grok OpenRouter ElevenLabs",
-  "9cbfb8fc9be6b579": [
-    "풀 리퀘스트 ",
-    [
-      "references"
-    ],
-    " 감시 중"
-  ],
   "8aa9ad39cfb09049": "릴레이가 이 환경의 에이전트 활동 업데이트를 제한하고 있습니다.",
   "a00650204a67f954": "T3 Connect가 찾은 주소만 직접 페어링할 수 있습니다.",
   "3706b4712aa54731": "직접 페어링하기 전에 이 환경에 연결하세요.",

@@ -8,12 +8,11 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import { readForLinked } from "../checks/ChecksHttp.ts";
-import * as ServerConfig from "../config.ts";
 import { admitLinkSession } from "../peer/linkThreadHttp.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as GitHubGateway from "./GitHubGateway.ts";
 import { answerLinked, GITHUB_LINK_ROUTE } from "./GitHubLink.ts";
+import { type GitHubRead, isWatched } from "./GitHubWatcher.ts";
 
 const LinkAnswer = Schema.Union([
   Schema.Struct({ id: Schema.String, error: Schema.String }),
@@ -72,8 +71,10 @@ const answerMachines = Layer.effectDiscard(
     const { watcher } = yield* GitHubGateway.GitHubGateway;
     if (watcher === null) return;
     const links = yield* PeerLinks.PeerLinks;
-    const { baseDir } = yield* ServerConfig.ServerConfig;
-    const read = readForLinked(baseDir, watcher);
+    const read: GitHubRead = async (path, accept, within) => {
+      if (!isWatched("GET", path)) throw new Error("that is not something the watcher reads");
+      return watcher.read(path, accept, within);
+    };
     const answering = new Set<string>();
     const answerOne = Effect.fn("GitHubLinkHttp.answerOne")(function* (
       environmentId: PeerLinks.ResolvedPeerLink["link"]["environmentId"],

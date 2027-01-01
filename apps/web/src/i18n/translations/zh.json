@@ -10220,6 +10220,8 @@
   "730483f0d07d3c11": "输入框正忙，请在就绪后重试。",
   "271a3606de81e9f3": "来自应用的消息需要已开始的会话。",
   "94dd8557c6472b2a": "无法发送应用的消息。",
+  "670bb20c692b9437": "HTML replies need a started thread.",
+  "00172f6505866bff": "Could not send your reply.",
   "a3bf0c85c10be78d": "侧聊中不能再开始侧聊。",
   "809d0e3585ae77f9": "子智能体会话不能开始侧聊。",
   "2bf8fbd744403f7e": "侧聊尚未就绪，请稍后重试。",
@@ -15299,6 +15301,7 @@
   "d14a69aabac45068": "缩小",
   "f4dee37d2c7da429": "重置缩放",
   "ed87d2a3b152b0c5": "放大",
+  "ba07efb8fa542d44": "Could not send reply",
   "5ccfc760cd68a2d6": "全屏打开",
   "2fe2e8bfed08e676": "页面不可用",
   "f66c9318201502e0": "全屏打开",
@@ -16490,7 +16493,6 @@
   ],
   "3ed9c97f8d57c3ee": "会话详情",
   "43c5fbd02c6f330a": "收起",
-  "a1a8bff9951dfaa6": "Show full",
   "28d123ab4d64cf98": [
     "再显示 ",
     {
@@ -16678,12 +16680,6 @@
     ],
     "）"
   ],
-  "29271645ae45d161": [
-    "停止关注 #",
-    [
-      "number"
-    ]
-  ],
   "4d9d14fdf6313400": [
     "合并 ",
     [
@@ -16724,10 +16720,11 @@
     },
     " 存在合并冲突"
   ],
-  "159ddd0d146a0f22": "关注中：检查完成、有人评论或分支出现冲突时，智能体会被唤醒。点击停止关注。",
   "1cbc8b5db51b4c77": "合并",
   "9f6da3c4955bdd3a": "未开始",
   "8e87a705b94895b2": "进行中",
+  "0cbca08afcf98ec4": "Collapse details",
+  "bce90320060cc7e3": "Expand details",
   "923f23c203c37117": "任务",
   "4cfac1a091aae90a": "全部完成",
   "89ff0ce41685e2e8": [
@@ -17310,6 +17307,7 @@
   "7aed2deab99c1f43": "引导",
   "6e597eeb80483dda": "从这里编辑",
   "5b30ae788fdc4fd0": "正在发送…",
+  "b9c2ce3ccbf72c5d": "Sent ✓",
   "835b802a3c6cb7ef": [
     "下载 ",
     {
@@ -23108,7 +23106,6 @@
   "3b86a20ad2f01d95": "在堆叠中发现",
   "edd5611a96a67013": "已忽略",
   "3d6039f3e56f6448": "等待托管平台状态",
-  "e1a0ce2e00552177": "关注中",
   "ec8cd2e1f02440f1": [
     [
       "host"
@@ -23142,8 +23139,6 @@
     ],
     " 的操作"
   ],
-  "37cf0f199f9afac1": "停止关注",
-  "7d81dfc4935197f7": "关注更改",
   "4b45e056cfaefaf6": "从会话中忽略",
   "5f029a6440de2840": "已关联项不可用",
   "f4c3f09d10b451b3": "此会话的环境不可用。",
@@ -23176,7 +23171,6 @@
       }
     ]
   ],
-  "106c1bf3308a8c33": "关注中：检查完成、有人评论或分支出现冲突时，智能体会被唤醒",
   "15a560968264b0ed": "打开",
   "a4e0e1e0bad3dcd8": "没有已关联的 PR",
   "973b668999e33451": "智能体从本会话打开的 pull request 会显示在这里。你也可以通过 URL 或编号自行关联。",
@@ -32143,32 +32137,16 @@
   "efa4dd9a2a5d2b60": "jon labs custom fork mobile build updates",
   "9be866ffb1faac8e": "升级按钮",
   "790a17355f9f72f6": "jon labs custom fork 升级 后端 前端 nightly 提供方 重新构建 重启",
-  "db7d347042c0caa7": "Telemetry & Analytics page",
-  "4734a3f8b9fc3454": "jon labs custom fork telemetry analytics speed uptime visitors errors tab",
-  "459474712217111a": "Jon's pages on phone and other computers",
-  "5034352f0bdd6751": "jon labs custom fork phone remote tunnel telemetry data hub proxy",
-  "d6d43a60a0615647": "Compute page",
-  "c6f45e669287977e": "jon labs custom fork compute cpu gpu ram pool tab",
-  "9a67090aa7b92a02": "Checks page",
-  "dad6072056fbd15f": "jon labs custom fork checks tests ci runs duration breakdown tab",
   "127a4dbbc280188f": "跨项目委派",
   "8b8ba75e969d02bc": "jon labs 委派任务 其他项目 子智能体 hq 编排",
   "039c320245104ecc": "在发起会话中显示工作智能体的密钥卡片",
   "4d4fb46b9fc5b5e0": "jon labs 工作智能体 子智能体 密钥 卡片 密码 token hq",
-  "5e6d7ccb4e578424": "Token Control page",
-  "620f7c387fcac273": "jon labs custom fork token control agents quotas telemetry tab",
-  "8c2519faf5c54811": "设计页面",
-  "f076e076ceef9db4": "jon labs custom fork 设计 画布 quilt paper mcp 项目 标签页",
-  "2159f1e6a29b0648": "New-thread dashboard",
-  "cab56f032d516e11": "jon labs custom fork dashboard new thread composer pulse numbers",
   "500df68a3fbc2252": "Thread companion (quick-ask)",
   "fa5693a143071305": "jon labs custom fork quick ask side lane open asks composer cards",
   "3b6c1df1569373b6": "Subagent robot dock",
   "48aa2199ae8f4d35": "jon labs custom fork robot dock subagents composer animation",
   "dc1a7cdc045b1f5c": "Run supervisor",
   "2a652d5fdbb5bece": "jon labs custom fork run supervisor steer hung polling identical failure",
-  "a244c40aeaa3ae56": "Sidebar tabs",
-  "6d3dadb3f03bb4af": "jon labs custom fork sidebar tabs dashboard telemetry analytics token control design",
   "b389fe56e68c859a": "Festive (custom published) themes",
   "dd42c71edf16b56e": "jon labs custom fork festive themes custom published appearance seasonal",
   "c57f8e9d71fbd9e0": "Open-ask strips",
@@ -34530,13 +34508,6 @@
   "5b89593fcd070edf": "可能已停滞",
   "16f1a3f1b6ae2035": "此会话已不存在。",
   "4963c6955bddfb92": "正在加载会话…",
-  "48a40806623cf47c": [
-    [
-      "_gt_1"
-    ],
-    " is turned off"
-  ],
-  "765db094ded65957": "Settings → Labs → Jon's Labs",
   "11dd359b78813cb2": "工作流面包屑导航",
   "6dee991a67aeabcf": "环境",
   "1cc2901cea59419c": "工作流显示方式",
@@ -35257,12 +35228,6 @@
   "466fedece1f482ae": "模型",
   "b04d07a7e53f477b": "用于转写你的听写内容的 OpenRouter 模型。",
   "e7099a2abf7a2773": "tts 文字转语音 朗读 语音 播放 Grok OpenRouter ElevenLabs",
-  "9cbfb8fc9be6b579": [
-    "正在监视拉取请求 ",
-    [
-      "references"
-    ]
-  ],
   "8aa9ad39cfb09049": "中继正在限制来自此环境的智能体活动更新。",
   "a00650204a67f954": "只有 T3 Connect 找到的地址才能直接配对。",
   "3706b4712aa54731": "请先连接到此环境，再进行直接配对。",

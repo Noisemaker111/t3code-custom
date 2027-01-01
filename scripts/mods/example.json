@@ -1,16 +1,16 @@
 {
   "id": "compact-workspace",
   "title": "Compact workspace",
-  "on": "Hide disabled page descriptions and reverse published themes in read results.",
-  "off": "Restore disabled page descriptions and the original theme order.",
-  "keywords": "disabled page description reverse themes",
+  "on": "Hide disabled Labs descriptions and reverse published themes in read results.",
+  "off": "Restore disabled Labs descriptions and the original theme order.",
+  "keywords": "disabled labs description reverse themes",
   "changes": [
     {
-      "file": "apps/web/src/components/workspace-hub/JonLabPageGate.tsx",
-      "before": "  const gt = useGT();",
-      "match": "{feature.offDescription}",
+      "file": "apps/web/src/components/settings/LabsSettingsPanel.tsx",
+      "before": "  const enabled = isJonLabEnabled(settings.jonLabsEnabled, feature.id);",
+      "match": "description={enabled ? feature.description : feature.offDescription}",
       "from": "feature.offDescription",
-      "to": "null",
+      "to": "\"\"",
       "cases": [
         {
           "input": {
@@ -19,7 +19,7 @@
             }
           },
           "off": "Details",
-          "on": null
+          "on": ""
         }
       ]
     },
