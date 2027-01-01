@@ -74,9 +74,9 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 
 ## Checks
 
-- `door` lands a change: it rebases onto trunk, runs `door.json`'s checks of the diff (`node scripts/check-changed.ts`: format, lint and types of changed files and the files importing them, then nearby `node --test` files) on the runner, then fast-forwards trunk. Nothing runs after it: unused code, translations and the full build are checked by hand (`vp run knip:check`, `vp run i18n:check`, `vp run build`). There is no other gate: no hooks and no CI on push or PRs.
-- `vp run check:changed` runs the same checks locally.
-- Focused iteration: `vp run check <paths>`, `vp run knip:check`, `vp run lint:mobile`.
+- `land` is the one landing gate: commit on a branch and run `land` from a clean checkout. It rebases onto `feat/workspace-tabs`, runs trunk's `door.json` gate (secret and public-leak scan, diff scan, locked-path and hygiene checks, format, lint and types of changed files and their importers, then nearby `node --test` files), and fast-forward pushes directly to trunk. Never open a pull request or push directly.
+- Broad CI runs asynchronously on trunk: `.github/workflows/checks.yml` and `.github/workflows/trunk.yml` verify each push, and `trunk.yml` auto-reverts a failing commit. There are no commit or push hooks.
+- While iterating, run only focused checks: `vp run check:changed <ref>` for changed-file checks, `vp run check <paths>`, `vp run knip:check`, `vp run lint:mobile`. Don't duplicate the whole local gate before `land`; unused code, translations and the full build stay checked by hand (`vp run knip:check`, `vp run i18n:check`, `vp run build`).
 - No Vitest, Playwright or smoke suites: every `vite.config.ts` imports `scripts/lib/no-tests.ts`, which stops Vitest from starting; a new package needs one. The older `*.test.*` files are type-checked but never run.
 - `vp run check` is the one static check: format, lint, type errors and the Effect rules in Oxlint's type-aware pass, plus `astro check` for `apps/marketing`. Pass paths to check part of the workspace. Lint and type errors count against `scripts/check-baseline.json`, the older errors per file and rule: a new one fails, and so does a fixed one until `node scripts/check-ratchet.ts --update` shrinks the baseline, which never grows. It lints through `effect-tsgo vp lint`, the Effect build of Oxlint; stock `vp lint` and `vp check` reject the config's `effecttsgo` plugin. On Windows, open the workspace through WSL for VS Code's `.vscode/tsdk/tsgo`.
 

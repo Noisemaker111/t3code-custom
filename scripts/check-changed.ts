@@ -8,8 +8,8 @@
 // killed and the gate fails. No Vitest, Playwright or smoke suite runs here or
 // anywhere (scripts/lib/no-tests.ts).
 //
-//   vp run check:changed                  compare against the closest merge base with any remote main
-//                                         or any ref in `git config checkChanged.base`
+//   vp run check:changed                  compare against the closest merge base with any remote trunk
+//                                         (door.json) or main, or any ref in `git config checkChanged.base`
 //   vp run check:changed <ref>            compare against the merge base with <ref>
 //   vp run check:changed --compact        only print failing/timed-out step output plus summary
 //   vp run check:changed --format         format changed files before running checks (opt-in)
@@ -329,18 +329,36 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
   root: string,
   explicitRef: Option.Option<string>,
 ) {
-  // A fork whose integration branch is not main lists it in `git config --add checkChanged.base`,
-  // or every branch off it would diff its whole divergence from main.
+  // A fork whose integration branch is not main lists it in door.json or
+  // `git config --add checkChanged.base`; otherwise every branch off it would
+  // diff its whole divergence from main.
   const configured = yield* gitLines(root, ["config", "--get-all", "checkChanged.base"]).pipe(
     Effect.orElseSucceed((): ReadonlyArray<string> => []),
+  );
+  const trunk = yield* git(root, ["show", "HEAD:door.json"]).pipe(
+    Effect.map((stdout): string => {
+      try {
+        const parsed: unknown = JSON.parse(stdout.toString());
+        const name =
+          parsed !== null && typeof parsed === "object" && "trunk" in parsed
+            ? (parsed as { readonly trunk?: unknown }).trunk
+            : undefined;
+        return typeof name === "string" && /^[\w][\w./-]*$/.test(name) ? name : "main";
+      } catch {
+        return "main";
+      }
+    }),
+    Effect.orElseSucceed((): string => "main"),
   );
   const candidates = Option.isSome(explicitRef)
     ? [{ ref: explicitRef.value, rev: explicitRef.value }]
     : [
-        ...(yield* gitLines(root, ["remote"])).map((name) => ({
-          ref: name + "/main",
-          rev: "refs/remotes/" + name + "/main",
-        })),
+        ...(yield* gitLines(root, ["remote"])).flatMap((name) => [
+          ...(trunk === "main"
+            ? []
+            : [{ ref: name + "/" + trunk, rev: "refs/remotes/" + name + "/" + trunk }]),
+          { ref: name + "/main", rev: "refs/remotes/" + name + "/main" },
+        ]),
         ...configured.map((ref) => ({ ref, rev: ref })),
       ];
   let closest: { ref: string; base: string; ahead: number } | undefined;

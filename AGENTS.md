@@ -2,9 +2,9 @@
 
 Jon's fork of T3 Code (Node server, web, desktop, mobile) on branch `feat/workspace-tabs`.
 
-- Check: `vp run check:changed` or `vp run check <paths>` (`vp` lives in `~/.local/share/vite-plus/bin`). Never run plain `vp lint`.
+- Check: focused checks while iterating (`vp run check:changed <ref>`, `vp run check <paths>`; `vp` lives in `~/.local/share/vite-plus/bin`). Never run plain `vp lint`. `land` runs the landing gate once; don't duplicate a broad local gate before it.
 - No Vitest, Playwright or smoke suites, and don't add `*.test.ts` or `*.browser.test.*` files: Vitest refuses to start. Guard behaviour with a type, a lint rule, an explicit runtime error or a small `node --test` file.
-- Land: by pull request into `feat/workspace-tabs` with `gh pr merge --auto --squash`; branch protection requires the `checks` status, so `land` cannot push. `.github/workflows/trunk.yml` verifies every trunk push and auto-reverts failures.
+- Land: commit locally on a branch and run `land` from a clean checkout; it fetches and rebases onto `feat/workspace-tabs`, runs trunk's `door.json` gate once, and fast-forward pushes directly to trunk. Never open a pull request or push directly. `.github/workflows/trunk.yml` verifies every trunk push asynchronously and auto-reverts failures; broad CI stays on trunk. Locked paths such as `.github/workflows/**` are refused to builders by `land` and belong to their authorized steward.
 - Worktree `node_modules` link into a shared tree (`~/.cache/t3-worktree-deps`). Before `pnpm add`/`remove` there, run `pnpm install`: it switches that worktree to a private copy.
 - Don't touch `~/.t3/userdata`, never set `VITE_HTTP_URL`/`VITE_WS_URL`, never `pkill -f`.
 
