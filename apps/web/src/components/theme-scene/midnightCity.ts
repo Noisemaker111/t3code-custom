@@ -37,6 +37,9 @@ const COLORS = ["#f2cd74", "#78d6ff", "#ff6fae", "#cfd8ea", "#8dffb0", "#ffa24c"
 const CONTROLS =
   'button, a, input, textarea, select, summary, label, [contenteditable="true"], [role="button"], [data-timeline-row-kind], [data-slot="composer-host"], [data-thread-details-card]';
 const GROUND = 26;
+/** The ball comes down over the last minute of the year. */
+const DROP_MS = 60_000;
+const REHEARSAL_MS = 10_000;
 
 const random = (from: number, to: number) => from + Math.random() * (to - from);
 const pick = <T>(values: ReadonlyArray<T>) => values[Math.floor(Math.random() * values.length)]!;
@@ -86,14 +89,23 @@ export function startMidnightCity(
   let midnight = nextMidnight(Date.now());
   let finale = 0;
   let finaleTitle = "";
+  /** When a run-through started by clicking the ball ends, or null. */
+  let rehearsal: number | null = null;
+  const confetti = Array.from({ length: 170 }, () => ({
+    x: Math.random(),
+    y: Math.random(),
+    speed: random(0.08, 0.22),
+    color: pick(COLORS),
+  }));
 
   /** Where the town stands: the bottom edge, or the top of a composer docked over it. */
   let floor = 0;
   const groundY = () => floor;
   const bottle = () => ({ x: Math.max(40, width * 0.07), y: groundY() });
   const sparklerHome = () => ({ x: width - Math.max(44, width * 0.07), y: groundY() });
-  const moon = () => ({ x: width * 0.86, y: Math.max(54, height * 0.12) });
+  const moon = () => ({ x: Math.max(44, width * 0.1), y: Math.max(54, height * 0.12) });
   const snowman = () => ({ x: width * 0.19, y: groundY() });
+  const pole = () => ({ x: width - Math.max(46, width * 0.07), top: Math.max(70, height * 0.16) });
 
   const build = () => {
     skyline = [];
@@ -141,10 +153,19 @@ export function startMidnightCity(
 
   const say = (x: number, y: number, text: string) => (bubble = { x, y, text, left: 2.2 });
 
+  const newYearNext = () =>
+    new Date(midnight).getMonth() === 0 && new Date(midnight).getDate() === 1;
+
   const click = (x: number, y: number): boolean => {
     const near = (at: { x: number; y: number }, dx: number, dy: number) =>
       Math.abs(x - at.x) < dx && y < at.y + 14 && y > at.y - dy;
-    if (near(bottle(), 26, 80)) {
+    if (Math.hypot(x - pole().x, y - pole().top) < 30) {
+      // Not when the real one is about to start.
+      if (rehearsal === null && midnight - Date.now() > DROP_MS + REHEARSAL_MS) {
+        rehearsal = Date.now() + REHEARSAL_MS;
+        finale = 0;
+      }
+    } else if (near(bottle(), 26, 80)) {
       if (fuse === null) {
         fuse = 1.8;
         say(bottle().x + 20, groundY() - 90, "fssss…");
@@ -157,7 +178,7 @@ export function startMidnightCity(
       say(snowman().x, groundY() - 96, "Hey! My hat!");
     } else if (Math.hypot(x - moon().x, y - moon().y) < 30) {
       moonParty = 6;
-      say(moon().x - 60, moon().y + 46, "Party time");
+      say(moon().x + 60, moon().y + 46, "Party time");
     } else if (Math.abs(x - cat.x) < 24 && Math.abs(y - (groundY() - 8)) < 24) {
       cat.jumping = 0.8;
       say(cat.x, groundY() - 60, "MRRROW!");
@@ -214,9 +235,10 @@ export function startMidnightCity(
     const over =
       !holding &&
       reaches(event.target as Element) &&
-      [bottle(), sparklerHome(), snowman()].some(
+      ([bottle(), sparklerHome(), snowman()].some(
         (spot) => Math.abs(at.x - spot.x) < 26 && at.y < spot.y + 14 && at.y > spot.y - 70,
-      );
+      ) ||
+        Math.hypot(at.x - pole().x, at.y - pole().top) < 30);
     if (over !== pointing) {
       pointing = over;
       view.document.body.style.cursor = over ? "pointer" : "";
@@ -274,6 +296,66 @@ export function startMidnightCity(
     context.beginPath();
     for (const [x, y] of points) context.lineTo(x, y);
     context.fill();
+  };
+
+  const drawBall = (
+    on: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    radius: number,
+    time: number,
+  ) => {
+    const glow = on.createRadialGradient(x, y, radius * 0.4, x, y, radius * 2.6);
+    glow.addColorStop(0, "rgba(255, 231, 168, 0.55)");
+    glow.addColorStop(1, "rgba(255, 231, 168, 0)");
+    on.fillStyle = glow;
+    on.fillRect(x - radius * 2.6, y - radius * 2.6, radius * 5.2, radius * 5.2);
+    on.save();
+    on.beginPath();
+    on.arc(x, y, radius, 0, Math.PI * 2);
+    on.clip();
+    const tile = radius / 4;
+    for (let row = -4; row < 4; row++) {
+      for (let column = -5; column < 5; column++) {
+        const shine = Math.sin(time * 5 + row * 2.3 + column * 1.7);
+        const hue = COLORS[Math.abs(row * 3 + column + Math.floor(time * 2)) % COLORS.length]!;
+        on.fillStyle = shine > 0.55 ? "#ffffff" : shine > -0.2 ? hue : "#8f9ac4";
+        on.fillRect(x + column * tile + ((time * 9) % tile), y + row * tile, tile - 1, tile - 1);
+      }
+    }
+    const shade = on.createRadialGradient(x - radius / 3, y - radius / 3, 0, x, y, radius);
+    shade.addColorStop(0, "rgba(255, 255, 255, 0.35)");
+    shade.addColorStop(1, "rgba(10, 12, 40, 0.5)");
+    on.fillStyle = shade;
+    on.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    on.restore();
+  };
+
+  /** Hours, minutes and seconds in their own boxes across the top. */
+  const drawClock = (left: number) => {
+    const total = Math.max(0, Math.ceil(left / 1000));
+    const parts = [
+      [Math.floor(total / 3600), "HRS"],
+      [Math.floor(total / 60) % 60, "MIN"],
+      [total % 60, "SEC"],
+    ] as const;
+    context.textAlign = "center";
+    parts.forEach(([value, label], index) => {
+      const x = width / 2 + (index - 1) * 52;
+      context.fillStyle = "rgba(20, 24, 52, 0.92)";
+      context.beginPath();
+      context.roundRect(x - 23, 5, 46, 38, 7);
+      context.fill();
+      context.strokeStyle = "rgba(242, 205, 116, 0.6)";
+      context.lineWidth = 1;
+      context.stroke();
+      context.fillStyle = "#ffe7a8";
+      context.font = "700 20px sans-serif";
+      context.fillText(String(value).padStart(2, "0"), x, 28);
+      context.font = "600 8px sans-serif";
+      context.fillStyle = "#a3acca";
+      context.fillText(label, x, 39);
+    });
   };
 
   const drawTown = (time: number) => {
@@ -472,6 +554,18 @@ export function startMidnightCity(
     drawTown(time);
     drawGround(time);
 
+    if (newYearNext() || finale > 0) {
+      const p = pole();
+      context.fillStyle = "#69739c";
+      context.fillRect(p.x - 2, p.top, 4, groundY() - p.top);
+      // It rests at the top until the show, where the window-wide ball takes over.
+      drawBall(context, p.x, finale > 0 ? groundY() - 120 : p.top, 20, time);
+      context.fillStyle = "#f2cd74";
+      context.font = "11px sans-serif";
+      context.textAlign = "center";
+      if (finale <= 0) context.fillText("test the drop", p.x, p.top - 30);
+    }
+
     const drift = (weather?.wind ?? 0) * 2;
     // The theme always has flurries; real snowfall thickens them and rain replaces them.
     const raining = weather?.raining ?? false;
@@ -502,12 +596,7 @@ export function startMidnightCity(
       : "waiting for local weather";
     context.fillText(report, width / 2, groundY() + 17);
     const left = midnight - now;
-    if (left < 3 * 3600_000) {
-      const clock = new Date(Math.max(0, left)).toISOString().slice(11, 19);
-      context.fillStyle = "#f2cd74";
-      context.font = "600 13px sans-serif";
-      context.fillText(`${clock} to midnight`, width / 2, 18);
-    }
+    if (left < 3 * 3600_000) drawClock(left);
     if (bubble) {
       context.font = "600 12px sans-serif";
       const w = context.measureText(bubble.text).width + 16;
@@ -556,22 +645,94 @@ export function startMidnightCity(
       }
     }
 
-    const left = midnight - now;
+    drawShow(now);
+  };
+
+  /** The last minute and the moment after it, over the whole window. */
+  const drawShow = (now: number) => {
+    const left = (rehearsal ?? midnight) - now;
+    const duration = rehearsal === null ? DROP_MS : REHEARSAL_MS;
+    const dropping = left > 0 && left <= duration && (rehearsal !== null || newYearNext());
+    if (!dropping && finale <= 0) return;
+
+    const time = now / 1000;
+    const w = view.innerWidth;
+    const h = view.innerHeight;
+    const x = w / 2;
+    const progress = dropping ? 1 - left / duration : 1;
+    top.fillStyle = `rgba(4, 6, 18, ${dropping ? Math.min(0.72, progress * 6) : 0.4})`;
+    top.fillRect(0, 0, w, h);
+
+    const radius = Math.min(70, h / 11);
+    const start = radius + 30;
+    const end = h * 0.5;
+    top.fillStyle = "#69739c";
+    top.fillRect(x - 4, start - radius, 8, end - start + radius * 2);
+    top.fillStyle = "#f2cd74";
+    for (let tick = 0; tick <= 10; tick++) {
+      top.fillRect(x - 14, start + ((end - start) * tick) / 10, 28, 2);
+    }
+    drawBall(top, x, start + (end - start) * progress, radius, time);
+
+    // The year it is bringing in, dark until the ball lands.
+    const year = String(new Date(midnight).getFullYear());
     top.textAlign = "center";
-    top.fillStyle = "#ffe7a8";
+    top.font = `900 ${radius}px sans-serif`;
+    top.fillStyle = dropping ? "#2c3359" : "#ffe7a8";
     top.shadowColor = "#e9bd55";
-    top.shadowBlur = 24;
-    if (left > 0 && left <= 10_000) {
-      top.font = "800 160px sans-serif";
-      top.fillText(String(Math.ceil(left / 1000)), view.innerWidth / 2, view.innerHeight / 2);
-    } else if (finale > 0) {
-      top.font = `800 ${Math.min(76, view.innerWidth / 12)}px sans-serif`;
-      top.fillText(finaleTitle, view.innerWidth / 2, view.innerHeight / 3);
+    top.shadowBlur = dropping ? 0 : 30;
+    top.fillText(year, x, end + radius * 2.1);
+
+    if (dropping) {
+      const seconds = Math.ceil(left / 1000);
+      // Each new second lands big and settles.
+      const beat = (left / 1000) % 1;
+      const last = seconds <= 10;
+      const size = Math.min(110, h / 7) * (1 + 0.35 * Math.max(0, beat - 0.6) * 2.5);
+      const y = h * 0.83;
+      const ring = Math.min(85, h / 9);
+      top.shadowBlur = 0;
+      top.lineWidth = 9;
+      top.strokeStyle = "rgba(255, 255, 255, 0.12)";
+      top.beginPath();
+      top.arc(x, y, ring, 0, Math.PI * 2);
+      top.stroke();
+      top.strokeStyle = last ? "#ff6fae" : "#f2cd74";
+      top.beginPath();
+      top.arc(x, y, ring, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * left) / duration);
+      top.stroke();
+      top.font = `900 ${size}px sans-serif`;
+      top.fillStyle = last ? "#ffffff" : "#ffe7a8";
+      top.shadowColor = last ? "#ff6fae" : "#e9bd55";
+      top.shadowBlur = 28;
+      top.textBaseline = "middle";
+      top.fillText(String(seconds), x, y);
+      top.textBaseline = "alphabetic";
+    } else {
+      top.font = `900 ${Math.min(72, w / 13)}px sans-serif`;
+      top.fillStyle = "#ffe7a8";
+      top.fillText(finaleTitle, x, h * 0.8);
+      top.shadowBlur = 0;
+      for (const piece of confetti) {
+        top.fillStyle = piece.color;
+        const py = ((piece.y + time * piece.speed) % 1) * h;
+        const px = piece.x * w + Math.sin(time * 2 + piece.y * 20) * 18;
+        top.save();
+        top.translate(px, py);
+        top.rotate(time * 4 + piece.x * 30);
+        top.fillRect(-4, -2, 9, 5);
+        top.restore();
+      }
     }
     top.shadowBlur = 0;
   };
 
   const step = (delta: number, now: number) => {
+    if (rehearsal !== null && now >= rehearsal) {
+      rehearsal = null;
+      finale = 6;
+      finaleTitle = "HAPPY NEW YEAR!";
+    }
     if (now >= midnight) {
       const date = new Date(midnight);
       finaleTitle =
