@@ -90,6 +90,7 @@ export interface InstaBoxClientConfig {
 /** InstaBox's own count, which runs up to about an hour behind. */
 export interface InstaBoxUsage {
   readonly costUsd: number;
+  /** The plan's credit and the credit bought on top of it. */
   readonly includedUsd: number;
   /** Epoch milliseconds up to which `costUsd` counts. */
   readonly countedUntil: number;
@@ -328,6 +329,8 @@ export function makeInstaBoxClient(config: InstaBoxClientConfig): InstaBoxClient
       readonly cost: {
         readonly costUSD: number;
         readonly allowanceUSD: number;
+        readonly creditsUsedUSD?: number;
+        readonly creditGrants?: ReadonlyArray<{ readonly remainingUSD: number }>;
         readonly ratedUntil: string;
         readonly allocatedDiskGiB: number;
         readonly includedDiskGiB: number;
@@ -338,7 +341,10 @@ export function makeInstaBoxClient(config: InstaBoxClientConfig): InstaBoxClient
     }>("GET", "/usage").pipe(
       Effect.map(({ cost }) => ({
         costUsd: cost.costUSD,
-        includedUsd: cost.allowanceUSD,
+        includedUsd: (cost.creditGrants ?? []).reduce(
+          (sum, { remainingUSD }) => sum + remainingUSD,
+          cost.allowanceUSD + (cost.creditsUsedUSD ?? 0),
+        ),
         countedUntil: Date.parse(cost.ratedUntil),
         allocatedDiskGiB: cost.allocatedDiskGiB,
         includedDiskGiB: cost.includedDiskGiB,
