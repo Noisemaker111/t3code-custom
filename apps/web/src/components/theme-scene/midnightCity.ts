@@ -35,7 +35,7 @@ interface House {
 
 const COLORS = ["#f2cd74", "#78d6ff", "#ff6fae", "#cfd8ea", "#8dffb0", "#ffa24c"];
 const CONTROLS =
-  'button, a, input, textarea, select, summary, label, [contenteditable="true"], [role="button"], [data-timeline-row-kind], [data-slot="composer-host"]';
+  'button, a, input, textarea, select, summary, label, [contenteditable="true"], [role="button"], [data-timeline-row-kind], [data-slot="composer-host"], [data-thread-details-card]';
 const GROUND = 26;
 
 const random = (from: number, to: number) => from + Math.random() * (to - from);
@@ -191,6 +191,11 @@ export function startMidnightCity(
     const box = backdrop.getBoundingClientRect();
     return { x: event.clientX - box.left, y: event.clientY - box.top };
   };
+  // The composer's overlay covers the whole conversation from beside it, so the whole chat counts.
+  const reaches = (target: Element) =>
+    (backdrop.closest("[data-chat-canvas]") ?? backdrop.parentElement!).contains(target) &&
+    !target.closest(CONTROLS);
+  let pointing = false;
   const onDown = (event: PointerEvent) => {
     if (event.button !== 0) return;
     pointer = { x: event.clientX, y: event.clientY };
@@ -198,14 +203,24 @@ export function startMidnightCity(
       holding = false;
       return;
     }
-    const target = event.target as Element;
-    if (!backdrop.parentElement!.contains(target) || target.closest(CONTROLS)) return;
+    if (!reaches(event.target as Element)) return;
     const at = local(event);
     // Stops the click from starting a text selection under a dragged sparkler.
     if (click(at.x, at.y)) event.preventDefault();
   };
   const onMove = (event: PointerEvent) => {
     pointer = { x: event.clientX, y: event.clientY };
+    const at = local(event);
+    const over =
+      !holding &&
+      reaches(event.target as Element) &&
+      [bottle(), sparklerHome(), snowman()].some(
+        (spot) => Math.abs(at.x - spot.x) < 26 && at.y < spot.y + 14 && at.y > spot.y - 70,
+      );
+    if (over !== pointing) {
+      pointing = over;
+      view.document.body.style.cursor = over ? "pointer" : "";
+    }
     if (holding) {
       trail.push({ ...pointer, age: 0, joined: drawing });
       drawing = true;
@@ -214,6 +229,11 @@ export function startMidnightCity(
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") holding = false;
   };
+  // A finger drawing with the sparkler must not scroll the page away from under it.
+  const onTouchMove = (event: TouchEvent) => {
+    if (holding) event.preventDefault();
+  };
+  view.addEventListener("touchmove", onTouchMove, { passive: false });
   view.addEventListener("pointerdown", onDown);
   view.addEventListener("pointermove", onMove);
   view.addEventListener("keydown", onKey);
@@ -645,7 +665,9 @@ export function startMidnightCity(
     setWeather: (next) => (weather = next),
     stop: () => {
       view.cancelAnimationFrame(frame);
+      view.removeEventListener("touchmove", onTouchMove);
       view.removeEventListener("pointerdown", onDown);
+      view.document.body.style.cursor = "";
       view.removeEventListener("pointermove", onMove);
       view.removeEventListener("keydown", onKey);
     },
