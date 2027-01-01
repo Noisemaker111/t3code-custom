@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Refreshes the warm image every thread's box starts from. Run on the T3 server: `node scripts/box-snapshot.mjs`.
-// Starts a box from the newest image, brings the server's CLIs, toolchains, settings and project git data up to date
+// Starts a box from the newest image and brings the server's CLIs, toolchains and settings up to date
 // at the same absolute paths, saves it as `t3os-base-<time>`, then removes the images it replaces except the previous
 // one. No login, key, chat history or working copy goes into the image; it is not saved if one is found.
 import * as NodeChildProcess from "node:child_process";
@@ -97,45 +97,14 @@ function programs() {
   return out.filter((rel) => NodeFS.existsSync(NodePath.join(HOME, rel)));
 }
 
-const LIST_PROJECTS = `
-  const { DatabaseSync } = require("node:sqlite");
-  const db = new DatabaseSync(process.argv[1], { readOnly: true });
-  const rows = db.prepare("SELECT workspace_root AS root FROM projection_projects WHERE deleted_at IS NULL").all();
-  console.log(JSON.stringify(rows.map((row) => row.root)));
-`;
-
-/** The shared git folder of every project T3 knows, so a box fetches only what is newer. */
-function repositories() {
-  const quiet = { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] };
-  const database = NodePath.join(HOME, ".t3/userdata/statev2.sqlite");
-  const roots = JSON.parse(
-    NodeChildProcess.execFileSync(process.execPath, ["-e", LIST_PROJECTS, database], quiet),
-  );
-  const found = new Set();
-  for (const root of roots) {
-    try {
-      const args = ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"];
-      found.add(NodeChildProcess.execFileSync("git", args, quiet).trim());
-    } catch {} // A project folder without git has nothing to bring.
-  }
-  return [...found]
-    .filter((dir) => dir.startsWith(`${HOME}/`))
-    .map((dir) => NodePath.relative(HOME, dir));
-}
-
-const REPOSITORY_ARGS = [
-  "--exclude=/worktrees",
-  "--exclude=/refs/t3*",
-  "--exclude=/logs",
-  "--exclude=*.lock",
-  "--exclude=/index",
-  "--exclude=/config*",
-];
-
 const PREPARE = `set -e
-if ! command -v rsync >/dev/null || ! command -v sqlite3 >/dev/null; then
+missing=""
+for package in rsync sqlite3 squashfuse fuse3 squashfs-tools; do
+  dpkg-query -W -f='\${Status}' "$package" 2>/dev/null | grep -qx 'install ok installed' || missing="$missing $package"
+done
+if [ -n "$missing" ]; then
   sudo apt-get update -qq >/dev/null
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rsync sqlite3 >/dev/null
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing >/dev/null
 fi
 sudo mkdir -p ${HOME} /data/home-t3
 sudo chown t3:t3 /data/home-t3
@@ -145,6 +114,16 @@ printf '[Unit]\\nRequiresMountsFor=/data\\n[Mount]\\nWhat=/data/home-t3\\nWhere=
 sudo systemctl daemon-reload
 sudo systemctl enable --now $unit 2>/dev/null
 mountpoint -q ${HOME}
+# Only a disposable image builder reaches this code. Old image seeds have no config or index,
+# and their parent contains nothing else; leave every checkout or ambiguous directory alone.
+find ${HOME} -xdev -type d -name .git -prune -exec sh -ec '
+  for dir do
+    [ ! -e "$dir/config" ] && [ ! -e "$dir/index" ] || continue
+    parent=$(dirname "$dir")
+    [ -z "$(find "$parent" -mindepth 1 -maxdepth 1 ! -name .git -print -quit)" ] || continue
+    rm -rf -- "$dir"
+  done
+' sh {} +
 if [ -L /usr/include/x86_64-linux-gnu/asm/bitsperlong.h ] && [ ! -f /usr/local/include/asm/bitsperlong.h ]; then
   sudo mkdir -p /usr/local/include/asm
   sudo cp -rL /usr/include/x86_64-linux-gnu/asm/. /usr/local/include/asm/
@@ -181,6 +160,8 @@ try {
       stdio: ["ignore", "pipe", "inherit"],
     });
   remote(PREPARE);
+  const storage = NodeFS.readFileSync(new URL("./box-storage.sh", import.meta.url), "utf8");
+  remote(`export HOME=${HOME}\n${storage}`);
 
   const blood = new Set(BLOOD_PROGRAMS);
   const jobs = [
@@ -193,7 +174,6 @@ try {
       rel,
       args: ["--delete", ...SERVER_ONLY.map((file) => `--exclude=/${file}`)],
     })),
-    ...repositories().map((rel) => ({ rel, args: REPOSITORY_ARGS })),
   ];
   log(`bringing ${jobs.length} folders up to date`);
   const copy = ({ rel, args }) =>
@@ -225,6 +205,7 @@ try {
     }),
   );
 
+  log(remote(`export HOME=${HOME}\nset -- compact\n${storage}`));
   log("checking the image runs the server's programs");
   const check = `set -e
 export HOME=${HOME} PATH=${HOME}/.local/bin:$PATH

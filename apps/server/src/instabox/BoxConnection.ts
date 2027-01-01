@@ -72,6 +72,8 @@ const UNUSED = "unused";
 const KEPT_FREE_BYTES = 1 << 30;
 /** With less free than this, the agent is told while it can still act. */
 const LOW_BYTES = 2 * 1024 ** 3;
+/** Begin safe cache cleanup before the low-space warning. */
+const CLEAN_BYTES = 5 * 1024 ** 3;
 /** Set aside in the box, so that a save has room when nothing else is left. */
 const RESERVE_BYTES = 512 * 1024 ** 2;
 const FULL_DISK = /ENOSPC|No space left on device|disk is full/;
@@ -568,6 +570,7 @@ export class BoxConnection {
       everyMs: WATCH_SAYS_MS,
       reserve: `${this.control}/reserve`,
       lowBytes: LOW_BYTES,
+      cleanBytes: CLEAN_BYTES,
       reserveBytes: RESERVE_BYTES,
       folders: [...new Set([...this.projectFolders, ...this.folders])],
       chats: [
@@ -591,6 +594,10 @@ export class BoxConnection {
     watcher.on("exit", gone);
     NodeReadline.createInterface({ input: watcher.stdout }).on("line", (line) => {
       if (this.watcher !== watcher) return;
+      if (line === "clean") {
+        void this.cleanCaches().catch(() => {});
+        return;
+      }
       const free = /^low (\d+)$/.exec(line)?.[1];
       if (free !== undefined) {
         this.low ??= { freeBytes: Number(free), unsaved: false };
@@ -609,20 +616,23 @@ export class BoxConnection {
     return low;
   }
 
-  /** Gives a full box room again: what was set aside for this, and what rebuilds itself. */
-  private async makeRoom(): Promise<void> {
+  /** The worker mode only prunes idle build artifacts and caches; it never edits checkouts or kills processes. */
+  private async cleanCaches(): Promise<void> {
     const { home } = this.input;
     const compute = quote(`${home}/.local/bin/compute`);
     const computePool = quote(`${home}/.local/bin/compute-pool/tools/compute.mjs`);
     const clean = [
-      `if [ -x ${compute} ]; then timeout 60 ${compute} clean --apply >/dev/null 2>&1 || true`,
-      `elif [ -x ${computePool} ]; then timeout 60 ${computePool} clean --apply >/dev/null 2>&1 || true; fi`,
+      `if [ -x ${compute} ]; then flock -n ${quote(`${this.control}/clean.lock`)} timeout 60 ${compute} clean --server --auto --apply >/dev/null 2>&1 || true`,
+      `elif [ -x ${computePool} ]; then flock -n ${quote(`${this.control}/clean.lock`)} timeout 60 ${computePool} clean --server --auto --apply >/dev/null 2>&1 || true; fi`,
     ].join("; ");
-    await this.link.run(
-      [`rm -rf ${quote(`${this.control}/reserve`)} ${quote(`${home}/.npm/_cacache`)}`, clean].join(
-        "; ",
-      ),
-    );
+    await this.link.run(clean);
+  }
+
+  /** Release the reserve and prune idle caches before retrying a failed save. */
+  private async makeRoom(): Promise<void> {
+    await this.link.run(`rm -f -- ${quote(`${this.control}/reserve`)}`);
+    // A failed cleanup must not prevent the save retry from reporting unsaved work.
+    await this.cleanCaches().catch(() => {});
   }
 
   private stopWatching(): void {
