@@ -39,7 +39,7 @@ Antigravity's Google sign-in works only where it was made, so `agy` itself runs 
 
 ## Cost
 
-T3 reads what the plan includes and what has been used from InstaBox, and adds what has run since, with any disk past the plan. When the included credit is nearly used up, new starts fail with a message, and running boxes save and pause. Set `T3CODE_INSTABOX_EXTRA_USD` to allow that many dollars a month beyond it; the default is 0. Boxes made ahead stop first, at 30% left.
+T3 reads what the plan includes, the credit bought on top of it and what has been used from InstaBox, and adds what has run since, with any disk past the plan. When that credit is nearly used up, new starts fail with a message, and running boxes save and pause. Set `T3CODE_INSTABOX_EXTRA_USD` to allow that many dollars a month beyond it; the default is 0. Boxes made ahead stop first, at 30% left.
 
 ## Boxes on a server of our own
 
