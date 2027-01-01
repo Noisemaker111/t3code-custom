@@ -12,8 +12,16 @@ import type { KeptJobs } from "./BoxSync.ts";
 
 /** Runs the commands it is given, each by a file, a pipe or a terminal, and kills them when it ends. */
 const AGENT = `
-import os, pty, signal, subprocess, sys
+import fcntl, os, pty, signal, sqlite3, subprocess, sys, threading
 jobs = []
+held = open(sys.argv[1] + "/conversation.lock", "w")
+fcntl.flock(held, fcntl.LOCK_EX)
+base = sqlite3.connect(sys.argv[1] + "/state.db", isolation_level=None, check_same_thread=False)
+base.execute("pragma journal_mode=wal")
+base.execute("create table if not exists t(x)")
+base.execute("begin immediate")
+base.execute("insert into t values (1)")
+threading.Timer(0.3, base.execute, ["commit"]).start()
 for at, (kind, command) in enumerate(zip(sys.argv[2::2], sys.argv[3::2])):
     way = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     if kind == "file": way["stdout"] = open(sys.argv[1] + "/%d.out" % at, "w")
@@ -33,6 +41,21 @@ const once = (from: NodeJS.EventEmitter, name: string) =>
   new Promise<ReadonlyArray<unknown>>((resolve) =>
     from.once(name, (...args: ReadonlyArray<unknown>) => resolve(args)),
   );
+
+/** Fails unless the agent's locks are free. */
+const NEXT_CLIENT = `
+import fcntl, sqlite3, sys
+fcntl.flock(open(sys.argv[1] + "/conversation.lock", "w"), fcntl.LOCK_EX | fcntl.LOCK_NB)
+sqlite3.connect(sys.argv[1] + "/state.db", timeout=0, isolation_level=None).execute("begin immediate")
+`;
+
+/** Once the keeper has listed the commands it keeps. */
+async function written(record: string) {
+  NodeFS.mkdirSync(record, { recursive: true });
+  const watcher = NodeFS.watch(record);
+  while (!NodeFS.existsSync(NodePath.join(record, "jobs.json"))) await once(watcher, "change");
+  watcher.close();
+}
 
 function box(test: NodeTest.TestContext) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-keeper-"));
@@ -84,6 +107,10 @@ NodeTest.it("commands go on when the agent's connection ends", { skip: !linux },
   );
   agent.stdin.destroy();
   agent.stdout.destroy();
+  const record = file(`jobs/instabox:${NodePath.basename(file("."))}`);
+  await written(record);
+  // The next client takes the conversation and writes, while the commands of the frozen one still run.
+  NodeChildProcess.execFileSync("python3", ["-c", NEXT_CLIENT, file(".")]);
   const jobs = helper<{ kept: KeptJobs }>("jobs");
   NodeFS.writeFileSync(go, "");
   await ended;
@@ -115,11 +142,8 @@ NodeTest.it("a stop ends the commands of a frozen agent too", { skip: !linux }, 
   const { file, helper, start } = box(test);
   const { agent, ended } = await start("file", "sleep 1000");
   const record = file(`jobs/instabox:${NodePath.basename(file("."))}`);
-  NodeFS.mkdirSync(record, { recursive: true });
-  const watcher = NodeFS.watch(record);
   agent.stdin.destroy();
-  while (!NodeFS.existsSync(NodePath.join(record, "jobs.json"))) await once(watcher, "change");
-  watcher.close();
+  await written(record);
   NodeAssert.deepEqual(await helper("reap"), { left: 0 });
   await ended;
 });

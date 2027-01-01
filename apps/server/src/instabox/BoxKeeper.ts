@@ -1,10 +1,11 @@
 /**
  * Stays beside an agent in a box. When T3 is gone, an agent whose commands still run is frozen instead of
- * ended, so that they keep a parent and a reader; `jobs/<unit>` says how each ended. Python, because Node
- * cannot take over a pipe. `--listening` is for an agent spoken to over a port, whose input says nothing.
+ * ended, so that they keep a parent and a reader; `jobs/<unit>` says how each ended. It cannot be ended
+ * sooner: Codex has its commands killed when it dies. So it gives up its locks instead, and the chat can
+ * be taken up again at once. Python, because Node cannot take over a pipe. `--listening` is for an agent spoken to over a port, whose input says nothing.
  */
 export const BOX_KEEPER = String.raw`#!/usr/bin/python3 -IS
-import ctypes, json, os, re, select, signal, stat, sys, time
+import ctypes, fcntl, json, os, re, select, signal, stat, sys, time
 
 UNIT = os.environ.get("T3CODE_BOX_UNIT", "none")
 JOBS = os.path.join(os.path.dirname(os.path.realpath(__file__)), "jobs")
@@ -131,6 +132,26 @@ def reader_of(own, target):
     return None
 
 
+def locks_of(pid):
+    """A process's open files that it has locked: (fd, "FLOCK" or "POSIX", "READ" or "WRITE")."""
+    try:
+        names = os.listdir("/proc/%d/fdinfo" % pid)
+    except OSError:
+        return []
+    return [(int(name),) + lock for name in names for lock in
+            re.findall(r"^lock:\s+\d+: (FLOCK|POSIX)\s+\S+\s+(READ|WRITE)", read("/proc/%d/fdinfo/%s" % (pid, name)), re.M)]
+
+
+def unlock(pids):
+    """Releases whole-file locks, such as the one Codex holds on its conversation."""
+    for pid in pids:
+        for fd, kind, _ in locks_of(pid):
+            got = take(pid, fd) if kind == "FLOCK" else None
+            if got is not None:
+                fcntl.flock(got, fcntl.LOCK_UN)
+                os.close(got)
+
+
 def write_record(record):
     with open(RECORD + "/new", "w") as f:
         json.dump(record, f)
@@ -143,11 +164,21 @@ def keep(agent):
     if not jobs:
         return False
     os.makedirs(RECORD, mode=0o700, exist_ok=True)
-    frozen = set()
-    while not set(own) <= frozen:  # one may have started another meanwhile
-        send(own, signal.SIGSTOP)
-        frozen |= set(own)
-        own, jobs = look(agent)
+    for attempt in range(200):
+        frozen = set()
+        while not set(own) <= frozen:  # one may have started another meanwhile
+            send(own, signal.SIGSTOP)
+            frozen |= set(own)
+            own, jobs = look(agent)
+        agents = [pid for pid in own if pid == agent or is_agent(pid)]
+        # Frozen in the middle of a database write, it would keep every other client out: let it finish.
+        if not any(kind == "POSIX" and mode == "WRITE" for pid in agents for _, kind, mode in locks_of(pid)):
+            break
+        if attempt < 199:
+            send(own, signal.SIGCONT)
+            time.sleep(0.01)
+    # It never runs again: from here it is only killed.
+    unlock(agents)
     boot = time.time() - float(read("/proc/uptime").split()[0])
     listed, drains = [], {}
     for pid, command in jobs.items():

@@ -373,11 +373,13 @@ function processesOf(unit) {
   });
 }
 
+const frozen = (pid) => { try { return /^State:\s+T/m.test(fs.readFileSync("/proc/" + pid + "/status", "utf8")); } catch { return false; } };
+
 /** Ends processes, frozen ones too. How many are left of them. */
 function end(find) {
   const signal = (name) => { for (const pid of find()) try { process.kill(Number(pid), name); } catch {} };
-  signal("SIGTERM");
-  signal("SIGCONT");
+  // A frozen agent gave up its chat's lock, so it must not run again to write what it had left.
+  for (const pid of find()) try { process.kill(Number(pid), frozen(pid) ? "SIGKILL" : "SIGTERM"); } catch {}
   for (let i = 0; i < 30 && find().length > 0; i++) sleep(100);
   signal("SIGKILL");
   return find().length;
