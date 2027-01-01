@@ -9,6 +9,8 @@ export interface BoxRepositories {
   /** `owner/name` in small letters. */
   readonly own: ReadonlySet<string>;
   readonly read: ReadonlySet<string>;
+  /** `owner/name` in small letters authorized for git fetch/push transport only. */
+  readonly git?: ReadonlySet<string>;
 }
 
 export type GitHubAnswer =
@@ -53,10 +55,14 @@ export function gitHubAccess(
     const repository = nameOf(match[1]!, match[2]!);
     if (allowed?.own.has(repository)) return { as: "signedIn" };
     const service = match[3] === "info/refs" ? url.searchParams.get("service") : match[3];
-    if (service === "git-receive-pack") return refused(`push to ${repository}`);
+    if (service === "git-receive-pack") {
+      return allowed?.git?.has(repository) ? { as: "signedIn" } : refused(`push to ${repository}`);
+    }
     if (service !== "git-upload-pack") return { as: "anonymous" };
     // Git only shows a sign-in once GitHub has said that the repository is not public.
-    return allowed?.read.has(repository) ? { as: "signedIn" } : refused(`read ${repository}`);
+    return allowed?.read.has(repository) || allowed?.git?.has(repository)
+      ? { as: "signedIn" }
+      : refused(`read ${repository}`);
   }
   if (host === "gist.github.com") return reads ? { as: "anonymous" } : refused("change a gist");
 

@@ -55,6 +55,35 @@ NodeTest.it("changes only the thread's own repository, and reads what its projec
   NodeAssert.equal(ask("GET", git("me/mine", "git-receive-pack")), "refused");
 });
 
+NodeTest.it("limits cross-project git grants strictly to git fetch and push transport", () => {
+  const withGit = {
+    own: new Set(["me/hq"]),
+    read: new Set<string>(),
+    git: new Set(["me/openark"]),
+  };
+  const git = (name: string, service: string) => `github.com/${name}/info/refs?service=${service}`;
+  const expected: ReadonlyArray<readonly [string, string, string]> = [
+    ["GET", git("Me/OpenARK.git", "git-upload-pack"), "signedIn"],
+    ["POST", "github.com/me/openark.git/git-upload-pack", "signedIn"],
+    ["GET", git("Me/OpenARK.git", "git-receive-pack"), "signedIn"],
+    ["POST", "github.com/me/openark/git-receive-pack", "signedIn"],
+    ["POST", "github.com/me/openark.git/info/lfs/objects/batch", "anonymous"],
+    ["GET", git("me/unregistered", "git-upload-pack"), "refused"],
+    ["POST", "github.com/me/unregistered/git-receive-pack", "refused"],
+    ["GET", git("other/repo", "git-receive-pack"), "refused"],
+    ["POST", "api.github.com/repos/me/openark/issues", "refused"],
+    ["PATCH", "api.github.com/repos/me/openark/pulls/1", "refused"],
+    ["DELETE", "api.github.com/repos/me/openark", "refused"],
+    ["GET", "api.github.com/repos/me/openark/contents/README.md", "ifPublic"],
+    ["PUT", "uploads.github.com/repos/me/openark/releases/1/assets", "refused"],
+    ["POST", "github.com/me/hq/..%2fopenark/git-receive-pack", "refused"],
+    ["POST", "github.com/me/openark/..%2fsecret/git-receive-pack", "refused"],
+  ];
+  for (const [method, address, answer] of expected) {
+    NodeAssert.equal(ask(method, address, withGit), answer, `${method} ${address}`);
+  }
+});
+
 NodeTest.it(
   "takes a project's repositories from its remotes and its merged build files",
   async () => {

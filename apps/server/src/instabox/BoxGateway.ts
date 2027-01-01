@@ -150,6 +150,10 @@ export interface BoxGateway {
   readonly onWatch: (watch: (request: BoxWatchRequest) => Promise<BoxWatchResponse>) => void;
   /** Resolves a box machineId to its owning threadId for passive workflow-dispatch watching. */
   readonly onThreadForMachine: (resolve: (machineId: string) => string | undefined) => void;
+  /** Resolves host-authorized cross-project git repositories (`owner/name`, lowercase) for a box machineId. */
+  readonly onCrossProjectGit: (
+    resolve: (machineId: string) => Promise<ReadonlySet<string>>,
+  ) => void;
   readonly close: () => void;
 }
 
@@ -222,6 +226,7 @@ export async function startBoxGateway(input: {
   };
   let watchHandler: ((request: BoxWatchRequest) => Promise<BoxWatchResponse>) | null = null;
   let threadForMachine: (machineId: string) => string | undefined = () => undefined;
+  let crossProjectGit: ((machineId: string) => Promise<ReadonlySet<string>>) | null = null;
 
   if (!NodeFS.existsSync(file("ca.pem"))) {
     openssl(
@@ -374,6 +379,21 @@ export async function startBoxGateway(input: {
       const name = (await lookUp(`/repositories/${answer.number}`))?.full_name;
       if (typeof name !== "string") throw new Error("GitHub knows no such repository");
       answer = gitHubAccess({ ...request, url: `/repos/${name}${answer.rest}` }, allowed);
+    }
+    if (
+      answer.as === "refused" &&
+      request.host === "github.com" &&
+      machineId !== undefined &&
+      crossProjectGit !== null
+    ) {
+      const git = await crossProjectGit(machineId);
+      if (git.size > 0) {
+        answer = gitHubAccess(request, {
+          own: allowed?.own ?? new Set(),
+          read: allowed?.read ?? new Set(),
+          git,
+        });
+      }
     }
     if (answer.as === "refused") throw new Error(answer.reason);
     if (answer.as === "ifPublic") {
@@ -747,6 +767,9 @@ export async function startBoxGateway(input: {
     },
     onThreadForMachine: (resolve) => {
       threadForMachine = resolve;
+    },
+    onCrossProjectGit: (resolve) => {
+      crossProjectGit = resolve;
     },
     revoke: (machineId) => {
       issued.delete(secretFor(machineId));

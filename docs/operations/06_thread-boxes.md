@@ -29,6 +29,22 @@ Boxes get none. An agent's box receives only the variables listed by name for it
 
 On GitHub a box may change only its thread's own repositories: the remotes of its folder, or of the projects it opened when it works in a folder of them. It may read those, public ones, and private ones that the project's build files name on GitHub's default branch. So a project that needs another private repository, such as one holding its recorded test packs, names its URL in a build file (a `package.json` key will do) and merges that; boxes that have not yet used the project read the new list. The gateway refuses other git and REST requests with the reason; the rules are in [`BoxGitHub.ts`](../../apps/server/src/instabox/BoxGitHub.ts).
 
+For a designated host thread (such as an HQ thread) that needs git `fetch` and `push` across other registered, owner-matched T3 projects, create `~/.t3/userdata/cross-project-git.json` on the host ([`CrossProjectGit.ts`](../../apps/server/src/instabox/CrossProjectGit.ts)):
+
+```json
+{
+  "grants": [
+    {
+      "threadId": "<trusted host T3 thread ID>",
+      "owners": ["<github owner login>"],
+      "until": "2027-01-31T00:00:00Z"
+    }
+  ]
+}
+```
+
+It is default-off when absent or invalid, and read on each check so removing the file, removing the grant, or moving `until` into the past revokes access immediately. The grant applies only to `github.com` git fetch/push transport for active, registered T3 projects whose canonical repository identity belongs to a listed owner; REST API mutations, release asset uploads, LFS, and `/files/` stay unchanged. Ordinary worker threads and reassigned boxes do not inherit the grant.
+
 Files a project needs that may not go on GitHub, such as a game's own art, stay on the server in `~/private-files/<owner>/<name>`, in small letters. A box that may read that repository reads them at `$HTTPS_PROXY/files/<owner>/<name>/`, any range of them, and cannot change them; `rclone mount` shows them as a folder without copying them. The code is in [`BoxFiles.ts`](../../apps/server/src/instabox/BoxFiles.ts).
 
 What `gh` asks about runs, checks and pull requests never leaves with the server's own GitHub sign-in: the one watcher ([`GitHubWatcher.ts`](../../apps/server/src/github/GitHubWatcher.ts)) answers it with a read-only GitHub App's token, for boxes, for agents on the server and, over the link, for agents on linked machines. Its key files are `~/.secrets/github-app.json` and `~/.secrets/github-app.pem`.

@@ -6,6 +6,7 @@ import type * as NodeHttps from "node:https";
 import type * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeStream from "node:stream";
 import * as NodeTest from "node:test";
 import * as NodeTls from "node:tls";
 
@@ -373,3 +374,200 @@ NodeTest.test("a gateway whose state directory was lost starts with fresh trust"
   NodeAssert.equal(tls.status, 200);
   NodeAssert.match(tls.san, /DNS:one\.example/);
 });
+
+const requestThroughBox = (input: {
+  readonly port: number;
+  readonly ca: string;
+  readonly secret: string;
+  readonly host: string;
+  readonly method: string;
+  readonly path: string;
+  readonly authorization: string;
+}) =>
+  new Promise<{ readonly status: number; readonly body: string }>((resolve, reject) => {
+    void connectBox(input.port, input.host, input.secret).then((connect) => {
+      if (connect.status !== 200 || connect.socket === undefined) {
+        resolve({ status: connect.status, body: "" });
+        return;
+      }
+      const tls = NodeTls.connect({
+        socket: connect.socket,
+        servername: input.host,
+        ca: input.ca,
+        ALPNProtocols: ["http/1.1"],
+      });
+      tls.once("error", reject);
+      tls.once("secureConnect", () => {
+        tls.write(
+          `${input.method} ${input.path} HTTP/1.1\r\nHost: ${input.host}\r\nAuthorization: ${input.authorization}\r\nConnection: close\r\n\r\n`,
+        );
+        let raw = "";
+        tls.on("data", (chunk: Buffer) => (raw += chunk.toString("utf8")));
+        tls.on("end", () => {
+          const [head = "", body = ""] = raw.split("\r\n\r\n");
+          const status = Number(/^HTTP\/1\.1 (\d+)/.exec(head)?.[1] ?? 0);
+          resolve({ status, body });
+        });
+      });
+    }, reject);
+  });
+
+NodeTest.test(
+  "cross-project git grants allow git fetch/push only, isolate reuse, and revoke immediately",
+  async (t) => {
+    const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "box-gateway-xgit-"));
+    const privateFile = NodePath.join(home, "private-files/ownerone/openark/secret.bin");
+    NodeFS.mkdirSync(NodePath.dirname(privateFile), { recursive: true });
+    NodeFS.writeFileSync(privateFile, "private-data");
+    const fakeSend: typeof NodeHttps.request = ((
+      _options: NodeHttps.RequestOptions,
+      callback?: (res: NodeHttp.IncomingMessage) => void,
+    ) => {
+      const response = Object.assign(new NodeStream.PassThrough(), {
+        statusCode: 200,
+        rawHeaders: ["content-type", "text/plain"],
+        headers: { "content-type": "text/plain" },
+      });
+      queueMicrotask(() => {
+        callback?.(response as unknown as NodeHttp.IncomingMessage);
+        response.end("upstream-ok");
+      });
+      const upstream = new NodeStream.PassThrough();
+      return upstream as unknown as NodeHttp.ClientRequest;
+    }) as typeof NodeHttps.request;
+    let granted = true;
+    const machineOwners = new Map<string, string>([
+      ["hq-box", "thread-hq"],
+      ["worker-box", "thread-worker"],
+    ]);
+    const gateway = await startBoxGateway({
+      stateDir: NodePath.join(home, "gateway"),
+      home,
+      hubPort: 1,
+      watched: noWatcher,
+      send: fakeSend,
+    });
+    t.after(() => {
+      gateway.close();
+      NodeFS.rmSync(home, { recursive: true, force: true });
+    });
+
+    // Override `gh auth token` is unnecessary because githubToken() only runs when swapping
+    // placeholder; write a minimal fake `gh` on PATH so swap succeeds without real credentials.
+    const binDir = NodePath.join(home, "bin");
+    NodeFS.mkdirSync(binDir, { recursive: true });
+    const fakeGh = NodePath.join(binDir, "gh");
+    NodeFS.writeFileSync(fakeGh, "#!/bin/sh\necho fake-github-token\n", { mode: 0o755 });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${binDir}${NodePath.delimiter}${previousPath ?? ""}`;
+    t.after(() => {
+      process.env.PATH = previousPath;
+    });
+
+    gateway.onCrossProjectGit(async (machineId) => {
+      if (!granted) return new Set();
+      return machineOwners.get(machineId) === "thread-hq"
+        ? new Set(["ownerone/openark"])
+        : new Set();
+    });
+    gateway.allow("hq-box", { own: new Set(["ownerone/hq"]), read: new Set() });
+    gateway.allow("worker-box", { own: new Set(["ownerone/worker"]), read: new Set() });
+
+    const basicPass = (machineId: string) =>
+      `Basic ${Buffer.from(`x-access-token:${gateway.placeholder(machineId, "github")}`).toString("base64")}`;
+
+    // HQ box can fetch and push to the authorized cross-project repo over git transport.
+    const fetchRes = await requestThroughBox({
+      port: gateway.port,
+      ca: gateway.certificate,
+      secret: gateway.secretFor("hq-box"),
+      host: "github.com",
+      method: "GET",
+      path: "/OwnerOne/OpenARK.git/info/refs?service=git-upload-pack",
+      authorization: basicPass("hq-box"),
+    });
+    NodeAssert.equal(fetchRes.status, 200);
+    const pushRes = await requestThroughBox({
+      port: gateway.port,
+      ca: gateway.certificate,
+      secret: gateway.secretFor("hq-box"),
+      host: "github.com",
+      method: "POST",
+      path: "/OwnerOne/OpenARK.git/git-receive-pack",
+      authorization: basicPass("hq-box"),
+    });
+    NodeAssert.equal(pushRes.status, 200);
+
+    // Worker box is refused on the same repo.
+    const workerPush = await requestThroughBox({
+      port: gateway.port,
+      ca: gateway.certificate,
+      secret: gateway.secretFor("worker-box"),
+      host: "github.com",
+      method: "POST",
+      path: "/OwnerOne/OpenARK.git/git-receive-pack",
+      authorization: basicPass("worker-box"),
+    });
+    NodeAssert.equal(workerPush.status, 403);
+
+    // Cross-repo API mutation stays refused even for the HQ box.
+    const apiMutation = await requestThroughBox({
+      port: gateway.port,
+      ca: gateway.certificate,
+      secret: gateway.secretFor("hq-box"),
+      host: "api.github.com",
+      method: "POST",
+      path: "/repos/OwnerOne/OpenARK/issues",
+      authorization: `Bearer ${gateway.placeholder("hq-box", "github")}`,
+    });
+    NodeAssert.equal(apiMutation.status, 403);
+
+    // Private files remain denied for cross-project git-only repos.
+    const fileStatus = await new Promise<number>((resolve, reject) => {
+      const req = NodeHttp.request(
+        {
+          host: "127.0.0.1",
+          port: gateway.port,
+          path: "/files/ownerone/openark/secret.bin",
+          headers: {
+            authorization: `Basic ${Buffer.from(`box:${gateway.secretFor("hq-box")}`).toString("base64")}`,
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    NodeAssert.equal(fileStatus, 403);
+
+    // Reassigning the machine to a worker thread immediately loses the grant.
+    machineOwners.set("hq-box", "thread-worker");
+    const reusedPush = await requestThroughBox({
+      port: gateway.port,
+      ca: gateway.certificate,
+      secret: gateway.secretFor("hq-box"),
+      host: "github.com",
+      method: "POST",
+      path: "/OwnerOne/OpenARK.git/git-receive-pack",
+      authorization: basicPass("hq-box"),
+    });
+    NodeAssert.equal(reusedPush.status, 403);
+
+    // Restoring ownership works, and revoking the policy denies immediately.
+    machineOwners.set("hq-box", "thread-hq");
+    granted = false;
+    const revokedPush = await requestThroughBox({
+      port: gateway.port,
+      ca: gateway.certificate,
+      secret: gateway.secretFor("hq-box"),
+      host: "github.com",
+      method: "POST",
+      path: "/OwnerOne/OpenARK.git/git-receive-pack",
+      authorization: basicPass("hq-box"),
+    });
+    NodeAssert.equal(revokedPush.status, 403);
+  },
+);
