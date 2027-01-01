@@ -19,19 +19,11 @@ import { Route as ChatRouteImport } from './routes/_chat'
 import { Route as ChatIndexRouteImport } from './routes/_chat.index'
 import { Route as ProjectsProjectKeyRouteImport } from './routes/projects.$projectKey'
 import { Route as ChatWorkflowsRouteImport } from './routes/_chat.workflows'
-import { Route as ChatWhiteboardRouteImport } from './routes/_chat.whiteboard'
 import { Route as ChatUsageRouteImport } from './routes/_chat.usage'
-import { Route as ChatTokenControlRouteImport } from './routes/_chat.token-control'
-import { Route as ChatTelemetryRouteImport } from './routes/_chat.telemetry'
 import { Route as ChatSettingsRouteImport } from './routes/_chat.settings'
 import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-requests'
-import { Route as ChatPapercutsRouteImport } from './routes/_chat.papercuts'
 import { Route as ChatNewRouteImport } from './routes/_chat.new'
 import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
-import { Route as ChatDesignRouteImport } from './routes/_chat.design'
-import { Route as ChatComputeRouteImport } from './routes/_chat.compute'
-import { Route as ChatChecksRouteImport } from './routes/_chat.checks'
-import { Route as ChatAnalyticsRouteImport } from './routes/_chat.analytics'
 import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
 import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
@@ -114,24 +106,9 @@ const ChatWorkflowsRoute = ChatWorkflowsRouteImport.update({
   path: '/workflows',
   getParentRoute: () => ChatRoute,
 } as any)
-const ChatWhiteboardRoute = ChatWhiteboardRouteImport.update({
-  id: '/whiteboard',
-  path: '/whiteboard',
-  getParentRoute: () => ChatRoute,
-} as any)
 const ChatUsageRoute = ChatUsageRouteImport.update({
   id: '/usage',
   path: '/usage',
-  getParentRoute: () => ChatRoute,
-} as any)
-const ChatTokenControlRoute = ChatTokenControlRouteImport.update({
-  id: '/token-control',
-  path: '/token-control',
-  getParentRoute: () => ChatRoute,
-} as any)
-const ChatTelemetryRoute = ChatTelemetryRouteImport.update({
-  id: '/telemetry',
-  path: '/telemetry',
   getParentRoute: () => ChatRoute,
 } as any)
 const ChatSettingsRoute = ChatSettingsRouteImport.update({
@@ -144,11 +121,6 @@ const ChatPullRequestsRoute = ChatPullRequestsRouteImport.update({
   path: '/pull-requests',
   getParentRoute: () => ChatRoute,
 } as any)
-const ChatPapercutsRoute = ChatPapercutsRouteImport.update({
-  id: '/papercuts',
-  path: '/papercuts',
-  getParentRoute: () => ChatRoute,
-} as any)
 const ChatNewRoute = ChatNewRouteImport.update({
   id: '/new',
   path: '/new',
@@ -157,26 +129,6 @@ const ChatNewRoute = ChatNewRouteImport.update({
 const ChatIssuesRoute = ChatIssuesRouteImport.update({
   id: '/issues',
   path: '/issues',
-  getParentRoute: () => ChatRoute,
-} as any)
-const ChatDesignRoute = ChatDesignRouteImport.update({
-  id: '/design',
-  path: '/design',
-  getParentRoute: () => ChatRoute,
-} as any)
-const ChatComputeRoute = ChatComputeRouteImport.update({
-  id: '/compute',
-  path: '/compute',
-  getParentRoute: () => ChatRoute,
-} as any)
-const ChatChecksRoute = ChatChecksRouteImport.update({
-  id: '/checks',
-  path: '/checks',
-  getParentRoute: () => ChatRoute,
-} as any)
-const ChatAnalyticsRoute = ChatAnalyticsRouteImport.update({
-  id: '/analytics',
-  path: '/analytics',
   getParentRoute: () => ChatRoute,
 } as any)
 const ThreadsEnvironmentIdThreadIdRoute =
@@ -357,19 +309,11 @@ export interface FileRoutesByFullPath {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
-  '/analytics': typeof ChatAnalyticsRoute
-  '/checks': typeof ChatChecksRoute
-  '/compute': typeof ChatComputeRoute
-  '/design': typeof ChatDesignRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
-  '/papercuts': typeof ChatPapercutsRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/settings': typeof ChatSettingsRouteWithChildren
-  '/telemetry': typeof ChatTelemetryRoute
-  '/token-control': typeof ChatTokenControlRoute
   '/usage': typeof ChatUsageRoute
-  '/whiteboard': typeof ChatWhiteboardRoute
   '/workflows': typeof ChatWorkflowsRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
   '/$environmentId/$threadId': typeof ChatEnvironmentIdThreadIdRoute
@@ -412,19 +356,11 @@ export interface FileRoutesByTo {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
-  '/analytics': typeof ChatAnalyticsRoute
-  '/checks': typeof ChatChecksRoute
-  '/compute': typeof ChatComputeRoute
-  '/design': typeof ChatDesignRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
-  '/papercuts': typeof ChatPapercutsRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/settings': typeof ChatSettingsRouteWithChildren
-  '/telemetry': typeof ChatTelemetryRoute
-  '/token-control': typeof ChatTokenControlRoute
   '/usage': typeof ChatUsageRoute
-  '/whiteboard': typeof ChatWhiteboardRoute
   '/workflows': typeof ChatWorkflowsRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
   '/': typeof ChatIndexRoute
@@ -470,19 +406,11 @@ export interface FileRoutesById {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
-  '/_chat/analytics': typeof ChatAnalyticsRoute
-  '/_chat/checks': typeof ChatChecksRoute
-  '/_chat/compute': typeof ChatComputeRoute
-  '/_chat/design': typeof ChatDesignRoute
   '/_chat/issues': typeof ChatIssuesRoute
   '/_chat/new': typeof ChatNewRoute
-  '/_chat/papercuts': typeof ChatPapercutsRoute
   '/_chat/pull-requests': typeof ChatPullRequestsRoute
   '/_chat/settings': typeof ChatSettingsRouteWithChildren
-  '/_chat/telemetry': typeof ChatTelemetryRoute
-  '/_chat/token-control': typeof ChatTokenControlRoute
   '/_chat/usage': typeof ChatUsageRoute
-  '/_chat/whiteboard': typeof ChatWhiteboardRoute
   '/_chat/workflows': typeof ChatWorkflowsRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
   '/_chat/': typeof ChatIndexRoute
@@ -529,19 +457,11 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
-    | '/analytics'
-    | '/checks'
-    | '/compute'
-    | '/design'
     | '/issues'
     | '/new'
-    | '/papercuts'
     | '/pull-requests'
     | '/settings'
-    | '/telemetry'
-    | '/token-control'
     | '/usage'
-    | '/whiteboard'
     | '/workflows'
     | '/projects/$projectKey'
     | '/$environmentId/$threadId'
@@ -584,19 +504,11 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
-    | '/analytics'
-    | '/checks'
-    | '/compute'
-    | '/design'
     | '/issues'
     | '/new'
-    | '/papercuts'
     | '/pull-requests'
     | '/settings'
-    | '/telemetry'
-    | '/token-control'
     | '/usage'
-    | '/whiteboard'
     | '/workflows'
     | '/projects/$projectKey'
     | '/'
@@ -641,19 +553,11 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
-    | '/_chat/analytics'
-    | '/_chat/checks'
-    | '/_chat/compute'
-    | '/_chat/design'
     | '/_chat/issues'
     | '/_chat/new'
-    | '/_chat/papercuts'
     | '/_chat/pull-requests'
     | '/_chat/settings'
-    | '/_chat/telemetry'
-    | '/_chat/token-control'
     | '/_chat/usage'
-    | '/_chat/whiteboard'
     | '/_chat/workflows'
     | '/projects/$projectKey'
     | '/_chat/'
@@ -775,32 +679,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatWorkflowsRouteImport
       parentRoute: typeof ChatRoute
     }
-    '/_chat/whiteboard': {
-      id: '/_chat/whiteboard'
-      path: '/whiteboard'
-      fullPath: '/whiteboard'
-      preLoaderRoute: typeof ChatWhiteboardRouteImport
-      parentRoute: typeof ChatRoute
-    }
     '/_chat/usage': {
       id: '/_chat/usage'
       path: '/usage'
       fullPath: '/usage'
       preLoaderRoute: typeof ChatUsageRouteImport
-      parentRoute: typeof ChatRoute
-    }
-    '/_chat/token-control': {
-      id: '/_chat/token-control'
-      path: '/token-control'
-      fullPath: '/token-control'
-      preLoaderRoute: typeof ChatTokenControlRouteImport
-      parentRoute: typeof ChatRoute
-    }
-    '/_chat/telemetry': {
-      id: '/_chat/telemetry'
-      path: '/telemetry'
-      fullPath: '/telemetry'
-      preLoaderRoute: typeof ChatTelemetryRouteImport
       parentRoute: typeof ChatRoute
     }
     '/_chat/settings': {
@@ -817,13 +700,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatPullRequestsRouteImport
       parentRoute: typeof ChatRoute
     }
-    '/_chat/papercuts': {
-      id: '/_chat/papercuts'
-      path: '/papercuts'
-      fullPath: '/papercuts'
-      preLoaderRoute: typeof ChatPapercutsRouteImport
-      parentRoute: typeof ChatRoute
-    }
     '/_chat/new': {
       id: '/_chat/new'
       path: '/new'
@@ -836,34 +712,6 @@ declare module '@tanstack/react-router' {
       path: '/issues'
       fullPath: '/issues'
       preLoaderRoute: typeof ChatIssuesRouteImport
-      parentRoute: typeof ChatRoute
-    }
-    '/_chat/design': {
-      id: '/_chat/design'
-      path: '/design'
-      fullPath: '/design'
-      preLoaderRoute: typeof ChatDesignRouteImport
-      parentRoute: typeof ChatRoute
-    }
-    '/_chat/compute': {
-      id: '/_chat/compute'
-      path: '/compute'
-      fullPath: '/compute'
-      preLoaderRoute: typeof ChatComputeRouteImport
-      parentRoute: typeof ChatRoute
-    }
-    '/_chat/checks': {
-      id: '/_chat/checks'
-      path: '/checks'
-      fullPath: '/checks'
-      preLoaderRoute: typeof ChatChecksRouteImport
-      parentRoute: typeof ChatRoute
-    }
-    '/_chat/analytics': {
-      id: '/_chat/analytics'
-      path: '/analytics'
-      fullPath: '/analytics'
-      preLoaderRoute: typeof ChatAnalyticsRouteImport
       parentRoute: typeof ChatRoute
     }
     '/threads/$environmentId/$threadId': {
@@ -1160,19 +1008,11 @@ const ChatSettingsRouteWithChildren = ChatSettingsRoute._addFileChildren(
 )
 
 interface ChatRouteChildren {
-  ChatAnalyticsRoute: typeof ChatAnalyticsRoute
-  ChatChecksRoute: typeof ChatChecksRoute
-  ChatComputeRoute: typeof ChatComputeRoute
-  ChatDesignRoute: typeof ChatDesignRoute
   ChatIssuesRoute: typeof ChatIssuesRoute
   ChatNewRoute: typeof ChatNewRoute
-  ChatPapercutsRoute: typeof ChatPapercutsRoute
   ChatPullRequestsRoute: typeof ChatPullRequestsRoute
   ChatSettingsRoute: typeof ChatSettingsRouteWithChildren
-  ChatTelemetryRoute: typeof ChatTelemetryRoute
-  ChatTokenControlRoute: typeof ChatTokenControlRoute
   ChatUsageRoute: typeof ChatUsageRoute
-  ChatWhiteboardRoute: typeof ChatWhiteboardRoute
   ChatWorkflowsRoute: typeof ChatWorkflowsRoute
   ChatIndexRoute: typeof ChatIndexRoute
   ChatEnvironmentIdThreadIdRoute: typeof ChatEnvironmentIdThreadIdRoute
@@ -1181,19 +1021,11 @@ interface ChatRouteChildren {
 }
 
 const ChatRouteChildren: ChatRouteChildren = {
-  ChatAnalyticsRoute: ChatAnalyticsRoute,
-  ChatChecksRoute: ChatChecksRoute,
-  ChatComputeRoute: ChatComputeRoute,
-  ChatDesignRoute: ChatDesignRoute,
   ChatIssuesRoute: ChatIssuesRoute,
   ChatNewRoute: ChatNewRoute,
-  ChatPapercutsRoute: ChatPapercutsRoute,
   ChatPullRequestsRoute: ChatPullRequestsRoute,
   ChatSettingsRoute: ChatSettingsRouteWithChildren,
-  ChatTelemetryRoute: ChatTelemetryRoute,
-  ChatTokenControlRoute: ChatTokenControlRoute,
   ChatUsageRoute: ChatUsageRoute,
-  ChatWhiteboardRoute: ChatWhiteboardRoute,
   ChatWorkflowsRoute: ChatWorkflowsRoute,
   ChatIndexRoute: ChatIndexRoute,
   ChatEnvironmentIdThreadIdRoute: ChatEnvironmentIdThreadIdRoute,

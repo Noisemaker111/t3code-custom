@@ -354,9 +354,6 @@ peerDependencyRules:
     "ws@7>utf-8-validate": "6"
     # blume 2.2.7 pins oxc-transform-react 0.145 beside a plugin-react that asks for 0.152+.
     "@vitejs/plugin-react>oxc-transform-react": "0.145"
-    # @excalidraw/excalidraw pulls @radix-ui/react-tabs 1.0.2 which lists React <=18 peers.
-    "@excalidraw/excalidraw>react": "19"
-    "@excalidraw/excalidraw>react-dom": "19"
     # Parent selectors take exact names, not globs, so each pre-React-19 Radix package is listed.
     "@radix-ui/react-tabs@1>react": "19"
     "@radix-ui/react-roving-focus@1>react": "19"

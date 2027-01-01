@@ -11,12 +11,11 @@ Jon's fork of T3 Code (Node server, web, desktop, mobile) on branch `feat/worksp
 ## Release, themes, mods
 
 - Release only when Jon asks: `pnpm t3:release` (`scripts/t3_release.py`) has GitHub build trunk (`server-build.yml`) and puts the same bytes, server and web page together, on every host in `tokens-and-context/harness/hosts.json` one at a time, dev-box last; each host must prove its turns resumed before the next, and if one fails all go back. A game running under the T3 account postpones that host; run it again to finish. `--stage` boots the build on every host without switching anything; `pnpm t3:check` shows what each host runs and verifies its files.
-- Themes: edit `themes/<id>.css`, `pnpm theme sync <id> --stage`, `pnpm theme preview <id> --both`; apply with `t3_theme_set` when asked. Roles and selectors: `docs/t3-theming.md`.
+- Themes live in `themes/`: `pnpm theme new <id> --from <id>` starts one, `pnpm theme use <id>` publishes them all and switches, with no release. Switch only when asked. Roles and selectors: `docs/t3-theming.md`.
 - New fork features get a switch in `JON_LAB_FEATURES` (`docs/t3-mods.md`).
 - One watcher asks GitHub about runs, checks and pull requests (`apps/server/src/github/`), with the GitHub App's own limit; every chat's `gh` is answered by it, on the server, in boxes and on linked machines. Read through its `read`, never with a poller of your own.
-- Checks page (`/checks`), the `t3_checks` tool and `node scripts/checks.ts` show every check run and score of every project from one store, `<T3 home>/checks/checks.sqlite`. How a log becomes parts is only in `packages/shared/src/checkRuns.ts`: teach it a new test runner there, and add a line of its output to `apps/server/src/checks/CheckStore.test.ts`.
 - T3 is slow or busy: ask `t3_server_profile`. It profiles the running server and gives its processor use, by thread, the functions behind the main one and the real event save times.
-- Dashboard, Token Control and Telemetry read `/api/pages/*` (`apps/server/src/pages/`): the server's own store, provider limits, usage scan, and the telemetry loop's files. The sidebar's **Upgrade T3** button runs the same release as `pnpm t3:release`, in a systemd unit on the server (`apps/server/src/selfUpgrade/`). The Compute and Design tabs still come from the Hub on Jon's PC, in `~/Projects/customize`.
+- The sidebar's **Upgrade T3** button runs the same release as `pnpm t3:release`, in a systemd unit on the server (`apps/server/src/selfUpgrade/`).
 
 ## The PC app
 

@@ -86,8 +86,6 @@ import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
-import { ChecksToolkit } from "./toolkits/checks/tools.ts";
-import * as ChecksHandlers from "./toolkits/checks/handlers.ts";
 import { ServerProfileToolkit } from "./toolkits/serverProfile/tools.ts";
 import * as ServerProfileHandlers from "./toolkits/serverProfile/handlers.ts";
 import { JonLabsToolkit } from "./toolkits/jonLabs/tools.ts";
@@ -1632,7 +1630,6 @@ const layerJonLabsToolkit = servedToolkitRegistration(JonLabsToolkit, JonLabsHan
   Layer.provide(ThreadCommandExecutor.layer),
 );
 
-const layerChecksToolkit = servedToolkitRegistration(ChecksToolkit, ChecksHandlers.layer);
 const layerServerProfileToolkit = servedToolkitRegistration(
   ServerProfileToolkit,
   ServerProfileHandlers.layer,
@@ -1725,7 +1722,6 @@ export const layerTools = Layer.mergeAll(
   layerEnvironmentToolkit,
   layerThemeToolkit,
   layerJonLabsToolkit,
-  layerChecksToolkit,
   layerServerProfileToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,

@@ -9,9 +9,6 @@ import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
-import * as PapercutFixes from "./papercuts/PapercutFixes.ts";
-import * as PapercutIssues from "./papercuts/PapercutIssues.ts";
-import * as PapercutCloser from "./papercuts/PapercutCloser.ts";
 import * as RunSupervisor from "./orchestration-v2/RunSupervisor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
@@ -46,11 +43,7 @@ import * as ServerFileSystem from "./ServerFileSystem.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
-import * as ChecksHttp from "./checks/ChecksHttp.ts";
-import * as PagesHttp from "./pages/PagesHttp.ts";
 import * as SelfUpgradeHttp from "./selfUpgrade/SelfUpgradeHttp.ts";
-import * as WhiteboardsHttp from "./whiteboards/WhiteboardsHttp.ts";
-import * as JonHubProxy from "./jonHubProxy.ts";
 import {
   exemptLongUploadsFromRequestTimeout,
   guardHttpResponseWriteErrors,
@@ -96,7 +89,6 @@ import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
-import { fleetEmit } from "./telemetry/FleetEmit.ts";
 import * as DelegatedTaskAnalytics from "./telemetry/DelegatedTaskAnalytics.ts";
 import * as ProviderUsageAnalytics from "./telemetry/ProviderUsageAnalytics.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
@@ -828,7 +820,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
-  PapercutCloser.layer,
   Layer.effectDiscard(
     Effect.gen(function* () {
       const service = yield* RunSupervisor.RunSupervisor;
@@ -1015,10 +1006,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
     ServerHttp.layerOtlpTracesProxyRoute,
     ServerHttp.layerScrollJumpsRoute,
-    JonHubProxy.layerHubProxyRoute,
-    ChecksHttp.layer,
-    PagesHttp.layer,
-    WhiteboardsHttp.layer,
     SelfUpgradeHttp.layer,
     ServerHttp.layerDesktopReadinessProofRoute,
     ServerHttp.layerAssetRoute,
@@ -1097,10 +1084,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(PreviewBrowser.layer),
-  // Before the links below, which its launches route through.
-  Layer.provide(
-    Layer.merge(PapercutFixes.layer, PapercutIssues.layer.pipe(Layer.provide(layerIssueService))),
-  ),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(
     Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
@@ -1163,7 +1146,6 @@ const layerMakeServer = Layer.unwrap(
         yield* HttpServer.HttpServer;
         const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
         yield* startup.markHttpListening;
-        fleetEmit("server.start", `port=${config.port}`);
       }),
     );
     const layerDesktopReadySignal = Layer.effectDiscard(

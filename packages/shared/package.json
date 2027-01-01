@@ -3,21 +3,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./pageSections": {
-      "types": "./src/pageSections.ts",
-      "import": "./src/pageSections.ts"
-    },
-    "./telemetrySections": {
-      "types": "./src/telemetrySections.ts",
-      "import": "./src/telemetrySections.ts"
-    },
     "./selfUpgrade": {
       "types": "./src/selfUpgrade.ts",
       "import": "./src/selfUpgrade.ts"
-    },
-    "./checkRuns": {
-      "types": "./src/checkRuns.ts",
-      "import": "./src/checkRuns.ts"
     },
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {

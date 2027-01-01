@@ -4,7 +4,7 @@ Run from the checkout you are changing, with its dependencies installed (Python 
 
 ## Existing web and server expressions
 
-Start with `pnpm mod plan scripts/mods/example.json` to rehearse the included example without applying anything. It hides the extra text on a disabled page and reverses the theme list returned by the server's read operation.
+Start with `pnpm mod plan scripts/mods/example.json` to rehearse the included example without applying anything. It hides the text under a switched-off Labs feature and reverses the theme list returned by the server's read operation.
 
 For a new mod, adapt [the example](../scripts/mods/example.json) with a unique id, user-facing descriptions, changes and behavior cases. Each change targets a single expression in an existing TypeScript file. Use exact, unique LF text for these fields.
 

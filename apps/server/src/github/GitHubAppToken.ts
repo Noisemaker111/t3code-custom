@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- `node scripts/checks.ts` runs this file with no packages installed.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- `node scripts/queue-comments.ts` runs this file with no packages installed.
 /**
  * This server's own sign-in at GitHub: an App with a request limit apart from the account's. Its key is
  * in `~/.secrets` on the server and goes nowhere else. Tokens can only read, and last an hour.

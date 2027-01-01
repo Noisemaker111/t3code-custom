@@ -1,7 +1,7 @@
-// oxlint-disable effecttsgo/global-date -- `node scripts/checks.ts` runs this file with no packages installed.
+// oxlint-disable effecttsgo/global-date -- `node scripts/queue-comments.ts` runs this file with no packages installed.
 /**
- * The one place that asks GitHub about runs, checks and pull requests. Every chat's `gh`, the Checks
- * page and its collector read here, so any number of them waiting on one run ask GitHub once. What was
+ * The one place that asks GitHub about runs, checks and pull requests. Every chat's `gh` and the
+ * server's own waits read here, so any number of them waiting on one run ask GitHub once. What was
  * read before is asked for again only as "has this changed?", which GitHub does not count.
  */
 

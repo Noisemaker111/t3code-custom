@@ -63,7 +63,6 @@
     "sync:repos": "node scripts/sync-reference-repos.ts",
     "t3:release": "python -B scripts/t3_release.py",
     "t3:check": "python -B scripts/t3_release.py --check",
-    "checks": "node scripts/checks.ts",
     "theme": "node scripts/t3-theme.ts",
     "mod": "python -B scripts/mods/mod.py"
   },

@@ -692,34 +692,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "jon-lab-telemetry-page",
-    title: msg("Telemetry & Analytics page"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork telemetry analytics speed uptime visitors errors tab")],
-  },
-  {
-    id: "jon-lab-hub-remote-pages",
-    title: msg("Jon's pages on phone and other computers"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork phone remote tunnel telemetry data hub proxy")],
-  },
-  {
-    id: "jon-lab-compute-page",
-    title: msg("Compute page"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork compute cpu gpu ram pool tab")],
-  },
-  {
-    id: "jon-lab-checks-page",
-    title: msg("Checks page"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork checks tests ci runs duration breakdown tab")],
-  },
-  {
     id: "jon-lab-cross-project-delegation",
     title: msg("Cross-project delegation"),
     to: "/settings/labs",
@@ -761,27 +733,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "jon-lab-token-control-page",
-    title: msg("Token Control page"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork token control agents quotas telemetry tab")],
-  },
-  {
-    id: "jon-lab-design-page",
-    title: msg("Design page"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork design canvas quilt paper mcp projects tab")],
-  },
-  {
-    id: "jon-lab-dashboard-strip",
-    title: msg("New-thread dashboard"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("jon labs custom fork dashboard new thread composer pulse numbers")],
-  },
-  {
     id: "jon-lab-thread-companion",
     title: msg("Thread companion (quick-ask)"),
     to: "/settings/labs",
@@ -801,15 +752,6 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [msg("jon labs custom fork run supervisor steer hung polling identical failure")],
-  },
-  {
-    id: "jon-lab-sidebar-tabs",
-    title: msg("Sidebar tabs"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg("jon labs custom fork sidebar tabs dashboard telemetry analytics token control design"),
-    ],
   },
   {
     id: "jon-lab-festive-themes",

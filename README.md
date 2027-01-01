@@ -4,9 +4,8 @@ Jon's custom fork of T3 Code (Node server, web, desktop, mobile). Releases, them
 
 ### What this fork adds (Jon's Labs)
 
-Every fork feature is cataloged in [`packages/contracts/src/jonLabs.ts`](./packages/contracts/src/jonLabs.ts) (`JON_LAB_FEATURES`) and individually switchable in **Settings → Jon's Labs** or via `t3_jon_lab_list` / `t3_jon_lab_set`. All 24 currently default to **on**:
+Every fork feature is cataloged in [`packages/contracts/src/jonLabs.ts`](./packages/contracts/src/jonLabs.ts) (`JON_LAB_FEATURES`) and individually switchable in **Settings → Jon's Labs** or via `t3_jon_lab_list` / `t3_jon_lab_set`. Most default to **on**:
 
-- **Workspace tabs:** Dashboard, Telemetry & Analytics, Token Control, Checks and Whiteboard, all from the server's own records, on every device. Compute and Design still read a separate data service (`hub-remote-pages`).
 - **Sidebar & composer ergonomics:** Upgrade buttons (Backend, Frontend, T3 update, Providers), thread companion quick-asks, open-ask strips, subagent robot dock, swipe-to-sidebar, festive published themes, and mobile auto-updates.
 - **Ettin & delegation controls:** Ettin routing/planning (`ettin`, `ettin-planning`), next-move dialogue bar (`next-move-dialogue`), cross-project delegation, worker secret cards in the sending thread, 2-helpers-per-chat queue (`helper-cap`), stop handoffs (`stop-handoff`), and isolated agent preview.
 - **Run supervisor (`run-supervisor`):** Defaults to **on** on `feat/workspace-tabs` (steers/interrupts stalled or looping threads). Note: unmerged branch `rescue/main-checkout-features-2026-12-20` contains an observation-only, off-by-default variant — resolve before rebuilding.
@@ -56,7 +55,6 @@ It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, M
 - **Every agent in one place.** Change models in the middle of a thread; a long one moves over as a [compact handoff](./docs/user/portable-handoffs.md#changing-model-mid-thread), not a full resend. Let Claude hand a task to Codex.
 - **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
 - **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [T3 Connect](./docs/user/remote-access.md).
-- **Papercuts.** [Cards for friction, stale docs and bugs](./docs/user/papercuts.md) that you can fix or file with one click.
 - **Git built in.** Each thread can work in its own worktree. Review the diff, then commit, push, and open a pull request with one button.
 - **Fast.** Performance is a feature here. We measure it, and we treat a dropped frame as a bug.
 - **Open.** Source code is MIT licensed. If you don't like something, fork it under your own branding (see [Trademarks and forks](#trademarks-and-forks)).

@@ -96,6 +96,11 @@ export function loadGitThemeSnapshot(
     );
   }
   const theme = JSON.parse(show.stdout) as PreviewTheme;
+  const css = spawnSync("git", ["show", `${gitRef}:themes/${themeId}.css`], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  if (css.status === 0) theme.css = css.stdout;
   let backgroundPath: string | null = null;
   for (const ext of [".png", ".jpg", ".jpeg", ".webp"]) {
     const candidate = join(repoRoot, "themes", `${themeId}${ext}`);
