@@ -1174,3 +1174,129 @@ exec sh -c "$cmd"
     NodeAssert.match(NodeFS.readFileSync(NodePath.join(stateDir, "home"), "utf8"), /^\d+:\d+$/);
   },
 );
+
+NodeTest.it(
+  "restores OpenCode DB only on OpenCode start and preserves backups without overwriting newer live state",
+  { skip: !has("rsync") || !has("sqlite3") },
+  async (test) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-box-opencode-lazy-"));
+    const home = NodePath.join(dir, "home");
+    const boxHome = NodePath.join(dir, "box-home");
+    const cwd = NodePath.join(home, "work");
+    const threadDir = NodePath.join(dir, "thread");
+    const stateDir = NodePath.join(dir, "state");
+    const bin = NodePath.join(dir, "bin");
+    const sshLog = NodePath.join(dir, "ssh.log");
+    for (const folder of [home, boxHome, cwd, threadDir, stateDir, bin]) {
+      NodeFS.mkdirSync(folder, { recursive: true });
+    }
+    const savedDb = NodePath.join(threadDir, "opencode.db");
+    const liveDb = NodePath.join(boxHome, ".local/share/opencode/opencode.db");
+    NodeChildProcess.execFileSync("sqlite3", [
+      savedDb,
+      "CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('sentinel-saved');",
+    ]);
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "ssh"),
+      `#!/bin/bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -M) master=1; shift ;;
+    -S) socket="$2"; shift 2 ;;
+    -o|-i|-p|-R|-L) shift 2 ;;
+    -*) shift ;;
+    *) shift; break ;;
+  esac
+done
+[ -z "$master" ] || { : > "$socket"; exec sleep 1000; }
+printf '%s\\n' "$*" >> ${JSON.stringify(sshLog)}
+cmd=$(printf '%s' "$*" | sed "s|${home}|${boxHome}|g")
+exec sh -c "$cmd"
+`,
+      { mode: 0o755 },
+    );
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${bin}:${savedPath}`;
+    const keyFile = NodePath.join(dir, "key");
+    NodeFS.writeFileSync(keyFile, "");
+    NodeFS.writeFileSync(`${keyFile}.pub`, "");
+    const gateway = {
+      port: 1,
+      certificate: "",
+      secretFor: () => "pass",
+      placeholder: () => "none",
+      target: (port: number) => port,
+      allow: () => {},
+    } as unknown as BoxGateway;
+    const control = NodePath.join(boxHome, ".t3box");
+    NodeFS.mkdirSync(NodePath.join(control, "bin"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(control, "helper.mjs"), BOX_HELPER);
+    NodeFS.writeFileSync(NodePath.join(control, "bin/plain"), '#!/bin/sh\nexec "$@"\n', {
+      mode: 0o755,
+    });
+    const box = await BoxConnection.open(
+      {
+        address: { machineId: "m1", host: "none", port: 1, token: "none" },
+        home,
+        imageTime: 4_102_444_800_000,
+        stateDir,
+        attachmentsDir: NodePath.join(dir, "attachments"),
+        keyFile,
+        loopbackPorts: [],
+        gateway,
+        keyFiles: [],
+        // Avoid calling takeOver() against local processes during the test.
+        saved: true,
+      },
+      async () => {},
+    );
+    test.after(() => {
+      box.close();
+      process.env.PATH = savedPath;
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    });
+    box.claim({ threadId: "t1", threadDir });
+
+    const readRows = (db: string) =>
+      NodeChildProcess.execFileSync("sqlite3", [db, "SELECT v FROM t ORDER BY v;"], {
+        encoding: "utf8",
+      }).trim();
+    const openCodeCommands = () =>
+      NodeFS.existsSync(sshLog)
+        ? NodeFS.readFileSync(sshLog, "utf8")
+            .split("\n")
+            .filter(
+              (line) => line.includes("opencode.db") || line.includes(".local/share/opencode"),
+            )
+        : [];
+
+    // Fresh non-OpenCode start: zero DB transfers even with a saved sentinel DB present.
+    await box.save(cwd, false);
+    NodeAssert.equal(NodeFS.existsSync(liveDb), false);
+    NodeAssert.deepEqual(openCodeCommands(), []);
+
+    // Later OpenCode start on the same box (including concurrent calls) restores exact sentinel DB once.
+    await Promise.all([
+      box.save(cwd, false, { restoreOpenCode: true }),
+      box.restoreOpenCode(threadDir),
+    ]);
+    NodeAssert.equal(NodeFS.existsSync(liveDb), true);
+    NodeAssert.equal(readRows(liveDb), "sentinel-saved");
+    const restoreCalls = openCodeCommands().filter((line) => line.includes("mkdir -p"));
+    NodeAssert.equal(
+      restoreCalls.length,
+      1,
+      "concurrent restore calls must serialize to one transfer",
+    );
+
+    // Advance live DB in the box (simulating a running OpenCode session); a subsequent
+    // OpenCode restore request must NOT overwrite newer live state, and backup preserves it.
+    NodeChildProcess.execFileSync("sqlite3", [liveDb, "INSERT INTO t VALUES ('live-newer');"]);
+    (box as unknown as { untouched: boolean }).untouched = false;
+    await box.save(cwd, false, { restoreOpenCode: true });
+    NodeAssert.equal(readRows(liveDb), "live-newer\nsentinel-saved");
+
+    // Backup from box preserves the newer live state in threadDir across provider switch / retirement.
+    NodeAssert.equal(readRows(savedDb), "live-newer\nsentinel-saved");
+  },
+);
