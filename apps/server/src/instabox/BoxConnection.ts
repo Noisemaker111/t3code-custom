@@ -269,7 +269,6 @@ export class BoxConnection {
   private toldFull = 0;
   private lastSettingsCheckAt = 0;
   private lastAbsent = "";
-  private openCodeRestore: Promise<void> | null = null;
 
   private constructor(input: BoxConnectionInput) {
     this.input = input;
@@ -785,11 +784,7 @@ export class BoxConnection {
   }
 
   /** A thread's own chat files, both ways; the newer copy of each wins, and both only ever grow. */
-  private async syncSessions(
-    cwd: string,
-    boxUntouched: boolean,
-    restoreOpenCode = false,
-  ): Promise<void> {
+  private async syncSessions(cwd: string, boxUntouched: boolean): Promise<void> {
     const { home } = this.input;
     const claude = claudeChats(cwd);
     const names = () => {
@@ -820,53 +815,30 @@ export class BoxConnection {
             [claude, ".codex/sessions"],
             ["-r", "--update", "--ignore-missing-args"],
           ),
-      this.syncOpenCode(boxUntouched, restoreOpenCode),
+      this.syncOpenCode(boxUntouched),
     ]);
     this.remember(cwd, boxUntouched ? state : fileState(home, here()));
   }
 
-  /**
-   * OpenCode keeps every chat in one database, so a thread's own copy stays beside its box.
-   * Restores only when explicitly requested (OpenCode is about to start) and never overwrites a
-   * box that already has OpenCode state; backs up whenever OpenCode has been restored or run here.
-   */
-  private async syncOpenCode(boxUntouched: boolean, restoreOpenCode: boolean): Promise<void> {
+  /** OpenCode keeps every chat in one database, so a thread's own copy stays beside its box. */
+  private async syncOpenCode(boxUntouched: boolean): Promise<void> {
     if (this.owner === null) return;
+    const live = `${this.input.home}/.local/share/opencode/opencode.db`;
+    const saved = NodePath.join(this.owner.threadDir, "opencode.db");
+    const copy = (from: string, to: string) =>
+      runProcess("rsync", ["-a", "-e", this.link.remoteShell, from, to]);
     if (this.seen.has(OPENCODE)) {
       if (boxUntouched) return;
-      await this.backupOpenCode(this.owner.threadDir);
-      return;
+      const copied = `${this.control}/opencode.db`;
+      const backup = `[ ! -f ${quote(live)} ] || { sqlite3 ${quote(live)} ${quote(`.backup ${copied}`)} && echo yes; }`;
+      if ((await this.link.run(backup)).length === 0) return;
+      NodeFS.mkdirSync(this.owner.threadDir, { recursive: true, mode: 0o700 });
+      await copy(`box:${copied}`, saved);
+    } else if (NodeFS.existsSync(saved)) {
+      await this.link.run(`mkdir -p ${quote(NodePath.dirname(live))}`);
+      await copy(saved, `box:${live}`);
+      this.remember(OPENCODE, "restored");
     }
-    if (!restoreOpenCode) return;
-    await this.restoreOpenCode(this.owner.threadDir);
-  }
-
-  private async backupOpenCode(threadDir: string): Promise<void> {
-    const live = `${this.input.home}/.local/share/opencode/opencode.db`;
-    const saved = NodePath.join(threadDir, "opencode.db");
-    const copied = `${this.control}/opencode.db`;
-    const backup = `[ ! -f ${quote(live)} ] || { sqlite3 ${quote(live)} ${quote(`.backup ${copied}`)} && echo yes; }`;
-    if ((await this.link.run(backup)).length === 0) return;
-    NodeFS.mkdirSync(threadDir, { recursive: true, mode: 0o700 });
-    await runProcess("rsync", ["-a", "-e", this.link.remoteShell, `box:${copied}`, saved]);
-  }
-
-  /** Restores an owner's saved OpenCode DB into this box if it has not already used OpenCode. */
-  async restoreOpenCode(threadDir?: string): Promise<void> {
-    if (this.owner === null || this.seen.has(OPENCODE)) return;
-    const saved = NodePath.join(threadDir ?? this.owner.threadDir, "opencode.db");
-    if (!NodeFS.existsSync(saved)) return;
-    if (this.openCodeRestore === null) {
-      const live = `${this.input.home}/.local/share/opencode/opencode.db`;
-      this.openCodeRestore = (async () => {
-        await this.link.run(`mkdir -p ${quote(NodePath.dirname(live))}`);
-        await runProcess("rsync", ["-a", "-e", this.link.remoteShell, saved, `box:${live}`]);
-        this.remember(OPENCODE, "restored");
-      })().finally(() => {
-        this.openCodeRestore = null;
-      });
-    }
-    await this.openCodeRestore;
   }
 
   private remember(what: string, state: string): void {
@@ -920,21 +892,16 @@ export class BoxConnection {
    * box has nothing new, so the box is only asked when this server's side changed. A full box is given
    * room and saved once more.
    */
-  async save(
-    cwd: string,
-    rested = false,
-    options?: { readonly restoreOpenCode?: boolean },
-  ): Promise<ReadonlyArray<string>> {
-    const restoreOpenCode = options?.restoreOpenCode === true;
+  async save(cwd: string, rested = false): Promise<ReadonlyArray<string>> {
     try {
-      return await this.saveOnce(cwd, rested, restoreOpenCode);
+      return await this.saveOnce(cwd, rested);
     } catch (cause) {
       const tried = Date.now() - this.toldFull < TELL_AGAIN_MS;
       if (tried || !FULL_DISK.test(String(cause))) throw cause;
     }
     await this.makeRoom();
     try {
-      return await this.saveOnce(cwd, false, restoreOpenCode);
+      return await this.saveOnce(cwd, false);
     } catch (cause) {
       if (FULL_DISK.test(String(cause))) {
         this.toldFull = Date.now();
@@ -944,11 +911,7 @@ export class BoxConnection {
     }
   }
 
-  private async saveOnce(
-    cwd: string,
-    rested: boolean,
-    restoreOpenCode = false,
-  ): Promise<ReadonlyArray<string>> {
+  private async saveOnce(cwd: string, rested: boolean): Promise<ReadonlyArray<string>> {
     const wasUntouched = this.untouched;
     const boxUntouched = wasUntouched || rested;
     // Until this save is whole, the next one must look at both sides.
@@ -958,7 +921,7 @@ export class BoxConnection {
     await this.showProjects(cwd);
     const parts = [
       this.timed("checkout", this.sync.syncFolder(cwd, boxUntouched, this.projectFolders, unused)),
-      this.timed("sessions", this.syncSessions(cwd, boxUntouched, restoreOpenCode)),
+      this.timed("sessions", this.syncSessions(cwd, boxUntouched)),
       this.homeReady.then(() => this.timed("settings", this.bringHome("settings"))),
       this.bringAttachments(),
       this.allowRepositories([cwd, ...projectsIn(cwd).filter((root) => this.sync.has(root))]),

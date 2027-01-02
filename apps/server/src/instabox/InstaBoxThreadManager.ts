@@ -1582,27 +1582,13 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
 
   /** Makes a folder the same on both sides, with the checkouts the agent made in an earlier box. */
   const bring = Effect.fn("InstaBoxThreadManager.bring")(
-    function* (threadId: string, box: ThreadBox, folder: string, restoreOpenCode = false) {
-      yield* report(
-        threadId,
-        yield* copying("bringing its folder over", () =>
-          restoreOpenCode ? box.save(folder, false, { restoreOpenCode: true }) : box.save(folder),
-        ),
-      );
+    function* (threadId: string, box: ThreadBox, folder: string) {
+      yield* report(threadId, yield* copying("bringing its folder over", () => box.save(folder)));
       yield* flushRsyncCounts(box);
       const { machineId, made } = records.get(threadId) ?? {};
       if (machineId === undefined || made === undefined || made.machineId === machineId) return;
-      const seen = new Set<string>();
-      const roots: Array<string> = [];
-      for (const root of made.roots) {
-        const resolved = NodePath.resolve(root);
-        if (seen.has(resolved) || !NodeFS.existsSync(NodePath.join(root, ".git"))) continue;
-        seen.add(resolved);
-        roots.push(root);
-      }
-      const normalizedFolder = NodePath.resolve(folder);
+      const roots = made.roots.filter((root) => NodeFS.existsSync(NodePath.join(root, ".git")));
       for (const root of roots) {
-        if (NodePath.resolve(root) === normalizedFolder) continue;
         yield* copying("bringing a checkout its agent made over", () => box.sync.sync(root));
       }
       yield* flushRsyncCounts(box);
@@ -1623,9 +1609,8 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
     threadId: string,
     box: ThreadBox,
     folder: string,
-    restoreOpenCode = false,
   ) {
-    const copy = yield* bring(threadId, box, folder, restoreOpenCode).pipe(Effect.forkDetach);
+    const copy = yield* bring(threadId, box, folder).pipe(Effect.forkDetach);
     const watch = Effect.gen(function* () {
       for (;;) {
         yield* Effect.sleep(LOOK_MS);
@@ -1711,12 +1696,7 @@ export const makeInstaBoxThreadManager = Effect.fn("InstaBoxThreadManager.make")
             for (let tries = 1; ; tries += 1) {
               if (continues !== undefined) box.chats.add(continues);
               setStarting(threadId, "its folder to be copied into its box", since);
-              const failed = yield* bringWatched(
-                threadId,
-                box,
-                cwd,
-                name.startsWith("opencode"),
-              ).pipe(
+              const failed = yield* bringWatched(threadId, box, cwd).pipe(
                 Effect.as(null),
                 Effect.catch((error) => Effect.succeed(error)),
               );
